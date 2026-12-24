@@ -60,15 +60,17 @@ void vclusters_grow(Db *db, Table *t, int col) {
                          (vindex_find(db, t, col, false, &name, &method) && strncmp(method, "ivf", 3) == 0);
     struct Ivf **slot = cache_ivf(cs, place(col));
     const VCache *vc;
+    struct Ivf *const was = *slot;
     if (*slot) {
         ivf_grow(cs, slot, t, col, false, true);
     } else if (on() && !indexed && (vc = vcache_get(t, col, false)) != NULL && vcache_none(vc) * 2 < t->rows.len) {
         *slot = ivf_build(t, col, false, 0, true);
         if (*slot) ivf_in_set(*slot, cs);
     }
-    /* (what an index of the default method measures when it takes the lists
-     * over: found made then, or made again if the table has changed much) */
-    if (*slot && !indexed && prepared()) vindex_measure(t, col, *slot);
+    /* (new lists: what an index of the default method measures when it takes
+     * them over is measured with them; it finds that made, or makes it again
+     * if the table has changed much meanwhile) */
+    if (*slot && *slot != was && !indexed && prepared()) vindex_measure(t, col, *slot);
     cache_build_unlock(cs);
 }
 
