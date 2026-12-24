@@ -69,6 +69,8 @@ class Data:
             return f"INSERT OR REPLACE INTO {t} VALUES {self.row(t, r.choice([i, n + r.randint(1, 50)]))}"
         if k < 0.5:
             return f"DELETE FROM {t} WHERE id = {i}"
+        if k < 0.55: # (rows of all pages: the stored indexes are too old then)
+            return f"UPDATE {t} SET {dict(u='team = team + 1', p='likes = likes + 1', c='pid = pid + 1')[t]} WHERE id % {r.choice([23, 61, 200])} = {r.randint(0, 22)}"
         if t == "u":
             return f"UPDATE u SET team = {r.randint(0, 9)}, name = 'Zed{i}' WHERE id = {i}"
         what = r.choice([f"uid = {self.one(self.users)}", f"at = {self.at()}"] + ([f"likes = {r.randint(0, 1100)}"] if t == "p" else [f"pid = {self.one(self.posts)}"]))
@@ -126,27 +128,34 @@ def query(d):
     r = d.r
     part = r.random()
     limit = f" LIMIT {r.choice([1, 5, 10, 10, 20, 100])}" + (f" OFFSET {r.choice([1, 10, 50])}" if r.random() < 0.2 else "")
-    if part < 0.6:
+    if part < 0.5:
         frm, names = joined(d)
         where = [condition(d, r.choice(names)) for _ in range(r.choice([0, 0, 1, 1, 2]))]
         if len(where) == 2 and r.random() < 0.2:
             where = [f"({where[0]} OR {where[1]})"]
         cols = [k for a in names for k in KEYS[a]] + [r.choice(ORDERS[r.choice(names)])]
         return f"SELECT {', '.join(cols)} FROM {frm}{' WHERE ' if where else ''}{' AND '.join(where)} ORDER BY {order(d, names)}{limit}"
-    if part < 0.75:
+    if part < 0.65:
         a, b = r.choice([("u", "p"), ("p", "c"), ("u", "c"), ("p", "l")])
         sub = r.choice(["count(*)", "count(*)", f"max({ORDERS[b][0]})", f"min({KEYS[b][0]})", f"sum({KEYS[b][0]})"])
         extra = f" AND {condition(d, b)}" if r.random() < 0.3 else ""
         where = f" WHERE {condition(d, a)}" if r.random() < 0.5 else ""
         return f"SELECT {a}.id, (SELECT {sub} FROM {b} WHERE {link(r, a, b)}{extra}) AS n FROM {a}{where} ORDER BY {r.choice(['n DESC, ', '', '', ORDERS[a][0] + ', '])}{a}.id{limit}"
-    if part < 0.85:
+    if part < 0.72:
         t = r.choice("pcul")
         terms = " AND ".join(condition(d, t) for _ in range(r.choice([1, 1, 2])))
         return f"SELECT count(*) FROM {t} WHERE {terms}"
     if part < 0.95:
         a, b = r.choice([("u", "p"), ("p", "c"), ("u", "c")])
         where = f" WHERE {condition(d, a)}" if r.random() < 0.6 else ""
-        return f"SELECT {a}.id, count({KEYS[b][0]}) AS n, max({ORDERS[b][0]}) FROM {a} {r.choice(['JOIN', 'LEFT JOIN'])} {b} ON {link(r, a, b)}{where} GROUP BY {a}.id ORDER BY {r.choice(['n DESC, ', ''])}{a}.id{limit}"
+        frm = f"{a} {r.choice(['JOIN', 'LEFT JOIN'])} {b} ON {link(r, a, b)}"
+        if a == "u" and b == "p" and r.random() < 0.3:
+            frm += f" {r.choice(['JOIN', 'LEFT JOIN'])} c ON c.pid = p.id"
+        what = r.choice([f"max({ORDERS[b][0]})", f"sum({KEYS[b][0]})", f"group_concat({KEYS[b][0]})", f"avg({KEYS[b][0]})", ORDERS[a][0], f"count(DISTINCT {ORDERS[b][1]})"])
+        by = r.choice([f"{a}.id", f"{a}.id", f"{ORDERS[a][1]}, {a}.id"])
+        having = r.choice(["", "", "", " HAVING n > 1", f" HAVING {ORDERS[a][0]} > 'B'"])
+        first = r.choice(["n DESC, ", "", "", f"{r.choice(ORDERS[a])}{r.choice(['', ' DESC'])}, "])
+        return f"SELECT {a}.id, count({KEYS[b][0]}) AS n, {what} FROM {frm}{where} GROUP BY {by}{having} ORDER BY {first}{a}.id{r.choice(['', ' DESC'])}{limit}"
     a, b = r.choice([("u", "p"), ("p", "c"), ("p", "l")])
     return f"SELECT {a}.id FROM {a} WHERE {r.choice(['', 'NOT '])}EXISTS (SELECT 1 FROM {b} WHERE {link(r, a, b)} AND {condition(d, b)}) ORDER BY {ORDERS[a][0]}, {a}.id{limit}"
 
@@ -182,6 +191,8 @@ def main():
                 p = subprocess.run([binary, "--json", path], input=q + ";", text=True, capture_output=True)
                 total += 1
                 got = json.loads(p.stdout).get("rows", p.stdout[:300]) if p.returncode == 0 else f"exit {p.returncode} {p.stderr[-300:]}"
+                if "group_concat" in q and p.returncode == 0: # (the order of its rows is not said)
+                    got, want = ([[",".join(sorted(v.split(","))) if isinstance(v, str) else v for v in x] for x in y] for y in (got, want))
                 if got != want:
                     bad += 1
                     print(f"seed {seed}: {q}\n  minidb {str(got)[:300]}\n  sqlite {str(want)[:300]}")

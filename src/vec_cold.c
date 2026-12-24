@@ -198,7 +198,7 @@ static bool cold_topk(Scan *sc, Table *t, Table *to, const Expr *where) {
     if (ok && q.type == VT_TEXT) ok = vector_of_text(ctx, (Expr *)qe, q, &q, &scratch);
     ctx->err = saved;
     if (!ok || q.type != VT_VECTOR) return false;
-    const size_t max = (size_t)(t->root_rows / 16) + 1000, k = (size_t)sc->topk_k;
+    const size_t max = store_index_age(t->root_rows), k = (size_t)sc->topk_k;
     IvfFile *f = db->ivf_file;
     if (!f || db->ivf_file_uid != e->uid) { /* (the data of a uid never changes) */
         ivf_file_free(f);

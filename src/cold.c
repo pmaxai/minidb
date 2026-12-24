@@ -33,13 +33,7 @@ bool cold_charge(Table *t, uint64_t rows) {
     return sum <= t->root_rows + 1024 || preparing(t);
 }
 
-/* What finding one row costs, in rows read one after the other while the
- * whole table is read: about 2 µs against 0.1 µs and 0.7 ns a byte. */
-uint64_t cold_descent(Db *db, const Table *t) {
-    uint64_t bytes = 0;
-    bt_row_bytes(db->pager, t->root, &bytes);
-    return 1 + 2000 / (100 + bytes * 7 / 10);
-}
+uint64_t cold_descent(Db *db, const Table *t) { return bt_descent(db->pager, t->root); }
 
 uint64_t cold_cost(Db *db, const Table *t, const Need *need) {
     const uint64_t one = cold_descent(db, t);
@@ -174,15 +168,17 @@ static bool make_index(const Db *db, const Table *t) {
            !mem_full((size_t)((row + 64) * t->root_rows));
 }
 
-static bool index_missing(Scan *sc, const Table *t) { /* a vector index */
-    const Db *db = sc->ctx->db;
+static bool index_missing(Scan *sc, const Table *t) { /* a vector index (or its data is too old) */
+    Db *db = sc->ctx->db;
     int col;
     bool l2;
     const Expr *q;
     uint64_t seq;
     const DirEntry *e;
     const char *name, *method;
-    return vindex_for_topk(sc, t, &col, &l2, &q, &seq, &e, &name, &method) && !e && make_index(db, t);
+    if (!vindex_for_topk(sc, t, &col, &l2, &q, &seq, &e, &name, &method) || (e && !store_index_old(db, t, e)) || !make_index(db, t)) return false;
+    db->index_built = true;
+    return true;
 }
 
 bool cold_give_way(Scan *sc, int k) {
@@ -218,6 +214,7 @@ bool cold_fill(Scan *sc, const Expr *where) {
         to->last_rowid = t->last_rowid;
         ok = cold_stream_start(sc, t, to, known ? need.from : 0, known ? need.n : t->root_rows);
     } else if (ok) {
+        index_missing(sc, t); /* (one that is too old is stored again) */
         return cold_give_way(sc, 0);
     }
     return ok || cold_unreadable(sc);

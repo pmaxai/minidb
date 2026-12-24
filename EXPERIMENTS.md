@@ -3556,5 +3556,16 @@ older than this step: `LEFT JOIN p … WHERE p.uid IS NULL` in a process of its 
 only the rows of p with NULL, so partners of the others seemed to be missing;
 `ORDER BY … LIMIT k` along an index whose WHERE says more counted rows changed since
 the index was stored as found, though they may lie behind rows it had not read.
-Still slow: groups of a LEFT JOIN with a LIMIT (`GROUP BY u.id ORDER BY u.id LIMIT 10`
-reads all, 33 ms; sqlite3 0.1), EXISTS with a join in it over all rows.
+Then the same for groups that are each of one row of the leading table (`GROUP BY
+u.id ORDER BY u.id LIMIT 10`, posts with the number of their comments, the newest
+first): 295 -> 0.4 ms (sqlite3 79), 39 -> 3 ms (lead.c).
+Indexes grow old by pages, not by rows: after 1,500 single UPDATEs all over 200,000
+posts (0.75% of the rows) every lookup in a process of its own read the table (20-90
+ms, until 26,000 had changed); 100 were enough for `ORDER BY v LIMIT` on 500,000
+narrow rows (52 ms), 600 for a keyword search of 40,000 documents (100 ms). Now the
+lookup that finds this has the index stored again (once 80-150 ms): 2-3 ms.
+Not done: counting the changed pages at the commit, which knows them, would make the
+writer pay instead of the first reader, but a table that grows by single rows changes
+its last page each time.
+Still slow: EXISTS with a join in it over all rows; a join ordered by a column without
+an index that holds all rows.

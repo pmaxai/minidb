@@ -371,8 +371,9 @@ static FtsIndex *open_index(Db *db, Arena *a, Table *t, Table *to, CacheSet *cs)
     Fill fill;
     cold_fill_begin(&fill, c->over_t);
     Since s = {ix, &fill, 0, 0};
-    bool ok = store_delta_rows(db, t, e->src_gen, (size_t)(t->root_rows / 16) + 1000, new_row, kept, &s);
+    bool ok = store_delta_rows(db, t, e->src_gen, store_index_age(t->root_rows), new_row, kept, &s);
     cold_fill_end(&fill);
+    if (!ok && store_index_old(db, t, e)) db->index_built = true; /* (it is stored again after the statement) */
     if (ok) bury(&s, f->nrows);
     ix->ntok = (int64_t)f->ntok - s.lost;
     const size_t changed = c->over_t->rows.len;

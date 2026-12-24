@@ -8,6 +8,7 @@
 #include "fts_file.h"
 #include "fts_index.h"
 #include "methods.h"
+#include "store.h"
 #include "colindex.h"
 
 #include <stdlib.h>
@@ -303,6 +304,29 @@ typedef struct IndexJob {
     bool changed, ok;
 } IndexJob;
 
+static bool one_more(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
+    (void)rowid, (void)data, (void)len;
+    size_t *left = ud;
+    return *left && --*left;
+}
+
+static bool as_it_was(void *ud, uint64_t rows, int64_t max) {
+    (void)ud, (void)rows, (void)max;
+    return true;
+}
+
+/* Must a lookup by e's data look at many rows besides it? (All rows of a
+ * page count that changed: changes all over the table age an index long
+ * before its eighth has changed.) */
+static bool old_data(const IndexJob *j, size_t i, const DirEntry *e) {
+    const DirEntry *t = &j->nc->e[i];
+    const BtTree tree = {t->root, t->root_gen, t->rows};
+    const uint64_t worth = bt_worth(j->c->pager, t->root, t->rows);
+    size_t left = (worth < store_index_age(t->rows) ? (size_t)worth : store_index_age(t->rows)) / 2;
+    const BtDelta cb = {.row = one_more, .keep = as_it_was, .ud = &left};
+    return !bt_delta(j->c->pager, &tree, e->src_gen, &cb) && !left;
+}
+
 /* An index of table i keeps its data in the file while not too many rows
  * changed since; then its data in memory, if it is there and up to date
  * (encode), is written in place of it. (What is left out of the directory
@@ -318,7 +342,7 @@ static void write_index(IndexJob *j, size_t i, uint64_t seq, bool (*encode)(cons
     }
     uint64_t rows = nc->e[i].rows, most = rows / 8 + 1000;
     if (e.uid) e.changed += j->rows_new[i];
-    const bool wanted = !e.uid || e.changed > most, of_use = e.uid && e.changed <= rows / 2 + most;
+    const bool wanted = !e.uid || e.changed > most || (j->c->indexes && rows >= STORED_INDEX_ROWS && old_data(j, i, &e)), of_use = e.uid && e.changed <= rows / 2 + most;
     if (wanted && rows >= STORED_INDEX_ROWS && j->c->index_later) {
         *j->c->index_later = true;
         if (e.uid && !of_use) e.uid = 0, j->changed = true;

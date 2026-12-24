@@ -136,8 +136,8 @@ each through the index stored in the file (`colidx_file.c`, `vec_cold.c`,
 find, or that the other side's few rows name (few after the conditions on
 that side and its joins with tables already there), by one or two columns (`cold_join.c`). A join with
 `ORDER BY … LIMIT` by a column of one table begins with the first rows of that table in this order
-(`join_lead`, select.c), looks up the others for them, and takes eight times as many while too few come
-through. Rows changed since the index was stored only count if they do not lie behind the part of the
+(`lead.c`), looks up the others for them, and takes eight times as many while too few come
+through; so does `GROUP BY` its rowid with `ORDER BY … LIMIT` by its columns. Rows changed since the index was stored only count if they do not lie behind the part of the
 index that was read. count(*) of the rows an index names exactly needs no row (`cold_counted`).
 An OR of terms names rows, too, if each of them needs
 a row of a joined table, as `kw.id IS NOT NULL OR mv.id IS NOT NULL` with
@@ -186,6 +186,12 @@ anywhere either: pages born after the index's generation tell
 (`store_changed_rows`), and their rows are tested one by one, or placed
 into the lists anew when the index is taken into memory. A writer that
 does not have the index in memory thus need not know about it.
+All rows of a changed page count, so a few hundred changes all over a
+large table make its indexes old long before an eighth of it has changed.
+A lookup in a process of its own that finds more than `store_index_age`
+rows to look at (or more than are worth a lookup each, `bt_worth`) reads
+the table whole and has the index made (`store_index_old`, `cold_make_index`);
+`store_save_indexes` then writes all indexes in memory that are half as old.
 
 When a table is read whole, its column indexes come with it
 (`colidx_load.c`): the stored rowids as positions, the rows that changed

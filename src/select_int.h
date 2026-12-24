@@ -195,6 +195,18 @@ bool has_aggregate(const Expr *e);
 bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
                     ExprList *wins, int64_t limit, int64_t offset, RowSink *sink);
 
+/* lead.c: the first rows in ORDER BY's order of a join of tables in the
+ * file, into c: 1; 0: not this way (c is empty), -1: an error. */
+int lead_join(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most, Collector *c);
+/* … and of a grouped query, whose groups are each of one row of a table:
+ * sc shall begin with take rows of it. False: as ever. */
+typedef struct GroupLead {
+    int64_t take; /* (0: not this way) */
+    bool part;    /* there are more rows than those read; */
+    bool again;   /* … and too few groups came of them */
+} GroupLead;
+bool lead_groups(GroupLead *l, Scan *sc, const Select *s, const ResultCol *rcs, int ncols, const int *ref, int64_t most);
+
 /* A row kept for window functions: the source row (copied for joins),
  * and the aggregate values of its group (grouped queries). */
 typedef struct WinRow {

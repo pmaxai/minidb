@@ -412,7 +412,7 @@ static bool nearest_scan(Nearest *near, Scan *sc, Select *s, const ResultCol *rc
 }
 
 static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
-                    ExprList *wins, int64_t limit, int64_t offset, RowSink *sink, Nearest *near);
+                    ExprList *wins, int64_t limit, int64_t offset, RowSink *sink, Nearest *near, GroupLead *lead);
 
 /* Is a result column the min() or max() of a distance's score? */
 static bool best_distance(const ResultCol *rcs, int ncols, EvalCtx *ctx) {
@@ -433,15 +433,21 @@ bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
                s->distinct || wins->len;
     while (!near.off) {
         near.again = false;
-        const bool ok = grouped(s, sl, rcs, ncols, ref, ctx, wins, limit, offset, sink, &near);
+        const bool ok = grouped(s, sl, rcs, ncols, ref, ctx, wins, limit, offset, sink, &near, NULL);
         if (!ok || !near.again) return ok;
         near.take *= 8;
     }
-    return grouped(s, sl, rcs, ncols, ref, ctx, wins, limit, offset, sink, NULL);
+    const bool some = sl->n > 1 && s->ngroup && s->norder && limit > 0 && limit < INT64_MAX - offset && !s->distinct && !wins->len;
+    GroupLead lead = {.take = some ? 4 * (limit + offset) + 32 : 0};
+    for (;;) {
+        const bool ok = grouped(s, sl, rcs, ncols, ref, ctx, wins, limit, offset, sink, NULL, &lead);
+        if (!ok || !lead.again) return ok;
+        lead = (GroupLead){.take = lead.take * 8};
+    }
 }
 
 static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
-                    ExprList *wins, int64_t limit, int64_t offset, RowSink *sink, Nearest *near) {
+                    ExprList *wins, int64_t limit, int64_t offset, RowSink *sink, Nearest *near, GroupLead *lead) {
     Arena *a = ctx->arena;
     DbError *err = ctx->err;
     ExprList calls = {0};
@@ -536,7 +542,12 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     for (int i = 0; i < nagg; i++) counts_only = counts_only && kinds[i] == AGG_COUNT_STAR;
     const int64_t counted = counts_only ? cold_counted(&sc, s->where) : -1;
     if (counted >= 0) sc.done = true;
-    if (!near) scan_narrow(&sc, s->where);
+    if (lead && !lead->part && lead_groups(lead, &sc, s, rcs, ncols, ref, most)) {
+        scan_narrow(&sc, s->where);
+        lead->part = sc.lead && !sc.lead_all;
+    } else if (!near) {
+        scan_narrow(&sc, s->where);
+    }
     /* (a column that is not BINARY: as long as the scan has no order yet) */
     const bool texts = nagg && calls.items[0]->nargs == 1 && calls.items[0]->args[0]->kind == EX_COLUMN && calls.items[0]->args[0]->coll;
     bool one_end = texts && !wins->len && !near && scan_to_end(&sc, s, calls.items, kinds, nagg, bare);
@@ -568,7 +579,7 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
         groups_free(&gs);
         vec_free(&calls);
         s->no_join_groups = true;
-        return grouped(s, sl, rcs, ncols, ref, ctx, wins, limit, offset, sink, near);
+        return grouped(s, sl, rcs, ncols, ref, ctx, wins, limit, offset, sink, near, lead);
     }
     if (near && ok && !near_all && (int64_t)gs.groups.len < (s->ngroup ? most : 1)) {
         groups_free(&gs);
@@ -614,11 +625,14 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
         }
         ctx->agg_vals = NULL;
     }
-    if (ok && wins->len) ok = window_finish(s, rcs, ncols, ref, ctx, wins, wrows.items, wrows.len, limit, offset, sink);
-    else if (ok) ok = collector_finish(&c, limit, offset, sink);
+    if (lead) lead->again = ok && lead->part && (int64_t)c.rows.len < most;
+    const bool done = ok && !(lead && lead->again);
+    if (done && wins->len) ok = window_finish(s, rcs, ncols, ref, ctx, wins, wrows.items, wrows.len, limit, offset, sink);
+    else if (done) ok = collector_finish(&c, limit, offset, sink);
     collector_free(&c);
     vec_free(&wrows);
     groups_free(&gs);
     vec_free(&calls);
+    if (lead && lead->again) cold_unfill(&sc);
     return ok;
 }

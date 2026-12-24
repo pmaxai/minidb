@@ -40,6 +40,7 @@ typedef struct JoinFill {
     const Table *t;    /* its table in the file */
     const bool *open;  /* per source: a stand-in still empty */
     struct KeyRows *rows; /* per source: its rows that a result can have (key_rows) */
+    Index *make;       /* … an index whose data is too old: to be made if the table is read whole */
 } JoinFill;
 
 /* The rows of a source that pass the conditions on it, as far as they can
@@ -198,7 +199,11 @@ static bool own_terms(const JoinFill *f, bool lead, Need *need, bool *ok) {
     }
     if (!own && !lead) return false;
     Scan *x = access_alone(sc, k);
-    if (!lead) return cold_find_need(x, f->t, own, need, ok) && *ok;
+    if (!lead) {
+        const bool found = cold_find_need(x, f->t, own, need, ok) && *ok;
+        if (!found && (need->make.k || need->make.xp)) f->make[k] = need->make;
+        return found;
+    }
     const uint64_t most = (uint64_t)sc->lead_rows;
     const bool rowid = sc->order_by == f->t->ncols || sc->order_by == f->t->ipk;
     x->first_rows = sc->lead_rows;
@@ -206,7 +211,10 @@ static bool own_terms(const JoinFill *f, bool lead, Need *need, bool *ok) {
     x->order_by = rowid ? -1 : sc->order_by;
     x->order_coll = sc->order_coll;
     x->order_rowid = rowid;
-    if (!cold_find_need(x, f->t, own, need, ok) || !*ok || need->ends) return false;
+    if (!cold_find_need(x, f->t, own, need, ok) || !*ok || need->ends) {
+        if (need->make.k || need->make.xp) f->make[k] = need->make;
+        return false;
+    }
     if (need->ids) return sc->lead_all = !need->part, true;
     sc->lead_all = need->n < most || need->n == f->t->root_rows;
     if (sc->lead_all) return true;
@@ -264,7 +272,10 @@ static bool by_index(const JoinFill *f, const Index *ix, const JoinKey *x, const
         if (v[0].type != VT_NULL && (!y || v[1].type != VT_NULL)) p[m++] = ix_pair(&v[0], y ? &v[1] : NULL);
     }
     uint64_t total;
-    return cold_index_count(&c, ctx->arena, p, ix_pairs_sort(p, (int)m), cold_index_most(ctx->db, f->t), &total) && cold_index_ids(&c, ctx->arena, need);
+    if (!cold_index_count(&c, ctx->arena, p, ix_pairs_sort(p, (int)m), cold_index_most(ctx->db, f->t), &total)) return false;
+    if (cold_index_ids(&c, ctx->arena, need)) return true;
+    if (cold_index_old(&c)) f->make[f->k] = *ix;
+    return false;
 }
 
 /* The key for item i of ix that comes from source j or a constant (j -2:
@@ -359,6 +370,7 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
     int n = sc->sl->n, left = 0;
     bool *open = arena_alloc(sc->ctx->arena, sizeof(bool) * (size_t)n);
     KeyRows *rows = arena_alloc(sc->ctx->arena, sizeof *rows * (size_t)n);
+    Index *make = arena_alloc(sc->ctx->arena, sizeof *make * (size_t)n);
     for (int k = 0; k < n; k++) {
         const Table *to = sc->sl->src[k].t;
         left += open[k] = to->origin && !to->cold_work;
@@ -367,7 +379,7 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
     if (sc->lead) { /* that one first: the others are looked up for its rows */
         const int k = sc->lead - 1;
         Table *to = sc->sl->src[k].t, *t = to->origin;
-        const JoinFill f = {sc, where, k, t, open, rows};
+        const JoinFill f = {sc, where, k, t, open, rows, make};
         Need need = {0};
         bool ok = true;
         const bool some = open[k] && !sc->rj && !sc->fills[k] && !to->matched && own_terms(&f, true, &need, &ok);
@@ -396,7 +408,7 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
                 got = k;
                 break;
             }
-            const JoinFill f = {sc, where, k, t, open, rows};
+            const JoinFill f = {sc, where, k, t, open, rows, make};
             Need need = {0}, keys = {0};
             bool ok = true;
             const bool own = own_terms(&f, false, &need, &ok);
@@ -411,7 +423,10 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
             got = k;
         }
         if (got < 0) {
+            const Table *was = sc->sl->src[first].t;
             if (!cold_give_way(sc, first)) return false;
+            const Index *ix = &make[first];
+            if ((ix->k || ix->xp) && was != sc->sl->src[first].t && !db->hub && !db->in_txn) cold_make_index(db, sc->sl->src[first].t, ix);
             got = first;
         }
         open[got] = false;

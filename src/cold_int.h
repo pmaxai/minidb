@@ -91,6 +91,8 @@ bool cold_entries(ColdLook *l, const KeyPair *p, uint64_t *from, uint64_t *to);
 bool cold_index_open(Db *db, const Table *t, const Index *ix, ColdIndex *c);
 /* As many rows of t are worth looking up one by one. */
 uint64_t cold_index_most(Db *db, const Table *t);
+/* Its data does not count any more (it was opened: too much has changed). */
+bool cold_index_old(const ColdIndex *c);
 /* The entries for the pairs p; false: more than most (or damaged: total 0). */
 bool cold_index_count(ColdIndex *c, Arena *a, const KeyPair *p, int n, uint64_t most, uint64_t *total);
 /* Their rows (perhaps a few others), as rowids in a: need->ids. */

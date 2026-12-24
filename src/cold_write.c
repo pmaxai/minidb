@@ -169,7 +169,10 @@ static bool equal_rows(Db *db, Arena *a, Table *t, const Index *ix, Value *const
         if (c.missing) *make = *ix;
         return false;
     }
-    if (!cold_index_count(&c, a, p, m, cold_index_most(db, from), &total) || !cold_index_ids(&c, a, &need)) return false;
+    if (!cold_index_count(&c, a, p, m, cold_index_most(db, from), &total) || !cold_index_ids(&c, a, &need)) {
+        if (cold_index_old(&c)) *make = *ix;
+        return false;
+    }
     for (int i = 0; i < need.nids; i++) vec_push(ids, need.ids[i]);
     return true;
 }

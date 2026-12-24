@@ -94,6 +94,13 @@ bool store_pin_view(Db *db);
  * damaged. row returning false stops too. */
 bool store_changed_rows(Db *db, const struct Table *t, uint64_t gen, size_t max,
                         bool (*row)(void *ud, int64_t rowid, const uint8_t *data, uint32_t len), void *ud);
+/* So many of them are looked at next to the data of an index in the file. */
+static inline size_t store_index_age(uint64_t rows) { return (size_t)(rows / 16) + 1000; }
+/* Are there so many that looking them up costs as much as reading a part of
+ * the table? A lookup that failed for that has the index made
+ * (Db.index_built), and store_save_indexes then writes all that are half as
+ * old. */
+bool store_index_old(Db *db, const struct Table *t, const struct DirEntry *e);
 /* The same, and keep for the runs of rows between them that are as they
  * were (how many, the last one's rowid; in rowid order with the others). */
 bool store_delta_rows(Db *db, const struct Table *t, uint64_t gen, size_t max,

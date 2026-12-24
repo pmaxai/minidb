@@ -500,7 +500,7 @@ static bool write_state(Db *db, bool changed, Branch *dropped, bool indexes) {
     ch[db->cur_branch] = changed;
     StoreCommit c = {.pager = db->pager, .view = &db->view, .branches = db->branches.items, .n = db->branches.len,
                      .changed = changed ? ch : NULL, .dropped = dropped, .next_uid = db->next_uid,
-                     .index_later = indexes ? NULL : &db->index_built, .stop = db->stop, .stop_ud = db->stop_ud};
+                     .index_later = indexes ? NULL : &db->index_built, .indexes = indexes, .stop = db->stop, .stop_ud = db->stop_ud};
     put_aside(db);
     bool ok = store_write(&c);
     take_up(db);
@@ -576,6 +576,19 @@ bool store_delta_rows(Db *db, const Table *t, uint64_t gen, size_t max,
 bool store_changed_rows(Db *db, const Table *t, uint64_t gen, size_t max,
                         bool (*row)(void *ud, int64_t rowid, const uint8_t *data, uint32_t len), void *ud) {
     return store_delta_rows(db, t, gen, max, row, NULL, ud);
+}
+
+static bool any_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
+    (void)rowid, (void)data, (void)len;
+    size_t *n = ud;
+    return ++*n > 0;
+}
+
+bool store_index_old(Db *db, const Table *t, const DirEntry *e) {
+    const uint64_t worth = bt_worth(db->pager, t->root, t->root_rows);
+    const size_t age = store_index_age(t->root_rows), most = worth < age ? (size_t)worth : age;
+    size_t n = 0;
+    return !store_changed_rows(db, t, e->src_gen, most, any_row, &n) && n == most;
 }
 
 void store_save_indexes(Db *db, bool (*stop)(void *ud), void *ud) {

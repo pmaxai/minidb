@@ -44,7 +44,12 @@ bool cold_index_open(Db *db, const Table *t, const Index *ix, ColdIndex *c) {
     return true;
 }
 
-uint64_t cold_index_most(Db *db, const Table *t) { return t->root_rows / 3 / cold_descent(db, t) + 100; }
+bool cold_index_old(const ColdIndex *c) {
+    const DirEntry *e = store_index(c->db, c->t, c->k ? c->k->seq : VALUES_SEQ | c->xp->seq);
+    return e && store_index_old(c->db, c->t, e);
+}
+
+uint64_t cold_index_most(Db *db, const Table *t) { return bt_worth(db->pager, t->root, t->root_rows); }
 
 bool cold_index_count(ColdIndex *c, Arena *a, const KeyPair *p, int n, uint64_t most, uint64_t *total) {
     c->run = arena_alloc_raw(a, sizeof *c->run * 2 * ((size_t)n + 1));
@@ -119,7 +124,7 @@ static bool changed_since(const ColdIndex *c, uint64_t most, Later *l) {
     l->p = c->p;
     l->n = c->n;
     arena_init(&l->a, 4096);
-    const bool ok = store_changed_rows(c->db, c->t, c->made, (size_t)c->t->root_rows / 16 + 1000, later_row, l) && l->ids.len <= most;
+    const bool ok = store_changed_rows(c->db, c->t, c->made, store_index_age(c->t->root_rows), later_row, l) && l->ids.len <= most;
     arena_free(&l->a);
     return ok;
 }
@@ -323,7 +328,9 @@ static bool passing_by_order(Scan *sc, const Table *t, const Expr *where, const 
         ColdIndex c;
         if (ix.automatic || (ix.xp && ix.xp->where) || !orders(sc, t, &ix, 0) || !cold_index_open(db, t, &ix, &c)) continue;
         c.p = NULL;
-        return first_passing(sc, &c, where, 0, c.f.n, 0, need);
+        if (first_passing(sc, &c, where, 0, c.f.n, 0, need)) return true;
+        if (!need->make.k && !need->make.xp && cold_index_old(&c)) need->make = ix;
+        return false;
     }
     return false;
 }
@@ -338,8 +345,10 @@ bool cold_by_order(Scan *sc, const Table *t, Need *need) {
         ColdIndex c;
         uint64_t from = 0;
         if (cold_index_open(sc->ctx->db, t, &ix, &c)) {
-            return (!sc->order_nulls || colidx_file_rank(&c.f, 0, true, 0, &from)) &&
-                   cold_index_first(&c, sc->ctx->arena, from, c.f.n, 0, (uint64_t)sc->first_rows, sc->last_rows, need) && need->nids;
+            if (sc->order_nulls && !colidx_file_rank(&c.f, 0, true, 0, &from)) return false;
+            if (cold_index_first(&c, sc->ctx->arena, from, c.f.n, 0, (uint64_t)sc->first_rows, sc->last_rows, need)) return need->nids > 0;
+            if (cold_index_old(&c)) need->make = ix;
+            return false;
         }
         if (c.missing && !need->make.k && !need->make.xp) need->make = ix;
     }
@@ -400,7 +409,9 @@ bool cold_by_index(Scan *sc, const Table *t, const Expr *where, Need *need) {
         have = at;
     }
     if ((have < 0 || best.total / 16 > (uint64_t)sc->first_rows + 16) && passing_by_order(sc, t, where, &ts, p, n, need)) return true;
-    return have >= 0 && cold_index_ids(&best, a, need);
+    if (have >= 0 && cold_index_ids(&best, a, need)) return true;
+    if (have >= 0 && !need->make.k && !need->make.xp && cold_index_old(&best)) need->make = p[have].ix;
+    return false;
 }
 
 /* ---- only how many ---- */
@@ -435,6 +446,7 @@ int64_t cold_counted(Scan *sc, const Expr *where) {
 /* ---- made anew ---- */
 
 void cold_make_index(Db *db, Table *t, const Index *ix) {
+    db->index_built = true;
     for (int plain = 0; plain < 2 && ix->k; plain++) {
         const size_t n = plain ? t->indexes.len : t->keys.len;
         const TableKey *k = plain ? t->indexes.items : t->keys.items;

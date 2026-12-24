@@ -80,6 +80,15 @@ bool bt_slice(Pager *p, PageNo root, uint64_t from, uint64_t n, BtVisit fn, void
 bool bt_in_page(uint32_t len);
 /* The mean size of a row's bytes, judged by the first leaf. */
 bool bt_row_bytes(Pager *p, PageNo root, uint64_t *bytes);
+/* What finding one row costs, in rows read one after the other while the
+ * whole tree is read: about 2 µs against 0.1 µs and 0.7 ns a byte. */
+static inline uint64_t bt_descent(Pager *p, PageNo root) {
+    uint64_t bytes = 0;
+    bt_row_bytes(p, root, &bytes);
+    return 1 + 2000 / (100 + bytes * 7 / 10);
+}
+/* As many of a tree's rows are worth looking up one by one. */
+static inline uint64_t bt_worth(Pager *p, PageNo root, uint64_t rows) { return rows / 3 / bt_descent(p, root) + 100; }
 
 /* What changed since generation `since`, when the tree was the same
  * tree's earlier state: in rowid order, keep(rows, max) for a run of rows
