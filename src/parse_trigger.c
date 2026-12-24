@@ -70,7 +70,8 @@ static Stmt *step(Parser *p) {
         return NULL;
     }
     if ((st->update && st->update->indexed_by) || (st->del && st->del->indexed_by)) {
-        db_error(p->err, "syntax_error", st->update ? st->update->indexed_by_off : st->del->indexed_by_off, "the INDEXED BY clause is not allowed on UPDATE or DELETE statements within triggers");
+        const char *by = st->update ? st->update->indexed_by : st->del->indexed_by;
+        db_error(p->err, "syntax_error", st->update ? st->update->indexed_by_off : st->del->indexed_by_off, "the %s clause is not allowed on UPDATE or DELETE statements within triggers", *by ? "INDEXED BY" : "NOT INDEXED");
         db_error_hint(p->err, "leave out INDEXED BY: the index is found without");
         return NULL;
     }

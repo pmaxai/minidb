@@ -31,6 +31,7 @@ typedef struct NumTerm {
     Value k;
     uint64_t prefix; /* a text's first 8 bytes (text_prefix) */
     bool whole;      /* … and they are all of it (text_whole) */
+    const struct ColTree *tree; /* not NULL: a condition of several terms instead (coltree.h) */
 } NumTerm;
 
 enum { CC_UNDECIDED = 0x80000000u }; /* flag on an output position */
@@ -54,11 +55,14 @@ size_t colcache_filter_at(Table *t, const NumTerm *nt, int n, const uint32_t *po
 /* The same terms for single rows in any order: the copies are brought up to
  * date for the whole table, and the narrowest one that holds the column
  * is taken. Pointers into the copies: valid for the statement. */
+struct ColCache;
 typedef struct ColTest {
     const uint8_t *kind; /* with iv; NULL: every value is an integer */
     const int64_t *iv;
     const int8_t *i8;    /* … that fits here (else NULL), as does the constant */
     const int16_t *i16;
+    bool long_text;      /* a text among them is longer than its prefix */
+    struct ColCache *of[6]; /* term.tree's columns (TREE_COLS) */
     NumTerm term;
 } ColTest;
 typedef struct ColTests {
@@ -76,12 +80,13 @@ bool colcache_tests(Table *t, const NumTerm *nt, int n, ColTests *out);
  * that is not a number). Returns how many. */
 size_t colcache_pass(const ColTests *c, const uint32_t *pos, size_t m, uint32_t *out);
 
-/* The leading `column op number` terms of WHERE's AND chain, in the
+/* The leading `column op constant` terms of WHERE's AND chain, and those
+ * that a tree holds (OR, IN, NOT, BETWEEN …: coltree.h), in the
  * order they are evaluated (at most max); *all: every term is one. A row
  * whose leading terms are false never evaluates the rest (AND stops), so
  * skipping it skips nothing; with NULL the rest still runs. */
 struct EvalCtx;
-int colcache_terms(struct EvalCtx *ctx, const Expr *w, const Table *t, NumTerm *out, int max, bool texts, bool *all);
+int colcache_terms(struct EvalCtx *ctx, const Expr *w, const Table *t, NumTerm *out, int max, bool *all);
 /* The rows at pos (colcache_filter's output) that WHERE keeps: undecided
  * ones are tested in full, *m = how many are left. False on an error
  * (ctx->err is not set). */

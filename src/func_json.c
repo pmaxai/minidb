@@ -15,6 +15,7 @@
 #include "func_json.h"
 
 #include "func_more.h"
+#include "jsonskim.h"
 #include "jsonv.h"
 #include "strbuf.h"
 #include "util.h"
@@ -194,6 +195,26 @@ static Jv *value_json(EvalCtx *ctx, const Expr *call, Value v) {
     return j;
 }
 
+/* json_extract's value at the steps of the plain text v into *out; false:
+ * by the parser. */
+static bool skimmed(EvalCtx *ctx, const Expr *call, Value v, const SkimStep *step, int nsteps, bool json, Value *out) {
+    Jv at;
+    if (v.type != VT_TEXT || nsteps < 0) return false;
+    const SkimRc rc = json_skim(v.u.s, v.n, step, nsteps, &at);
+    if (rc == SKIM_UNSURE) return false;
+    *out = v_null();
+    if (rc == SKIM_NONE) return true;
+    const bool whole = at.t == JV_ARRAY || at.t == JV_OBJECT;
+    if (!whole && !json) {
+        *out = jv_to_sql(ctx->arena, &at);
+        return true;
+    }
+    const Jv *j = whole ? jv_parse(ctx->arena, at.s, at.n, NULL) : &at;
+    if (!j) return false;
+    *out = json || call ? json_result(ctx, json ? NULL : call, j) : jv_to_sql(ctx->arena, j);
+    return true;
+}
+
 /* ---- functions ---- */
 
 static bool fn_json(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
@@ -232,6 +253,11 @@ static bool fn_json_valid(EvalCtx *ctx, const Expr *call, int argc, Value *argv,
         return true;
     }
     const Value t = argv[0].type == VT_BLOB ? argv[0] : value_to_text(ctx->arena, argv[0]);
+    Jv at;
+    if (t.type == VT_TEXT && (flags & 3) && json_skim(t.u.s, t.n, NULL, 0, &at) != SKIM_UNSURE) {
+        *out = v_int(1);
+        return true;
+    }
     bool json5 = false;
     Jv *j = jv_parse(ctx->arena, t.u.s, text_bytes(t), &json5);
     bool ok = j && ((flags & 2) || ((flags & 1) && !json5));
@@ -269,6 +295,10 @@ static bool fn_json_extract(EvalCtx *ctx, const Expr *call, int argc, Value *arg
     bool isnull;
     *out = v_null();
     if (argc < 2) return true;
+    if (argc == 2 && argv[0].type == VT_TEXT && argv[1].type == VT_TEXT) {
+        SkimStep step[SKIM_STEPS];
+        if (skimmed(ctx, call, argv[0], step, json_skim_path(argv[1].u.s, argv[1].n, step), false, out)) return true;
+    }
     Jv *j = arg_json(ctx, call, argv[0], &isnull);
     if (isnull) return true;
     if (!j) return false;
@@ -494,6 +524,19 @@ static bool fn_json_quote(EvalCtx *ctx, const Expr *call, int argc, Value *argv,
 bool json_arrow(EvalCtx *ctx, const Expr *e, Value left, Value right, bool sql, Value *out) {
     *out = v_null();
     bool isnull;
+    const Value given = right;
+    if (right.type == VT_TEXT && right.n >= 3 && right.u.s[0] == '[' && right.u.s[right.n - 1] == ']') { /* '[2]' is '$[2]' */
+        char *p = arena_alloc_raw(ctx->arena, (size_t)right.n + 1);
+        p[0] = '$';
+        memcpy(p + 1, right.u.s, right.n);
+        right = v_text(p, right.n + 1);
+    }
+    if (left.type == VT_TEXT && ((right.type == VT_INT && right.u.i >= 0) || (right.type == VT_TEXT && right.n))) {
+        SkimStep step[SKIM_STEPS];
+        const bool path = right.type == VT_TEXT && right.u.s[0] == '$';
+        if (!path) step[0] = right.type == VT_INT ? (SkimStep){NULL, (size_t)right.u.i} : (SkimStep){right.u.s, right.n};
+        if (skimmed(ctx, NULL, left, step, path ? json_skim_path(right.u.s, right.n, step) : 1, !sql, out)) return true;
+    }
     Jv *j = arg_json(ctx, e, left, &isnull);
     if (isnull) return true;
     if (!j) return false;
@@ -507,7 +550,9 @@ bool json_arrow(EvalCtx *ctx, const Expr *e, Value left, Value right, bool sql, 
     } else {
         Value t = value_to_text(ctx->arena, right);
         if (t.n == 0 || t.u.s[0] == '$') { /* ('': a bad path, as SQLite) */
-            if (!find_path(ctx, e, j, t, &v)) return false;
+            const JvRc rc = jv_find(j, t.u.s, t.n, &v);
+            if (rc == JV_PATHERR) return bad_path(ctx, e, given.type == VT_TEXT ? given : t);
+            if (rc != JV_FOUND) v = NULL;
         } else {
             v = jv_get_key(j, t.u.s, t.n); /* a label */
         }

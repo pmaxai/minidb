@@ -1,0 +1,34 @@
+-- one value of a JSON text (jsonskim.c), and json_each run again for each row
+CREATE TABLE o(id INTEGER PRIMARY KEY, m TEXT);
+INSERT INTO o VALUES (1,'{"tags":["a","b"],"n":{"x":1,"y":[1,2]}}'),(2,'{ "tags" : [ ] }'),(3,'{"tags":"one"}'),(4,NULL),(5,'{"tags":[{"k":1},[2,3],null,true,1.5,"\u00e9"],"tags":0}'),(6,'{"n":5, "x.y": 1e2, "":-7}'),(7,'{tags:[7,8]}');
+SELECT id, json_extract(m, '$.tags'), json_extract(m, '$.tags[1]'), json_extract(m, '$.n.x'), json_extract(m, '$."x.y"') FROM o;
+SELECT id, m -> 'tags', m ->> 'tags', m ->> '$.tags[0]', m -> 'x.y', m ->> '' FROM o;
+SELECT '[[5,6],{"a":1}]' -> '[0]', '[[5,6],{"a":1}]' -> '[0][1]', '[[5,6],{"a":1}]' ->> '[#-1]', '[[5,6],{"a":1}]' -> 1, '[[5,6]]' ->> -1, '{"[]":3}' ->> '[]';
+SELECT '[1]' -> '[x]';
+SELECT json_valid('{"a":[1,2,{"b":null}]}'), json_valid('{"a":[1,2,{"b":nul}]}'), json_valid('[01]'), json_valid('"\u12"'), json_valid('[1,]'), json_valid('[1,]', 2), json_valid(' 7 ');
+SELECT json_extract('{"a":1', '$.a');
+SELECT json_extract('{"a\u0062":5,"ab":6}', '$.ab'), json_extract('{"a":1} x', '$.b') IS NULL;
+SELECT o.id, j.* FROM o, json_each(o.m, '$.tags') j;
+SELECT o.id, j.key, j.value, j.type, j.atom FROM o, json_each(o.m, '$.tags') j;
+SELECT o.id, j.value, j.fullkey, j.path FROM o, json_each(o.m, '$.n') j ORDER BY o.id, j.key DESC;
+SELECT o.id, count(j.value), group_concat(j.value, '|') FROM o LEFT JOIN json_each(o.m, '$.tags') j GROUP BY o.id;
+SELECT o.id, a.value, b.value FROM o, json_each(o.m, '$.tags') a, json_each(o.m, '$.tags') b WHERE a.key < b.key AND o.id < 5 ORDER BY 1, a.key, b.key;
+SELECT o.id, j.rowid, j.value, json_type(j.value) FROM o, json_each(o.m, '$.tags') j WHERE o.id = 5 AND j.type IN ('object', 'array');
+SELECT o.id, (SELECT max(value) FROM json_each(o.m, '$.n.y')), (SELECT group_concat(e.fullkey) FROM json_each(o.m, '$.tags') e) FROM o;
+SELECT DISTINCT j.path FROM o, json_tree(o.m) j ORDER BY 1;
+-- NOT INDEXED and INDEXED BY decide the order of the rows
+CREATE TABLE t(a, b, c);
+CREATE INDEX i0 ON t(b);
+CREATE INDEX i1 ON t(c, a);
+CREATE UNIQUE INDEX i2 ON t(a);
+INSERT INTO t VALUES (3,1,'z'),(2,5,'y'),(9,2,'a'),(1,4,'b'),(5,3,'m');
+SELECT a FROM t WHERE a > 0;
+SELECT a FROM t NOT INDEXED WHERE a > 0;
+SELECT a FROM t INDEXED BY i1;
+SELECT x.a, y.a FROM t x NOT INDEXED JOIN t y NOT INDEXED ON x.a = y.b;
+SELECT x.a, y.a FROM t x JOIN t y INDEXED BY i0 ON y.b = x.a;
+CREATE TABLE w(a, b, c, PRIMARY KEY(a DESC, b), UNIQUE(c)) WITHOUT ROWID;
+CREATE INDEX w0 ON w(c, a);
+INSERT INTO w VALUES (0,1,5),(2,1,13),(4,1,14),(14,1,'B'),(17,1,27);
+UPDATE OR IGNORE w NOT INDEXED SET c = a WHERE a IS NOT NULL;
+SELECT * FROM w;

@@ -268,7 +268,7 @@ static bool index_pays(EvalCtx *ctx, Table *t, int col, int metric, const Expr *
     if (colcache_on() && vindex_find(ctx->db, t, col, metric == 1, &name, &method) &&
         (vector_recall() < 1 ? strcmp(method, "ivf_est") == 0 || strcmp(method, "ivf_rank") == 0
                              : strncmp(method, "ivf", 3) == 0)) {
-        f->n = colcache_terms(ctx, where, t, f->nt, 8, false, &f->all);
+        f->n = colcache_terms(ctx, where, t, f->nt, 8, &f->all);
         if (f->n && colcache_worth(t, f->nt, f->n, 0)) filter_copies(t, f);
     }
     if (f->tests && f->all) return many_kept(ctx, t, f);
@@ -319,7 +319,7 @@ bool scan_vec_late(Scan *sc, const Expr *where, const Expr *e, const Expr **own,
     const Expr *rest = without_not_null(ctx, where, col, &gone);
     if (!rest) return false;
     NumTerm nt[8];
-    if (colcache_on()) (void)colcache_terms(ctx, rest, t, nt, 8, false, &all);
+    if (colcache_on()) (void)colcache_terms(ctx, rest, t, nt, 8, &all);
     if (all) return false; /* (quick to test) */
     KeepCtx kc = {ctx, t, rest, 0};
     const Value *row0 = ctx->row;
@@ -410,7 +410,7 @@ static bool vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int 
          * copies too, before each member's int8 bound (made here only once
          * the index was chosen, so the choice stays as it was) */
         if (where && !f.tests && colcache_on() && vector_recall() >= 1 && indexed && strncmp(how_found, "ivf", 3) == 0) {
-            f.n = colcache_terms(ctx, where, src->t, f.nt, 8, false, &f.all);
+            f.n = colcache_terms(ctx, where, src->t, f.nt, 8, &f.all);
             if (f.n && colcache_worth(src->t, f.nt, f.n, 0)) filter_copies(src->t, &f);
         }
         KeepCtx kc = {ctx, t, where, f.asked};
@@ -478,14 +478,17 @@ static bool vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int 
     bool usable = true;
     NumTerm nt[8];
     int nnum = 0;
-    if (where && !num_terms(ctx, where, t, nt, &nnum, 8)) nnum = 0;
     /* filter_scan columns: the terms read contiguous column copies; only
-     * rows with a value that is not a number get WHERE in full */
-    size_t cm = nnum && !sc->ix && colcache_on() ? colcache_filter(src->t, nt, nnum, first, first + n, false, pos) : (size_t)-1;
+     * rows those cannot decide, or other terms, get WHERE in full */
+    bool all_num = false;
+    const int ncc = where && !sc->ix && colcache_on() ? colcache_terms(ctx, where, t, nt, 8, &all_num) : 0;
+    size_t cm = ncc ? colcache_filter(src->t, nt, ncc, first, first + n, !all_num, pos) : (size_t)-1;
+    if (cm == (size_t)-1 && where && !num_terms(ctx, where, t, nt, &nnum, 8)) nnum = 0;
     if (cm != (size_t)-1) {
         for (size_t x = 0; x < cm && usable; x++) {
             uint32_t p = pos[x];
-            if (!(p & CC_UNDECIDED)) {
+            if (x + 16 < cm && !all_num) __builtin_prefetch(t->rows.items[pos[x + 16] & ~CC_UNDECIDED]);
+            if (all_num && !(p & CC_UNDECIDED)) {
                 pos[m++] = p;
                 continue;
             }

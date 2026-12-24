@@ -652,8 +652,8 @@ mod pi`, trigonometric and hyperbolic, `degrees radians`), `char`,
 `last_insert_rowid()`, `changes()` (rows of the last `INSERT`, `UPDATE`
 or `DELETE`; 0 after a failed one, but `OR FAIL` counts the rows it kept), `total_changes()`, `sqlite_version()`
 (the SQLite minidb follows). `WITH x AS [NOT] MATERIALIZED (…)`, `FROM t
-INDEXED BY i` (the index must exist) and `NOT INDEXED` are accepted as
-hints; `ANALYZE`, `VACUUM` and `REINDEX` do nothing (`VACUUM INTO` is
+INDEXED BY i` (the index must exist) and `NOT INDEXED` are hints: they decide
+the order rows come in without `ORDER BY`, as in SQLite; `ANALYZE`, `VACUUM` and `REINDEX` do nothing (`VACUUM INTO` is
 refused):
 
 ```
@@ -670,7 +670,8 @@ SELECT last_insert_rowid(), changes(), total_changes();
 JSON (text, JSON5 input accepted; also SQLite's binary JSON: every function
 takes such a blob, and the `jsonb_…` name of one that gives JSON gives a blob:
 `jsonb`, `jsonb_array`, `jsonb_set`, `jsonb_group_array`, `jsonb_each` …): `json`, `json_valid`, `json_type`,
-`json_extract`, `->` (JSON) and `->>` (SQL value), `json_array`,
+`json_extract`, `->` (JSON) and `->>` (SQL value; both with a path, a key, a
+number or `'[2]'`), `json_array`,
 `json_object`, `json_array_length`, `json_set`/`json_insert`/
 `json_replace`/`json_remove`, `json_array_insert`, `json_quote`, `json_patch` (RFC 7396 merge),
 `json_pretty` (indent 4 spaces or the second argument),
@@ -1465,7 +1466,7 @@ SELECT area, name, is_default FROM minidb_methods;
 | Variable | Methods |
 |---|---|
 | `MINIDB_VECTOR_INDEX` | `ivf_rank` (default: the ivf_est lists with the codes' bounds trusted to a calibrated scale below recall 1), `ivf_est` (clustered lists, read until the recall target is likely reached; exactly at target 1), `ivf` (the same lists read exactly at every target), `ivf_probe` (below recall 1 only the nearest nprobe lists, nprobe chosen per target and filter from a recall curve measured at build; EXPLAIN shows nprobe), `flat` (exact scan) |
-| `MINIDB_FILTER_SCAN` | `columns` (default: a scan of 2,048+ rows whose `WHERE` starts with `column op number` terms (op one of `= <> < <= > >=`) tests them on contiguous copies of those columns and visits only the rows they do not reject; also the vector top-k's `WHERE`, the hybrid query's join filter, and `count`/`sum`/`total`/`avg`/`min`/`max` of plain columns over a whole table, an index/rowid range or a `WHERE` of `column op number` terms, without `GROUP BY` or with `GROUP BY` one or two of `col`, `col % n`, `col / n` on integer columns, or one text column; and `ORDER BY col … LIMIT k` on a numeric column no index leads with, which then visits only the rows that can make the first k), `rows` (every row is visited) |
+| `MINIDB_FILTER_SCAN` | `columns` (default: a scan of 2,048+ rows whose `WHERE` starts with terms on columns and constants (`= <> < <= > >=`, `BETWEEN`, `IN` a list or a subquery's values, `IS [NOT] NULL`, `col % 10 = 3`, `coalesce(col, 0) = 1`, also joined by `OR` and `NOT`; texts by their first 8 bytes) tests them on contiguous copies of those columns, block by block, and visits only the rows they do not reject; also the vector top-k's `WHERE`, the hybrid query's join filter, and `count`/`sum`/`total`/`avg`/`min`/`max` of plain columns over a whole table, an index/rowid range or a `WHERE` of such terms, without `GROUP BY` or with `GROUP BY` one or two of `col`, `col % n`, `col / n` on integer columns, or one text column; and `ORDER BY col … LIMIT k` on a numeric column no index leads with, which then visits only the rows that can make the first k), `rows` (every row is visited) |
 | `MINIDB_STATEMENTS` | `batched` (default: as `ahead`, and the answers of `SELECT`s that run side by side are written in batches, at most `MINIDB_STATEMENTS_BATCH`, default 64, or after `MINIDB_STATEMENTS_BATCH_US` microseconds, default 4000, and at once when nothing waits), `ahead` (as `parallel`, and statements of 4 KB or more that are not `SELECT`s, such as `INSERT`s of many rows, are parsed by a second thread while the ones before them run; `MINIDB_STATEMENTS_AHEAD_MIN` changes the 4096 bytes, 0 = every statement), `parallel` (`--json` with 2 or more threads: `SELECT`s that wait in the input one after the other run on all cores at once when the recent ones took 20 µs or more; answers are printed in input order, any other statement runs alone after all before it; `MINIDB_STATEMENTS_MIN_US` changes the 20, 0 = always; `MINIDB_STATEMENTS_TRACE=1` prints at the end what was done), `serial` (one statement after the other) |
 | `MINIDB_ROW_WRITE` | `cells` (default: a commit writes each changed row as the finished cell of a page), `values` (its values first, the cell made of them); the files are the same |
 | `MINIDB_COMMITS` | `grouped` (default: waiting short changes share a sync, see "JSON output"; in the server commits of all connections do, whatever the method), `single` (a sync for each) |

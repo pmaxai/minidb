@@ -73,7 +73,7 @@ bool single_source(Db *db, const char *name, char schema, uint32_t off, SourceLi
 
 /* INDEXED BY name. */
 static bool index_there(Db *db, const char *name, uint32_t off, DbError *err) {
-    if (!name || index_name_used(db, name)) return true;
+    if (!name || !*name || index_name_used(db, name)) return true;
     return db_error(err, "syntax_error", off, "no such index: %s", name);
 }
 
@@ -145,6 +145,7 @@ bool delete_rows(Db *db, Delete *d, Output *out, DbError *err) {
     Source src;
     if (!single_source(db, d->table, d->schema, d->table_off, &sl, &src, err) || !index_there(db, d->indexed_by, d->indexed_by_off, err)) return false;
     if (d->alias) src.name = d->alias;
+    src.indexed_by = d->indexed_by;
     Table *t = src.t;
     EvalCtx ctx;
     eval_ctx_for(&ctx, db, &sl, err);
@@ -357,6 +358,7 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     Source src;
     if (!single_source(db, u->table, u->schema, u->table_off, &sl, &src, err) || !index_there(db, u->indexed_by, u->indexed_by_off, err)) return false;
     if (u->alias) src.name = u->alias;
+    src.indexed_by = u->indexed_by;
     Table *t = src.t;
     int *target = arena_alloc(a, sizeof(int) * (size_t)(u->n + 1));
     bool rowid_set = false;

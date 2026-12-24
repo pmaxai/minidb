@@ -2,6 +2,7 @@
 #include "jsonv.h"
 
 #include "util.h"
+#include "vector.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -611,7 +612,7 @@ Jv *jv_from_sql(Arena *a, Value v, bool is_json) {
             sb_free(&sb);
             return jv_new(a, JV_NULL);
         }
-        fn_printf_text(a, "%!0.15g", v, &sb); /* as SQLite writes reals in JSON */
+        fn_printf_text(a, "%!0.15g", v, &sb); /* as SQLite writes reals in JSON (3.55: 17 digits) */
         Jv *j = jv_new(a, JV_REAL);
         j->s = arena_strndup(a, sb.buf ? sb.buf : "0.0", sb.buf ? sb.len : 3);
         j->n = j->raw_n = (uint32_t)(sb.buf ? sb.len : 3);
@@ -633,8 +634,11 @@ Jv *jv_from_sql(Arena *a, Value v, bool is_json) {
         return j;
     }
     case VT_VECTOR: {
-        Jv *arr = jv_new(a, JV_ARRAY);
-        for (uint32_t i = 0; i < v.n; i++) jv_push(a, arr, jv_from_sql(a, v_real(v.u.v[i]), false));
+        StrBuf sb;
+        sb_init(&sb);
+        vector_to_json(&sb, v.u.v, v.n);
+        Jv *arr = jv_parse(a, arena_strndup(a, sb_cstr(&sb), sb.len), sb.len, NULL);
+        sb_free(&sb);
         return arr;
     }
     default: return NULL;
@@ -932,6 +936,21 @@ static void walk_kids_at(Walk *w, const Jv *v, uint64_t vid, int64_t pid) {
     w->full.len = me;
 }
 
+void jv_each(Arena *a, const Jv *v, const char *path, size_t n, bool paths, JvRowFn fn, void *ud) {
+    StrBuf full;
+    sb_init(&full);
+    if (paths) sb_append(&full, path, n);
+    const uint32_t step = v->t == JV_OBJECT ? 2 : 1;
+    for (uint32_t i = 0; i < v->nk; i += step) {
+        const Jv *kid = v->kids[i], *val = v->kids[i + step - 1];
+        full.len = paths ? n : 0;
+        if (paths && step == 2) put_step_key(&full, kid);
+        else if (paths) sb_printf(&full, "[%u]", i);
+        fn(ud, val, step == 2 ? jv_unescape(a, kid->s, kid->n) : v_int(i), 0, -1, full.buf, full.len, full.buf, paths ? n : 0);
+    }
+    sb_free(&full);
+}
+
 /* SQLite's json_tree top row shows the path only up to the longest prefix
  * (cut before a '.' or '[') whose node has v as its first member, else "$",
  * and reads the key from the rest of the path text. */
@@ -1009,7 +1028,7 @@ JvRc jv_walk(Arena *a, Jv *root, const char *path, size_t n, bool tree, JvRowFn 
     sb_append(&w.full, path, n);
     bool container = v->t == JV_ARRAY || v->t == JV_OBJECT;
     if (tree) {
-        /* the top row: key and path as SQLite derives them from the path text */
+        /* the top row: key and path as SQLite derives them from the path text (up to 3.54) */
         size_t plen = tree_top_path(root, path, n, v);
         fn(ud, v, tree_top_key(a, path, n, plen), (int64_t)id, -1, path, n, path, plen);
         if (container) walk_kids_at(&w, v, vid, (int64_t)id);

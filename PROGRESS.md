@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-24 13:45 UTC
+Updated: 2026-12-24 14:10 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/vector_index-tables and -qplanes merged 03:44 UTC 24 Dec)
-Last run: unfinished: this run is still working (13:45 UTC 24 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (14:10 UTC 24 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,7 +22,14 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
-- 13:45 UTC (24 Dec) speed of vector searches as applications write them
+- 14:10 UTC (24 Dec) speed of filters: conditions with OR, NOT, IN (a list, a
+  subquery), BETWEEN, IS, coalesce(), % are tested on the column copies, block
+  by block (coltree.c): 200,000 rows 10-17 -> 0.7-2 ms (sqlite3 5-12), vector
+  searches with them 3 -> 0.3 ms; json_extract, ->> and json_valid read the
+  text without a tree (jsonskim.c: 110 -> 30 ms for 200,000, sqlite3 55-90),
+  json_each per row 62 -> 12. Fixes: NOT INDEXED and INDEXED BY decide the
+  order of the rows as in SQLite; `x -> '[0]'` is a path.
+- 13:36 UTC (24 Dec) speed of vector searches as applications write them
   (tools/probe_vec_shapes.py's queries on 20,000 x 384, 200 of them: 1.0 -> 0.5 s):
   the nearest for each row of another table by row_number() OVER (PARTITION BY
   a.id …) as one search per row (nearest.c: 940 -> 40 ms for 200 rows); joins
@@ -79,13 +86,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   forms and 4,000 random calls against SQLite: no new difference. Fix: what a
   BEFORE trigger had changed before INSERT OR FAIL failed on its first row was
   not written to the file (found by the triggers' probe through a server).
-- 06:22 UTC (24 Dec) foreign keys (fkey.c …): REFERENCES and FOREIGN KEY were
-  skipped and lost; now kept, shown and, after PRAGMA foreign_keys = ON,
-  enforced as in SQLite (all actions, deferred, to the table itself, DROP
-  TABLE). tools/probe_fkeys.py: 3 million random statements, 0 differ (also a
-  server, files, a process per statement). Actions run for all rows of a table
-  at once where nobody can tell: a tree of 100,000 rows goes in 13 ms (row by
-  row 806, SQLite 235). NEW.x and OLD.x in triggers have their column's collation.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

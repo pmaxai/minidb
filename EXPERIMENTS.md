@@ -47,6 +47,7 @@ Status is one of: default, kept, dropped, in progress.
 
 | Area | Method | Status | Key numbers | Branch or commit |
 |---|---|---|---|---|
+| text_index | pair_runs (explorer, 2026-12-24): the word pairs as sorted runs, one per range of rows, merged by the logarithm of the table | dropped by the explorer | phrases asked first 6.7 -> 8.9 ms per 200, keyword benchmark no better than all pairs made at the end of a load; the load 1013 -> 643 ms (main will not take a pause in a load for its end instead) | exp/text_index-pair_runs at 91611df |
 | vector_index | flat (exact scan, no index data) | kept (default before 2026-12-19) | quick vec_index_query 0.28 s (30 queries) | main |
 | filter_scan | rows: WHERE evaluated on each row block | kept (default before 2026-12-19) | see above | main |
 | filter_scan | `column LIKE 'text%' / '%text%'` tested block by block on the rows the column copies leave (scan_cc.c, 2026-12-23 17:55 UTC): rows and texts prefetched 24 and 10 ahead, eight bytes at a time looked at for the pattern's first character | default (ASCII patterns without `_`) | 200k rows: count with '%fix login%' 14.3-16.7 -> 5.7 ms, '%1234 ship%' 16.1 -> 2.8, 'Task 1234%' 12.0 -> 4.6 (sqlite3 12-17) | main |
@@ -3427,3 +3428,24 @@ Results: keyword shapes 200 queries 2.8-4.1 -> 0.4 s (sqlite3 2.6), vector shape
   the distances -> on the nearest rows first (3 -> 0.8 ms).
 Not worth it: a cap on one distance and the order by another by two searches
 (only when under a quarter of the rows pass the cap).
+
+## filter_scan: conditions as trees over the column copies (2026-12-24, main)
+Idea: the column copies tested only `col op number` terms joined by AND; every
+other condition was evaluated row by row. Now a condition made of OR, NOT, IN
+(list or subquery), BETWEEN, IS [NOT], IS NULL, coalesce/ifnull, `col % k op c`
+and bare truth values is a tree (coltree.c) whose nodes make three byte masks
+(true, false, unknown) for a block of 4096 rows; the compiler turns the loops
+into SIMD. The same trees filter vector searches (vecscan.c, vecnear.c).
+Results (200,000 rows; 2 cores Xeon @ 2.10 GHz): `a = 1 OR b > 5`, `NOT (…)`,
+`a IN (…)`, `coalesce(a, 0) > 3`: 10-17 -> 0.7-2 ms a query; vector searches with
+such a filter (20,000 x 384) 3 -> 0.3 ms. tools/probe_filter_scan.py: no
+difference from sqlite3 or from the rows' own way.
+
+## executor: JSON values without a tree (2026-12-24, main)
+Idea: json_extract, `->`, `->>`, json_valid and json_each read the text once,
+skipping what the path does not name (jsonskim.c), instead of making a tree of
+every value; what the skimmer does not know (JSON5, broken text) goes the old
+way. json_each(outer.column) fills one table again per row instead of making one.
+Results (200,000 rows of `{"a": 1, "b": {"c": …}, "tags": […]}`): json_extract
+110 -> 30 ms, json_each per row 62 -> 12 ms per 20,000. tools/probe_json_skim.py
+compares both ways and sqlite3.

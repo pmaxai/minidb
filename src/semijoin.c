@@ -171,7 +171,7 @@ static bool semi_sorted(Scan *sc, const struct SemiFilter *f, ColView *v) {
             for (; lo < v[i].n && v[i].iv[lo] == key; lo++) vec_push(&at, (uint32_t)lo);
         }
     }
-    qsort(at.items, at.len, sizeof *at.items, cmp_u32); /* (level 0 walks them in row order) */
+    if (at.len) qsort(at.items, at.len, sizeof *at.items, cmp_u32); /* (level 0 walks them in row order) */
     uint32_t *ix = arena_alloc_raw(sc->ctx->arena, sizeof(uint32_t) * (at.len + 1));
     size_t m = 0;
     for (size_t k = 0; k < at.len; k++) {

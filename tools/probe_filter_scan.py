@@ -2,7 +2,8 @@
 """filter_scan methods must give the same answers: a random script over
 tables big enough for the column copies (>= 2048 rows; mixed INTEGER,
 REAL, NULL and TEXT values in numeric columns, a TEXT column, a column
-without affinity), WHERE chains of numeric terms mixed with other terms,
+without affinity), WHERE chains of numeric terms and of trees (OR, NOT, IN,
+BETWEEN, IS, coalesce(), %) mixed with other terms,
 ORDER BY / LIMIT / DESC, aggregates, UPDATE / DELETE / INSERT between
 queries, a rollback, and hybrid-like LEFT JOINs with
 `a.k IS NOT NULL OR b.k IS NOT NULL` (the semi-join list; e holds
@@ -53,7 +54,60 @@ def other():
                        "a + b > 2", "d = 'x'", "c IS NULL", "a IN (1, 2, 3)"])
 
 
+TEXTS = ["'x'", "'12'", "'3.5'", "''", "'7'", "'55'", "'a longer text'", "'a longer one'", "'a longer'", "'a longe'"]
+
+
+def items(col):
+    n = rng.choice([1, 2, 3, 5, 20])
+    if col == "c":
+        x = [rng.choice(TEXTS + [str(rng.randint(0, 99)), "'%d'" % rng.randint(0, 99)]) for _ in range(n)]
+    else:
+        x = [rng.choice([str(rng.randint(-20, 20)), str(rng.randint(-20, 20)), f"{rng.randint(-20, 20)}.5", "4.0", rng.choice(TEXTS)]) for _ in range(n)]
+    if rng.random() < 0.15:
+        x.append("NULL")
+    return ", ".join(x)
+
+
+def simple():
+    k = rng.random()
+    col = rng.choice(["a", "b", "c", "d", "id", "e", "a"])
+    if k < 0.3:
+        return term()
+    if k < 0.5:
+        return f"{col} {rng.choice(['', '', 'NOT '])}IN ({items(col)})"
+    if k < 0.58:
+        return f"{rng.choice(['a', 'b', 'd'])} {rng.choice(['', 'NOT '])}IN (SELECT {rng.choice(['k', 'k', 'v', 'nullif(k, 3)'])} FROM {rng.choice(['s1', 's2'])}{rng.choice(['', ' WHERE k > 100', ' WHERE k < 9'])})"
+    if k < 0.7:
+        lo, hi = rng.randint(-20, 20), rng.randint(-20, 20)
+        return f"{col} {rng.choice(['', 'NOT '])}BETWEEN " + (f"{lo} AND {hi}" if col != "c" else f"'{lo}' AND '{hi}'")
+    if k < 0.76:
+        return f"{col} IS {rng.choice(['', 'NOT '])}NULL"
+    if k < 0.86:
+        return f"{rng.choice(['id', 'a', 'e', 'd', 'b'])} % {rng.choice([2, 3, 7, 10, 1, 1000003, 3000000000])} {rng.choice(['=', '<>', '<', '>='])} {rng.choice([0, 1, 3, -1, 0.5])}"
+    if k < 0.89:
+        return f"{rng.choice(['a', 'b', 'd', 'e'])}"
+    if k < 0.93:
+        f = rng.choice(["coalesce", "ifnull"])
+        if col == "c":
+            return f"{f}(c, {rng.choice(TEXTS)}) {rng.choice(['=', '<>', '<', '>='])} {rng.choice(TEXTS + ['7'])}"
+        return f"{f}({col}, {rng.choice(['0', '5', '1.5', chr(39) + '5' + chr(39)])}) {rng.choice(['=', '<>', '<', '>='])} {rng.choice(['0', '5', '-3', '2.5', chr(39) + '5' + chr(39)])}"
+    if k < 0.96:
+        return f"{col} IS {rng.choice(['', 'NOT '])}{rng.choice(TEXTS if col == 'c' else ['0', '5', '-3', '2.5', chr(39) + '5' + chr(39)])}"
+    return f"c {rng.choice(['=', '<>', '<', '>='])} {rng.choice(TEXTS + ['5'])}"
+
+
+def tree(depth):
+    if depth == 0 or rng.random() < 0.3:
+        return simple()
+    k = rng.random()
+    if k < 0.2:
+        return f"NOT ({tree(depth - 1)})"
+    return f"({tree(depth - 1)} {'OR' if k < 0.65 else 'AND'} {tree(depth - 1)})"
+
+
 def where():
+    if rng.random() < 0.5:
+        return " AND ".join(rng.choice([term, other, lambda: tree(1), lambda: tree(2), lambda: tree(3)])() for _ in range(rng.choice([1, 1, 2, 3])))
     parts = [term() for _ in range(rng.randint(1, 3))]
     if rng.random() < 0.5:
         parts.append(other())
@@ -68,8 +122,9 @@ def where():
 stmts = ["CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER, b REAL, c TEXT, d, e INTEGER);",
          "CREATE TABLE s1 (k INTEGER, v TEXT);", "CREATE TABLE s2 (k REAL, v TEXT);"]
 rows = []
+LONG = rng.random() < 0.5  # (texts longer than what the copies hold of them)
 for i in range(args.rows):
-    rows.append(f"({i + 1}, {num()}, {num()}, {rng.choice(['NULL', repr(str(rng.randint(0, 99)))])}, {num()}, {(i + 1) // 2})")
+    rows.append(f"({i + 1}, {num()}, {num()}, {rng.choice(['NULL', repr(str(rng.randint(0, 99))), repr(str(rng.randint(0, 99))), rng.choice(TEXTS) if LONG else "'8'"])}, {num()}, {(i + 1) // 2})")
     if len(rows) == 500:
         stmts.append("INSERT INTO t VALUES " + ",".join(rows) + ";")
         rows = []
@@ -156,6 +211,6 @@ if args.sqlite:
             lite_bad += 1
             if lite_bad <= 2:
                 print("SQLITE DIFF", st[:200], f"\n  minidb {len(have)} rows, sqlite {len(want)}")
-print(f"{len(stmts)} statements, {sum(1 for s in stmts if s.startswith('SELECT'))} queries, {bad} differ"
-      + (f", {lite_bad} differ from sqlite3" if args.sqlite else ""))
+print(f"{len(stmts)} statements, {sum(1 for s in stmts if s.startswith('SELECT'))} queries, {bad + lite_bad} differ"
+      + (f" ({bad} between the methods, {lite_bad} from sqlite3)" if args.sqlite else ""))
 sys.exit(1 if bad or lite_bad else 0)

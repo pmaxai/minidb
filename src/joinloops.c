@@ -4,6 +4,8 @@
 #include "hashjoin.h"
 #include "joincost_int.h"
 #include "vecscan.h"
+
+#include <string.h>
 #include "labels.h"
 
 static int most(int a, int b) { return a > b ? a : b; }
@@ -329,7 +331,8 @@ void jc_source_loops(Plan *p, int s) {
         const uint32_t need = jc_for_source(p, &p->t[i], s) ? near_level_needs(sc, s, p->t[i].w) : 0;
         if (need && need <= (1u << sc->sl->n) - 1) add_loop(p, (Loop){.src = s, .need = before | need, .terms = 1ull << i, .run = rows - 40, .out = rows - 20, .order = BY_ROWID});
     }
-    if (!t->norowid) {
+    const char *by = src->indexed_by;
+    if (!t->norowid && !(by && *by)) {
         const int sort = gives_order(p, s, NULL);
         add_loop(p, (Loop){.src = s, .need = before, .run = rows + 16, .out = rows, .order = BY_ROWID, .sort = sort});
         index_loops(p, (Loop){.src = s, .need = before, .out = N_ROWS, .order = BY_ROWID, .sort = sort}, true, 0, 0);
@@ -337,6 +340,7 @@ void jc_source_loops(Plan *p, int s) {
     if (t->auto_index) return;
     const size_t nk = t->keys.len, all = nk + t->indexes.len;
     uint64_t last = UINT64_MAX;
+    bool found = !by || !*by;
     for (size_t left = all, at_last = all; left--;) { /* (SQLite looks at the newest first: ties) */
         size_t hit = all;
         for (size_t i = 0; i < all; i++) {
@@ -347,15 +351,18 @@ void jc_source_loops(Plan *p, int s) {
         const bool unique = hit < nk;
         last = k->seq;
         at_last = hit;
+        if (by && (*by ? !k->name || ascii_casecmp_n(by, strlen(by), k->name, strlen(k->name)) != 0 : !k->primary)) continue;
+        found = true;
         const int kw = jc_l((uint64_t)index_width(t, k) * 4);
         const bool covers = jc_covered(src, k);
         const int at = 15 * kw / (wide ? wide : 1);
         Loop l = {.src = s, .need = before, .out = N_ROWS, .order = BY_INDEX, .key = k, .unique = unique, .sort = gives_order(p, s, k) ? (int)hit + 2 : 0, .width = kw, .covers = covers};
-        if ((covers && kw < wide && !sc->changes) || t->norowid || l.sort) {
+        if ((covers && kw < wide && !sc->changes) || t->norowid || l.sort || (by && *by)) {
             const int walk = N_ROWS + 1 + at;
             l.run = covers ? walk : jc_sum(walk, walk_rows(p, s, k));
             add_loop(p, l);
         }
         index_loops(p, l, covers, at, 0);
     }
+    if (!found) add_loop(p, (Loop){.src = s, .need = before, .run = rows + 16, .out = rows, .order = BY_ROWID}); /* (another table's index: an error in SQLite) */
 }

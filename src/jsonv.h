@@ -73,6 +73,9 @@ JvRc jv_edit(Arena *a, Jv **root, const char *path, size_t n, JvEdit how, Jv *va
  * parent (−1 = NULL) are offsets in SQLite's binary JSON. */
 typedef void (*JvRowFn)(void *ud, const Jv *v, Value key, int64_t id, int64_t parent, const char *fullkey,
                         size_t fklen, const char *path, size_t plen);
+/* json_each's rows for the children of v, an array or object at the path
+ * (path is its text), without ids (0), and without their paths if !paths. */
+void jv_each(Arena *a, const Jv *v, const char *path, size_t n, bool paths, JvRowFn fn, void *ud);
 /* json_each (tree = false: the children of the node at the path, or the
  * node itself if it is no container) or json_tree (the node and all
  * below it). */

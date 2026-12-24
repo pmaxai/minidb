@@ -1,0 +1,33 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 9000}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[108, 474723]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[8074, 36345096]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[0, null]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[81, 359091]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[342, 1504327]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[382, 1685280]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[491, 2134282]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[0, null]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[9000, 40504500]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[3000, 13501500]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[3000, 13504500]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[3000, 13498500]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[2400, 10685544]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[4745, 21448509]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[5829, 26194076]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[5212, 23441454]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[718, 3240246]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[109, 474293]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[2200, 9904100]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[5200, 23396400]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[3800, 17108100]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[3400, 15298300]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[845, 3801861]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[1024, 4599824]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[7473, 33634485]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[718, 3226584]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[2208, 9980028]]}
+{"ok": true, "columns": ["id"], "rows": []}
+{"ok": true, "changes": 110}
+{"ok": true, "changes": 274}
+{"ok": true, "columns": ["count(*)", "sum(id)", "sum(b)"], "rows": [[272, 1214161, 501.5]]}

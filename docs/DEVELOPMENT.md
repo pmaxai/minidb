@@ -90,6 +90,7 @@ probe_strings, probe_upsert).
 | `tools/funcdiff.py [SEED]` | random scalar function calls vs sqlite3 |
 | `tools/printfdiff.py [--n N] [--seed S]` | random `printf`/`format` specs and math/char functions vs sqlite3 (diffs Python cannot decode as UTF-8 are not real) |
 | `tools/datediff.py [--n N] [--seed S]` | random time values and modifiers through the date/time functions vs sqlite3 |
+| `tools/probe_json_skim.py [--n N] [--seed S]` | texts that are nearly JSON (blanks, escapes, repeated keys, characters lost) through `json_extract`, `->`, `->>`, `json_valid` and `json_each` vs sqlite3 |
 | `tools/jsondiff.py [--n N] [--seed S]` | random documents, paths and edits through the JSON functions, `json_each`/`json_tree` (all columns) vs sqlite3 |
 | `tools/row_write_same.py`, `row_write_load.py` | area `row_write`: every test script and random loads written with both methods, files compared byte for byte (in the gate); a bulk load with its COMMIT timed apart |
 | `tools/method_ab.py AREA METHOD METHOD [-n N] [--only NAMES]` | tests/bench.py with two methods of an area in turn |

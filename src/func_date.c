@@ -748,17 +748,34 @@ static bool fn_unixepoch(EvalCtx *ctx, const Expr *call, int argc, Value *argv, 
     return true;
 }
 
+/* v, 0 or more, as so many digits at p; behind them. */
+static char *digits(char *p, int v, int n) {
+    for (int i = n; i--; v /= 10) p[i] = (char)('0' + v % 10);
+    return p + n;
+}
+
 static int fmt_ymd(char *b, const DateTime *x) {
-    int Y = x->Y < 0 ? -x->Y : x->Y;
-    return snprintf(b, 16, "%s%04d-%02d-%02d", x->Y < 0 ? "-" : "", Y % 10000, x->M % 100, x->D % 100);
+    char *p = b;
+    if (x->Y < 0) *p++ = '-';
+    p = digits(p, (x->Y < 0 ? -x->Y : x->Y) % 10000, 4);
+    *p++ = '-';
+    p = digits(p, x->M % 100, 2);
+    *p++ = '-';
+    return (int)(digits(p, x->D % 100, 2) - b);
 }
 
 static int fmt_hms(char *b, const DateTime *x) {
+    const int ms = x->useSubsec ? (int)(1000.0 * x->s + 0.5) : 0;
+    char *p = digits(b, x->h % 100, 2);
+    *p++ = ':';
+    p = digits(p, x->m % 100, 2);
+    *p++ = ':';
+    p = digits(p, (x->useSubsec ? ms / 1000 : (int)x->s) % 100, 2);
     if (x->useSubsec) {
-        int s = (int)(1000.0 * x->s + 0.5);
-        return snprintf(b, 16, "%02d:%02d:%02d.%03d", x->h % 100, x->m % 100, (s / 1000) % 100, s % 1000);
+        *p++ = '.';
+        p = digits(p, ms % 1000, 3);
     }
-    return snprintf(b, 16, "%02d:%02d:%02d", x->h % 100, x->m % 100, (int)x->s % 100);
+    return (int)(p - b);
 }
 
 static bool fn_datetime(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
@@ -823,6 +840,17 @@ static void put_g16(StrBuf *sb, double r) {
     arena_free(&a);
 }
 
+/* %02d and the like. */
+static void put_int(StrBuf *sb, int v, int n) {
+    static const int limit[] = {1, 10, 100, 1000, 10000};
+    if (v < 0 || v >= limit[n]) {
+        sb_printf(sb, "%0*d", n, v);
+        return;
+    }
+    char b[8];
+    sb_append(sb, b, (size_t)(digits(b, v, n) - b));
+}
+
 static bool fn_strftime(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
     *out = v_null();
     if (argc == 0) return true;
@@ -841,7 +869,7 @@ static bool fn_strftime(EvalCtx *ctx, const Expr *call, int argc, Value *argv, V
         }
         char cf = f[++i];
         switch (cf) {
-        case 'd': sb_printf(&sb, "%02d", x.D); break;
+        case 'd': put_int(&sb, x.D, 2); break;
         case 'e': sb_printf(&sb, "%2d", x.D); break;
         case 'f': {
             double s = x.s;
@@ -856,11 +884,11 @@ static bool fn_strftime(EvalCtx *ctx, const Expr *call, int argc, Value *argv, V
             y.iJD += (3 - days_after_monday(&x)) * 86400000LL;
             y.validYMD = false;
             compute_ymd(&y);
-            if (cf == 'g') sb_printf(&sb, "%02d", y.Y % 100);
-            else sb_printf(&sb, "%04d", y.Y);
+            if (cf == 'g') put_int(&sb, y.Y % 100, 2);
+            else put_int(&sb, y.Y, 4);
             break;
         }
-        case 'H': sb_printf(&sb, "%02d", x.h); break;
+        case 'H': put_int(&sb, x.h, 2); break;
         case 'k': sb_printf(&sb, "%2d", x.h); break;
         case 'I':
         case 'l': {
@@ -870,10 +898,10 @@ static bool fn_strftime(EvalCtx *ctx, const Expr *call, int argc, Value *argv, V
             sb_printf(&sb, cf == 'I' ? "%02d" : "%2d", h);
             break;
         }
-        case 'j': sb_printf(&sb, "%03d", days_after_jan01(&x) + 1); break;
+        case 'j': put_int(&sb, days_after_jan01(&x) + 1, 3); break;
         case 'J': put_g16(&sb, (double)x.iJD / 86400000.0); break;
-        case 'm': sb_printf(&sb, "%02d", x.M); break;
-        case 'M': sb_printf(&sb, "%02d", x.m); break;
+        case 'm': put_int(&sb, x.M, 2); break;
+        case 'M': put_int(&sb, x.m, 2); break;
         case 'p': sb_puts(&sb, x.h >= 12 ? "PM" : "AM"); break;
         case 'P': sb_puts(&sb, x.h >= 12 ? "pm" : "am"); break;
         case 'R': sb_printf(&sb, "%02d:%02d", x.h, x.m); break;
@@ -881,7 +909,7 @@ static bool fn_strftime(EvalCtx *ctx, const Expr *call, int argc, Value *argv, V
             if (x.useSubsec) sb_printf(&sb, "%.3f", (double)(x.iJD - 210866760000000LL) / 1000.0);
             else sb_printf(&sb, "%lld", (long long)(x.iJD / 1000 - 210866760000LL));
             break;
-        case 'S': sb_printf(&sb, "%02d", (int)x.s); break;
+        case 'S': put_int(&sb, (int)x.s, 2); break;
         case 'T': sb_printf(&sb, "%02d:%02d:%02d", x.h, x.m, (int)x.s); break;
         case 'u':
         case 'w': {
@@ -890,17 +918,17 @@ static bool fn_strftime(EvalCtx *ctx, const Expr *call, int argc, Value *argv, V
             sb_putc(&sb, c);
             break;
         }
-        case 'U': sb_printf(&sb, "%02d", (days_after_jan01(&x) - days_after_sunday(&x) + 7) / 7); break;
+        case 'U': put_int(&sb, (days_after_jan01(&x) - days_after_sunday(&x) + 7) / 7, 2); break;
         case 'V': {
             DateTime y = x;
             y.iJD += (3 - days_after_monday(&x)) * 86400000LL;
             y.validYMD = false;
             compute_ymd(&y);
-            sb_printf(&sb, "%02d", days_after_jan01(&y) / 7 + 1);
+            put_int(&sb, days_after_jan01(&y) / 7 + 1, 2);
             break;
         }
-        case 'W': sb_printf(&sb, "%02d", (days_after_jan01(&x) - days_after_monday(&x) + 7) / 7); break;
-        case 'Y': sb_printf(&sb, "%04d", x.Y); break;
+        case 'W': put_int(&sb, (days_after_jan01(&x) - days_after_monday(&x) + 7) / 7, 2); break;
+        case 'Y': put_int(&sb, x.Y, 4); break;
         case '%': sb_putc(&sb, '%'); break;
         default: sb_free(&sb); return true; /* unknown: NULL */
         }

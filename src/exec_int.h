@@ -427,6 +427,7 @@ typedef struct Source {
     Arena *a;
     const char *const *from;   /* a bracketed join: per column its table's name there (Select.nest_from) */
     const unsigned char *kind; /* … and NEST_* */
+    const char *indexed_by;  /* the only index its rows are to be read by ("": none; FromItem.indexed_by), or NULL */
     const struct Flat *flat; /* a folded subquery: the columns that names reach (not t's) */
     bool part;        /* a further table of one: no name reaches it */
     bool by_name;     /* only name.column reaches it (excluded): not the rowid alone either (see hidden) */
@@ -563,6 +564,7 @@ typedef struct Scan {
     uint64_t unsure;    /* … levels whose lookup could not be used in the current round */
     const Expr *derived; /* joins: terms on constants that follow from the query's (access_derive) */
     const Expr *own;    /* … outer's WHERE */
+    Table **past;       /* joins: … per level that is a function run again and again: a table that holds the rows it had */
     struct Scan *outer; /* joins: the outermost table's rows, found as a scan of that table alone (access_plan_outer; NULL: paths) */
     struct SemiFilter *semi; /* joins: level-0 rows that may match (access_plan_semi) */
     const uint32_t *semi_ix; /* … listed from column copies: level 0 walks only these (NULL = all) */
@@ -1050,6 +1052,9 @@ bool keyed_select(Db *db, const struct Stmt *st, Output *out);
 /* Runs the table function of a FROM item; returns a temporary table the
  * caller frees, or NULL with ctx->err set. */
 Table *table_function(FromItem *it, EvalCtx *ctx);
+/* The rows of a function that runs again for each row of other tables into
+ * t, whose rows the caller has put away. False: not one that can. */
+bool table_function_again(FromItem *it, EvalCtx *ctx, Table *t, bool *ok);
 /* The error for a name that is no table-valued function; returns false. */
 bool no_table_function(const FromItem *it, DbError *err);
 /* pragma_<listing>: its kind (pragma.h), else -1. */

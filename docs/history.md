@@ -1748,6 +1748,13 @@ search, keyword index from the file, column indexes through writes).
   queries 0 differ).
 
 ## Done entries moved 2026-12-24 12:10 UTC
+- 06:22 UTC (24 Dec) foreign keys (fkey.c …): REFERENCES and FOREIGN KEY were
+  skipped and lost; now kept, shown and, after PRAGMA foreign_keys = ON,
+  enforced as in SQLite (all actions, deferred, to the table itself, DROP
+  TABLE). tools/probe_fkeys.py: 3 million random statements, 0 differ (also a
+  server, files, a process per statement). Actions run for all rows of a table
+  at once where nobody can tell: a tree of 100,000 rows goes in 13 ms (row by
+  row 806, SQLite 235). NEW.x and OLD.x in triggers have their column's collation.
 - 05:05 UTC (24 Dec) speed: a search parsed its query vector's text twice (once
   for the index, once for the distances shown): 60,000 rows 68 -> 61 us a
   search; an ORDER BY term written out as in the result list is computed once

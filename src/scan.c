@@ -7,6 +7,7 @@
 #include "fts_match.h"
 #include "fts_query.h"
 #include "exec_int.h"
+#include "rows.h"
 #include "pragma.h"
 #include "hub.h"
 #include "store.h"
@@ -201,7 +202,7 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
     if (!t) {
         table_not_there(db, it->schema, it->name, it->off, ctx->err);
     }
-    if (t && it->indexed_by && !index_name_used(db, it->indexed_by)) {
+    if (t && it->indexed_by && *it->indexed_by && !index_name_used(db, it->indexed_by)) {
         db_error(ctx->err, "syntax_error", it->indexed_by_off, "no such index: %s", it->indexed_by);
         return NULL;
     }
@@ -402,6 +403,8 @@ bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
             vec_push(&db->temps, t);
             sl->src[k].t = t;
             sl->src[k].lateral = it;
+            if (!it->used) it->used = arena_alloc(a, sizeof(bool) * (size_t)(t->ncols + 1));
+            sl->src[k].used = it->used;
             sl->src[k].name = it->alias ? it->alias : t->name;
             sl->src[k].base = sl->width;
             sl->width += t->ncols + 1;
@@ -414,6 +417,7 @@ bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
         if (!it->used) it->used = arena_alloc(a, sizeof(bool) * (size_t)(t->ncols + 1));
         sl->src[k].used = it->used;
         sl->src[k].flat = it->flat;
+        sl->src[k].indexed_by = it->indexed_by;
         sl->src[k].part = it->part;
         sl->src[k].t = t;
         sl->src[k].name = it->alias ? it->alias : t->name;
@@ -505,10 +509,26 @@ static void lateral_run(Scan *sc, int k) {
     const Source *src = &sc->sl->src[k];
     EvalCtx *ctx = sc->ctx;
     const Value *row0 = ctx->row;
-    ctx->row = sc->wide;
-    Table *fresh = table_function((FromItem *)src->lateral, ctx);
-    ctx->row = row0;
     Table *t = src->t;
+    if (!sc->past) sc->past = arena_alloc(ctx->arena, sizeof *sc->past * (size_t)sc->sl->n);
+    if (!sc->past[k]) {
+        sc->past[k] = table_function_shape(src->lateral);
+        if (sc->past[k]) vec_push(&((Db *)ctx->db)->temps, sc->past[k]);
+    }
+    Table *past = t->rb ? NULL : sc->past[k];
+    /* the earlier rows stay until the statement ends: grouping and
+     * sorting keep values that point into them */
+    if (past) {
+        for (size_t i = 0; i < t->rows.len; i++) rows_push(past, t->rows.items[i]);
+        t->rows.len = 0;
+    }
+    ctx->row = sc->wide;
+    bool ok = true;
+    const bool again = past && table_function_again((FromItem *)src->lateral, ctx, t, &ok);
+    if (again && !ok) sc->level_failed = true;
+    Table *fresh = again ? NULL : table_function((FromItem *)src->lateral, ctx);
+    ctx->row = row0;
+    if (again) return;
     if (!fresh) {
         sc->level_failed = true;
         fresh = table_function_shape(src->lateral);

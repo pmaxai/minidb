@@ -151,6 +151,7 @@ static FromItem nested_item(Parser *p, const FromItem *items, int n) {
 }
 
 /* [INDEXED BY i | NOT INDEXED] after a table: the index must exist (it is a hint here). */
+/* (*name: "" for NOT INDEXED) */
 static bool parse_indexed(Parser *p, const char **name, uint32_t *off) {
     if (accept_kw(p, "INDEXED")) {
         if (!accept_kw(p, "BY")) return syntax_error(p, "BY");
@@ -159,7 +160,10 @@ static bool parse_indexed(Parser *p, const char **name, uint32_t *off) {
         Lexer save = p->lx;
         Token t = p->tok, prev = p->prev;
         advance(p);
-        if (!accept_kw(p, "INDEXED")) { /* (not ours: put it back) */
+        if (accept_kw(p, "INDEXED")) {
+            *name = "";
+            *off = t.off;
+        } else { /* (not ours: put it back) */
             p->lx = save;
             p->tok = t;
             p->prev = prev;

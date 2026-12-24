@@ -37,7 +37,7 @@ void scan_cc_prepare(Scan *sc, const Table *t, const Expr *where) {
     if (!where || t->rows.len < CC_MIN_ROWS || !colcache_on()) return;
     NumTerm *nt = arena_alloc(sc->ctx->arena, sizeof(NumTerm) * CC_TERMS);
     bool all;
-    const int n = colcache_terms(sc->ctx, where, t, nt, CC_TERMS, true, &all);
+    const int n = colcache_terms(sc->ctx, where, t, nt, CC_TERMS, &all);
     LikeTerm *like = NULL;
     int nlike = 0;
     if (!all) {

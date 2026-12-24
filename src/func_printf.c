@@ -53,6 +53,28 @@ typedef struct FpDec {
     const char *z;
 } FpDec;
 
+/* r > 0 to so many places after the point, where neither its 18 digits nor a
+ * tie can matter: the digits of an integer. */
+static bool fp_quick(FpDec *p, double r, int places) {
+    static const double ten[] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15};
+    if (places > 15) return false;
+    const double x = r * ten[places];
+    if (!(x < 1e15)) return false;
+    uint64_t k = (uint64_t)x;
+    const double rest = x - (double)k;
+    if (fabs(rest - 0.5) <= x * 1e-15 + 1e-12) return false;
+    k += rest > 0.5;
+    if (!k) return false;
+    char *z = p->buf + sizeof p->buf;
+    int n = 0;
+    for (; k; k /= 10, n++) *--z = (char)('0' + k % 10);
+    p->iDP = n - places;
+    while (n > 1 && z[n - 1] == '0') n--;
+    p->n = n;
+    p->z = z;
+    return true;
+}
+
 static void fp_decode(FpDec *p, double r, int iRound, int mxRound) {
     p->special = 0;
     if (r < 0) {
@@ -73,6 +95,7 @@ static void fp_decode(FpDec *p, double r, int iRound, int mxRound) {
         p->z = "";
         return;
     }
+    if (iRound <= 0 && fp_quick(p, r, -iRound)) return;
     /* SQLite's digits: v = round(r · 10^k) with k = ⌊18 − e·log10 2⌋ for
      * r = m · 2^e (1 ≤ m < 2): 18 or 19 digits, fixed by the binary
      * exponent (sqlite3FpDecode); glibc's %e rounds them exactly */

@@ -1,5 +1,6 @@
 /* Filters over the column copies (colcopy.c): see colcache.h. */
 #include "colcache_int.h"
+#include "coltree.h"
 #include "bigmem.h"
 #include "threads.h"
 
@@ -17,6 +18,24 @@
 
 /* ---- filtering ---- */
 
+/* The copies a term reads: one, or its tree's. */
+typedef struct TermCols {
+    ColCache *c[TREE_COLS];
+    int n;
+} TermCols;
+
+static bool term_cols(Table *t, const NumTerm *nt, TermCols *o) {
+    o->n = nt->tree ? nt->tree->ncols : 1;
+    for (int i = 0; i < o->n; i++) {
+        if (!(o->c[i] = cc_get(t, nt->tree ? nt->tree->cols[i] : nt->col))) return false;
+    }
+    return true;
+}
+
+static void cols_block(const TermCols *o, const Table *t, size_t b) {
+    for (int i = 0; i < o->n; i++) cc_block(o->c[i], t, b);
+}
+
 static bool op_holds(OpKind op, int c) {
     switch (op) {
     case OP_EQ: return c == 0;
@@ -30,7 +49,12 @@ static bool op_holds(OpKind op, int c) {
 
 /* 1 passes, 0 fails, -1 undecided (as vecscan's num_test; NULL is
  * undecided with nu). */
-static int test_one(const ColCache *c, size_t i, const NumTerm *t, bool nu) {
+static inline int test_one(const ColCache *c, size_t i, const NumTerm *t, bool nu);
+static inline int test_term(const TermCols *o, size_t i, const NumTerm *t, bool nu) {
+    return t->tree ? coltree_at(t->tree, o->c, i, nu) : test_one(o->c[0], i, t, nu);
+}
+
+static inline int test_one(const ColCache *c, size_t i, const NumTerm *t, bool nu) {
     uint8_t k = c->kind[i];
     if (t->k.type == VT_NULL) return (k == 0) == (t->op == OP_EQ);
     if (t->k.type == VT_TEXT) {
@@ -159,7 +183,7 @@ static bool use_i8(void) {
 #endif
 
 static bool same_term(const NumTerm *a, const NumTerm *b) {
-    if (a->col != b->col || a->op != b->op || a->k.type != b->k.type) return false;
+    if (a->tree || b->tree || a->col != b->col || a->op != b->op || a->k.type != b->k.type) return false;
     if (a->k.type == VT_NULL) return true;
     if (a->k.type == VT_TEXT) return a->whole && b->whole && a->prefix == b->prefix;
     return
@@ -181,7 +205,7 @@ static void memo_put(ColCache *c, const Table *t, const NumTerm *nt, int n, size
                      const uint32_t *out, size_t m) {
     if (n > MEMO_TERMS || m > (hi - lo) / 8 + 64) return;
     for (int j = 0; j < n; j++) { /* (a longer text would have to be copied) */
-        if (nt[j].k.type == VT_TEXT && !nt[j].whole) return;
+        if (nt[j].tree || (nt[j].k.type == VT_TEXT && !nt[j].whole)) return;
     }
     if (!c->memo) c->memo = xcalloc(MEMOS, sizeof *c->memo);
     Memo *x = &c->memo[0]; /* the oldest goes */
@@ -194,61 +218,79 @@ static void memo_put(ColCache *c, const Table *t, const NumTerm *nt, int n, size
     if (m) memcpy(x->out, out, sizeof *out * m);
 }
 
-static size_t filter(Table *t, ColCache **cs, const NumTerm *nt, int n, size_t lo, size_t hi, bool nulls_undecided,
+static size_t filter(Table *t, const TermCols *cs, const NumTerm *nt, int n, size_t lo, size_t hi, bool nulls_undecided,
                      uint32_t *out);
 
 size_t colcache_filter(Table *t, const NumTerm *nt, int n, size_t lo, size_t hi, bool nulls_undecided,
                        uint32_t *out) {
     enum { MAXT = 8 };
     if (n < 1 || n > MAXT || hi > t->rows.len || lo > hi) return (size_t)-1;
-    ColCache *cs[MAXT];
+    TermCols cs[MAXT];
     for (int j = 0; j < n; j++) {
-        if (!(cs[j] = cc_get(t, nt[j].col))) return (size_t)-1;
+        if (!term_cols(t, &nt[j], &cs[j])) return (size_t)-1;
     }
-    cache_build_lock(cs[0]->cs);
-    const Memo *x = memo_find(cs[0], t, nt, n, lo, hi, nulls_undecided);
+    ColCache *first = cs[0].c[0];
+    cache_build_lock(first->cs);
+    const Memo *x = memo_find(first, t, nt, n, lo, hi, nulls_undecided);
     size_t m = x ? x->m : 0;
     if (m) memcpy(out, x->out, sizeof *out * m);
-    cache_build_unlock(cs[0]->cs);
+    cache_build_unlock(first->cs);
     if (x) return m;
-    for (int j = 0; j < n; j++) cc_first_fill(cs[j], t);
+    for (int j = 0; j < n; j++) {
+        for (int i = 0; i < cs[j].n; i++) cc_first_fill(cs[j].c[i], t);
+    }
     m = filter(t, cs, nt, n, lo, hi, nulls_undecided, out);
-    cache_build_lock(cs[0]->cs);
-    memo_put(cs[0], t, nt, n, lo, hi, nulls_undecided, out, m);
-    cache_build_unlock(cs[0]->cs);
+    cache_build_lock(first->cs);
+    memo_put(first, t, nt, n, lo, hi, nulls_undecided, out, m);
+    cache_build_unlock(first->cs);
     return m;
 }
 
-static size_t filter(Table *t, ColCache **cs, const NumTerm *nt, int n, size_t lo, size_t hi, bool nulls_undecided,
+static size_t filter(Table *t, const TermCols *cs, const NumTerm *nt, int n, size_t lo, size_t hi, bool nulls_undecided,
                      uint32_t *out) {
     size_t m = 0;
+    const ColCache *c = cs[0].c[0];
     for (size_t b0 = lo; b0 < hi;) { /* block by block */
         size_t b = b0 / CC_B, b1 = (b + 1) * CC_B < hi ? (b + 1) * CC_B : hi;
-        for (int j = 0; j < n; j++) cc_block(cs[j], t, b);
+        for (int j = 0; j < n; j++) cols_block(&cs[j], t, b);
         size_t start = m;
-        if (cs[0]->bnonint[b] == 0 && nt[0].k.type == VT_INT) {
+        if (nt[0].tree) {
+            m += coltree_filter(nt[0].tree, cs[0].c, b0, b1, nulls_undecided, out + m);
+        } else if (c->bnonint[b] == 0 && nt[0].k.type == VT_INT) {
 #ifdef HAVE_X86
             int64_t k = nt[0].k.u.i;
-            if (cs[0]->bsmall[b] && k >= -128 && k <= 127 && use_i8()) {
-                m += first_i8_512(cs[0]->i8, (int8_t)k, nt[0].op, b0, b1, out + m);
-            } else if (cs[0]->bmed[b] && k >= INT16_MIN && k <= INT16_MAX && use_i8()) {
-                m += first_i16_512(cs[0]->i16, (int16_t)k, nt[0].op, b0, b1, out + m);
+            if (c->bsmall[b] && k >= -128 && k <= 127 && use_i8()) {
+                m += first_i8_512(c->i8, (int8_t)k, nt[0].op, b0, b1, out + m);
+            } else if (c->bmed[b] && k >= INT16_MIN && k <= INT16_MAX && use_i8()) {
+                m += first_i16_512(c->i16, (int16_t)k, nt[0].op, b0, b1, out + m);
             } else
 #endif
-                m += first_int(cs[0], &nt[0], b0, b1, out + m);
-        } else if (nt[0].k.type == VT_TEXT && nt[0].op == OP_EQ && nt[0].whole && !has_long_text(cs[0]) && !nulls_undecided) {
-            m += first_text(cs[0], &nt[0], b0, b1, out + m);
+                m += first_int(c, &nt[0], b0, b1, out + m);
+        } else if (nt[0].k.type == VT_TEXT && nt[0].op == OP_EQ && nt[0].whole && !has_long_text(c) && !nulls_undecided) {
+            m += first_text(c, &nt[0], b0, b1, out + m);
         } else {
             for (size_t i = b0; i < b1; i++) {
-                int r = test_one(cs[0], i, &nt[0], nulls_undecided);
+                int r = test_one(c, i, &nt[0], nulls_undecided);
                 if (r) out[m++] = (uint32_t)i | (r < 0 ? CC_UNDECIDED : 0);
             }
         }
         for (int j = 1; j < n; j++) { /* the other terms narrow the block's list */
             size_t o = start;
+            if (nt[j].tree && (m - start) * 8 > b1 - b0) { /* (all at once: both lists ascend) */
+                uint32_t also[CC_B];
+                const size_t nalso = coltree_filter(nt[j].tree, cs[j].c, b0, b1, nulls_undecided, also);
+                for (size_t x = start, y = 0; x < m && y < nalso;) {
+                    const uint32_t p = out[x] & ~CC_UNDECIDED, q = also[y] & ~CC_UNDECIDED;
+                    if (p == q) out[o++] = out[x] | also[y];
+                    x += p <= q;
+                    y += q <= p;
+                }
+                m = o;
+                continue;
+            }
             for (size_t x = start; x < m; x++) {
                 uint32_t p = out[x], i = p & ~CC_UNDECIDED;
-                int r = test_one(cs[j], i, &nt[j], nulls_undecided);
+                int r = test_term(&cs[j], i, &nt[j], nulls_undecided);
                 if (r == 0) continue;
                 out[o++] = r < 0 ? (p | CC_UNDECIDED) : p;
             }
@@ -262,20 +304,23 @@ static size_t filter(Table *t, ColCache **cs, const NumTerm *nt, int n, size_t l
 size_t colcache_filter_at(Table *t, const NumTerm *nt, int n, const uint32_t *pos, size_t m, bool nulls_undecided, uint32_t *out) {
     enum { MAXT = 8 };
     if (n < 1 || n > MAXT) return (size_t)-1;
-    ColCache *cs[MAXT];
+    TermCols cs[MAXT];
     for (int j = 0; j < n; j++) {
-        if (!(cs[j] = cc_get(t, nt[j].col))) return (size_t)-1;
-        cc_first_fill(cs[j], t);
-        for (size_t b = 0; b < cc_nblocks(cs[j]->n); b++) cc_block(cs[j], t, b);
+        if (!term_cols(t, &nt[j], &cs[j])) return (size_t)-1;
+        for (int i = 0; i < cs[j].n; i++) {
+            ColCache *c = cs[j].c[i];
+            cc_first_fill(c, t);
+            for (size_t b = 0; b < cc_nblocks(c->n); b++) cc_block(c, t, b);
+        }
     }
     size_t o = 0;
     for (size_t x = 0; x < m; x++) {
         const uint32_t p = pos[x];
-        if (x + 16 < m) __builtin_prefetch(&cs[0]->iv[pos[x + 16]]);
+        if (x + 16 < m) __builtin_prefetch(&cs[0].c[0]->iv[pos[x + 16]]);
         uint32_t flag = 0;
         int r = 1;
         for (int j = 0; j < n && r; j++) {
-            r = test_one(cs[j], p, &nt[j], nulls_undecided);
+            r = test_term(&cs[j], p, &nt[j], nulls_undecided);
             if (r < 0) flag = CC_UNDECIDED;
         }
         if (r) out[o++] = p | flag;
@@ -288,13 +333,16 @@ size_t colcache_filter_at(Table *t, const NumTerm *nt, int n, const uint32_t *po
 bool colcache_worth(Table *t, const NumTerm *nt, int n, size_t rows) {
     bool all = true;
     for (int j = 0; j < n; j++) {
-        ColCache *c = cc_get(t, nt[j].col);
-        if (!c) return false;
-        size_t nb = cc_nblocks(c->n), unread = 0;
-        for (size_t b = 0; b < nb; b++) unread += __atomic_load_n(&c->bver[b], __ATOMIC_RELAXED) == UINT64_MAX;
-        if (unread * 4 <= nb) continue;
-        size_t owed = __atomic_add_fetch(&c->owed, rows, __ATOMIC_RELAXED);
-        all &= owed > c->n / 8;
+        TermCols o;
+        if (!term_cols(t, &nt[j], &o)) return false;
+        for (int i = 0; i < o.n; i++) {
+            ColCache *c = o.c[i];
+            size_t nb = cc_nblocks(c->n), unread = 0;
+            for (size_t b = 0; b < nb; b++) unread += __atomic_load_n(&c->bver[b], __ATOMIC_RELAXED) == UINT64_MAX;
+            if (unread * 4 <= nb) continue;
+            size_t owed = __atomic_add_fetch(&c->owed, rows, __ATOMIC_RELAXED);
+            all &= owed > c->n / 8;
+        }
     }
     return all;
 }
@@ -303,8 +351,18 @@ bool colcache_tests(Table *t, const NumTerm *nt, int n, ColTests *out) {
     if (n < 1 || n > (int)(sizeof out->t / sizeof *out->t)) return false;
     out->n = n;
     for (int j = 0; j < n; j++) {
-        ColCache *c = cc_get(t, nt[j].col);
-        if (!c) return false;
+        TermCols o;
+        if (!term_cols(t, &nt[j], &o)) return false;
+        for (int i = 0; nt[j].tree && i < o.n; i++) {
+            cc_first_fill(o.c[i], t);
+            for (size_t b = 0; b < cc_nblocks(o.c[i]->n); b++) cc_block(o.c[i], t, b);
+        }
+        if (nt[j].tree) {
+            out->t[j] = (ColTest){.term = nt[j]};
+            memcpy(out->t[j].of, o.c, sizeof *o.c * (size_t)o.n);
+            continue;
+        }
+        ColCache *c = o.c[0];
         cc_first_fill(c, t);
         bool ints = true, small = true, medium = true;
         for (size_t b = 0; b < cc_nblocks(c->n); b++) {
@@ -315,7 +373,7 @@ bool colcache_tests(Table *t, const NumTerm *nt, int n, ColTests *out) {
         }
         const Value k = nt[j].k;
         ints &= k.type == VT_INT;
-        out->t[j] = (ColTest){.kind = ints ? NULL : c->kind, .iv = c->iv, .term = nt[j]};
+        out->t[j] = (ColTest){.kind = ints ? NULL : c->kind, .iv = c->iv, .long_text = has_long_text(c), .term = nt[j]};
         if (ints && small && k.u.i >= INT8_MIN && k.u.i <= INT8_MAX) out->t[j].i8 = c->i8;
         else if (ints && medium && k.u.i >= INT16_MIN && k.u.i <= INT16_MAX) out->t[j].i16 = c->i16;
     }
@@ -342,14 +400,20 @@ bool colcache_tests(Table *t, const NumTerm *nt, int n, ColTests *out) {
 static size_t pass_one(const ColTest *t, const uint32_t *pos, const uint32_t *idx, size_t m, uint32_t *out) {
     size_t o = 0;
     const int64_t k = t->term.k.u.i;
-    if (t->i8) {
+    if (t->term.tree) {
+        for (size_t x = 0; x < m; x++) {
+            const uint32_t i = idx ? idx[x] : (uint32_t)x;
+            const int r = coltree_at(t->term.tree, t->of, pos[i & ~CC_UNDECIDED], false);
+            if (r) out[o++] = i | (r < 0 ? CC_UNDECIDED : 0);
+        }
+    } else if (t->i8) {
         PASS_ALL(t->i8)
     } else if (t->i16) {
         PASS_ALL(t->i16)
     } else if (!t->kind) {
         PASS_ALL(t->iv)
     } else {
-        const ColCache c = {.kind = (uint8_t *)t->kind, .iv = (int64_t *)t->iv};
+        const ColCache c = {.kind = (uint8_t *)t->kind, .iv = (int64_t *)t->iv, .long_text = t->long_text};
         for (size_t x = 0; x < m; x++) {
             uint32_t i = idx ? idx[x] : (uint32_t)x;
             int r = test_one(&c, pos[i & ~CC_UNDECIDED], &t->term, false);
@@ -369,10 +433,10 @@ size_t colcache_pass(const ColTests *c, const uint32_t *pos, size_t m, uint32_t 
 
 /* ---- terms ---- */
 
-static bool term_of(EvalCtx *ctx, const Expr *w, const Table *t, bool texts, NumTerm *out) {
+bool colcache_term(EvalCtx *ctx, const Expr *w, const Table *t, NumTerm *out) {
     if (w->kind != EX_BINARY) return false;
     OpKind op = w->op;
-    if (texts && (op == OP_IS || op == OP_ISNOT) && w->a->kind == EX_COLUMN && w->a->depth == 0 && w->a->col >= 0 &&
+    if ((op == OP_IS || op == OP_ISNOT) && w->a->kind == EX_COLUMN && w->a->depth == 0 && w->a->col >= 0 &&
         w->a->col < t->ncols && w->b->kind == EX_LITERAL && w->b->lit.type == VT_NULL) {
         *out = (NumTerm){.col = w->a->col, .op = op == OP_IS ? OP_EQ : OP_NE, .k = v_null()};
         return true;
@@ -386,14 +450,13 @@ static bool term_of(EvalCtx *ctx, const Expr *w, const Table *t, bool texts, Num
     }
     if (c->kind != EX_COLUMN || c->depth != 0 || c->col < 0 || c->col >= t->ncols || !expr_fixed(k)) return false;
     const int aff = col_cmp_aff(t, c->col);
-    if (aff == AFF_TEXT && !texts) return false;
     DbError *saved = ctx->err, scratch = {0};
     ctx->err = &scratch;
     Value v;
     bool ok = eval_expr(ctx, k, &v);
     ctx->err = saved;
     if (!ok) return false;
-    if (v.type == VT_TEXT && texts && !w->coll && (aff == AFF_TEXT || k->kind == EX_LITERAL) && (aff == AFF_TEXT || aff == AFF_NONE)) {
+    if (v.type == VT_TEXT && !w->coll && (aff == AFF_TEXT || k->kind == EX_LITERAL) && (aff == AFF_TEXT || aff == AFF_NONE)) {
         *out = (NumTerm){.col = c->col, .op = op, .k = v, .prefix = text_prefix(v.u.s, v.n), .whole = text_whole(v.u.s, v.n)};
         return true;
     }
@@ -413,7 +476,15 @@ static void chain(const Expr *w, const Expr **terms, int *n, int max) {
     (*n)++;
 }
 
-int colcache_terms(EvalCtx *ctx, const Expr *w, const Table *t, NumTerm *out, int max, bool texts, bool *all) {
+/* w as a term, or as a tree of terms. */
+static bool any_term(EvalCtx *ctx, const Expr *w, const Table *t, NumTerm *out) {
+    if (colcache_term(ctx, w, t, out)) return true;
+    const ColTree *x = coltree_of(ctx, w, t);
+    if (x) *out = (NumTerm){.col = x->cols[0], .tree = x};
+    return x != NULL;
+}
+
+int colcache_terms(EvalCtx *ctx, const Expr *w, const Table *t, NumTerm *out, int max, bool *all) {
     enum { MAXC = 64 };
     const Expr *terms[MAXC];
     int n = 0, k = 0;
@@ -421,7 +492,7 @@ int colcache_terms(EvalCtx *ctx, const Expr *w, const Table *t, NumTerm *out, in
     if (!w) return 0;
     chain(w, terms, &n, MAXC);
     if (n > MAXC) return 0;
-    while (k < n && k < max && term_of(ctx, terms[k], t, texts, &out[k])) k++;
+    while (k < n && k < max && any_term(ctx, terms[k], t, &out[k])) k++;
     *all = k == n;
     return k;
 }

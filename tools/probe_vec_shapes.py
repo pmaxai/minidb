@@ -50,7 +50,7 @@ def shape(r, dims):
     n = al or "c"
     item = "chunks" + (" " + al if al else r.choice([" c", " AS c"]))
     d = f"{fn}({n}.v, {q})" if r.random() < 0.8 else f"{fn}({q}, {n}.v)"
-    some = r.choice(["", "", f" AND {n}.id > {r.randint(1, 200)}", f" AND {n}.lang = 'en'", f" AND {n}.doc IN (1, 2, 3, 4)", f" AND {d} < {r.choice([0.3, 0.8, 9.0])}", f" AND {n}.doc BETWEEN 2 AND 9", f" AND {n}.lang <> 'de'", f" AND ({n}.lang = 'fr' OR {n}.id % 2 = 0)"])
+    some = r.choice(["", "", f" AND {n}.id > {r.randint(1, 200)}", f" AND {n}.lang = 'en'", f" AND {n}.doc IN (1, 2, 3, 4)", f" AND {d} < {r.choice([0.3, 0.8, 9.0])}", f" AND {n}.doc BETWEEN 2 AND 9", f" AND {n}.lang <> 'de'", f" AND {n}.lang IN ('de', 'fr')", f" AND ({n}.doc < 5 OR {n}.doc > 25)", f" AND {n}.doc NOT IN (2, 3, 9) AND {n}.lang = 'en'", f" AND {n}.id % 3 = 1", f" AND NOT ({n}.lang = 'en')", f" AND ({n}.lang = 'fr' OR {n}.id % 2 = 0)"])
     there = f"{n}.v IS NOT NULL"
     k = r.randint(0, 17)
     if k in (0, 1):

@@ -71,6 +71,10 @@ tools/param_shell.py probe_triggers.py --rounds 8
 ./minidb probe_fts_shapes.py --rounds 25
 ./minidb-check probe_fts_shapes.py --rounds 5 --file
 tools/param_shell.py probe_fts_shapes.py --rounds 6
+./minidb probe_json_skim.py --n 8000
+./minidb-check probe_json_skim.py --n 3000
+./minidb probe_filter_scan.py --sqlite --rows 2500
+./minidb-check probe_filter_scan.py --sqlite --rows 2100 --queries 100
 ./minidb probe_vec_shapes.py --rounds 6
 ./minidb-check probe_vec_shapes.py --rounds 2 --file
 ./minidb probe_fts_topk.py --rows 400 --dml 0.05

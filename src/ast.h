@@ -226,7 +226,7 @@ typedef struct FromItem {
     bool stored;           /* read by a stored view or trigger: no TEMP table is meant (temp.h) */
     const char *alias;     /* NULL if none */
     bool is_func;          /* name(args): a table-valued function */
-    const char *indexed_by; /* INDEXED BY name (checked to exist), or NULL */
+    const char *indexed_by; /* INDEXED BY name (checked to exist), "" for NOT INDEXED, or NULL */
     uint32_t indexed_by_off;
     bool lateral;          /* … whose args read earlier FROM items (bound to them; run per row) */
     Expr **args;
@@ -526,7 +526,7 @@ typedef struct Update {
     uint32_t table_off;
     char schema;           /* as FromItem.schema */
     const char *alias;     /* UPDATE t AS alias, or NULL */
-    const char *indexed_by; /* … INDEXED BY (checked to exist), or NULL */
+    const char *indexed_by; /* … INDEXED BY (checked to exist), "" (NOT INDEXED) or NULL */
     uint32_t indexed_by_off;
     const char **cols;
     uint32_t *col_offs;
@@ -545,7 +545,7 @@ typedef struct Delete {
     uint32_t table_off;
     char schema;           /* as FromItem.schema */
     const char *alias;     /* DELETE FROM t AS alias, or NULL */
-    const char *indexed_by; /* … INDEXED BY (checked to exist), or NULL */
+    const char *indexed_by; /* … INDEXED BY (checked to exist), "" (NOT INDEXED) or NULL */
     uint32_t indexed_by_off;
     Expr *where;
     size_t *at, nat;       /* not NULL: the rows by position (fkey_act.c) */

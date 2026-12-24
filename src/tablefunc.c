@@ -1,5 +1,6 @@
 /* Table-valued functions in FROM: see exec_int.h. */
 #include "exec_int.h"
+#include "jsonskim.h"
 #include "jsonv.h"
 #include "func_json.h"
 #include "pragma.h"
@@ -95,6 +96,7 @@ typedef struct EachCtx {
     Table *t;
     EvalCtx *ctx;
     bool binary; /* arrays and objects as JSONB */
+    bool ids, paths; /* those columns are read */
 } EachCtx;
 
 static void each_row(void *ud, const Jv *v, Value key, int64_t id, int64_t parent, const char *fullkey, size_t fklen,
@@ -107,10 +109,10 @@ static void each_row(void *ud, const Jv *v, Value key, int64_t id, int64_t paren
     const char *tn = jv_type_name(v);
     vals[2] = v_text(tn, (uint32_t)strlen(tn));
     vals[3] = container ? v_null() : vals[1];
-    vals[4] = v_int(id);
-    vals[5] = parent < 0 ? v_null() : v_int(parent);
-    vals[6] = v_text(fullkey, (uint32_t)fklen);
-    vals[7] = v_text(path, (uint32_t)plen);
+    vals[4] = ec->ids ? v_int(id) : v_null();
+    vals[5] = parent < 0 || !ec->ids ? v_null() : v_int(parent);
+    vals[6] = ec->paths ? v_text(fullkey, (uint32_t)fklen) : v_null();
+    vals[7] = ec->paths ? v_text(path, (uint32_t)plen) : v_null();
     table_insert(ec->t, vals);
     /* the value of an array or object stays JSON for JSON functions that
      * read it in this statement (the row is not moved) */
@@ -128,42 +130,74 @@ static bool is_each(const FromItem *s, bool *tree, bool *binary) {
     return false;
 }
 
+/* The rows of json_each(doc, path) from the one array or object at the path,
+ * without a tree of the rest of the text. False: not so plain (jsonskim.h). */
+static bool each_skimmed(EvalCtx *ctx, Value doc, Value path, EachCtx *ec) {
+    SkimStep step[SKIM_STEPS];
+    Jv at;
+    if (ec->ids || doc.type != VT_TEXT || path.type != VT_TEXT) return false;
+    const int n = json_skim_path(path.u.s, path.n, step);
+    if (n < 1) return false; /* (all of it is read anyway) */
+    const SkimRc rc = json_skim(doc.u.s, doc.n, step, n, &at);
+    if (rc != SKIM_FOUND) return rc == SKIM_NONE;
+    if (at.t != JV_ARRAY && at.t != JV_OBJECT) {
+        each_row(ec, &at, v_null(), 0, -1, path.u.s, path.n, path.u.s, path.n);
+        return true;
+    }
+    const Jv *j = jv_parse(ctx->arena, at.s, at.n, NULL);
+    if (j) jv_each(ctx->arena, j, path.u.s, path.n, ec->paths, each_row, ec);
+    return j != NULL;
+}
+
 /* json_each(json [, path]) / json_tree(json [, path]): one row per
- * element (key, value, type, atom, id, parent, fullkey, path). */
-static Table *json_each_fn(FromItem *s, EvalCtx *ctx, bool tree, bool binary) {
+ * element (key, value, type, atom, id, parent, fullkey, path), into t (it has
+ * none yet). */
+static bool each_rows(FromItem *s, EvalCtx *ctx, bool tree, bool binary, Table *t) {
     DbError *err = ctx->err;
     const char *fname = binary ? (tree ? "jsonb_tree" : "jsonb_each") : tree ? "json_tree" : "json_each";
     if (s->nargs < 1 || s->nargs > 2) {
         db_error(err, "wrong_argument_count", s->off, "%s() takes 1 or 2 arguments", fname);
         db_error_hint(err, "%s(json) or %s(json, path)", fname, fname);
-        return NULL;
+        return false;
     }
     Value doc, path = v_text("$", 1);
     /* (a lateral call's args are bound to the FROM items before it) */
-    if ((!s->lateral && !bind_expr(s->args[0], NULL, err)) || !eval_expr(ctx, s->args[0], &doc)) return NULL;
+    if ((!s->lateral && !bind_expr(s->args[0], NULL, err)) || !eval_expr(ctx, s->args[0], &doc)) return false;
     if (s->nargs > 1 &&
         ((!s->lateral && !bind_expr(s->args[1], NULL, err)) || !eval_expr(ctx, s->args[1], &path))) {
-        return NULL;
+        return false;
     }
-    Table *t = table_function_shape(s);
-    if (doc.type == VT_NULL || path.type == VT_NULL) return t;
+    if (doc.type == VT_NULL || path.type == VT_NULL) return true;
+    const bool *used = s->lateral ? s->used : NULL; /* (known when all is bound: joins bind their subqueries first) */
+    EachCtx ec = {t, ctx, binary, !used || used[4] || used[5], !used || used[6] || used[7]};
+    if (!tree && each_skimmed(ctx, doc, path, &ec)) {
+        for (size_t i = 0; i < t->rows.len; i++) t->rows.items[i]->rowid--;
+        return true;
+    }
     Jv *j = json_tree_of(ctx, doc);
     if (!j) {
-        table_free(t);
         db_error(err, "syntax_error", s->args[0]->off, "malformed JSON");
         db_error_hint(err, "expected JSON text such as '{\"a\": 1}' or '[1, 2]'");
-        return NULL;
+        return false;
     }
     Value pt = value_to_text(ctx->arena, path);
-    EachCtx ec = {t, ctx, binary};
     if (jv_walk(ctx->arena, j, pt.u.s, pt.n, tree, each_row, &ec) == JV_PATHERR) {
-        table_free(t);
         db_error(err, "syntax_error", s->args[1]->off, "bad JSON path: '%.*s'", (int)pt.n, pt.u.s);
         db_error_hint(err, "a JSON path starts with $, then .key, .\"key\", [index] or [#-n], e.g. '$.a[0]'");
-        return NULL;
+        return false;
     }
     for (size_t i = 0; i < t->rows.len; i++) t->rows.items[i]->rowid--; /* (SQLite counts them from 0) */
-    return t;
+    return true;
+}
+
+bool table_function_again(FromItem *s, EvalCtx *ctx, Table *t, bool *ok) {
+    bool tree = false, binary = false;
+    if (!is_each(s, &tree, &binary)) return false;
+    t->rows.len = 0;
+    t->last_rowid = 0;
+    table_touch(t);
+    *ok = each_rows(s, ctx, tree, binary, t);
+    return true;
 }
 
 enum { SERIES_ROWS_MAX = 20 * 1000 * 1000 };
@@ -278,7 +312,12 @@ bool no_table_function(const FromItem *s, DbError *err) {
 
 Table *table_function(FromItem *s, EvalCtx *ctx) {
     bool tree = false, binary = false;
-    if (is_each(s, &tree, &binary)) return json_each_fn(s, ctx, tree, binary);
+    if (is_each(s, &tree, &binary)) {
+        Table *t = table_function_shape(s);
+        if (each_rows(s, ctx, tree, binary, t)) return t;
+        table_free(t);
+        return NULL;
+    }
     if (is_series(s)) return series_fn(s, ctx);
     int kind = pragma_kind_of(s->name);
     if (kind >= 0) { /* (some of the listings are the main session's own) */

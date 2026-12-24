@@ -191,7 +191,7 @@ static bool copy_setup(Scan *sc, const Select *s, Expr *const *calls, const AggK
         if (!sc->cc_n || sc->ix || sc->narrowed || t->rows.len >= CC_UNDECIDED) return false;
         NumTerm nt[8];
         bool every;
-        int k = colcache_terms(sc->ctx, s->where, t, nt, 8, true, &every);
+        int k = colcache_terms(sc->ctx, s->where, t, nt, 8, &every);
         if (k <= 0 || !every) return false;
         uint32_t *pos = arena_alloc_raw(sc->ctx->arena, sizeof(uint32_t) * (t->rows.len + 1));
         size_t m = colcache_filter(t, nt, k, 0, t->rows.len, false, pos);
@@ -687,7 +687,7 @@ bool scan_col_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     if (s->where) {
         NumTerm nt[8];
         bool every;
-        int nk = colcache_terms(sc->ctx, s->where, t, nt, 8, true, &every);
+        int nk = colcache_terms(sc->ctx, s->where, t, nt, 8, &every);
         if (nk <= 0 || !every) return true;
         uint32_t *fp = arena_alloc_raw(sc->ctx->arena, sizeof(uint32_t) * (n + 1));
         m = colcache_filter(t, nt, nk, 0, n, false, fp);
