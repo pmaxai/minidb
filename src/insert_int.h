@@ -19,12 +19,15 @@ typedef struct InsertBuf {
     bool as_given;     /* excluded.* may show the values without the columns' types: they are kept, */
     VEC(Value *) given; /* per row and target (insert_excluded) */
     bool filled;       /* the rows are complete (insert_fill) */
+    long long stored;  /* rows insert_upsert stored as new ones (not updates) */
 } InsertBuf;
 
 /* Defaults and generated columns of every row of b. */
 bool insert_fill(InsertBuf *b, Cons *cs, DbError *err);
 /* insert_fill, the constraint checks; stores the rows only if all pass. */
 bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err);
+/* … of an INSERT with ON CONFLICT clauses. */
+bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err);
 /* The rowid that new row full (raw as given) names, if any. */
 bool insert_rowid(const InsertBuf *b, const Value *raw, const Value *full, int64_t *rowid);
 /* What excluded.* is for new row r (its values: full; own: the rowid it has

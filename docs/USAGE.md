@@ -305,7 +305,7 @@ UPDATE c SET (first, n) = ('Di', n * 10) WHERE last = 'Ng';
   SELECT * FROM seen;
   {"ok": true, "columns": ["url", "hits"], "rows": [["/a", 5], ["/b", 1]]}
   ```
-  Not yet: triggers, `WITHOUT ROWID` tables.
+  Not yet: `WITHOUT ROWID` tables.
 - Operators: all of SQLite's, including `IS [NOT] DISTINCT FROM`. `LIMIT`
   and `OFFSET` take an integer (or text or a real that is one); `NULL`,
   `1.5` or `'abc'` fail with "datatype mismatch", as in SQLite.
@@ -675,6 +675,45 @@ SELECT name, count(*) FROM users GROUP BY name ORDER BY name;
 SELECT 'abc  ' = 'abc' COLLATE RTRIM, 'ABC' < 'abd' COLLATE NOCASE;
 {"ok": true, "columns": ["'abc  ' = 'abc' COLLATE RTRIM", "'ABC' < 'abd' COLLATE NOCASE"], "rows": [[1, 1]]}
 ```
+
+### Triggers
+
+`CREATE [TEMP] TRIGGER [IF NOT EXISTS] name [BEFORE | AFTER | INSTEAD OF]
+INSERT | DELETE | UPDATE [OF column, …] ON table [FOR EACH ROW]
+[WHEN condition] BEGIN statement; … END;` as in SQLite, with `NEW.column`,
+`OLD.column` and `RAISE(IGNORE)`, `RAISE(ABORT | FAIL | ROLLBACK, message)`:
+
+```sql
+CREATE TABLE stock (item TEXT PRIMARY KEY, qty INTEGER);
+CREATE TABLE audit (n INTEGER PRIMARY KEY, what TEXT);
+CREATE TRIGGER stock_low AFTER UPDATE OF qty ON stock WHEN new.qty < 3 AND old.qty >= 3 BEGIN
+  INSERT INTO audit(what) VALUES (new.item || ' is low: ' || new.qty);
+END;
+CREATE TRIGGER stock_check BEFORE UPDATE ON stock BEGIN
+  SELECT RAISE(ABORT, 'not enough in stock') WHERE new.qty < 0;
+END;
+INSERT INTO stock VALUES ('tea', 5), ('rice', 9);
+UPDATE stock SET qty = qty - 4;
+SELECT what FROM audit;
+-- {"ok": true, "columns": ["what"], "rows": [["tea is low: 1"]]}
+UPDATE stock SET qty = qty - 4;
+-- {"ok": false, "error": {"code": "check_violation", "message": "not enough in stock", "line": 12, "column": 1, "hint": "trigger stock_check on stock refused the row with RAISE; see its text in minidb_schema"}}
+```
+
+- A statement and all its triggers are one change: they are kept or undone
+  together. The newest trigger runs first; `changes()` counts the
+  statement's own rows, `total_changes()` those of triggers, too.
+- A trigger does not start itself again (SQLite's default,
+  `recursive_triggers` off); others may start each other 100 levels deep.
+  Rows that `OR REPLACE` deletes start no `DELETE` triggers (same default).
+- `INSTEAD OF` triggers make a view accept `INSERT`, `UPDATE` and `DELETE`.
+- `minidb_schema` lists them (`type` = `trigger`), `--describe` under their
+  table; `DROP TRIGGER [IF EXISTS] name`, or with the table.
+- A table with triggers for a statement is changed row by row (about 2 µs a
+  row and trigger statement); tables without cost nothing.
+- Not as in SQLite: `TEMP` triggers only on `TEMP` tables, and `ALTER TABLE`
+  does not rewrite triggers that name the table (in their statements) or the
+  column: it says which one to drop first.
 
 ## Requests and parameters (`--requests`)
 
@@ -1183,16 +1222,51 @@ SELECT rowid, snippet(notes, -1, '[', ']', '…', 4) FROM notes WHERE notes MATC
 -- {"ok": true, "columns": ["rowid", "snippet(notes, -1, '[', ']', '…', 4)"], "rows": [[10, "…arrived at the [depot]"], [12, "The new [café] opens…"]]}
 ```
 
+### An index over another table's text
+
+`content = 'table'` (and `content_rowid = 'column'`) makes the keyword table
+an index over the text of another table, as in SQLite: `'rebuild'` fills it,
+triggers keep it in step:
+
+```sql
+CREATE TABLE docs (id INTEGER PRIMARY KEY, title TEXT, body TEXT);
+INSERT INTO docs VALUES (1, 'Harbour', 'Night train to Lisbon'), (2, 'Rail', 'The train was late');
+CREATE VIRTUAL TABLE docs_fts USING fts5(title, body, content='docs', content_rowid='id');
+INSERT INTO docs_fts(docs_fts) VALUES ('rebuild');
+CREATE TRIGGER docs_ai AFTER INSERT ON docs BEGIN
+  INSERT INTO docs_fts(rowid, title, body) VALUES (new.id, new.title, new.body);
+END;
+CREATE TRIGGER docs_ad AFTER DELETE ON docs BEGIN
+  INSERT INTO docs_fts(docs_fts, rowid, title, body) VALUES ('delete', old.id, old.title, old.body);
+END;
+CREATE TRIGGER docs_au AFTER UPDATE ON docs BEGIN
+  INSERT INTO docs_fts(docs_fts, rowid, title, body) VALUES ('delete', old.id, old.title, old.body);
+  INSERT INTO docs_fts(rowid, title, body) VALUES (new.id, new.title, new.body);
+END;
+UPDATE docs SET body = 'The bus was late' WHERE id = 2;
+INSERT INTO docs(title, body) VALUES ('Timetable', 'Trains and more trains; one train at noon');
+SELECT d.id, d.title, snippet(docs_fts, 1, '[', ']', '…', 4) AS hit FROM docs_fts JOIN docs d ON d.id = docs_fts.rowid WHERE docs_fts MATCH 'train' ORDER BY rank;
+-- {"ok": true, "columns": ["id", "title", "hit"], "rows": [[1, "Harbour", "Night [train] to Lisbon"], [3, "Timetable", "…one [train] at noon"]]}
+```
+
+The keyword table holds copies of the texts here (SQLite's reads the other
+table each time): until `'rebuild'` or an `INSERT` it is empty, and without
+the triggers it goes on showing the old text. `'delete-all'` empties it.
+With `content = ''` the texts can still be read (SQLite's gives `NULL`).
+The same triggers work for vectors: `INSERT INTO docs_vec(id, emb) VALUES
+(new.id, embed(new.body))`; a generated column needs none.
+
 SQLite's maintenance commands for fts5 tables are accepted (`optimize`,
-`rebuild`, `integrity-check`, `merge`, `automerge`, …) and have nothing to
-do: the index always matches the table. Only the `rank` setting is
-refused; `ORDER BY bm25(t, w1, w2)` takes column weights in the query.
+`integrity-check`, `merge`, `automerge`, …) and have nothing to do: the
+index always matches the table (so does `rebuild` on a table with its own
+text). Only the `rank` setting is refused; `ORDER BY bm25(t, w1, w2)` takes
+column weights in the query.
 
 ```sql
 INSERT INTO notes(notes) VALUES ('optimize');
 -- {"ok": true, "changes": 1}
 INSERT INTO notes(notes) VALUES ('nosuch');
--- {"ok": false, "error": {"code": "syntax_error", "message": "unknown fts5 command: 'nosuch'", "line": 6, "column": 19, "hint": "expected one of optimize, rebuild, integrity-check, flush, merge, automerge, usermerge, crisismerge, deletemerge, pgsz, hashsize, secure-delete"}}
+-- {"ok": false, "error": {"code": "syntax_error", "message": "unknown fts5 command: 'nosuch'", "line": 6, "column": 19, "hint": "expected one of optimize, rebuild, integrity-check, flush, merge, automerge, usermerge, crisismerge, deletemerge, pgsz, hashsize, secure-delete, delete, delete-all"}}
 ```
 
 `WHERE t MATCH 'constant'` uses a posting index (word → rows and how
@@ -1298,6 +1372,5 @@ built in memory first; add a `LIMIT`).
 
 ## Planned (not done yet)
 
-Triggers; `WITHOUT ROWID` tables; indexes on expressions as access paths; a keyword top-k that skips
-hopeless rows; a vector search at recall 0.95 ten times faster than the
-exact one (SPEC stage 11; about twice now on the benchmark's data).
+`WITHOUT ROWID` tables; `ALTER TABLE` that rewrites triggers; `TEMP`
+triggers on stored tables; a stored `rank` function for fts5 tables.

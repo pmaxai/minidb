@@ -1,0 +1,52 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["last_insert_rowid()", "changes()", "total_changes()"], "rows": [[2, 2, 8]]}
+{"ok": true, "columns": ["n", "m"], "rows": [[1, "t3 -1 -1"], [2, "t2 1"], [3, "t1 1 1 0 2"], [4, "t3 -1 -1"], [5, "t2 2"], [6, "t1 2 2 0 5"]]}
+{"ok": true, "changes": 6}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["m"], "rows": [["t3 1 1"], ["t4 5->101"], ["t3 7 7"], ["t2 7"], ["t1 7 7 6 18"], ["t4 101->102"], ["t5 n->101"], ["t4 6->7"], ["t5 n->6"], ["t4 7->8"], ["t5 n->7"], ["t6 7"], ["t6 8"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "check_violation", "message": "no 42", "line": 20, "column": 1, "hint": "trigger t7 on t refused the row with RAISE; see its text in minidb_schema"}}
+{"ok": true, "columns": ["count(*)"], "rows": [[1]]}
+{"ok": true, "columns": ["id", "a"], "rows": [[2, 44]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "cannot modify v because it is a view", "line": 28, "column": 13, "hint": "a view is a stored query: change the tables it reads instead"}}
+{"ok": true, "columns": ["id", "d"], "rows": [[1, 204], [2, 88], [3, 62]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["a"], "rows": [[102], [44], [31], [1], [2]]}
+{"ok": true, "columns": ["type", "name", "table_name", "sql"], "rows": [["trigger", "t6", "t", "CREATE TRIGGER t6 AFTER DELETE ON t WHEN old.a > 6 BEGIN INSERT INTO log(m) VALUES ('t6 ' || old.a); END"], ["trigger", "v1", "v", "CREATE TRIGGER v1 INSTEAD OF INSERT ON v BEGIN INSERT INTO t(id, a) VALUES (new.id, new.d / 2); END"]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "trigger t1 already exists", "line": 36, "column": 16, "hint": "choose another name, or DROP TRIGGER \"t1\" first"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.nope", "line": 37, "column": 28, "hint": "tables: log, t, v, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "cannot create INSTEAD OF trigger on table: t", "line": 38, "column": 39, "hint": "expected BEFORE or AFTER: INSTEAD OF is for views"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "cannot create AFTER trigger on view: v", "line": 39, "column": 34, "hint": "expected INSTEAD OF: a view has no rows of its own to change"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "trigger cannot use variables", "line": 40, "column": 69, "hint": "expected values, or NEW.column and OLD.column, found '?1'"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'CREATE': syntax error", "line": 41, "column": 42, "hint": "expected INSERT, UPDATE, DELETE, SELECT or END (a trigger ends with \"; END;\"), found 'CREATE'"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nope", "line": 42, "column": 34, "hint": "columns of t: id, a, b"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "RAISE() may only be used within a trigger-program", "line": 43, "column": 8, "hint": "expected in CREATE TRIGGER … BEGIN SELECT RAISE(ABORT, 'message') WHERE …; END"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.nolog", "line": 45, "column": 1, "hint": "in trigger x of t: did you mean 'log'? tables: log, t, v, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "no such trigger: x", "line": 47, "column": 14, "hint": "did you mean 't1', 't2' or 't3'? triggers: t1, t2, t3, t4, t5, t6, t7, t8, r1, v1, v2"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "error in trigger t4: it names column a", "line": 49, "column": 27, "hint": "DROP TRIGGER \"t4\", then ALTER TABLE, then create it again with the new name (its text is in minidb_schema)"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 26}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["m"], "rows": [["t3 -1 -1"], ["t2 6"], ["t1 6 6 26 84"]]}

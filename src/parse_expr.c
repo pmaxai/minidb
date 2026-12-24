@@ -479,7 +479,23 @@ static Expr *parse_function(Parser *p, const Token *name_tok) {
     e->name = tok_name(p, name_tok);
     advance(p); /* ( */
     VEC(Expr *) args = {0};
-    if (accept_op(p, "*")) {
+    if (tok_is_kw(name_tok, "RAISE") && (tok_is_kw(&p->tok, "IGNORE") || tok_is_kw(&p->tok, "ABORT") || tok_is_kw(&p->tok, "FAIL") || tok_is_kw(&p->tok, "ROLLBACK"))) {
+        if (!p->in_trigger) {
+            db_error(p->err, "syntax_error", name_tok->off, "RAISE() may only be used within a trigger-program");
+            db_error_hint(p->err, "expected in CREATE TRIGGER … BEGIN SELECT RAISE(ABORT, 'message') WHERE …; END");
+            return NULL;
+        }
+        Expr *what = new_expr(p, EX_LITERAL, p->tok.off); /* RAISE(IGNORE), RAISE(ABORT | FAIL | ROLLBACK, message) */
+        const char *word = tok_name(p, &p->tok);
+        what->lit = v_text(word, (uint32_t)strlen(word));
+        const bool message = !tok_is_kw(&p->tok, "IGNORE");
+        advance(p);
+        vec_push(&args, what);
+        if (message && expect_op(p, ",")) {
+            Expr *text = parse_expr(p, 0);
+            if (text) vec_push(&args, text);
+        }
+    } else if (accept_op(p, "*")) {
         e->star_arg = true;
     } else if (!tok_is_op(&p->tok, ")")) {
         if (accept_kw(p, "DISTINCT")) e->distinct = true;
@@ -664,6 +680,11 @@ Expr *parse_param(Parser *p) {
     int idx = param_index(p, &t);
     if (!idx) return NULL;
     const Params *pv = p->params;
+    if (p->in_trigger) {
+        db_error(p->err, "syntax_error", t.off, "trigger cannot use variables");
+        db_error_hint(p->err, "expected values, or NEW.column and OLD.column, found '%.*s'", (int)t.n, t.p);
+        return NULL;
+    }
     if (!pv) {
         db_error(p->err, "wrong_argument_count", t.off, "no value for parameter %.*s", (int)t.n, t.p);
         db_error_hint(p->err, "a statement with parameters needs values for them: send it with ./minidb --requests "

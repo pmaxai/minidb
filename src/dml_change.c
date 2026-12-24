@@ -9,6 +9,7 @@
 #include "xvals.h"
 #include "rows.h"
 #include "store.h"
+#include "trigger.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -134,7 +135,7 @@ static void in_table_order(Arena *a, size_t *pos, size_t n, size_t nrows) {
     }
 }
 
-bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
+bool delete_rows(Db *db, Delete *d, Output *out, DbError *err) {
     SourceList sl;
     Source src;
     if (!single_source(db, d->table, d->schema, d->table_off, &sl, &src, err)) return false;
@@ -279,7 +280,7 @@ static bool update_by_rowid(Db *db, const Update *u, Expr *const *set, const int
         one.where = eq;
         Output scratch;
         out_init(&scratch, NULL, true);
-        ok = exec_update(db, &one, off, &scratch, err);
+        ok = update_rows(db, &one, off, &scratch, err);
         changes += scratch.changes;
         out_free(&scratch);
     }
@@ -322,7 +323,7 @@ static void unflag(Db *db, bool *sel, const size_t *order, size_t n, bool *gone,
     flags_give(&db->flags, gone);
 }
 
-bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err) {
+bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err) {
     Arena *a = &db->stmt_arena;
     SourceList sl;
     Source src;
@@ -643,4 +644,22 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     if (db->partial) return false; /* (OR FAIL: the error stands) */
     out_changes(out, (long long)n);
     return true;
+}
+
+bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err) {
+    const Table *t = db_table_in(db, u->table, u->schema);
+    if (!t || !t->triggers.len) return update_rows(db, u, stmt_off, out, err);
+    TrigSet s;
+    if (!trig_set(db, t, ST_UPDATE, u, &s, err)) return false;
+    if (!trig_any(&s)) return update_rows(db, u, stmt_off, out, err);
+    return t->view_sql ? trig_view_update(db, u, &s, stmt_off, out, err) : trig_update(db, u, &s, stmt_off, out, err);
+}
+
+bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
+    const Table *t = db_table_in(db, d->table, d->schema);
+    if (!t || !t->triggers.len) return delete_rows(db, d, out, err);
+    TrigSet s;
+    if (!trig_set(db, t, ST_DELETE, NULL, &s, err)) return false;
+    if (!trig_any(&s)) return delete_rows(db, d, out, err);
+    return t->view_sql ? trig_view_delete(db, d, &s, out, err) : trig_delete(db, d, &s, out, err);
 }

@@ -545,7 +545,30 @@ typedef enum {
     ST_ROLLBACK_TO,        /* ROLLBACK [TRANSACTION] TO [SAVEPOINT] name */
     ST_CREATE_VIEW,
     ST_DROP_VIEW,
+    ST_CREATE_TRIGGER,
+    ST_DROP_TRIGGER,
 } StmtKind;
+
+/* CREATE [TEMP] TRIGGER [IF NOT EXISTS] name [BEFORE | AFTER | INSTEAD OF]
+ * DELETE | INSERT | UPDATE [OF cols] ON table [FOR EACH ROW] [WHEN when]
+ * BEGIN statement; … END; DROP TRIGGER [IF EXISTS] name (trigger.h) */
+typedef enum { TR_BEFORE = 0, TR_AFTER, TR_INSTEAD } TrigTime;
+typedef struct TriggerDef {
+    const char *name;
+    uint32_t name_off;
+    bool if_not_exists, if_exists, temp;
+    TrigTime time;
+    StmtKind event;        /* ST_INSERT, ST_UPDATE or ST_DELETE */
+    const char **cols;     /* UPDATE OF */
+    uint32_t *col_offs;
+    int ncols;
+    const char *table;
+    uint32_t table_off;
+    struct Expr *when;
+    struct Stmt **body;
+    int nbody;
+    uint32_t end_off;      /* just past END */
+} TriggerDef;
 
 /* CREATE VIEW [IF NOT EXISTS] name [(cols)] AS select; DROP VIEW [IF EXISTS] name */
 typedef struct ViewDef {
@@ -623,6 +646,7 @@ typedef struct Stmt {
     PragmaStmt *pragma;
     int nparams;           /* parameters in the text (the largest index) */
     ViewDef *view;         /* ST_CREATE_VIEW, ST_DROP_VIEW */
+    TriggerDef *trigger;   /* ST_CREATE_TRIGGER, ST_DROP_TRIGGER */
     ResultCol *ret;        /* RETURNING columns of INSERT/UPDATE/DELETE */
     int nret;
     const char *sp_name;   /* ST_SAVEPOINT, ST_RELEASE, ST_ROLLBACK_TO */

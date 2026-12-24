@@ -38,6 +38,11 @@ void table_key_free(TableKey *k) {
     free(k->name);
 }
 
+void trigger_clear(Trigger *t) {
+    free(t->name);
+    free(t->sql);
+}
+
 bool rows_threaded;
 
 void table_free(Table *t) {
@@ -69,6 +74,8 @@ void table_free(Table *t) {
         free(t->xindexes.items[i].sql);
     }
     vec_free(&t->xindexes);
+    for (size_t i = 0; i < t->triggers.len; i++) trigger_clear(&t->triggers.items[i]);
+    vec_free(&t->triggers);
     for (size_t i = 0; i < t->auto_keys.len; i++) table_key_free(&t->auto_keys.items[i]);
     vec_free(&t->auto_keys);
     for (int i = 0; i < t->nchecks; i++) free(t->checks[i].sql);
@@ -232,6 +239,12 @@ static Table *copy_def(Table *t) {
         x.name = dup_or_null(x.name);
         x.sql = dup_or_null(x.sql);
         vec_push(&c->xindexes, x);
+    }
+    for (size_t i = 0; i < t->triggers.len; i++) {
+        Trigger x = t->triggers.items[i];
+        x.name = dup_or_null(x.name);
+        x.sql = dup_or_null(x.sql);
+        vec_push(&c->triggers, x);
     }
     c->nchecks = t->nchecks;
     c->checks = t->nchecks ? xmalloc(sizeof *c->checks * (size_t)t->nchecks) : NULL;

@@ -6,6 +6,7 @@
 #include "keyidx.h"
 #include "rows.h"
 #include "store.h"
+#include "trigger.h"
 #include "vcache.h"
 
 #include <stdio.h>
@@ -344,17 +345,17 @@ bool insert_rowid(const InsertBuf *b, const Value *raw, const Value *full, int64
  * that conflicts (on a clause's target, tried in order) is skipped (DO
  * NOTHING) or turns into an UPDATE of the row it meets (DO UPDATE, with
  * excluded.*); the others are inserted. All or nothing (a savepoint). */
-static bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
+bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
     const Insert *ins = b->ins;
     Arena *a = b->a;
-    const char *tname = b->t->name;
+    const char *tname = arena_strndup(a, b->t->name, strlen(b->t->name)); /* (b->t may go: UPDATE triggers) */
     /* (a single row fails or not as a whole: nothing to undo, and no copy
      * of the table's row pointers for it) */
     for (int k = 0; k < ins->nups; k++) {
         if (!upsert_check(db, b->t, &ins->ups[k], err)) return false;
     }
     long long changes = 0;
-    if (upsert_bulk(db, b, &changes, err)) {
+    if (!b->t->triggers.len && upsert_bulk(db, b, &changes, err)) {
         if (!err->set) out_changes(out, changes);
         return !err->set;
     }
@@ -412,6 +413,7 @@ static bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
             out_init(&scratch, NULL, true);
             ok = insert_store(db, &ib, &scratch, err);
             changes += scratch.changes;
+            b->stored += scratch.changes;
             out_free(&scratch);
             vec_free(&ib.rows);
             stay = !ok && db->failed == OC_FAIL;
@@ -473,8 +475,13 @@ bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
         table_list_hint(db, err, ins->table);
         return false;
     }
-    if (t->view_sql) return view_write_error(t, ins->table_off, err);
-    if (ins->batch && t->conflicts) return db_error(err, "internal_error", st->off, "one row at a time");
+    TrigSet trig = {0};
+    if (t->triggers.len && !trig_set(db, t, ST_INSERT, NULL, &trig, err)) return false;
+    TrigSet updates = {0}; /* (DO UPDATE starts UPDATE triggers) */
+    if (t->triggers.len && ins->nups && !trig_set(db, t, ST_UPDATE, NULL, &updates, err)) return false;
+    const bool by_row = trig_any(&trig) || trig_any(&updates);
+    if (t->view_sql) return trig_any(&trig) ? trig_view_insert(db, ins, &trig, st->off, out, err) : view_write_error(t, ins->table_off, err);
+    if (ins->batch && (t->conflicts || t->triggers.len)) return db_error(err, "internal_error", st->off, "one row at a time");
     if (is_fts_command(t, ins)) return fts_command(db, t, ins, out, err);
     t = table_for_write(db, t);
     /* without a column list: every column except the generated ones */
@@ -521,9 +528,11 @@ bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
     }
     if (ok) {
         b.off = st->off;
-        ok = ins->nups ? insert_upsert(db, &b, out, err) : insert_store(db, &b, out, err);
+        ok = by_row          ? trig_insert(db, &b, &trig, out, err)
+             : ins->nups     ? insert_upsert(db, &b, out, err)
+                             : insert_store(db, &b, out, err);
     }
-    if (ok && !ins->nups && b.rows.len) {
+    if (ok && !ins->nups && b.rows.len && (!by_row || (t = db_table_in(db, ins->table, ins->schema)))) { /* (another version now) */
         bool vectors = false;
         for (int c = 0; c < t->ncols; c++) vectors |= t->cols[c].vec_dims > 0;
         if (vectors && !db->loaded) db->loaded = xstrndup(t->name, strlen(t->name)), db->loaded_rows = b.rows.len;

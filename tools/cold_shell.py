@@ -30,6 +30,13 @@ def blank(s):
     return re.sub(r"[^\n]", " ", s)
 
 
+def open_trigger(s):
+    """Is the ';' after s one inside CREATE TRIGGER … BEGIN …; END;?"""
+    if not re.match(r"[^A-Za-z]*(?:--[^\n]*\n\s*)*\s*CREATE\s+(?:TEMP\s+|TEMPORARY\s+)?TRIGGER\b", s, re.I):
+        return False
+    return bool(re.search(r"\bBEGIN\b", s, re.I)) and not re.search(r";\s*END\s*$", re.sub(r"--[^\n]*(\n|$)|/\*.*?\*/", " ", s, flags=re.S), re.I)
+
+
 class Splitter:
     """Finds the ends of statements in text that comes in pieces."""
 
@@ -63,7 +70,7 @@ class Splitter:
             elif t.startswith("--", i) or t.startswith("/*", i):
                 self.inside = t[i:i + 2]
                 i += 1
-            elif c == ";":
+            elif c == ";" and not open_trigger(t[start:i]):
                 out.append(t[start:i + 1])
                 start = i + 1
             i += 1

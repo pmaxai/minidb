@@ -29,7 +29,15 @@ static bool fn_sqlite_version(EvalCtx *ctx, const Expr *call, int argc, Value *a
     return true;
 }
 
+/* RAISE(IGNORE), RAISE(ABORT | FAIL | ROLLBACK, message): in triggers only (parser.c). */
+static bool fn_raise(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    (void)call;
+    *out = v_null();
+    return trig_raise((Db *)ctx->db, argv, argc, ctx->err);
+}
+
 const FuncDef conn_functions[] = {
+    {"raise", 1, 2, fn_raise, true},
     {"last_insert_rowid", 0, 0, fn_last_insert_rowid, true},
     {"changes", 0, 0, fn_changes, true},
     {"total_changes", 0, 0, fn_total_changes, true},

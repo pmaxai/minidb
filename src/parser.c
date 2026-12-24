@@ -1008,12 +1008,12 @@ Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err) {
 
 static Stmt *parse_statement_p(Parser *pp);
 
-/* Is the CREATE at p->tok followed by [TEMP|TEMPORARY] VIEW? (lexer peek) */
-static bool view_ahead(Parser *p) {
+/* Is the CREATE at p->tok followed by [TEMP|TEMPORARY] word? (lexer peek) */
+static bool create_ahead(Parser *p, const char *word) {
     Lexer lx = p->lx;
     Token t = lexer_next(&lx);
     if (tok_is_kw(&t, "TEMP") || tok_is_kw(&t, "TEMPORARY")) t = lexer_next(&lx);
-    return tok_is_kw(&t, "VIEW");
+    return tok_is_kw(&t, word);
 }
 
 static bool is_query_start_tok(const Token *t) {
@@ -1046,10 +1046,18 @@ Stmt *parse_statement_params(Arena *a, const char *src, size_t len, const Params
 }
 
 static Stmt *parse_statement_p(Parser *p) {
-    Arena *a = p->a;
     advance(p);
     while (accept_op(p, ";")) {}
     if (p->tok.kind == TK_EOF) return NULL;
+    Stmt *st = parse_one(p);
+    if (!st) return NULL;
+    while (accept_op(p, ";")) {}
+    if (p->tok.kind != TK_EOF) return syntax_error(p, "end of statement");
+    return st;
+}
+
+Stmt *parse_one(Parser *p) {
+    Arena *a = p->a;
     Stmt *st = arena_alloc(a, sizeof(Stmt));
     st->off = p->tok.off;
     if (accept_kw(p, "EXPLAIN")) {
@@ -1080,7 +1088,7 @@ static Stmt *parse_statement_p(Parser *p) {
         st->kind = ST_SELECT;
         st->select = parse_query(p);
         if (!st->select) return NULL;
-    } else if (tok_is_kw(&p->tok, "CREATE") && p->lx.pos < p->lx.len && view_ahead(p)) {
+    } else if (tok_is_kw(&p->tok, "CREATE") && p->lx.pos < p->lx.len && create_ahead(p, "VIEW")) {
         /* CREATE [TEMP] VIEW [IF NOT EXISTS] name [(cols)] AS select */
         uint32_t start = p->tok.off;
         advance(p);
@@ -1124,6 +1132,13 @@ static Stmt *parse_statement_p(Parser *p) {
         if (!is_query_start_tok(&p->tok)) return syntax_error(p, "SELECT");
         v->select = parse_query(p);
         if (!v->select) return NULL;
+    } else if (tok_is_kw(&p->tok, "CREATE") && p->lx.pos < p->lx.len && create_ahead(p, "TRIGGER")) {
+        advance(p);
+        const bool temp = accept_kw(p, "TEMP") || accept_kw(p, "TEMPORARY");
+        advance(p); /* TRIGGER */
+        st->kind = ST_CREATE_TRIGGER;
+        st->trigger = parse_create_trigger(p, temp);
+        if (!st->trigger) return NULL;
     } else if (accept_kw(p, "CREATE")) {
         if (accept_kw(p, "BRANCH")) {
             st->kind = ST_CREATE_BRANCH;
@@ -1213,6 +1228,12 @@ static Stmt *parse_statement_p(Parser *p) {
             v->name = q.name, v->name_off = q.off;
             goto done;
         }
+        if (accept_kw(p, "TRIGGER")) {
+            st->kind = ST_DROP_TRIGGER;
+            st->trigger = parse_drop_trigger(p);
+            if (!st->trigger) return NULL;
+            goto done;
+        }
         if (accept_kw(p, "BRANCH")) {
             st->kind = ST_DROP_BRANCH;
             st->branch = arena_alloc(a, sizeof(BranchStmt));
@@ -1287,10 +1308,5 @@ static Stmt *parse_statement_p(Parser *p) {
         return NULL;
     }
 done:
-    while (accept_op(p, ";")) {}
-    if (p->tok.kind != TK_EOF) {
-        syntax_error(p, "end of statement");
-        return NULL;
-    }
-    return st;
+    return failed(p) ? NULL : st;
 }

@@ -1,0 +1,27 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "title", "bm25(docs_fts)", "snippet(docs_fts, 1, '[', ']', '…', 5)"], "rows": [[1, "a", -1.0e-06, "[hello] world"]]}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["rowid", "title", "highlight(docs_fts, 1, '<', '>')"], "rows": [[7, "b", "<hello> sun"], [8, "c", "<hello> sun and moon"]]}
+{"ok": true, "columns": ["rowid", "title", "body"], "rows": [[7, "b", "hello sun"], [8, "c", "hello sun and moon"], [9, "d", "nothing"]]}
+{"ok": true, "columns": ["id", "title", "body", "n"], "rows": [[7, "b", "hello sun", 6], [8, "c", "hello sun and moon", null], [9, "d", "nothing", null]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["rowid"], "rows": [[7], [8]]}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "'delete' may only be used with a contentless or external content fts5 table", "line": 28, "column": 17, "hint": "own has its own text: expected DELETE FROM own WHERE rowid = …"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "'delete-all' may only be used with a contentless or external content fts5 table", "line": 29, "column": 17, "hint": "own has its own text: expected DELETE FROM own"}}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: T.x", "line": 32, "column": 17, "hint": "did you mean 'n'? columns of docs: id, title, body, n"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "'rebuild' may not be used with a contentless fts5 table", "line": 34, "column": 18, "hint": "a table with content = '' has no text to read again: expected INSERT INTO none(rowid, …) with the text"}}
+{"ok": true, "columns": ["name", "sql"], "rows": [["docs_fts", "CREATE VIRTUAL TABLE docs_fts USING fts5(title, body, content='docs', content_rowid='id')"]]}

@@ -94,7 +94,7 @@ static void add_row(Table *out, const char *type, const char *name, const char *
     Value vals[5] = {v_text(type, (uint32_t)strlen(type)), v_text(name, (uint32_t)strlen(name)),
                      v_text(table, (uint32_t)strlen(table))};
     int n = 3;
-    if (out->ncols == 5) vals[n++] = v_int(strcmp(type, "view") == 0 ? 0 : out->last_rowid + 2); /* (rootpage: any number of its own) */
+    if (out->ncols == 5) vals[n++] = v_int(strcmp(type, "view") == 0 || strcmp(type, "trigger") == 0 ? 0 : out->last_rowid + 2); /* (rootpage: any number of its own) */
     vals[n] = sql->len ? v_text(sb_cstr(sql), (uint32_t)sql->len) : v_null();
     table_insert(out, vals);
     sb_clear(sql);
@@ -136,6 +136,7 @@ typedef struct Listed {
     bool unique;
     VecIndexInfo vi;
     const XIndex *x;
+    const Trigger *tr;
 } Listed;
 
 static int listed_by_seq(const void *a, const void *b) {
@@ -143,19 +144,21 @@ static int listed_by_seq(const void *a, const void *b) {
     return (x->seq > y->seq) - (x->seq < y->seq);
 }
 
-/* The listed indexes of t in creation order (malloc'd; *n of them). */
-static Listed *table_indexes(Db *db, const Table *t, size_t *n) {
+/* The listed indexes of t (and its triggers) in creation order (malloc'd;
+ * *n of them). */
+static Listed *table_indexes(Db *db, const Table *t, bool triggers, size_t *n) {
     size_t nv = vindex_list(db, t->name, NULL, 0);
-    Listed *l = xmalloc(sizeof *l * (t->keys.len + t->indexes.len + t->xindexes.len + nv + 1));
+    Listed *l = xmalloc(sizeof *l * (t->keys.len + t->indexes.len + t->xindexes.len + t->triggers.len + nv + 1));
     size_t k = 0;
-    for (size_t j = 0; j < t->xindexes.len; j++) l[k++] = (Listed){t->xindexes.items[j].seq, NULL, false, {0}, &t->xindexes.items[j]};
+    for (size_t j = 0; j < t->triggers.len && triggers; j++) l[k++] = (Listed){.seq = t->triggers.items[j].seq, .tr = &t->triggers.items[j]};
+    for (size_t j = 0; j < t->xindexes.len; j++) l[k++] = (Listed){t->xindexes.items[j].seq, NULL, false, {0}, &t->xindexes.items[j], NULL};
     for (size_t j = 0; j < t->keys.len; j++) {
-        if (t->keys.items[j].name) l[k++] = (Listed){t->keys.items[j].seq, &t->keys.items[j], true, {0}, NULL};
+        if (t->keys.items[j].name) l[k++] = (Listed){t->keys.items[j].seq, &t->keys.items[j], true, {0}, NULL, NULL};
     }
-    for (size_t j = 0; j < t->indexes.len; j++) l[k++] = (Listed){t->indexes.items[j].seq, &t->indexes.items[j], false, {0}, NULL};
+    for (size_t j = 0; j < t->indexes.len; j++) l[k++] = (Listed){t->indexes.items[j].seq, &t->indexes.items[j], false, {0}, NULL, NULL};
     VecIndexInfo *vi = xmalloc(sizeof *vi * (nv + 1));
     vindex_list(db, t->name, vi, nv);
-    for (size_t j = 0; j < nv; j++) l[k++] = (Listed){vi[j].seq, NULL, false, vi[j], NULL};
+    for (size_t j = 0; j < nv; j++) l[k++] = (Listed){vi[j].seq, NULL, false, vi[j], NULL, NULL};
     free(vi);
     qsort(l, k, sizeof *l, listed_by_seq);
     *n = k;
@@ -163,6 +166,11 @@ static Listed *table_indexes(Db *db, const Table *t, size_t *n) {
 }
 
 static void add_listed(Table *out, const Table *t, const Listed *x, StrBuf *sql) {
+    if (x->tr) {
+        sb_puts(sql, x->tr->sql);
+        add_row(out, "trigger", x->tr->name, t->name, sql);
+        return;
+    }
     if (x->x) { /* (as written, as SQLite keeps it) */
         sb_puts(sql, x->x->sql);
         add_row(out, "index", x->x->name, t->name, sql);
@@ -203,7 +211,7 @@ Table *schema_table(Db *db, bool sqlite) {
     /* every table's index list, merged by seq with the tables */
     Listed **lists = xmalloc(sizeof *lists * (k + 1));
     size_t *nl = xcalloc(k + 1, sizeof *nl), *at = xcalloc(k + 1, sizeof *at);
-    for (size_t i = 0; i < k; i++) lists[i] = table_indexes(db, ts[i], &nl[i]);
+    for (size_t i = 0; i < k; i++) lists[i] = table_indexes(db, ts[i], true, &nl[i]);
     StrBuf sql;
     sb_init(&sql);
     size_t next_table = 0;
@@ -296,11 +304,19 @@ static void describe_table(StrBuf *sb, Db *db, const Table *t) {
     }
     sb_puts(sb, "], \"indexes\": [");
     size_t nl;
-    Listed *l = table_indexes(db, t, &nl);
+    Listed *l = table_indexes(db, t, false, &nl);
     for (size_t j = 0; j < nl; j++) {
         if (j) sb_puts(sb, ", ");
         if (l[j].k) {
             describe_index(sb, t, l[j].k, l[j].unique);
+            continue;
+        }
+        if (l[j].x) { /* (on expressions, or partial: its text says what) */
+            sb_puts(sb, "{\"name\": ");
+            json_str(sb, l[j].x->name);
+            sb_printf(sb, ", \"columns\": [], \"unique\": %s, \"sql\": ", l[j].x->unique ? "true" : "false");
+            json_str(sb, l[j].x->sql);
+            sb_putc(sb, '}');
             continue;
         }
         sb_puts(sb, "{\"name\": ");
@@ -314,7 +330,15 @@ static void describe_table(StrBuf *sb, Db *db, const Table *t) {
         sb_putc(sb, '}');
     }
     free(l);
-    sb_puts(sb, "]}");
+    sb_puts(sb, "]");
+    for (size_t j = 0; j < t->triggers.len; j++) { /* (tables without: as SPEC stage 9 has it) */
+        sb_puts(sb, j ? ", {\"name\": " : ", \"triggers\": [{\"name\": ");
+        json_str(sb, t->triggers.items[j].name);
+        sb_puts(sb, ", \"sql\": ");
+        json_str(sb, t->triggers.items[j].sql);
+        sb_puts(sb, j + 1 == t->triggers.len ? "}]" : "}");
+    }
+    sb_puts(sb, "}");
 }
 
 bool db_describe(Db *db, FILE *f) {

@@ -24,6 +24,11 @@ typedef struct FtsTable {
     FtsTokenizer *tok;
     bool *unindexed;    /* per column */
     int ncols;
+    /* content = 'table' (external content: the text is another table's; ""
+     * = contentless), else NULL; content_rowid = 'column'. The rows here
+     * are copies all the same: what INSERTs (of triggers) and the commands
+     * 'rebuild', 'delete' and 'delete-all' make of them (fts_command.c). */
+    char *content, *content_rowid;
 } FtsTable;
 
 /* Checks the module and its arguments, adds the columns to t and sets

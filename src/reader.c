@@ -1,4 +1,5 @@
 #include "reader.h"
+#include "lexer.h"
 #include "neon.h"
 
 #if defined(__SSE2__)
@@ -77,6 +78,7 @@ static bool fill(StmtReader *r) {
         r->buf.len -= r->start;
         r->buf.buf[r->buf.len] = 0;
         r->scan -= r->start;
+        r->from -= r->start;
         r->start = 0;
     }
     sb_reserve(&r->buf, r->chunk);
@@ -137,6 +139,29 @@ static size_t next_special(const char *s, size_t i, size_t n) {
     return i;
 }
 
+/* Does the ';' after text[0 … n) end a statement of a trigger, not the
+ * CREATE TRIGGER, which goes on until "; END;"? */
+static bool inside_trigger(const char *text, size_t n) {
+    size_t i = 0;
+    while (i < n && (text[i] == ' ' || text[i] == '\n' || text[i] == '\r' || text[i] == '\t')) i++;
+    if (i == n || (text[i] != 'c' && text[i] != 'C' && text[i] != '-' && text[i] != '/' && text[i] != ';')) return false;
+    Lexer lx;
+    lexer_init(&lx, text, n);
+    Token t = lexer_next(&lx);
+    while (tok_is_op(&t, ";")) t = lexer_next(&lx);
+    if (!tok_is_kw(&t, "CREATE")) return false;
+    t = lexer_next(&lx);
+    if (tok_is_kw(&t, "TEMP") || tok_is_kw(&t, "TEMPORARY")) t = lexer_next(&lx);
+    if (!tok_is_kw(&t, "TRIGGER")) return false;
+    bool semi = false, end = false, any = false; /* (the last token but one, the last) */
+    for (t = lexer_next(&lx); t.kind != TK_EOF; t = lexer_next(&lx)) {
+        end = semi && tok_is_kw(&t, "END");
+        semi = tok_is_op(&t, ";");
+        any |= tok_is_kw(&t, "BEGIN");
+    }
+    return any && !end; /* (without a BEGIN it is an error: no reason to swallow what follows) */
+}
+
 static size_t scan(StmtReader *r) {
     const char *s = r->buf.buf;
     size_t n = r->buf.len;
@@ -165,6 +190,8 @@ static size_t scan(StmtReader *r) {
         case S_NORMAL:
             if (c == ';') {
                 r->scan = i + 1;
+                if (inside_trigger(s + r->from, i - r->from)) continue;
+                r->from = i + 1;
                 return i + 1;
             }
             if (c == '\'') r->state = S_SQUOTE;

@@ -48,6 +48,7 @@ struct Db {
     Catalog catalog;
     HashMap vindexes; /* name (case-insensitive) → VecIndex* */
     Arena stmt_arena;
+    struct Trig *trig; /* triggers, parsed (trigger.c; NULL: none yet) */
     struct BoundPaths *xpaths; /* indexes on expressions and the like bound by the running statement (xvals.c, in stmt_arena) */
     VEC(Table *) temps; /* temporary tables of the running statement,
                            freed when it ends (rows may point into them) */
@@ -132,6 +133,11 @@ struct Db {
 /* In a session that only reads: the running statement must be given back
  * (true, with an error set that ends it). Else false. */
 bool db_serial_only(Db *db, DbError *err, uint32_t off);
+
+/* Tables whose rows left rowid order get it back (exec.c). */
+void db_sort_tables(Db *db);
+/* RAISE() (trigger.c): sets the error that ends the trigger; false. */
+bool trig_raise(Db *db, const Value *argv, int argc, DbError *err);
 
 /* EXPLAIN QUERY PLAN (exec.c): one line per decision, each text once. */
 void plan_note(Db *db, const char *fmt, ...) __attribute__((format(printf, 2, 3)));

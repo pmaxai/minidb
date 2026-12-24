@@ -65,6 +65,15 @@ typedef struct XIndex {
     uint64_t seq;      /* creation order among tables and indexes */
 } XIndex;
 
+/* CREATE TRIGGER (trigger.h). */
+typedef struct Trigger {
+    char *name;
+    char *sql;         /* its text as SQLite keeps it (parsed again by who runs it) */
+    int event;         /* StmtKind: ST_INSERT, ST_UPDATE, ST_DELETE */
+    uint64_t seq;      /* creation order among tables, indexes and triggers */
+} Trigger;
+void trigger_clear(Trigger *t);
+
 /* The collation key column j compares under (declared in the key, else
  * the column's). */
 #define key_coll(t, k, j) ((k)->colls && (k)->colls[j] >= 0 ? (k)->colls[j] : (k)->cols[j] >= 0 ? (t)->cols[(k)->cols[j]].coll : 0)
@@ -176,6 +185,7 @@ typedef struct Table {
     VEC(TableKey) keys;    /* enforced: PRIMARY KEY, UNIQUE, unique indexes */
     VEC(TableKey) indexes; /* plain CREATE INDEX (not enforced, unused yet) */
     VEC(XIndex) xindexes;  /* indexes on expressions or with a WHERE (owned) */
+    VEC(Trigger) triggers; /* in creation order (owned) */
     bool strict;           /* CREATE TABLE … STRICT (Column.strict) */
     bool temp;             /* CREATE TEMP TABLE: this process's own, never written to the file
                             * (kept when the catalog is read again), not in minidb_schema */

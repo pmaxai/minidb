@@ -59,5 +59,9 @@ tools/twist_shell.py probe_changes.py --steps 200
 ./minidb-check probe_having.py --rounds 5
 ./minidb realtext.py --n 4000
 ./minidb-check realtext.py --n 1000
+./minidb probe_triggers.py --rounds 40
+./minidb-check probe_triggers.py --rounds 12 --file
+tools/serve_shell.py probe_triggers.py --rounds 8
+tools/param_shell.py probe_triggers.py --rounds 8
 LIST
 [ $bad = 0 ] || exit 1

@@ -7,7 +7,7 @@ every answer compared with sqlite3's. Rows without a full order are compared
 sorted, with a LIMIT by their ORDER BY terms.
 
 usage: tools/probe_index_values.py [--bin B] [--seed S] [--rounds N] [--rows N] [--show N] [--order] [--file] [--script FILE]"""
-import argparse, json, os, random, sqlite3, subprocess, tempfile
+import argparse, json, os, random, re, sqlite3, subprocess, tempfile
 
 ITEMS = ["lower(b)", "upper(b)", "a % 5", "a + d", "json_extract(j, '$.k')", "j ->> '$.k'", "j -> '$.k'", "b COLLATE NOCASE", "b COLLATE RTRIM", "e",
          "e COLLATE BINARY", "abs(d)", "length(b)", "coalesce(a, 0)", "CAST(b AS INTEGER)", "substr(b, 1, 3)", "b || a", "a", "b", "d", "c",
@@ -244,7 +244,10 @@ def main():
                         print("seed %d (%d rows; %s):\n   %s\n   got  %s\n   want %s" % (seed, rows, "; ".join(s for s in kept if " INDEX " in s), q, [x[0] for x in got["rows"][:12]], [x[0] for x in want[:12]]))
                 ok = sorted(map(repr, got["rows"])) == sorted(map(repr, want))
             else:
-                ok = [[x[i] for i in by] for x in got["rows"]] == [[x[i] for i in by] for x in want]
+                keys = [[x[i] for i in by] for x in got["rows"]]
+                ok = keys == [[x[i] for i in by] for x in want]
+                if not ok: # (sqlite3 is wrong where IN with a collation walks an index whose order it takes for another)
+                    ok = keys == [[x[i] for i in by] for x in db.execute(re.sub(r"\bFROM t\b(?! NOT)", "FROM t NOT INDEXED", q))]
             if not ok:
                 bad += 1
                 if a.script and bad == 1:

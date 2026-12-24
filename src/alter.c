@@ -4,6 +4,7 @@
 #include "exec_int.h"
 #include "rows.h"
 #include "store.h"
+#include "trigger.h"
 #include "parser.h"
 
 #include <stdlib.h>
@@ -118,7 +119,7 @@ static bool rename_table(Db *db, Table *t, const AlterTable *al, Output *out, Db
         return db_error(err, "table_exists", al->new_name_off,
                         "there is already another table or index with this name: %s", al->new_name);
     }
-    if (!views_rename(db, t, -1, al->new_name, err)) return false;
+    if (!triggers_rename_table(db, t, al->new_name, al->new_name_off, err) || !views_rename(db, t, -1, al->new_name, err)) return false;
     hm_remove(&db->catalog.tables, t->name, strlen(t->name), NULL);
     vindex_rename_table(db, t->name, al->new_name);
     free(t->name);
@@ -149,6 +150,7 @@ static bool alter_table(Db *db, AlterTable *al, Output *out, DbError *err) {
     }
     if (t->fts && !(al->rename && !al->column)) return fts_refuse(t, "altered", al->table_off, err);
     t = table_for_write(db, t);
+    if (al->column && !triggers_drop_ok(db, t, al->column, al->column_off, err)) return false;
     if (al->rename && al->column) return alter_rename_column(db, t, al, out, err);
     if (al->rename) return rename_table(db, t, al, out, err);
     if (al->drop_column) return alter_drop_column(db, t, al, out, err);

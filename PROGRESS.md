@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-24 03:44 UTC
+Updated: 2026-12-24 04:33 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -22,6 +22,13 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 04:33 UTC (24 Dec) CREATE TRIGGER (trigger.c) and fts5 tables with external
+  content (content = 'docs', 'rebuild', 'delete', 'delete-all'): the usual
+  way to a keyword index over an existing table works now. Triggers run
+  statements inside statements, row by row; tables without cost nothing.
+  tools/probe_triggers.py: 600,000 random statements against SQLite, also
+  through a server, with parameters, a process per statement and on files:
+  0 differ but one (a subquery SQLite runs once per statement).
 - 03:34 UTC (24 Dec) proposal merged: exp/vector_index-tables (first codes scanned
   by tables: searches below recall 1 x1.35-1.55 on processors without AVX-512
   VPOPCNTDQ, default there; with it level, planes stay). Unit tests are in the
@@ -78,14 +85,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   25-88 -> 2-22 ms. IN and EXISTS sets of close integers are bits (inset.c);
   pages written with OR use the index's range (1.7 -> 0.05 ms in memory).
   tools/probe_cold_cover.py (in the gate).
-- 19:42 UTC (23 Dec) speed: transactions on large tables: a new version of the
-  rows' array is made in the one the last version let go (rows.c): BEGIN,
-  UPDATE of one of 1M rows, COMMIT 0.8 (every 64th: 23) -> 0.04 ms. Server:
-  while one session reads a large table into memory, searches of the others
-  go on from the file (1M vectors: a stall of 3 s -> none); with a client
-  writing all the time, filtered searches 540-645 -> 2200-2600/s. A stored
-  vector index is loaded without the int8 copy (first search 1.5 -> 0.9 s).
-  PRAGMA table_list, database_list, quick_check, encoding, foreign_keys.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's
@@ -97,8 +96,8 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
 3. Hub sessions store no indexes yet (index data is written inside their
    commits).
 4. SQL not done (found by trying everyday statements, 04:45 UTC):
-   CREATE TRIGGER, WITHOUT ROWID tables (rows in key order), TEMP tables
-   in the server, a stored rank function of fts5 tables; GROUP
+   WITHOUT ROWID tables (rows in key order), TEMP triggers on stored
+   tables, ALTER TABLE that rewrites triggers, TEMP tables in the server, a stored rank function of fts5 tables; GROUP
    BY DESC-reversal quirk with a key collation differing from the
    column's; compounds with a COLLATE term in ORDER BY or 4+ cores of
    mixed collations (probe_compound --coll 2 of 6400). The unique keys of

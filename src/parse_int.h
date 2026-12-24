@@ -37,7 +37,14 @@ typedef struct Parser {
         int n;
         struct WithList *next;
     } *withs;
+    bool in_trigger; /* RAISE() may stand here */
 } Parser;
+
+/* parser.c: the statement at p->tok, up to what follows it. */
+Stmt *parse_one(Parser *p);
+/* parse_trigger.c: after CREATE [TEMP] TRIGGER / after DROP TRIGGER. */
+TriggerDef *parse_create_trigger(Parser *p, bool temp);
+TriggerDef *parse_drop_trigger(Parser *p);
 
 void parse_name_read(Parser *p, const char *name);
 

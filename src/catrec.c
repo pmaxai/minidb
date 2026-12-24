@@ -46,7 +46,7 @@ void catrec_enc_def(StrBuf *sb, const Table *t) {
     enc_str(sb, t->fts ? t->fts->sql : NULL);
     bool places = false; /* (where the CHECKs were written) */
     for (int i = 0; i < t->nchecks; i++) places |= t->checks[i].col != CHECK_ANYWHERE;
-    if (t->xindexes.len || t->strict || t->autoinc || t->conflicts || places) { /* (later additions: older records end before them) */
+    if (t->xindexes.len || t->strict || t->autoinc || t->conflicts || places || t->triggers.len) { /* (later additions: older records end before them) */
         enc_u32(sb, (uint32_t)t->xindexes.len);
         for (size_t i = 0; i < t->xindexes.len; i++) {
             const XIndex *x = &t->xindexes.items[i];
@@ -58,12 +58,21 @@ void catrec_enc_def(StrBuf *sb, const Table *t) {
         /* table flags: 1 = STRICT, 2 = AUTOINCREMENT, 4 = the constraints'
          * ON CONFLICT actions follow (NOT NULL per column, the INTEGER
          * PRIMARY KEY, every key), 8 = after them, the column of each CHECK
-         * (TableCheck.col + 2; since 2026-12-23) */
-        enc_u8(sb, (uint8_t)(t->strict | t->autoinc << 1 | t->conflicts << 2 | places << 3));
+         * (TableCheck.col + 2; since 2026-12-23), 16 = after them, the
+         * triggers (since 2026-12-24) */
+        enc_u8(sb, (uint8_t)(t->strict | t->autoinc << 1 | t->conflicts << 2 | places << 3 | (t->triggers.len > 0) << 4));
         for (int i = 0; t->conflicts && i < t->ncols; i++) enc_u8(sb, t->cols[i].nn_conflict);
         if (t->conflicts) enc_u8(sb, t->ipk_conflict);
         for (size_t i = 0; t->conflicts && i < t->keys.len; i++) enc_u8(sb, t->keys.items[i].conflict);
         for (int i = 0; places && i < t->nchecks; i++) enc_u32(sb, (uint32_t)(t->checks[i].col + 2));
+        if (t->triggers.len) enc_u32(sb, (uint32_t)t->triggers.len);
+        for (size_t i = 0; i < t->triggers.len; i++) {
+            const Trigger *x = &t->triggers.items[i];
+            enc_str(sb, x->name);
+            enc_str(sb, x->sql);
+            enc_u8(sb, (uint8_t)(x->event == ST_INSERT ? 0 : x->event == ST_UPDATE ? 1 : 2));
+            enc_i64(sb, (int64_t)x->seq);
+        }
     }
 }
 
@@ -146,6 +155,22 @@ static bool make_fts(Table *t, const char *sql, Arena *a) {
     return st && st->kind == ST_CREATE_TABLE && st->create->module && fts_table_create(t, st->create, true, &err);
 }
 
+static void dec_triggers(Dec *d, Arena *a, Table *t) {
+    const uint32_t n = dec_u32(d);
+    if (!d->ok || n > (uint32_t)(d->end - d->p)) d->ok = false;
+    for (uint32_t i = 0; i < n && d->ok; i++) {
+        const char *name = dec_str(d, a), *sql = dec_str(d, a);
+        const uint8_t ev = dec_u8(d);
+        const uint64_t seq = (uint64_t)dec_i64(d);
+        if (!d->ok || !name || !sql) {
+            d->ok = false;
+            break;
+        }
+        catalog_seen_seq(seq);
+        vec_push(&t->triggers, ((Trigger){dup_opt(name), dup_opt(sql), ev == 0 ? ST_INSERT : ev == 1 ? ST_UPDATE : ST_DELETE, seq}));
+    }
+}
+
 static unsigned char dec_action(Dec *d) {
     uint8_t v = dec_u8(d);
     return v <= OC_ROLLBACK ? v : OC_NONE;
@@ -196,6 +221,7 @@ Table *catrec_dec_def(Dec *d, Arena *a) {
             const uint32_t at = dec_u32(d);
             t->checks[i].col = at < (uint32_t)t->ncols + 2 ? (int)at - 2 : CHECK_ANYWHERE;
         }
+        if (flags & 16) dec_triggers(d, a, t);
         ok = ok && d->ok;
     }
     if (ok) return t;

@@ -11,6 +11,9 @@ bool exec_drop_table(Db *db, DropTable *d, Output *out, DbError *err);
 bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err);
 bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err);
 bool exec_delete(Db *db, Delete *d, Output *out, DbError *err);
+/* The same without a look at triggers (trigger.h). */
+bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err);
+bool delete_rows(Db *db, Delete *d, Output *out, DbError *err);
 
 /* INSERT INTO docs(docs [, rank]) VALUES ('optimize' …) of an fts5 table
  * (fts_command.c). */

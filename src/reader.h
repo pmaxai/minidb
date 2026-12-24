@@ -1,6 +1,7 @@
 /* Statement reader: reads SQL from a file descriptor and hands out one
  * complete statement at a time, as soon as its ';' has arrived. A ';'
- * inside a string, quoted name or comment does not end a statement.
+ * inside a string, quoted name or comment does not end a statement, nor one
+ * inside CREATE TRIGGER … BEGIN …; END;
  *
  * Ownership: the reader owns its buffer; the text returned by
  * reader_next() stays valid until the next call. */
@@ -17,6 +18,7 @@ typedef struct StmtReader {
     StrBuf buf;
     size_t start;       /* buf[start..] is not handed out yet (compacted on refill) */
     size_t scan;        /* bytes of buf already scanned */
+    size_t from;        /* where the statement being scanned starts */
     size_t taken;       /* bytes handed out by the previous call, from start */
     int state;          /* lexical state at `scan` */
     bool eof;

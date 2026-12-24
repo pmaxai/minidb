@@ -50,7 +50,7 @@ static const Table *group_table(Db *db, const Stmt *st) {
                        : st->kind == ST_DELETE ? st->del->table
                                                : NULL;
     const Table *t = name ? catalog_find(&db->catalog, name) : NULL;
-    return t && store_table_ready(t) ? t : NULL;
+    return t && !t->triggers.len && store_table_ready(t) ? t : NULL;
 }
 
 /* May the group stay open after the running statement? */

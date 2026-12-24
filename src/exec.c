@@ -18,6 +18,7 @@
 #include "prep.h"
 #include "reader.h"
 #include "store.h"
+#include "trigger.h"
 
 #include <poll.h>
 #include <stdarg.h>
@@ -89,7 +90,7 @@ static bool exec_explain(Db *db, Stmt *st, Output *out, DbError *err) {
 }
 
 /* Statement end: tables whose rows left rowid order get it back. */
-static void sort_tables(Db *db) {
+void db_sort_tables(Db *db) {
     size_t it = 0;
     const HmEntry *e;
     while (hm_next(&db->catalog.tables, &it, &e)) table_sort_rows(e->value);
@@ -218,6 +219,7 @@ void db_close(Db *db) {
     vindex_free_all(db);
     vec_free(&db->temps);
     vec_free(&db->ctes);
+    trig_free(db);
     catalog_free(&db->catalog);
     if (db->point) table_free(db->point);
     cold_free(db);
@@ -306,6 +308,8 @@ static bool stmt_writes(const Stmt *st) {
     case ST_DROP_INDEX:
     case ST_CREATE_VIEW:
     case ST_DROP_VIEW:
+    case ST_CREATE_TRIGGER:
+    case ST_DROP_TRIGGER:
     case ST_CREATE_BRANCH:
     case ST_DROP_BRANCH: return true;
     case ST_PRAGMA: return pragma_is_check(st->pragma); /* (nobody commits while pages are counted) */
@@ -503,6 +507,8 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
         case ST_PRAGMA: ok = exec_pragma(db, st->pragma, out, &err); break;
         case ST_CREATE_VIEW: ok = exec_create_view(db, st, text, len, out, &err); break;
         case ST_DROP_VIEW: ok = exec_drop_view(db, st, out, &err); break;
+        case ST_CREATE_TRIGGER: ok = exec_create_trigger(db, st, text, out, &err); break;
+        case ST_DROP_TRIGGER: ok = exec_drop_trigger(db, st, out, &err); break;
         case ST_SAVEPOINT:
         case ST_RELEASE:
         case ST_ROLLBACK_TO: ok = exec_savepoint(db, st, out, &err); break;
@@ -512,7 +518,7 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
         db->failed = OC_NONE;
         bool partial = !ok && db->partial; /* OR FAIL: changes before the failing row stay */
         db->partial = false;
-        if (table_sort_pending()) sort_tables(db);
+        if (table_sort_pending()) db_sort_tables(db);
         /* A statement outside a transaction, or COMMIT, is durable before
          * its line is printed. */
         if ((ok || partial) && rows_change) db->dirty = true;

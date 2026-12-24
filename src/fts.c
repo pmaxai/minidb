@@ -64,7 +64,7 @@ static const char *gobble_word(const char *p, const char *e, char **out) {
 static bool arg_error(DbError *err, uint32_t off, const char *msg, const char *arg) {
     db_error(err, "syntax_error", off, msg, arg);
     db_error_hint(err, "fts5 arguments are column names (optionally UNINDEXED) and options "
-                       "tokenize = '…', prefix = '…'");
+                       "tokenize = '…', prefix = '…', content = 'table', content_rowid = 'column'");
     return false;
 }
 
@@ -144,10 +144,16 @@ static bool option(FtsTable *f, const char *key, const char *val, uint32_t off, 
         if (strcmp(val, "0") == 0 || strcmp(val, "1") == 0) return true;
         return arg_error(err, off, "malformed columnsize=... directive: %s", val);
     }
-    if (ascii_casecmp_n(key, strlen(key), "content", 7) == 0 ||
-        ascii_casecmp_n(key, strlen(key), "content_rowid", 13) == 0 ||
-        ascii_casecmp_n(key, strlen(key), "contentless_delete", 18) == 0) {
-        return arg_error(err, off, "fts5 option %s is not supported", key);
+    const bool content = ascii_casecmp_n(key, strlen(key), "content", 7) == 0;
+    if (content || ascii_casecmp_n(key, strlen(key), "content_rowid", 13) == 0) {
+        char **to = content ? &f->content : &f->content_rowid;
+        if (*to) return arg_error(err, off, "multiple %s=... directives", key);
+        *to = dupstr(val);
+        return true;
+    }
+    if (ascii_casecmp_n(key, strlen(key), "contentless_delete", 18) == 0) {
+        if (strcmp(val, "0") == 0 || strcmp(val, "1") == 0) return true;
+        return arg_error(err, off, "malformed contentless_delete=... directive: %s", val);
     }
     return arg_error(err, off, "unrecognized option: \"%s\"", key);
 }
@@ -223,6 +229,9 @@ bool fts_table_create(Table *t, const CreateTable *c, bool loading, DbError *err
         db_error_hint(err, "e.g. CREATE VIRTUAL TABLE %s USING fts5(body)", c->name);
         ok = false;
     }
+    if (ok && !loading && f->content && ascii_casecmp_n(f->content, strlen(f->content), c->name, strlen(c->name)) == 0) {
+        ok = arg_error(err, c->name_off, "content=%s is the fts5 table itself", f->content);
+    }
     if (ok && !f->tok) ok = set_tokenizer(f, "", c->module_off, err);
     if (!ok) {
         vec_free(&unidx);
@@ -247,6 +256,8 @@ FtsTable *fts_table_clone(const FtsTable *f) {
     c->ncols = f->ncols;
     c->unindexed = xcalloc((size_t)f->ncols + 1, sizeof(bool));
     memcpy(c->unindexed, f->unindexed, sizeof(bool) * (size_t)f->ncols);
+    c->content = f->content ? dupstr(f->content) : NULL;
+    c->content_rowid = f->content_rowid ? dupstr(f->content_rowid) : NULL;
     c->tok_argc = f->tok_argc;
     c->tok_argv = xcalloc((size_t)f->tok_argc + 1, sizeof(char *));
     for (int i = 0; i < f->tok_argc; i++) c->tok_argv[i] = dupstr(f->tok_argv[i]);
@@ -289,5 +300,7 @@ void fts_table_free(FtsTable *f) {
     free_words(f->tok_argv, f->tok_argc);
     if (f->tok) fts_tokenizer_free(f->tok);
     free(f->unindexed);
+    free(f->content);
+    free(f->content_rowid);
     free(f);
 }
