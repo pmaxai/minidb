@@ -1,0 +1,23 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3000}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["q", "id", "rn"], "rows": [[1, 656, 1], [1, 2037, 2], [2, 1362, 1], [2, 1109, 2], [3, 2905, 1], [3, 1765, 2]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "NEAREST 2 ROWS OF c FOR EACH ROW OF qs"], [3, 0, 0, "SCAN qs"], [4, 0, 0, "WINDOW OVER THE FIRST 2 ROWS OF EACH PARTITION: 6 rows of 3 partitions"], [5, 0, 0, "USE TEMP B-TREE FOR ORDER BY"], [6, 0, 0, "SCAN "]]}
+{"ok": true, "columns": ["a", "b", "rn"], "rows": [[5, 2351, 1], [6, 1146, 1]]}
+{"ok": true, "columns": ["a", "lang", "b", "rn"], "rows": [[2, "de", 1569, 1], [2, "en", 787, 1], [2, "fr", 396, 1]]}
+{"ok": true, "columns": ["q", "id"], "rows": [[1, 2901], [2, 2502], [3, 2803]]}
+{"ok": true, "columns": ["q", "id"], "rows": [[1, 7], [1, 57]]}
+{"ok": true, "columns": ["id", "count(*)", "min(c.id)"], "rows": [[1, 129, 13], [2, 116, 5], [3, 55, 33]]}
+{"ok": true, "columns": ["id", "count(*)", "min(c.id)"], "rows": [[1, 15, 12], [2, 14, 308], [3, 8, 116]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SCAN qs"], [3, 0, 0, "SEARCH c USING AUTOMATIC HASH INDEX (lang=?)"]]}
+{"ok": true, "columns": ["id", "count(*)"], "rows": [[1, 30], [2, 30], [3, 30]]}
+{"ok": true, "columns": ["id"], "rows": [[656], [2037], [2428], [1422]]}
+{"ok": true, "columns": ["id"], "rows": []}
+{"ok": true, "columns": ["id"], "rows": [[57], [207]]}
+{"ok": true, "columns": ["id", "(SELECT c.id FROM c WHERE c.v IS NOT NULL AND (lang = 'fr' OR c.id % 3 = 0) ORDER BY vec_distance_cosine(c.v, qs.v), c.id LIMIT 1)"], "rows": [[1, 656], [2, 1362], [3, 1206]]}
+{"ok": true, "columns": ["id", "r"], "rows": [[2102, 0.0085], [2901, 0.011], [502, 0.0238], [203, 0.0284], [1202, 0.0352], [2303, 0.0379], [101, 0.0395], [301, 0.0438], [2201, 0.0465]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[160]]}
+{"ok": true, "columns": ["id", "score"], "rows": [[13, 1.0], [82, 1.0], [387, 1.0], [656, 1.0], [726, 1.0], [1047, 1.0], [1117, 1.0], [1133, 1.0], [1153, 1.0], [1222, 1.0], [1304, 1.0], [1324, 1.0], [1393, 1.0], [1422, 1.0], [1593, 1.0], [1642, 1.0], [1727, 1.0], [1829, 1.0], [1866, 1.0], [2000, 1.0], [2037, 1.0], [2273, 1.0], [2306, 1.0], [2424, 1.0], [2428, 1.0], [2444, 1.0], [2477, 1.0], [2562, 1.0], [2782, 1.0], [2986, 1.0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "columns": ["id"], "rows": [[419], [1405], [2374]]}

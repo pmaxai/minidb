@@ -70,6 +70,16 @@ static bool step(GroupScan *g, Group *gr) {
     return true;
 }
 
+/* No groups, nothing but count(*), and no row left to test: one row tells
+ * the bare columns' values, the others are only counted. */
+static bool only_counts(const GroupScan *g) {
+    if (g->s->ngroup || g->bare_agg >= 0 || g->one_end || (g->s->where && !g->sc->exact)) return false;
+    for (int i = 0; i < g->nagg; i++) {
+        if (g->kinds[i] != AGG_COUNT_STAR) return false;
+    }
+    return g->nagg > 0;
+}
+
 bool group_rows(GroupScan *g) {
     Scan *sc = g->sc;
     const Select *s = g->s;
@@ -80,6 +90,7 @@ bool group_rows(GroupScan *g) {
     const size_t width = sc->sl->n > 1 ? (size_t)sc->sl->width : one && one->stream ? (size_t)one->ncols : 0;
     bool ok = true;
     if (g->copies && from_copies(g, &ok)) return ok;
+    const bool counted = only_counts(g);
     KeyMap m;
     keymap_init(&m);
     Value *key = arena_alloc(a, sizeof(Value) * (size_t)(s->ngroup + 1)), *folded = arena_alloc(a, sizeof(Value) * (size_t)(s->ngroup + 1));
@@ -107,6 +118,10 @@ bool group_rows(GroupScan *g) {
             if (width) memcpy(gr->buf, ctx->row, sizeof(Value) * width);
             gr->row = width ? gr->buf : ctx->row;
             gr->rowid = ctx->rowid;
+        }
+        if (ok && fresh && counted) {
+            const int64_t rest = scan_skip(sc, INT64_MAX);
+            for (int i = 0; i < g->nagg; i++) gr->states[i].count += rest;
         }
         if (ok && g->one_end) { /* (NULLs come first: before the smallest value, after the largest) */
             Value v = v_null();

@@ -120,9 +120,8 @@ typedef struct Collector {
     size_t seq;
     const Value *last;     /* the sort keys of the row collected last */
     bool sorted; /* the rows come in ORDER BY order: no keys, no sort (collector_sorted) */
-    bool plain;            /* every result and sort key is a column or a constant: a row that
-                            * is not among the best k is left before its results are computed */
     Value *keys;           /* room for one row's sort keys then */
+    bool first_tells;      /* … of which the others cannot fail: the first alone may drop the row */
     int keep;              /* collector_keep: 1 + the width of a row to copy */
 } Collector;
 /* The last row comes after every row kept in the first n ORDER BY terms,
@@ -133,7 +132,8 @@ bool collector_past(const Collector *c, int n);
 void collector_init(Collector *c, Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx, int64_t limit,
                     int64_t offset);
 void collector_free(Collector *c);
-/* Evaluates the result columns and sort keys for the current row. */
+/* Evaluates the sort keys and the result columns for the current row (the
+ * columns only if it can be among the best k). */
 bool collect_row(Collector *c);
 /* Before the first row, no result columns: what goes to the sink is the
  * rows themselves (kept_row), copied if width is not 0 (joins). */
@@ -214,6 +214,12 @@ typedef struct WinNeed {
 bool window_need(const Select *s, const SourceList *sl, const ResultCol *rcs, const int *ref, const ExprList *wins,
                  int64_t limit, int64_t offset, Arena *a, WinNeed *need);
 bool window_first_of_each(Select *s, const SourceList *sl, EvalCtx *ctx, const WinNeed *need, WinRows *rows);
+/* nearest.c: the rows window_first_of_each needs if they are the nearest of
+ * one table for each row of another (NULL: not so); each stands in ctx->row
+ * and satisfies WHERE. */
+struct Nearest *nearest_begin(Select *s, const SourceList *sl, EvalCtx *ctx, const WinNeed *need);
+bool nearest_next(struct Nearest *x, bool *ok);
+void nearest_end(struct Nearest *x);
 /* select.c: the first k rows of s (its FROM and WHERE) by these terms, in
  * that order. */
 bool select_first_rows(const Select *s, const SourceList *sl, EvalCtx *ctx, const OrderTerm *by, int nby, int64_t k, WinRows *rows);

@@ -147,6 +147,7 @@ struct Expr {
         const struct Table *t; /* the fts5 table */
         uint32_t off;          /* error position */
         int only_col;          /* col MATCH q: that column only; -1 = all */
+        bool joined;           /* rows are a join's: copies, with the rowid behind them */
         struct FqNode *q;      /* parsed query (statement arena) for qtext */
         /* an earlier MATCH on the same table in this query: SQLite ANDs
          * them, so bm25/rank/highlight use comb = AND(its query, q) */
@@ -307,7 +308,7 @@ typedef struct Select {
     short expected;        /* stored for a FROM item: Table.expected of its result (joincost.c) */
     bool fold_tried;       /* fold_from has seen it */
     short outermost;       /* 1 + the FROM item that was the outermost loop when it ran last */
-    bool subs_last;        /* WHERE's terms with subqueries stand last (subs_last) */
+    bool costly_last;      /* WHERE's terms with subqueries stand last (costly_last) */
     /* correlated: the enclosing queries' columns it reads (as the next one out sees them), for the results kept by them (memo.c) */
     struct Expr **outer;
     int nouter;

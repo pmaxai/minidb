@@ -434,6 +434,17 @@ static bool holds_sub(const Expr *e) {
 }
 
 
+/* What a condition costs: 0 little, 1 a distance between vectors, or a text
+ * made into one, 2 a subquery. */
+static int weight(const Expr *e) {
+    if (!e) return 0;
+    if (holds_sub(e)) return 2;
+    if (e->kind == EX_FUNC && e->name && e->nargs && (ascii_casecmp_n(e->name, 13 < strlen(e->name) ? 13 : strlen(e->name), "vec_distance_", 13) == 0 || ascii_casecmp_n(e->name, strlen(e->name), "embed", 5) == 0)) return 1;
+    int most = weight(e->a) | weight(e->b) | weight(e->c);
+    for (int i = 0; i < e->nargs; i++) most |= weight(e->args[i]);
+    return most;
+}
+
 enum { SUBS_TERMS = 32 };
 
 static bool and_list(Expr *w, Expr **out, int *n, bool *joined) {
@@ -446,21 +457,22 @@ static bool and_list(Expr *w, Expr **out, int *n, bool *joined) {
     return true;
 }
 
-Expr *subs_last(Arena *a, Expr *where) {
+Expr *costly_last(Arena *a, Expr *where) {
     Expr *t[SUBS_TERMS];
     int n = 0;
     bool joined = false;
     if (!where || where->kind != EX_BINARY || where->op != OP_AND || !and_list(where, t, &n, &joined)) return where;
-    bool sub[SUBS_TERMS], moved = false;
+    int cost[SUBS_TERMS];
+    bool moved = false;
     for (int i = 0; i < n; i++) {
-        sub[i] = holds_sub(t[i]);
-        moved = moved || (i && sub[i - 1] && !sub[i]);
+        cost[i] = weight(t[i]);
+        moved = moved || (i && cost[i - 1] > cost[i]);
     }
     if (!moved) return where;
     Expr *all = NULL;
-    for (int last = 0; last < 2; last++) {
+    for (int now = 0; now < 3; now++) {
         for (int i = 0; i < n; i++) {
-            if (sub[i] != last) continue;
+            if (cost[i] != now) continue;
             if (!all) {
                 all = t[i];
                 continue;

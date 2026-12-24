@@ -3,7 +3,9 @@
  * vec_distance_cosine(c.emb, …) LIMIT 10; also by a score made of one
  * (1 - distance, score.c), then of one table as well. The nearest (best) rows of that
  * one table are found as in a query of it alone (vector index, int8 copy,
- * postings), some more than k, and only they are joined. If too few come
+ * postings), some more than k, and only they are joined; of one table alone,
+ * the best rows of a MATCH (or the nearest of all), which the other conditions
+ * then test. If too few come
  * through the join, more of them are taken, up to an eighth of the table;
  * then the join runs as ever. Rows left out come after all rows joined, so
  * k rows from the join are the answer. */
@@ -67,7 +69,7 @@ bool join_topk_plan(JoinTopk *j, Scan *sc, const Expr *e, const OrderTerm *by, i
     j->order = j->by = *by;
     j->order.e = (Expr *)j->e;
     j->score = NULL;
-    j->nones = false;
+    j->nones = j->late = false;
     j->exact = in.n > 0;
     if (in.n) {
         j->score = access_rebased(sc->ctx->arena, e, &sl->src[j->src]);
@@ -78,9 +80,7 @@ bool join_topk_plan(JoinTopk *j, Scan *sc, const Expr *e, const OrderTerm *by, i
     return true;
 }
 
-/* o, a scan of one table not narrowed yet: only its rows that satisfy own
- * and are among the best j->take, ties included (*all: every such row). */
-static bool take_best(JoinTopk *j, Scan *o, const Expr *own, bool *all) {
+bool join_topk_best(JoinTopk *j, Scan *o, const Expr *own, bool *all) {
     const bool rank = j->e->kind == EX_FTS_AUX;
     o->topk_exact = j->exact;
     if (!j->order.desc) {
@@ -113,6 +113,7 @@ static bool take_best(JoinTopk *j, Scan *o, const Expr *own, bool *all) {
     j->nones = o->topk_nones;
     *all = best ? there < j->take : there <= j->take;
     if (!*all && !best && o->ix_n == there && there > j->take * 2) return false; /* (nothing was left out) */
+    if (!*all && !rank && !j->order.desc) *all = scan_past_cap(o, own, j->e);
     return true;
 }
 
@@ -120,7 +121,11 @@ static bool best_joined(JoinTopk *j, Scan *sc, const Select *s, bool *all) {
     const int k = j->src;
     EvalCtx *ctx = sc->ctx;
     Arena *a = ctx->arena;
-    if (sc->sl->n == 1) return take_best(j, sc, s->where, all);
+    if (sc->sl->n == 1) {
+        if (!join_topk_best(j, sc, j->late ? j->own : s->where, all)) return false;
+        sc->exact = sc->exact && !j->late;
+        return true;
+    }
     sc->first = k + 1;
     Source *src = &sc->sl->src[k];
     const bool cold = src->t->origin && !src->t->fts; /* (its rows first: those of the others go by them) */
@@ -136,7 +141,7 @@ static bool best_joined(JoinTopk *j, Scan *sc, const Select *s, bool *all) {
     *oc = *ctx;
     Scan *o = arena_alloc(a, sizeof *o);
     scan_init(o, list, &sc->items[k], oc);
-    const bool got = take_best(j, o, access_own_terms(sc, k), all);
+    const bool got = join_topk_best(j, o, access_own_terms(sc, k), all);
     src->t = one->t; /* (read as a whole after all) */
     sc->failed = o->failed;
     if (!got) return false;

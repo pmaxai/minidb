@@ -13,6 +13,7 @@
 #include "vector.h"
 
 #include <math.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -58,7 +59,7 @@ const Expr *without_caps(EvalCtx *ctx, const Source *src, const Expr *w, int met
     return same ? NULL : w;
 }
 
-static bool not_null(const Expr *w, int col) {
+bool is_not_null(const Expr *w, int col) {
     return w->kind == EX_BINARY && w->op == OP_ISNOT && w->a->kind == EX_COLUMN && w->a->depth == 0 && w->a->col == col &&
            w->b->kind == EX_LITERAL && w->b->lit.type == VT_NULL;
 }
@@ -75,17 +76,63 @@ const Expr *without_not_null(EvalCtx *ctx, const Expr *w, int col, bool *gone) {
         both->b = (Expr *)r;
         return both;
     }
-    if (!not_null(w, col)) return w;
+    if (!is_not_null(w, col)) return w;
     *gone = true;
     return NULL;
 }
 
-static const Expr *find_cap(EvalCtx *ctx, const Source *src, const Expr *w, DistanceCap *c) {
+/* The lowest cap in the AND chain w (of distances of one kind). */
+static bool find_cap(EvalCtx *ctx, const Source *src, const Expr *w, DistanceCap *c) {
     if (w->kind == EX_BINARY && w->op == OP_AND) {
-        const Expr *e = find_cap(ctx, src, w->a, c);
-        return e ? e : find_cap(ctx, src, w->b, c);
+        DistanceCap d;
+        const bool l = find_cap(ctx, src, w->a, c);
+        if (!find_cap(ctx, src, w->b, l ? &d : c)) return l;
+        if (l && d.metric == c->metric && d.below < c->below) *c = d;
+        return true;
     }
-    return distance_cap(ctx, src, w, c) ? w : NULL;
+    return distance_cap(ctx, src, w, c);
+}
+
+/* The distance e, computed by itself. */
+static bool distance_itself(EvalCtx *ctx, const Source *src, const Expr *e, DistanceCap *out) {
+    const Expr *qe;
+    DbError scratch = {0};
+    if (!e || !vec_distance_term(e, src, &out->metric, &out->col, &qe) || !eval_silent(ctx, qe, &out->q)) return false;
+    if (out->q.type == VT_TEXT && !vector_of_text(ctx, (Expr *)qe, out->q, &out->q, &scratch)) return false;
+    return out->q.type == VT_VECTOR;
+}
+
+/* Does w put number on that distance? *below: the lowest. */
+static bool capped(EvalCtx *ctx, const Source *src, const Expr *w, const DistanceCap *d, double *below) {
+    if (w->kind == EX_BINARY && w->op == OP_AND) {
+        const bool l = capped(ctx, src, w->a, d, below);
+        return capped(ctx, src, w->b, d, below) || l;
+    }
+    DistanceCap c;
+    if (!distance_cap(ctx, src, w, &c) || c.metric != d->metric || c.col != d->col || c.q.n != d->q.n || memcmp(c.q.u.v, d->q.u.v, sizeof(float) * d->q.n) != 0) return false;
+    if (c.below < *below) *below = c.below;
+    return true;
+}
+
+bool scan_past_cap(Scan *sc, const Expr *where, const Expr *e) {
+    const Source *src = &sc->sl->src[0];
+    EvalCtx *ctx = sc->ctx;
+    DistanceCap d;
+    double below = INFINITY;
+    if (!where || !sc->ix || !distance_itself(ctx, src, e, &d) || !capped(ctx, src, where, &d, &below)) return false;
+    const Value *row0 = ctx->row;
+    const int64_t rowid0 = ctx->rowid;
+    bool past = false;
+    for (size_t i = 0; i < sc->ix_n && !past; i++) {
+        const Row *r = src->t->rows.items[sc->ix[i]];
+        Value v;
+        ctx->row = r->vals;
+        ctx->rowid = r->rowid;
+        past = eval_silent(ctx, e, &v) && v.type == VT_REAL && v.u.r > below;
+    }
+    ctx->row = row0;
+    ctx->rowid = rowid0;
+    return past;
 }
 
 /* Of t's rows some[0 .. m) (NULL: all), those that can be under c, in their
@@ -133,11 +180,10 @@ void scan_vec_below(Scan *sc, const Expr *where) {
     EvalCtx *ctx = sc->ctx;
     const size_t n = t->rows.len;
     if (!where || sc->narrowed || sc->ix || t->stream || t->gen || n < FEW || n >= CC_UNDECIDED) return;
-    int metric, col;
-    const Expr *qe;
-    if (sc->topk_e && vec_distance_term(sc->topk_e, src, &metric, &col, &qe)) return; /* scan_vec_topk's */
-    DistanceCap c;
-    if (!find_cap(ctx, src, where, &c)) return;
+    DistanceCap c, top;
+    const bool best = distance_itself(ctx, src, sc->topk_e, &top); /* scan_vec_topk finds the best by that one: only a cap on another matters */
+    const Expr *caps = best ? without_caps(ctx, src, where, top.metric, top.col, top.q) : where;
+    if (!caps || !find_cap(ctx, src, caps, &c)) return;
     /* the other conditions on numbers first, by the columns' copies, if few
      * rows pass them */
     uint32_t *pos = NULL, *found;
@@ -152,7 +198,7 @@ void scan_vec_below(Scan *sc, const Expr *where) {
         for (size_t i = 0; pos && i < m; i++) pos[i] &= ~CC_UNDECIDED;
     }
     const char *how;
-    if (!rows_below(ctx->db, ctx->arena, t, &c, pos, m, &found, &o, &how)) return;
+    if (!rows_below(ctx->db, ctx->arena, t, &c, pos, m, &found, &o, &how) || (best && o > n / 4)) return;
     sc->ix = found;
     sc->ix_n = o;
     sc->next = 0;
@@ -171,9 +217,9 @@ struct NearLevel {
     size_t rounds;
 };
 
-static bool near_term(Scan *sc, int k, const Expr *w, struct NearLevel *nl) {
-    if (!w) return false;
-    if (w->kind == EX_BINARY && w->op == OP_AND) return near_term(sc, k, w->a, nl) || near_term(sc, k, w->b, nl);
+/* The condition w (no AND) as a cap on the distance of source k's vectors
+ * from one of other sources. */
+static bool near_cap(const Scan *sc, int k, const Expr *w, struct NearLevel *nl) {
     if (w->kind != EX_BINARY || w->op < OP_LT || w->op > OP_GE || w->a->konst == w->b->konst) return false;
     const bool turned = w->a->konst;
     const Expr *d = turned ? w->b : w->a, *num = turned ? w->a : w->b;
@@ -187,7 +233,7 @@ static bool near_term(Scan *sc, int k, const Expr *w, struct NearLevel *nl) {
     for (int side = 0; side < 2; side++) {
         const int col = access_level_col(sc->sl, k, s.in->args[side]);
         const Expr *q = s.in->args[1 - side];
-        if (col < 0 || col >= t->ncols || t->cols[col].vec_dims <= 0 || !access_key_ok(sc->sl, sc->lvl, k, q)) continue;
+        if (col < 0 || col >= t->ncols || t->cols[col].vec_dims <= 0 || (access_reads(sc->sl, q) >> k & 1)) continue;
         nl->c.col = col;
         nl->c.metric = strcmp(s.in->fdef->name, "vec_distance_l2") == 0;
         nl->q = q;
@@ -196,9 +242,23 @@ static bool near_term(Scan *sc, int k, const Expr *w, struct NearLevel *nl) {
     return false;
 }
 
+static bool near_term(Scan *sc, int k, const Expr *w, struct NearLevel *nl) {
+    if (!w) return false;
+    if (w->kind == EX_BINARY && w->op == OP_AND) return near_term(sc, k, w->a, nl) || near_term(sc, k, w->b, nl);
+    return near_cap(sc, k, w, nl) && access_key_ok(sc->sl, sc->lvl, k, nl->q);
+}
+
+/* Tables too small, or not in memory, are scanned. */
+static bool too_few(const Table *t) { return t->rows.len < FEW || t->rows.len >= CC_UNDECIDED || t->stream || t->gen || t->origin; }
+
+uint32_t near_level_needs(const Scan *sc, int k, const Expr *w) {
+    struct NearLevel nl = {0};
+    return sc->sl->src[k].t->rows.len >= FEW && near_cap(sc, k, w, &nl) ? access_reads(sc->sl, nl.q) : 0;
+}
+
 struct NearLevel *near_level_find(Scan *sc, int k, const Expr *where) {
     const Table *t = sc->sl->src[k].t;
-    if (t->rows.len < FEW || t->rows.len >= CC_UNDECIDED || t->stream || t->gen || t->origin) return NULL;
+    if (too_few(t)) return NULL;
     struct NearLevel nl = {0};
     bool found = near_term(sc, k, access_cond(sc, where, k, 0), &nl);
     for (int j = 1; j < sc->sl->n && !found; j++) found = near_term(sc, k, access_cond(sc, where, k, j), &nl);
@@ -208,7 +268,7 @@ struct NearLevel *near_level_find(Scan *sc, int k, const Expr *where) {
     return at;
 }
 
-bool near_level_rows(Scan *sc, int k, struct NearLevel *nl, const uint32_t **list, size_t *n) {
+bool near_level_rows(Scan *sc, int k, struct NearLevel *nl, const uint32_t *some, size_t nsome, const uint32_t **list, size_t *n) {
     Table *t = sc->sl->src[k].t;
     EvalCtx *ctx = sc->ctx;
     Arena *a = ctx->arena;
@@ -218,7 +278,7 @@ bool near_level_rows(Scan *sc, int k, struct NearLevel *nl, const uint32_t **lis
     *list = nl->list;
     if (q.type == VT_NULL) return true; /* (no distance is under a number) */
     enum { MANY = 32 }; /* (rounds that each compute all distances cost about as much as clusters) */
-    if (++nl->rounds == MANY && t->rows.len < 1u << 20) {
+    if (!some && ++nl->rounds == MANY && t->rows.len < 1u << 20) {
         if (nl->c.metric == 0) vclusters_make(t, nl->c.col);
         else if (vector_scan_codes()) (void)vcache_get(t, nl->c.col, true);
     }
@@ -229,7 +289,7 @@ bool near_level_rows(Scan *sc, int k, struct NearLevel *nl, const uint32_t **lis
     const char *how;
     size_t o = 0;
     nl->c.q = q;
-    ok = ok && (int)q.n == t->cols[nl->c.col].vec_dims && rows_below(ctx->db, a, t, &nl->c, NULL, 0, &found, &o, &how);
+    ok = ok && (int)q.n == t->cols[nl->c.col].vec_dims && rows_below(ctx->db, a, t, &nl->c, some, nsome, &found, &o, &how);
     if (ok && o) {
         keep = xmalloc(sizeof *keep * o); /* (the search's memory goes, round for round) */
         memcpy(keep, found, sizeof *keep * o);

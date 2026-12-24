@@ -24,6 +24,10 @@ static double apply(const ScoreStep *p, double x) {
     case OP_ADD: return x + p->k;
     case OP_SUB: return p->left ? p->k - x : x - p->k;
     case OP_MUL: return x * p->k;
+    case OP_NONE: { /* (as the SQL function but for a last bit next to a tie) */
+        const double ten = pow(10, p->k < 0 ? 0 : p->k > 15 ? 15 : trunc(p->k));
+        return round(x * ten) / ten;
+    }
     default: return p->left ? p->k / x : x / p->k;
     }
 }
@@ -112,7 +116,8 @@ bool score_below(const Score *s, OpKind op, double c, double *below) {
             else if (x == 0 || (x < 0) != (p->k < 0)) return false; /* (what it divides is above 0: every value passes, or none) */
             else x = p->k / x;
             break;
-        default: return false; /* round() */
+        case OP_NONE: break; /* round(): what passes lies at most half its last digit above, found below */
+        default: return false;
         }
     }
     if (!s->n) {
@@ -121,13 +126,16 @@ bool score_below(const Score *s, OpKind op, double c, double *below) {
     }
     /* the way back is rounded: a little more, until that value itself does
      * not pass, so that none above it does */
-    double more = 1e-15 * (fabs(x) + 1);
+    double more = 1e-15 * (fabs(x) + 1), slack = 0;
+    for (int i = 0; i < s->n; i++) {
+        if (s->step[i].op == OP_NONE) slack = 1e-12 * (fabs(x) + 1);
+    }
     for (int tries = 0; tries < 40; tries++, more *= 4) {
         const double b = x + more;
         double y = b;
         for (int i = 0; i < s->n; i++) y = apply(&s->step[i], y);
         if (s->down ? op == OP_GT ? !(y > c) : !(y >= c) : op == OP_LT ? !(y < c) : !(y <= c)) {
-            *below = b;
+            *below = b + slack;
             return isfinite(b);
         }
     }

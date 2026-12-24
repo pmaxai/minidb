@@ -12,6 +12,7 @@
 
 #include "fts_index.h"
 #include "fts_query.h"
+#include "keyidx.h"
 #include "strbuf.h"
 #include "util.h"
 
@@ -207,13 +208,25 @@ ColToks *fts_forward_row(EvalCtx *ctx, FtsMatchCache *fc, const FtsIndex *ix, si
     return cols;
 }
 
+/* The stored row that a join's row is a copy of; if it may be another one by
+ * now, the copy. */
+static const Value *stored_row(const Table *t, const Value *copy) {
+    const Value id = copy[t->ncols];
+    const long at = id.type != VT_INT || t->unsorted ? -1 : rowid_position(t, id.u.i);
+    if (at < 0) return copy;
+    const Value *vals = t->rows.items[at]->vals;
+    for (int c = 0; c < t->ncols; c++) {
+        if (vals[c].type != copy[c].type || vals[c].n != copy[c].n || (vals[c].type != VT_NULL && vals[c].u.i != copy[c].u.i)) return copy;
+    }
+    return vals;
+}
+
 /* The row's tokens for testing query q: from the forward index when the
- * row is one of the table's stored rows (not a copy, e.g. in a join),
- * else tokenized. */
+ * row is one of the table's stored rows, else tokenized. */
 static ColToks *row_toks(EvalCtx *ctx, FtsMatchCache *fc, FqNode *q, const Value *row) {
     const FtsIndex *ix = fts_index_get(fts_match_table(fc), ctx->arena);
     if (ix) {
-        long r = fts_index_row_of(ix, row);
+        long r = fts_index_row_of(ix, fc->joined ? stored_row(fts_match_table(fc), row) : row);
         if (r >= 0) {
             fts_resolve_tree(q, ix, ctx->arena);
             return fts_forward_row(ctx, fc, ix, (size_t)r);
@@ -678,8 +691,8 @@ static bool aux_eval(EvalCtx *ctx, const Expr *e, FtsMatchCache *fc, Value *out)
     if (e->fts_fn == FTS_FN_HIGHLIGHT) return fts_highlight(ctx, e, fc, out);
     if (e->fts_fn == FTS_FN_SNIPPET) return fts_snippet(ctx, e, fc, out);
     const bool none = e->fts_join && ctx->row[e->col + e->fts_table->ncols].type == VT_NULL; /* (a LEFT JOIN's row of NULLs) */
-    if (!fc || !fc->q || none) { /* no MATCH: SQLite's rank is NULL, bm25 -0.0 */
-        *out = e->fts_fn == FTS_FN_RANK ? v_null() : v_real(-0.0);
+    if (!fc || !fc->q || none) { /* no MATCH: SQLite's rank is NULL, bm25 -0.0 (and an error for no row) */
+        *out = e->fts_fn == FTS_FN_RANK || none ? v_null() : v_real(-0.0);
         return true;
     }
     const FtsTable *f = fts_match_table(fc)->fts;

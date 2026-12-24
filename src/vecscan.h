@@ -22,9 +22,13 @@ const Expr *without_caps(EvalCtx *ctx, const Source *src, const Expr *w, int met
 /* A join level whose rows are near a vector of the levels before it: … ON
  * vec_distance_cosine(a.emb, b.emb) < 0.2 (access.c LP_NEAR). */
 struct NearLevel *near_level_find(Scan *sc, int k, const Expr *where);
-/* The level starts anew: the positions (ascending) of the rows that can
- * satisfy the condition, valid until the next call. False: not known. */
-bool near_level_rows(Scan *sc, int k, struct NearLevel *nl, const uint32_t **list, size_t *n);
+/* Could the condition w be that of level k? The tables its vector is of (0:
+ * no). */
+uint32_t near_level_needs(const Scan *sc, int k, const Expr *w);
+/* The level starts anew: the positions (ascending) of the rows, of the nsome
+ * in some (NULL: all), that can satisfy the condition, valid until the next
+ * call. False: not known. */
+bool near_level_rows(Scan *sc, int k, struct NearLevel *nl, const uint32_t *some, size_t nsome, const uint32_t **list, size_t *n);
 void near_level_note(const Scan *sc, int k, const struct NearLevel *nl, const char *before);
 
 #endif

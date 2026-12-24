@@ -148,7 +148,7 @@ bool delete_rows(Db *db, Delete *d, Output *out, DbError *err) {
     Table *t = src.t;
     EvalCtx ctx;
     eval_ctx_for(&ctx, db, &sl, err);
-    d->where = subs_last(ctx.arena, d->where);
+    d->where = costly_last(ctx.arena, d->where);
     if (!bind_expr(d->where, &sl, err) || !agg_check_where(d->where, err)) return false;
     uint64_t all = !d->where && !db->ret && !fk_matters(db, t) ? cold_delete_all(t) : 0;
     if (all) {
@@ -382,7 +382,7 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     for (int i = 0; i < u->n && exprs; i++) {
         if (!bind_expr(u->exprs[i], &sl, err)) return false;
     }
-    if (exprs) u->where = subs_last(&db->stmt_arena, u->where);
+    if (exprs) u->where = costly_last(&db->stmt_arena, u->where);
     if (exprs && (!bind_expr(u->where, &sl, err) || !agg_check_where(u->where, err))) return false;
     /* UPDATE … FROM: the new values of the rows the join reaches, first */
     HashMap from_vals;

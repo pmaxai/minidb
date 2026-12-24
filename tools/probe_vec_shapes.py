@@ -72,8 +72,25 @@ def shape(r, dims):
         return f"SELECT qs.id, (SELECT {what} FROM {item} WHERE {there}{some} ORDER BY {fn}({n}.v, qs.v), {n}.id LIMIT 1) FROM qs ORDER BY 1"
     if k == 10:
         return f"SELECT qs.id, {n}.id, round({fn}({n}.v, qs.v), 4) FROM qs JOIN {item} ON {fn}({n}.v, qs.v) < {r.choice([0.2, 0.5, 6.0])} WHERE {there}{some} ORDER BY 1, {fn}({n}.v, qs.v), 2{limit(r)}"
+    if k == 11 and r.random() < 0.5:
+        digits = r.choice([0, 1, 2, 4])
+        score = r.choice([f"round(1 - {d}, {digits})", f"round(100 * (1 - {d}))", f"1 - round({d}, {digits})", f"round({d}, {digits})", f"round(1.0 / (1 + {d}), {digits})"])
+        op = r.choice(["<", "<="]) if score.startswith("round(vec") else r.choice([">", ">="])
+        least = r.choice(["50", "20", "81"]) if "100" in score else r.choice(["0.5", "0.4", "0.25", "0.83", "0", "1"])
+        return f"SELECT id, r FROM (SELECT {n}.id AS id, {score} AS r FROM {item} WHERE {there}{some}) WHERE r {op} {least} ORDER BY {r.choice(['r DESC, id', 'r, id', 'id'])}{limit(r)}"
     if k == 11:
         return f"SELECT id, r FROM (SELECT {n}.id AS id, round({d}, 4) AS r FROM {item} WHERE {there}{some}) WHERE r < {r.choice([0.4, 1.0, 8.0])} ORDER BY r, id{limit(r)}"
+    if k == 12 and r.random() < 0.5:
+        w = r.choice(["row_number()", "row_number()", "rank()"])
+        by = r.choice([f"{fn}(b.v, a.v)", f"{fn}(a.v, b.v)", f"{fn}(b.v, a.v), b.id", f"{fn}(b.v, a.v), b.lang DESC, b.id"])
+        if w == "row_number()" and not by.endswith("b.id"):
+            by += ", b.id"
+        out = r.choice(["", " ORDER BY x, rn, y"]) if by.endswith("b.id") else " ORDER BY x, rn, y"
+        a = r.choice(["chunks a", "chunks a", "qs a"])
+        on = r.choice(["", " AND a.id <> b.id", " AND b.id <> a.id", " AND b.id IS NOT a.id", " AND b.id > a.id"]) + some.replace(n + ".", "b.")
+        j = r.choice([f"{a}, chunks b WHERE", f"chunks b, {a} WHERE", f"{a} JOIN chunks b ON"])
+        return (f"SELECT x, y, rn FROM (SELECT a.id AS x, b.id AS y, {w} OVER (PARTITION BY {r.choice(['a.id', 'a.id', 'a.id, 1', 'b.lang, a.id'])} ORDER BY {by}) AS rn FROM {j} a.id < {r.choice([9, 40])} AND b.v IS NOT NULL AND a.v IS NOT NULL{on}) "
+                f"WHERE rn <= {r.randint(1, 4)}{out}")
     if k == 12:
         return f"SELECT qs.id, id2, rn FROM (SELECT qs.id AS qid, {n}.id AS id2, row_number() OVER (PARTITION BY qs.id ORDER BY {fn}({n}.v, qs.v), {n}.id) AS rn FROM qs, {item} WHERE {there}{some}) JOIN qs ON qs.id = qid WHERE rn <= {r.randint(1, 4)} ORDER BY qs.id, rn"
     if k == 13:  # with a keyword search
@@ -110,7 +127,7 @@ def main():
     for seed in range(a.seed, a.seed + a.rounds):
         r = random.Random(seed)
         dims = r.choice([3, 8])
-        rows = r.choice([20, 300, 1500])
+        rows = r.choice([20, 300, 1500, 2600])
         s = ["CREATE TABLE docs(id INTEGER PRIMARY KEY, title TEXT, cat INT);", "INSERT INTO docs VALUES " + ", ".join(f"({i}, 'doc {i}', {i % 5})" for i in range(1, 31)) + ";",
              f"CREATE TABLE chunks(id INTEGER PRIMARY KEY, doc INT, lang TEXT, txt TEXT, v VECTOR({dims}));",
              "INSERT INTO chunks VALUES " + ", ".join("(%d, %d, '%s', '%s', %s)" % (i, r.randint(1, 30), r.choice(["en", "en", "de", "fr"]), " ".join(r.choice(WORDS) for _ in range(6)),

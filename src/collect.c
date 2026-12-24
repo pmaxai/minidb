@@ -83,6 +83,8 @@ void distinct_key(StrBuf *sb, const Value *vals, int n) {
 
 enum { HEAP_MOST = 256 };
 
+static const Expr *key_expr(const Collector *c, int i) { return c->ref[i] >= 0 ? c->rcs[c->ref[i]].e : c->s->order[i].e; }
+
 void collector_init(Collector *c, Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
                     int64_t limit, int64_t offset) {
     memset(c, 0, sizeof *c);
@@ -96,13 +98,11 @@ void collector_init(Collector *c, Select *s, ResultCol *rcs, int ncols, int *ref
     if (s->norder && !s->distinct && limit >= 0 && offset >= 0 && limit < 1000000 && offset < 1000000) {
         c->k = (size_t)(limit + offset);
         c->big = c->k > HEAP_MOST;
-        c->plain = true;
-        for (int i = 0; i < ncols; i++) c->plain = c->plain && (rcs[i].e->kind == EX_COLUMN || rcs[i].e->kind == EX_LITERAL);
-        for (int i = 0; i < s->norder; i++) {
-            const Expr *e = ref[i] >= 0 ? rcs[ref[i]].e : s->order[i].e;
-            c->plain = c->plain && (e->kind == EX_COLUMN || e->kind == EX_LITERAL);
-        }
-        if (c->plain) c->keys = arena_alloc(ctx->arena, sizeof(Value) * (size_t)(s->norder + 1));
+        c->keys = arena_alloc(ctx->arena, sizeof(Value) * (size_t)(s->norder + 1));
+        /* (a row worse by the first key: SQLite computes the others all the
+         * same, and tells their errors) */
+        c->first_tells = s->norder > 1;
+        for (int i = 1; i < s->norder; i++) c->first_tells = c->first_tells && (key_expr(c, i)->kind == EX_COLUMN || key_expr(c, i)->kind == EX_FTS_AUX);
     }
 }
 
@@ -190,7 +190,6 @@ void collector_sorted(Collector *c) {
 
 void collector_keep(Collector *c, int width) {
     c->keep = 1 + width;
-    c->plain = true;
     if (!c->keys) c->keys = arena_alloc(c->ctx->arena, sizeof(Value) * (size_t)(c->s->norder + 1));
 }
 
@@ -206,10 +205,20 @@ static Value *kept_values(Collector *c) {
     return v;
 }
 
-/* Evaluates the result columns and sort keys for the current row. */
+/* The sort term that is result column i, or -1. */
+static int term_of_col(const Collector *c, int i) {
+    for (int k = 0; k < c->s->norder; k++) {
+        if (c->ref[k] == i) return k;
+    }
+    return -1;
+}
+
+/* (with a LIMIT the keys first: a row that cannot be among the first needs no
+ * more; as in SQLite, an error in its columns does not show) */
 bool collect_row(Collector *c) {
     Arena *a = c->ctx->arena;
     SortRow sr;
+    bool known = false; /* c->keys are this row's */
     if (c->sorted) {
         sr = (SortRow){.vals = c->keep ? kept_values(c) : arena_alloc_raw(a, sizeof(Value) * (size_t)(c->ncols + 1))};
         for (int i = 0; i < c->ncols; i++) {
@@ -218,20 +227,28 @@ bool collect_row(Collector *c) {
         vec_push(&c->rows, sr);
         return true;
     }
-    if (c->plain && c->k && (c->big ? c->cut != NULL : c->rows.len == c->k)) {
-        const SortSpec sp = {c->s->order, c->s->norder};
-        for (int i = 0; i < c->s->norder; i++) {
-            if (!eval_expr(c->ctx, c->ref[i] >= 0 ? c->rcs[c->ref[i]].e : c->s->order[i].e, &c->keys[i])) return false;
-        }
+    if (c->keys && c->k && !c->s->distinct && (c->big ? c->cut != NULL : c->rows.len == c->k)) {
+        const SortSpec sp = {c->s->order, c->s->norder}, first = {c->s->order, 1};
+        const Value *worst = c->big ? c->cut : c->rows.items[0].keys;
         c->last = c->keys;
-        if (compare_keys(&sp, c->keys, c->big ? c->cut : c->rows.items[0].keys) >= 0) {
+        for (int i = 0; i < c->s->norder; i++) {
+            if (!eval_expr(c->ctx, key_expr(c, i), &c->keys[i])) return false;
+            if (!i && c->first_tells && compare_keys(&first, c->keys, worst) > 0) {
+                c->seq++;
+                return true;
+            }
+        }
+        if (compare_keys(&sp, c->keys, worst) >= 0) {
             c->seq++;
             return true;
         }
+        known = true;
     }
     sr.vals = c->keep ? kept_values(c) : arena_alloc_raw(a, sizeof(Value) * (size_t)(c->ncols + 1));
     for (int i = 0; i < c->ncols; i++) {
-        if (!eval_expr(c->ctx, c->rcs[i].e, &sr.vals[i])) return false;
+        const int k = known ? term_of_col(c, i) : -1;
+        if (k >= 0) sr.vals[i] = c->keys[k];
+        else if (!eval_expr(c->ctx, c->rcs[i].e, &sr.vals[i])) return false;
     }
     int64_t ik;
     /* DISTINCT under the result columns' collations: their keys */
@@ -260,7 +277,8 @@ bool collect_row(Collector *c) {
         hm_put(&c->seen, c->key.buf, c->key.len, NULL);
     }
     sr.keys = arena_alloc_raw(a, sizeof(Value) * (size_t)(c->s->norder + 1));
-    for (int i = 0; i < c->s->norder; i++) {
+    if (known) memcpy(sr.keys, c->keys, sizeof *sr.keys * (size_t)c->s->norder);
+    for (int i = 0; i < c->s->norder && !known; i++) {
         if (c->ref[i] >= 0) sr.keys[i] = sr.vals[c->ref[i]];
         else if (!eval_expr(c->ctx, c->s->order[i].e, &sr.keys[i])) return false;
     }

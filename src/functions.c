@@ -380,6 +380,19 @@ static double round_decimal(double x, int n) {
     return strtod(res, NULL);
 }
 
+/* The same where the digits after it cannot be near a tie: the quotient of
+ * two integers that are exact as doubles is the double nearest to it. */
+static bool round_quick(double x, int n, double *out) {
+    static const double ten[] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15};
+    if (n > 15) return false;
+    const double p = x * ten[n];
+    if (!(p < 1e15)) return false;
+    const double k = (double)(int64_t)p, rest = p - k;
+    if (fabs(rest - 0.5) <= p * 1e-15 + 1e-12) return false;
+    *out = (rest > 0.5 ? k + 1 : k) / ten[n];
+    return true;
+}
+
 static bool fn_round(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
     UNUSED_ARGS;
     if (any_null(argc, argv)) {
@@ -399,7 +412,8 @@ static bool fn_round(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Valu
         *out = v_real(r);
         return true;
     }
-    double v = round_decimal(fabs(r), (int)n);
+    double v;
+    if (!round_quick(fabs(r), (int)n, &v)) v = round_decimal(fabs(r), (int)n);
     *out = v_real(r < 0 ? -v : v);
     return true;
 }

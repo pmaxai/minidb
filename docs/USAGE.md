@@ -528,7 +528,12 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   `ORDER BY … LIMIT 10` does, through an index, a vector index (`OVER
   (ORDER BY vec_distance_cosine(…))`) or the posting lists; with
   `PARTITION BY`, `WHERE rn <= n` keeps the first n rows of each partition
-  in one pass.
+  in one pass. The nearest rows for each row of another table (`SELECT … FROM
+  (SELECT a.id, b.title, row_number() OVER (PARTITION BY a.id ORDER BY
+  vec_distance_cosine(a.emb, b.emb)) AS rn FROM chunks a JOIN chunks b ON b.id
+  <> a.id) WHERE rn <= 3`) are found by a search per row, not from the
+  distances of all pairs: `PARTITION BY` has the id of the one table, and no
+  condition but `<>` ties it to the other.
 - A correlated subquery runs once for each different set of values of the
   outer columns it reads (up to 4 columns, 262,144 sets), not once per
   row: `(SELECT name FROM c WHERE c.id = o.cust)` over a million orders
@@ -555,7 +560,11 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   costs that search nothing (the nearest `k` are found, then those over
   the number dropped); without the `ORDER BY … LIMIT` the rows under the
   number are found through the column's index or clusters where few enough
-  reach that near, else in one loop (tables of 1024 rows or more).
+  reach that near, else in one loop (tables of 1024 rows or more). A number on a
+  score (`round(1 - vec_distance_cosine(…), 2) >= 0.8`) counts, too. Without
+  an index, conditions that take longer to test than a distance to compute
+  (functions, for example) are tested on the nearest rows first, if about an
+  eighth of the rows or more pass them.
 - Joins by a distance under a number, such as the near-duplicates of a
   table in itself (`FROM chunks a JOIN chunks b ON b.id > a.id AND
   vec_distance_cosine(a.emb, b.emb) < 0.05`, also `LEFT JOIN`, `EXISTS`
@@ -1360,6 +1369,22 @@ of a text (at most `max_tokens` words) that shows the most hits, with
 SELECT rowid, snippet(notes, -1, '[', ']', '…', 4) FROM notes WHERE notes MATCH 'depot OR cafe';
 -- {"ok": true, "columns": ["rowid", "snippet(notes, -1, '[', ']', '…', 4)"], "rows": [[10, "…arrived at the [depot]"], [12, "The new [café] opens…"]]}
 ```
+
+The query may come from a row of another table (saved searches, a table of
+topics); each finds its rows from the index, whichever table is written first:
+
+```sql
+CREATE TABLE topics (id INTEGER PRIMARY KEY, query TEXT);
+INSERT INTO topics VALUES (1, 'parc*'), (2, 'cafe OR depot'), (3, 'kilo NOT parcels');
+SELECT t.id, n.rowid, n.title FROM topics t JOIN notes n ON notes MATCH t.query ORDER BY t.id, n.rank;
+-- {"ok": true, "columns": ["id", "rowid", "title"], "rows": [[1, 10, "Lost parcel"], [1, 11, "Invoice"], [2, 12, "Café opening"], [2, 10, "Lost parcel"]]}
+SELECT t.id, count(n.rowid) FROM topics t LEFT JOIN notes n ON notes MATCH t.query GROUP BY t.id;
+-- {"ok": true, "columns": ["id", "count(n.rowid)"], "rows": [[1, 2], [2, 2], [3, 0]]}
+```
+
+`ORDER BY rank LIMIT k` reads only the best rows, also with further
+conditions (`AND rowid > 100`, `AND rowid IN (SELECT …)`, a join with the table
+of the documents): the best rows are tested first, more only if too few pass.
 
 ### An index over another table's text
 

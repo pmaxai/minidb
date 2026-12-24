@@ -62,13 +62,17 @@ def shape(r):
     k = r.randint(0, 17)
     f = Query(r, lit)
     s, n = f.score(), f.n
-    by = r.choice([f"{s}, {n}.rowid", f"{n}.rowid", f"{s} DESC, {n}.rowid"])
-    low = r.choice(["", "", f" AND {n}.rowid > {r.randint(1, 30)}", f" AND {s} < -0.1", f" AND {n}.title LIKE '%a%'", f" AND rank MATCH 'bm25(3.0, 1.0)'"])
+    by = r.choice([f"{s}, {n}.rowid", f"{n}.rowid", f"{s} DESC, {n}.rowid", f"{s}, {n}.title, {n}.rowid DESC", f"-({s}) DESC, {n}.rowid"])
+    low = r.choice(["", "", f" AND {n}.rowid > {r.randint(1, 30)}", f" AND {s} < -0.1", f" AND {n}.title LIKE '%a%'", f" AND rank MATCH 'bm25(3.0, 1.0)'",
+                    f" AND {n}.rowid IN (SELECT id FROM docs WHERE cat = {r.randint(0, 4)})", f" AND {n}.rowid {r.choice(['', 'NOT '])}IN (3, 9, 20, 41, 5, 700)",
+                    f" AND {n}.rowid BETWEEN {r.randint(1, 50)} AND {r.choice([20, 60, 2000])}", f" AND {n}.rowid <= {r.choice([3, 30, 1500])} AND {n}.title <> ''"])
     if k == 0:
         return f"SELECT {n}.rowid, {f.value()} FROM {f.item} WHERE {f.cond()}{low} ORDER BY {by}{limit(r)}"
     if k in (1, 2):
         j = r.choice([f"{f.item} JOIN docs d ON d.id = {n}.rowid", f"docs d JOIN {f.item} ON {n}.rowid = d.id", f"docs AS d, {f.item}"])
         on = f" AND d.id = {n}.rowid" if "," in j else ""
+        if r.random() < 0.2:  # (the order of the rows is the plan's)
+            return f"SELECT d.id, d.cat FROM {j} WHERE {f.cond()}{on}{r.choice(['', ' AND d.cat < 3'])}"
         return f"SELECT d.id, d.cat, {f.value()} FROM {j} WHERE {f.cond()}{on}{low}{r.choice(['', ' AND d.cat < 3', ' AND d.n % 2 = 0'])} ORDER BY {by}{limit(r)}"
     if k == 3:
         return f"SELECT id, cat FROM docs WHERE {r.choice(['', 'cat <> 2 AND '])}id {r.choice(['IN', 'IN', 'NOT IN'])} (SELECT rowid FROM {f.item} WHERE {f.cond()} ORDER BY {by}{limit(r)}) ORDER BY id"
@@ -85,9 +89,12 @@ def shape(r):
         return f"SELECT qs.id FROM qs WHERE {r.choice(['EXISTS', 'NOT EXISTS'])} (SELECT 1 FROM {c.item} WHERE {c.cond()} AND {c.score()} < {r.choice(['0', '-1.2'])}) ORDER BY 1"
     if k == 9:
         c = Query(r, "qs.q")
-        return f"SELECT qs.id, {c.n}.rowid FROM qs JOIN {c.item} ON {c.cond()} ORDER BY 1, 2{limit(r)}"
+        what = r.choice([f"{c.n}.rowid", f"{c.n}.rowid", f"round({c.score()}, 9)", f"{c.n}.title", "highlight(f, 1, '<', '>')"])
+        j = r.choice([f"qs JOIN {c.item} ON {c.cond()}", f"{c.item} JOIN qs ON {c.cond()}", f"qs LEFT JOIN {c.item} ON {c.cond()}", f"qs, {c.item} WHERE {c.cond()}",
+                      f"qs JOIN {c.item} ON {c.cond()} JOIN docs d ON d.id = {c.n}.rowid", f"docs d JOIN {c.item} ON {c.n}.rowid = d.id JOIN qs ON {c.cond()}"])
+        return f"SELECT qs.id, {what} FROM {j}{r.choice(['', ' ORDER BY 1, 2' + limit(r), f' ORDER BY {c.score()}, 1, 2' + limit(r)])}"
     if k == 10:
-        return f"SELECT qs.id, count(*) FROM qs, f(qs.q) GROUP BY qs.id ORDER BY 1"
+        return f"SELECT qs.id, count({r.choice(['*', '*', 'f.title', 'DISTINCT f.title'])}){r.choice(['', ', round(min(f.rank), 9)', ', max(f.rowid)'])} FROM qs, f(qs.q) GROUP BY qs.id{r.choice(['', ' ORDER BY 1', ' ORDER BY 2 DESC, 1'])}"
     if k == 11:
         g = Query(r, "'%s'" % match(r))
         return f"SELECT {n}.rowid AS id FROM {f.item} WHERE {f.cond()} {r.choice(['UNION', 'UNION ALL', 'INTERSECT', 'EXCEPT'])} SELECT {g.n}.rowid FROM {g.item} WHERE {g.cond()} ORDER BY 1{limit(r)}"
@@ -126,7 +133,7 @@ def main():
     why = {}
     for seed in range(a.seed, a.seed + a.rounds):
         r = random.Random(seed)
-        rows = r.choice([5, 40, 300])
+        rows = r.choice([5, 40, 300, 2500])
         kind = r.choice(["", ", content='docs', content_rowid='id'", ", content='docs', content_rowid='id'"])
         s = ["CREATE TABLE docs(id INTEGER PRIMARY KEY, title TEXT, body TEXT, cat INT, n INT);",
              "INSERT INTO docs VALUES " + ", ".join("(%d, '%s', '%s', %d, %d)" % (i, text(r, 4), text(r, 20), r.randint(0, 4), r.randint(0, 99)) for i in range(1, rows + 1)) + ";",
@@ -163,8 +170,8 @@ def main():
             g = got.get("rows")
             if isinstance(want, list) and g is not None and len(g) == len(want) and all(len(u) == len(v) and all(map(same, u, v)) for u, v in zip(g, want)):
                 continue
-            if isinstance(want, str) and ("unable to use function" in want or "no query solution" in want):
-                continue  # (SQLite gives up where its plan does not ask the index)
+            if isinstance(want, str) and ("unable to use function" in want or "no query solution" in want or "no such cursor" in want):
+                continue  # (SQLite gives up where its plan does not ask the index, or a LEFT JOIN has no row)
             differ += 1
             if differ <= 8:
                 print("seed %d: %s\n  minidb %s\n  sqlite %s" % (seed, x, line[:400], str(want)[:400]))

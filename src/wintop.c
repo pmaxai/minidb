@@ -241,10 +241,11 @@ bool window_first_of_each(Select *s, const SourceList *sl, EvalCtx *ctx, const W
     sb_init(&parts.key);
     bool ok = true;
     Scan sc;
-    scan_to_sort(&sc, s, sl, ctx, need->by, need->nby);
-    while (ok && scan_next(&sc, &ok)) {
+    struct Nearest *near = nearest_begin(s, sl, ctx, need);
+    if (!near) scan_to_sort(&sc, s, sl, ctx, need->by, need->nby);
+    while (ok && (near ? nearest_next(near, &ok) : scan_next(&sc, &ok))) {
         bool keep = true;
-        if (!sc.exact) ok = where_ok(ctx, s->where, &keep);
+        if (!near && !sc.exact) ok = where_ok(ctx, s->where, &keep);
         if (!ok || !keep) continue;
         for (int i = 0; ok && i < need->nby; i++) ok = eval_expr(ctx, need->by[i].e, &keys[i]);
         for (int i = 0; ok && i < need->npart; i++) {
@@ -252,6 +253,7 @@ bool window_first_of_each(Select *s, const SourceList *sl, EvalCtx *ctx, const W
         }
         if (ok) part_add(part_of(&parts, keys, need->npart, a), &by, order, (size_t)need->each, need->ties, ctx, width);
     }
+    nearest_end(near);
     size_t n = 0;
     for (size_t i = 0; ok && i < parts.all.len; i++) {
         const Part *p = &parts.all.items[i];

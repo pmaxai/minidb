@@ -196,6 +196,8 @@ Row *key_find(Table *t, const TableKey *key, const Value *vals, bool many, bool 
 
 long rowid_position(const Table *t, int64_t rowid) {
     size_t lo = 0, hi = t->rows.len;
+    const uint64_t dense = hi ? (uint64_t)rowid - (uint64_t)t->rows.items[0]->rowid : 0; /* (rowids without gaps) */
+    if (dense < hi && t->rows.items[dense]->rowid == rowid) return (long)dense;
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2;
         if (t->rows.items[mid]->rowid < rowid) lo = mid + 1;

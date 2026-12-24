@@ -474,6 +474,7 @@ static bool bind_match(Expr *e, const BindScope *sc, DbError *err) {
     if (s->t->origin) s->t->matched = true;
     e->fts->off = e->b->off;
     e->fts->only_col = col;
+    e->fts->joined = sl->n > 1;
     e->konst = false;
     if (s->match && s->match != e->fts && s->match->t == s->t) e->fts->and_prev = s->match;
     s->match = e->fts; /* for bm25(t) and rank (Source.match) */
@@ -552,6 +553,7 @@ static bool bind_fts_func(Expr *e, const BindScope *sc, DbError *err) {
     e->fts_slot = &s->match;
     e->fts_table = s->t;
     e->col = sc->sl->n == 1 ? 0 : s->base;
+    e->fts_join = sc->sl->n > 1;
     e->konst = false;
     return true;
 }

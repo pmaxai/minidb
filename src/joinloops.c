@@ -3,6 +3,7 @@
  * SQLite's planner thinks they cost without statistics (joincost.c). */
 #include "hashjoin.h"
 #include "joincost_int.h"
+#include "vecscan.h"
 #include "labels.h"
 
 static int most(int a, int b) { return a > b ? a : b; }
@@ -287,14 +288,20 @@ void jc_source_loops(Plan *p, int s) {
     int wide = t->ipk < 0;
     for (int c = 0; c < t->ncols; c++) wide += width(&t->cols[c]);
     wide = jc_l((uint64_t)wide * 4);
-    if (t->fts) { /* (fts5's own estimates: 25 rows whatever is asked) */
-        add_loop(p, (Loop){.src = s, .need = before, .run = 199, .out = 46, .order = BY_ROWID});
+    if (t->fts) { /* (fts5's own estimates: 25 rows whatever is asked, and no other way than by its MATCH) */
+        uint64_t match = 0;
         for (int i = 0; i < p->nt; i++) {
             const Term *x = &p->t[i];
-            const bool match = x->w->kind == EX_MATCH && jc_for_source(p, x, s) && x->reads == 1u << s;
-            const Handle *h = jc_handle(x, s, t->ncols);
-            if (match) add_loop(p, (Loop){.src = s, .need = before, .terms = 1ull << i, .run = 100, .out = 46, .finds = true, .order = BY_ROWID});
-            else if (h && h->how == H_EQ) add_loop(p, (Loop){.src = s, .need = before | h->need, .terms = 1ull << i, .run = 33, .finds = true, .order = BY_ONE_ROW});
+            if (x->w->kind != EX_MATCH || !jc_for_source(p, x, s)) continue;
+            const uint32_t text = access_reads(sc->sl, x->w->b); /* (the tables it is of) */
+            if (text >> s & 1) continue;
+            match |= 1ull << i;
+            before |= text;
+        }
+        add_loop(p, (Loop){.src = s, .need = before, .terms = match, .run = match ? 100 : 199, .out = 46, .finds = match != 0, .order = BY_ROWID});
+        for (int i = 0; i < p->nt; i++) {
+            const Handle *h = jc_handle(&p->t[i], s, t->ncols);
+            if (h && h->how == H_EQ) add_loop(p, (Loop){.src = s, .need = before | h->need, .terms = 1ull << i | match, .run = match ? 66 : 33, .out = match ? 46 : 0, .finds = true, .order = match ? BY_ROWID : BY_ONE_ROW});
         }
         return;
     }
@@ -317,6 +324,10 @@ void jc_source_loops(Plan *p, int s) {
             if (access_reads(sc->sl, own) != 1u << s || !need || (need >> s & 1) || !join_hash_usable(own, key)) continue;
             add_loop(p, (Loop){.src = s, .need = before | need, .terms = 1ull << i, .setup = 2 * N_ROWS + 5, .run = jc_sum(halves, 43), .out = 43, .autos = true, .ours = true});
         }
+    }
+    for (int i = 0; i < p->nt; i++) { /* (rows near a vector of other tables, vecnear.c: the larger table after the other) */
+        const uint32_t need = jc_for_source(p, &p->t[i], s) ? near_level_needs(sc, s, p->t[i].w) : 0;
+        if (need && need <= (1u << sc->sl->n) - 1) add_loop(p, (Loop){.src = s, .need = before | need, .terms = 1ull << i, .run = rows - 40, .out = rows - 20, .order = BY_ROWID});
     }
     if (!t->norowid) {
         const int sort = gives_order(p, s, NULL);
