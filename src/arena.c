@@ -6,6 +6,24 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The checking build knows which bytes of a block are allocated, so that
+ * it reports the use of what arena_release let go of. */
+#if defined(__SANITIZE_ADDRESS__)
+#define CHECKED 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define CHECKED 1
+#endif
+#endif
+#ifdef CHECKED
+#include <sanitizer/asan_interface.h>
+#define HIDE(p, n) ASAN_POISON_MEMORY_REGION(p, n)
+#define SHOW(p, n) ASAN_UNPOISON_MEMORY_REGION(p, n)
+#else
+#define HIDE(p, n) ((void)0)
+#define SHOW(p, n) ((void)0)
+#endif
+
 struct ArenaBlock {
     ArenaBlock *next;
     size_t cap;
@@ -25,6 +43,7 @@ static ArenaBlock *new_block(size_t cap) {
     b->next = NULL;
     b->cap = cap;
     b->used = 0;
+    HIDE(b->data, cap);
     return b;
 }
 
@@ -33,6 +52,7 @@ static ArenaBlock *new_block(size_t cap) {
 static void *own_block(Arena *a, ArenaBlock *big) {
     a->total += big->cap;
     big->used = big->cap;
+    SHOW(big->data, big->cap);
     if (a->head) {
         big->next = a->head->next;
         a->head->next = big;
@@ -54,6 +74,7 @@ void *arena_alloc_raw(Arena *a, size_t n) {
         a->head = b;
     }
     void *p = b->data + b->used;
+    SHOW(p, need);
     b->used += need;
     return p;
 }
@@ -93,6 +114,7 @@ void arena_reset(Arena *a) {
     if (keep) {
         keep->used = 0;
         keep->next = NULL;
+        HIDE(keep->data, keep->cap);
     }
     a->head = keep;
     a->total = keep ? keep->cap : 0;
@@ -113,6 +135,15 @@ ArenaMark arena_mark(const Arena *a) {
     return (ArenaMark){a->head, a->head ? a->head->next : NULL, a->head ? a->head->used : 0, a->total};
 }
 
+bool arena_holds(const Arena *a, ArenaMark m, const void *p) {
+    const uintptr_t at = (uintptr_t)p;
+    for (const ArenaBlock *b = a->head; b && b != m.next; b = b->next) {
+        const uintptr_t from = (uintptr_t)b->data;
+        if (at >= from + (b == m.head ? m.used : 0) && at < from + b->used) return true;
+    }
+    return false;
+}
+
 void arena_release(Arena *a, ArenaMark m) {
     if (!m.head) {
         arena_free(a);
@@ -129,6 +160,7 @@ void arena_release(Arena *a, ArenaMark m) {
         free(b);
     }
     m.head->used = m.used;
+    HIDE(m.head->data + m.used, m.head->cap - m.used);
     a->total = m.total;
 }
 

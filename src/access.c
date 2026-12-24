@@ -61,7 +61,7 @@ static bool num_aff(int a) {
 int access_expr_aff(const Expr *e) {
     if (e->kind == EX_COLUMN) return e->aff;
     if (e->kind == EX_CAST) return e->cast_aff;
-    return -1;
+    return e->kind == EX_SUBQUERY ? expr_affinity_of(e) : -1;
 }
 
 /* Which column of level k e is: 0..ncols-1, ncols for the rowid, -1 if
@@ -88,9 +88,14 @@ bool access_key_ok(const SourceList *sl, const int *lvl, int k, const Expr *e) {
         return s >= 0 && lvl[s] < lvl[k];
     }
     if (e->kind == EX_COLUMN) return e->depth > 0 || (e->col >= 0 && e->col < sl->src[k].base);
-    if (e->sub || e->kind == EX_SUBQUERY || e->kind == EX_EXISTS || e->win || e->kind == EX_MATCH ||
-        e->kind == EX_FTS_AUX || e->kind == EX_STAR)
-        return false;
+    if (e->kind == EX_SUBQUERY && !e->rown) { /* (a value for each row of the levels before) */
+        const uint32_t r = access_reads(sl, e);
+        for (int s = 0; s < sl->n && r != UINT32_MAX; s++) {
+            if ((r >> s & 1) && (lvl ? lvl[s] >= lvl[k] : s >= k)) return false;
+        }
+        return r != UINT32_MAX;
+    }
+    if (e->sub || e->kind == EX_EXISTS || e->win || e->kind == EX_MATCH || e->kind == EX_FTS_AUX || e->kind == EX_STAR) return false;
     if (e->kind == EX_FUNC && !e->fdef) return false; /* aggregates and the like */
     if (!access_key_ok(sl, lvl, k, e->a) || !access_key_ok(sl, lvl, k, e->b) || !access_key_ok(sl, lvl, k, e->c)) return false;
     for (int i = 0; i < e->nargs; i++) {

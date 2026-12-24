@@ -1,0 +1,20 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 9}
+{"ok": true, "columns": ["max(s)", "min(s)"], "rows": [["b", "a"]]}
+{"ok": true, "columns": ["max(s)"], "rows": [["b"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["max(s)"], "rows": [["B"]]}
+{"ok": true, "columns": ["min(s)"], "rows": [["a"]]}
+{"ok": true, "columns": ["max(s)"], "rows": [["B"]]}
+{"ok": true, "columns": ["max(s)"], "rows": [["B"]]}
+{"ok": true, "columns": ["max(s)", "id"], "rows": [["b", 50]]}
+{"ok": true, "columns": ["max(s)"], "rows": [["b"]]}
+{"ok": true, "columns": ["max(s)", "k"], "rows": [["b", 13]]}
+{"ok": true, "columns": ["max(n)", "id"], "rows": [[2, 95]]}
+{"ok": true, "columns": ["max(n)", "id"], "rows": [[2, 13]]}
+{"ok": true, "columns": ["max(n)", "id"], "rows": [[2, 19]]}
+{"ok": true, "columns": ["max(n)", "id"], "rows": [[2, 87]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["max(s)", "id"], "rows": [["b", 13]]}

@@ -72,8 +72,10 @@ after `weekday` or `start of`, `%g`, `%Y` and julian days of years before 0,
 of NULL), `substr(x'', 1)` (an empty blob), `substr(x, -9223372036854775808)`,
 `log(b, x)` with b < 1, JSON reals (17 digits instead of 15), the key of
 `json_tree(x, '$[#-1]')`, and `excluded.*` after a conflict on the rowid (the
-columns' types instead of the values as given), and a -0.0 in an INTEGER or
-NUMERIC column (3.55 keeps the REAL, 3.45 and minidb store 0). Foreign keys
+columns' types instead of the values as given), a -0.0 in an INTEGER or
+NUMERIC column (3.55 keeps the REAL, 3.45 and minidb store 0), and JSON that a
+scalar subquery made, as an argument of a JSON function (`json_object('a', (SELECT
+json_group_array(x) …))`: 3.55 takes it as a text, 3.45 and minidb nest it). Foreign keys
 between columns of different types follow 3.55 (a child's value counts as the
 parent's column would take it); its error for more than 1000 levels, "triggers
 nested too deep", is the older "too many levels of trigger recursion" here.
@@ -160,6 +162,7 @@ probe_strings, probe_upsert).
 | `tools/probe_filter.py [BIN] [ROUNDS]` | aggregate `FILTER (WHERE …)` (also `json_group_array`/`object`, DISTINCT, ORDER BY) over tables, groups, HAVING and windows vs sqlite3 |
 | `tools/probe_xindex.py [BIN] [ROUNDS]` | indexes on expressions / partial indexes (UNIQUE ones enforced) under INSERT [OR …], upserts, UPDATE, DELETE, CREATE/DROP INDEX, a file reopened on odd seeds, vs sqlite3 |
 | `tools/probe_rowvalue.py [BIN] [ROUNDS]` | row values: comparisons, IN (SELECT / VALUES / row lists), BETWEEN, CASE, keyset pages, UPDATE SET (a, b) = …, mixed affinities, NULLs, collations, errors, vs sqlite3 |
+| `tools/probe_rerun.py [--bin B] [--seed S] [--n N] [--rows N]` | correlated subqueries that run for many rows (scalar, EXISTS, IN; joins, groups, windows, views, `json_each`, subqueries in them, their values as keys of lookups), and UPDATE / DELETE with them, also of the table they read vs sqlite3; the checking build tells of memory used after a run |
 | `tools/probe_exists.py [BIN] [ROUNDS]` | correlated EXISTS / NOT EXISTS through one equality (the hash-set path) with mixed affinities, NULLs, NOCASE, extra inner and outer terms, LIMIT, aggregates, vs sqlite3 |
 | `tools/probe_in_set.py [SEED] [BIN] [--index]` | `x [NOT] IN (SELECT …)` and long constant IN lists (the hash-set path) with every affinity, NULLs, correlated subqueries vs sqlite3; `--index`: indexes on every column, so `col IN (SELECT …)` and `rowid IN (SELECT …)` become lookups |
 | `tools/probe_point.py [N] [BIN] [SEED]` | first-statement point lookups on a file (answered from one B-tree descent before tables are read) must print what the same query prints after a full load (overflow rows, rowid tables, fts5, a branch, errors) |
@@ -348,7 +351,11 @@ without AMX).
   subquery's result) must live as long as the statement. Code that
   evaluates in an arena it resets or frees earlier takes it with
   `eval_borrow` (eval.h), never by setting `ctx.arena`: kept values then
-  still go to the statement's arena (`tools/probe_cold_kept.py`).
+  still go to the statement's arena (`tools/probe_cold_kept.py`). A
+  correlated subquery's runs after the first work like that as a whole
+  (`Db.run_arena`, select.c `run_again`): whatever is stored in a `Select`,
+  `FromItem` or `Expr` for a later run is allocated in `eval_kept(ctx)`. The
+  checking build poisons an arena's bytes once they are let go of.
 - Free everything you allocate: the checking build frees the whole
   database at exit (`db_close`) and reports leaks. The fast build skips
   that teardown (main.c `FREE_AT_EXIT`, set under AddressSanitizer):

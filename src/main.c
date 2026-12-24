@@ -68,7 +68,7 @@ typedef struct Session {
     const StmtReader *rd;
 } Session;
 
-static bool over(void *ud) { return reader_over(ud); }
+static InputLeft left(void *ud) { return reader_left(ud); }
 
 /* Before waiting for input. */
 static void idle(void *ud) {
@@ -146,7 +146,7 @@ int main(int argc, char **argv) {
     rd.idle = idle;
     rd.idle_ud = &session;
     out.lazy = true;
-    db_set_over(db, over, &rd);
+    db_set_left(db, left, &rd);
     const char *text;
     size_t len;
     int line, col;

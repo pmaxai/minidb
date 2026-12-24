@@ -637,11 +637,24 @@ bool requests_quick(Req *r, const char *line, size_t n) {
     return ((const Prepared *)p)->us >= 0 && ((const Prepared *)p)->us < 300;
 }
 
+typedef struct Lines {
+    const StrBuf *buf;
+    size_t start; /* of the line after the one that runs */
+    int fd;
+} Lines;
+
+static InputLeft lines_left(void *ud) {
+    const Lines *l = ud;
+    return l->start < l->buf->len ? INPUT_COMING : input_left(l->fd);
+}
+
 void requests_run(Db *db, int fd, Output *out) {
     Req *r = requests_open(db, out);
     out->lazy = true;
     StrBuf buf;
     sb_init(&buf);
+    Lines lines = {&buf, 0, fd};
+    db_set_left(db, lines_left, &lines);
     size_t start = 0, seen = 0; /* no newline in buf[start .. seen) */
     bool eof = false;
     while (!eof || start < buf.len) {
@@ -671,11 +684,13 @@ void requests_run(Db *db, int fd, Output *out) {
         size_t i = 0;
         while (i < n && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r')) i++;
         if (i == n && !nl) break; /* (only spaces after the last newline) */
+        lines.start = start;
         out_next(out, start < buf.len && memchr(buf.buf + start, '\n', buf.len - start));
         requests_line(r, line, n);
     }
     out_sync(out);
     db_done(db);
+    db_set_left(db, NULL, NULL);
     sb_free(&buf);
     requests_close(r);
 }

@@ -15,12 +15,19 @@ void json_statement_start(void);
 typedef struct JsonMarks {
     const char **at;
     size_t cap, n;
+    const char **log;
+    size_t nlog, caplog;
 } JsonMarks;
 void json_marks_push(JsonMarks *was);
 void json_marks_pop(const JsonMarks *was);
 void json_free_marks(void);
 /* Marks text (by its address) as made by a JSON function. */
 void json_mark(const char *p);
+void json_unmark(const char *p);
+/* The marks made after the first `since` of json_marks_made() whose texts are
+ * gone go too: other texts may come to stand at their addresses. */
+size_t json_marks_made(void);
+void json_marks_drop(size_t since, bool (*gone)(void *ud, const char *p), void *ud);
 /* v was made by a JSON function (SQLite's JSON subtype). */
 bool json_is_marked(Value v);
 /* left -> right (sql = false: JSON text) and left ->> right (SQL value). */

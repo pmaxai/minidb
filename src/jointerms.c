@@ -25,10 +25,11 @@ int jc_column(const SourceList *sl, int s, const Expr *e) {
     return c >= 0 && c == sl->src[s].t->ipk ? sl->src[s].t->ncols : c;
 }
 
-/* A lookup's key: evaluated for each round, so without subqueries. */
+/* Are there subqueries in e other than e itself, one that gives a value? (A
+ * lookup's key is evaluated for each round.) */
 static bool has_sub(const Expr *e) {
-    if (!e) return false;
-    if (e->sub || has_sub(e->a) || has_sub(e->b) || has_sub(e->c)) return true;
+    if (!e || (e->kind == EX_SUBQUERY && !e->rown)) return false;
+    if (e->sub || (e->a && e->a->sub) || (e->b && e->b->sub) || has_sub(e->a) || has_sub(e->b) || has_sub(e->c)) return true;
     for (int i = 0; i < e->nargs; i++) {
         if (has_sub(e->args[i])) return true;
     }

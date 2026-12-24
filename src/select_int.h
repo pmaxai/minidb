@@ -19,6 +19,31 @@ typedef VEC(Expr *) ExprList;
 bool agg_in_subs(Select *s);
 void agg_pull(Expr *e, ExprList *calls, Arena *a);
 
+/* A query once it is bound: what running it takes. */
+typedef struct ReadySelect {
+    const Select *of;     /* (a copy of a Select has another's) */
+    const SourceList *sl;
+    ResultCol *rcs;       /* the result columns, * written out */
+    int ncols;
+    const char **names, **decl; /* … theirs, their columns' declared types, */
+    int *affs, *colls;    /* affinities and collations */
+    int *ref;             /* per ORDER BY term its result column (resolve_order; NULL: nothing to group, sort or make distinct) */
+    bool grouped;
+    ExprList wins;        /* the window functions */
+    bool embeds;          /* a result or an ORDER BY term calls embed() */
+    bool pins;            /* there may be something for pin_vectors to do */
+    bool funcs;           /* it reads json_each and the like, whose rows are made in each run */
+} ReadySelect;
+/* select.c: the rows that the functions in s's FROM had in this run go. */
+void ready_put_away(const Select *s);
+/* ready.c, in this order: the result columns and WHERE bound (r has of and
+ * sl); what the sink is told of the columns; the rest. */
+bool ready_bind(Select *s, EvalCtx *ctx, ReadySelect *r);
+bool ready_columns(Select *s, const RowSink *sink, EvalCtx *ctx, ReadySelect *r);
+bool ready_kind(Select *s, EvalCtx *ctx, ReadySelect *r);
+/* Only embeds and pins. */
+void ready_functions(const Select *s, ReadySelect *r);
+
 /* A group of GROUP BY, or the only one without it. */
 typedef struct Group {
     const Value *row; /* what bare columns are read from */
@@ -198,6 +223,8 @@ typedef struct Pin {
     Expr *was;
 } Pin;
 typedef VEC(Pin) Pins;
+/* False: there is nothing for it in s, whatever the rows are. */
+bool may_pin(const Select *s, const SourceList *sl, const ResultCol *rcs, int ncols);
 void pin_vectors(EvalCtx *ctx, const SourceList *sl, const Select *s, const ResultCol *rcs, int ncols, Pins *pins);
 void unpin_vectors(Pins *pins);
 
@@ -222,10 +249,10 @@ bool nearest_next(struct Nearest *x, bool *ok);
 void nearest_end(struct Nearest *x);
 /* select.c: the first k rows of s (its FROM and WHERE) by these terms, in
  * that order. */
-bool select_first_rows(const Select *s, const SourceList *sl, EvalCtx *ctx, const OrderTerm *by, int nby, int64_t k, WinRows *rows);
+bool select_first_rows(Select *s, const SourceList *sl, EvalCtx *ctx, const OrderTerm *by, int nby, int64_t k, WinRows *rows);
 /* A scan of all of them for a stable sort by these terms: rows equal in
  * them come in the order they have in SQLite, which may walk an index. */
-void scan_to_sort(Scan *sc, const Select *s, const SourceList *sl, EvalCtx *ctx, const OrderTerm *by, int nby);
+void scan_to_sort(Scan *sc, Select *s, const SourceList *sl, EvalCtx *ctx, const OrderTerm *by, int nby);
 /* The terms a window sorts by: PARTITION BY, then ORDER BY. */
 const OrderTerm *window_terms(const WindowSpec *w, Arena *a);
 

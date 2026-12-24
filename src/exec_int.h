@@ -57,6 +57,8 @@ struct Db {
     Catalog catalog;
     HashMap vindexes; /* name (case-insensitive) → VecIndex* */
     Arena stmt_arena;
+    Arena run_arena;   /* what one run of a correlated subquery needs, … */
+    const struct Select *rerun; /* … this one's, which is about to run again (subquery.c run_sub) */
     struct Trig *trig; /* triggers, parsed (trigger.c; NULL: none yet) */
     uint64_t restore_from; /* Table.seq of what a dump being loaded makes: from here on (restore.c) */
     bool temp_used;     /* there has been a TEMP object: PRAGMA database_list has a line temp */
@@ -66,6 +68,8 @@ struct Db {
     VEC(Table *) temps; /* temporary tables of the running statement,
                            freed when it ends (rows may point into them) */
     VEC(Cte *) ctes;    /* WITH tables in scope (innermost last) */
+    const struct Table *changing; /* … this one's do now: no set of its values is kept */
+    bool steady;        /* no table is replaced by another version of it, though its rows may change (update_rows) */
     bool memo;          /* a query runs that nothing changes the data of: memo.c may keep subqueries' results */
     int dry;            /* > 0: dry run of a subquery that never ran, to report
                            its binding errors as SQLite does at prepare: scans
@@ -118,8 +122,8 @@ struct Db {
     CommitGroup group;            /* commits.h */
     RowBulk bulk;                 /* the rows of INSERTs of many rows */
     RowFlags flags;               /* rows matched and deleted by the running statement */
-    bool (*over)(void *ud);       /* db_set_over */
-    void *over_ud;
+    InputLeft (*left)(void *ud);  /* db_set_left */
+    void *left_ud;
     char *loaded;                 /* the table with vectors that an INSERT went to (malloc'd; else NULL), … */
     char *behind;                 /* one with rows that its vector indexes do not have yet, maybe (vectors_idle) */
     size_t loaded_rows;           /* … and how many (vectors_loaded) */
@@ -656,7 +660,7 @@ void change_order(EvalCtx *ctx, const SourceList *sl, const Expr *where, Expr *c
  * an indexed column of that table, when the first keep rows are wanted (0:
  * not known) and are likely to be found soon (scan_walk_for, covering.c). */
 bool scan_join_by(Scan *sc, const Expr *e, bool desc, int64_t keep);
-bool scan_walk_for(Scan *sc, int k, int col, bool desc, int64_t keep);
+bool scan_walk_for(Scan *sc, int k, const Expr *e, bool desc, int64_t keep);
 /* The results of subqueries kept by key (subgroups.c) go, at the end of the
  * statement. */
 void sub_groups_free(Db *db);
@@ -927,6 +931,7 @@ void access_derive(Scan *sc);
  * may find its rows as in a query of one table (rowids, indexes, column
  * copies): Scan.outer. */
 void access_plan_outer(Scan *sc);
+Scan *access_alone(Scan *sc, int k);
 /* Whether join level k has no lookup path (it scans its table). */
 bool access_level_scans(const Scan *sc, int k);
 /* One table, not narrowed: visit the rows in the order of the index on
@@ -1032,7 +1037,7 @@ Expr *costly_last(Arena *a, Expr *where);
 /* HAVING's terms (bound) on GROUP BY terms alone: those that can find rows
  * become WHERE's, *keys are others, *rest what needs the aggregates
  * (having.c). */
-void having_split(Arena *a, Select *s, Expr **keys, Expr **rest);
+void having_split(const EvalCtx *ctx, Select *s, Expr **keys, Expr **rest);
 /* ---- compound.c ---- */
 /* UNION [ALL] / INTERSECT / EXCEPT: w->compound is the first core. */
 bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer);
@@ -1055,6 +1060,7 @@ Table *table_function(FromItem *it, EvalCtx *ctx);
 /* The rows of a function that runs again for each row of other tables into
  * t, whose rows the caller has put away. False: not one that can. */
 bool table_function_again(FromItem *it, EvalCtx *ctx, Table *t, bool *ok);
+bool table_function_refills(const FromItem *it); /* (one that can) */
 /* The error for a name that is no table-valued function; returns false. */
 bool no_table_function(const FromItem *it, DbError *err);
 /* pragma_<listing>: its kind (pragma.h), else -1. */

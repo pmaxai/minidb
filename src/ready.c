@@ -1,0 +1,320 @@
+/* From a parsed query to one that can run (ReadySelect): * written out,
+ * names bound, the kind of query it is. Its first run does this; those
+ * after it find it done (select.c run_again). */
+#include "select_int.h"
+
+#include <string.h>
+
+static const char *result_name(const ResultCol *rc) {
+    if (rc->alias) return rc->alias;
+    if (rc->e->as) return rc->e->as; /* (a folded subquery's column) */
+    if (rc->e->kind == EX_COLUMN) return rc->e->name; /* binding set the table's spelling */
+    if (rc->e->kind == EX_FTS_AUX && rc->e->fts_fn == FTS_FN_RANK) return "rank"; /* hidden column */
+    return rc->text;
+}
+
+bool term_number(const Expr *e, int64_t *n) {
+    if (e->kind == EX_UNARY && (e->op == OP_POS || e->op == OP_NEG) && e->a && term_number(e->a, n)) {
+        if (e->op == OP_NEG) *n = -*n;
+        return true;
+    }
+    if (e->kind != EX_LITERAL || e->lit.type != VT_INT || e->truefalse || e->bound) return false;
+    if (e->lit.u.i < INT32_MIN || e->lit.u.i > INT32_MAX) return false;
+    *n = e->lit.u.i;
+    return true;
+}
+
+/* ORDER BY terms that are a column number or a result alias refer to a
+ * result column (index >= 0); others are evaluated on the source row. */
+static bool resolve_order(const Select *s, const BindScope *base, const ResultCol *rcs, int ncols,
+                          int *ref, DbError *err) {
+    for (int i = 0; i < s->norder; i++) {
+        Expr *e = s->order[i].e;
+        Expr *core = e; /* a column number or alias may carry a COLLATE (SQLite skips it to find them) */
+        while (core->kind == EX_COLLATE && core->a) core = core->a;
+        ref[i] = -1;
+        int64_t num;
+        if (term_number(core, &num)) {
+            if (num < 1 || num > ncols) {
+                return db_error(err, "syntax_error", e->off,
+                                "%d%s ORDER BY term out of range - should be between 1 and %d", i + 1, nth(i), ncols);
+            }
+            ref[i] = (int)num - 1;
+        } else if (core->kind == EX_COLUMN && !core->table) {
+            for (int c = 0; c < ncols; c++) {
+                const char *al = rcs[c].alias;
+                if (al && ascii_casecmp_n(al, strlen(al), core->name, strlen(core->name)) == 0) {
+                    ref[i] = c;
+                    break;
+                }
+            }
+        }
+        if (ref[i] >= 0) { /* sorted under the COLLATE, else the result expression's collation */
+            if (e == core) e->coll = expr_collation(rcs[ref[i]].e);
+            continue;
+        }
+        /* inside an expression, a name that is no column may be a result
+         * alias (SQLite: ORDER BY y * -1 with … AS y) */
+        BindScope scope = *base;
+        scope.aliases = rcs;
+        scope.nalias = ncols;
+        if (!bind_scoped(e, &scope, err)) return false;
+        /* written out again (ORDER BY vec_distance_cosine(emb, '[…]'), or
+         * count(*), next to the same in the result): computed once */
+        for (int c = 0; c < ncols && e->kind != EX_COLUMN && e->kind != EX_LITERAL; c++) {
+            if (!expr_same(e, rcs[c].e)) continue;
+            ref[i] = c;
+            break;
+        }
+    }
+    return true;
+}
+
+/* The window functions of e (window.c), numbered. */
+static void collect_windows(Expr *e, ExprList *out) {
+    if (!e) return;
+    if (e->kind == EX_FUNC && e->win) {
+        e->win_slot = (int)out->len + 1;
+        vec_push(out, e);
+        return;
+    }
+    collect_windows(e->a, out);
+    collect_windows(e->b, out);
+    collect_windows(e->c, out);
+    for (int i = 0; i < e->nargs; i++) collect_windows(e->args[i], out);
+}
+
+/* What kinds of functions the results and ORDER BY have in them. */
+void ready_functions(const Select *s, ReadySelect *r) {
+    r->embeds = false;
+    for (int i = 0; i < r->ncols && !r->embeds; i++) r->embeds = embed_calls_in(r->rcs[i].e);
+    for (int i = 0; i < s->norder && !r->embeds; i++) r->embeds = embed_calls_in(s->order[i].e);
+    r->pins = may_pin(s, r->sl, r->rcs, r->ncols);
+}
+
+/* Column c of source k as a result column; merged: as `*` shows it if a
+ * RIGHT / FULL JOIN's USING merged it (the coalesce), not itself. */
+static ResultCol star_column(Arena *a, const SourceList *sl, int k, int c, bool merged, uint32_t off) {
+    const Source *src = &sl->src[k];
+    ResultCol x = {0};
+    x.e = arena_alloc(a, sizeof(Expr));
+    x.e->kind = EX_COLUMN;
+    x.e->off = off;
+    x.e->star = 1 + c;
+    x.e->star_src = k;
+    x.e->name = src->t->cols[c].name;
+    x.e->table = merged && src->using_k && src->using_k[c] ? NULL : src->name;
+    x.text = src->t->cols[c].name;
+    return x;
+}
+
+/* Appends one result column per column of source k: for * (table NULL),
+ * or table.* */
+static void expand_source(Arena *a, const SourceList *sl, int k, const char *table, uint32_t off, void *vcols) {
+    VEC(ResultCol) *cols = vcols;
+    const Source *src = &sl->src[k];
+    for (int c = 0; src->flat && c < src->flat->ncols; c++) {
+        const ResultCol x = {.e = flat_column(src->flat, c, off, off, 0), .text = src->flat->names[c]};
+        vec_push(cols, x);
+    }
+    if (src->flat || src->part) return;
+    for (int c = 0; c < src->t->ncols; c++) {
+        if (!table && src->hidden && src->hidden[c]) continue;
+        if (table && src->from &&
+            (src->kind[c] == NEST_ROWID || !src->from[c] || ascii_casecmp_n(table, strlen(table), src->from[c], strlen(src->from[c])))) {
+            continue;
+        }
+        vec_push(cols, star_column(a, sl, k, c, !table, off));
+    }
+}
+
+static bool uses_name(const FromItem *it, const char *name) {
+    for (int u = 0; u < it->nusing; u++) {
+        if (ascii_casecmp_n(it->using_cols[u], strlen(it->using_cols[u]), name, strlen(name)) == 0) return true;
+    }
+    return false;
+}
+
+/* The result columns of a bracketed join: everything a name can reach,
+ * with the table it is reached by (Select.nest_from, nest_kind). As
+ * SQLite's `*` shows them, columns merged by USING or NATURAL come before
+ * the others of the table on its left. */
+static void expand_nested(Arena *a, Select *s, const SourceList *sl, uint32_t off, void *vcols) {
+    VEC(ResultCol) *cols = vcols;
+    VEC(const char *) from = {0};
+    VEC(unsigned char) kind = {0};
+    for (int k = 0; k < sl->n; k++) {
+        const Source *src = &sl->src[k];
+        const FromItem *next = s->brackets && k + 1 < sl->n ? &s->from[k + 1] : NULL;
+        for (int u = 0; next && u < next->nusing; u++) {
+            bool before = false;
+            for (int j = 1; j <= k && !before; j++) before = uses_name(&s->from[j], next->using_cols[u]);
+            for (int j = 0; j <= k && !before; j++) {
+                const int c = source_column(&sl->src[j], NULL, next->using_cols[u], 0);
+                if (c < 0) continue;
+                vec_push(cols, star_column(a, sl, j, c, true, off));
+                vec_push(&from, NULL);
+                vec_push(&kind, NEST_SEEN);
+                break;
+            }
+        }
+        for (int c = 0; c < src->t->ncols; c++) {
+            const char *table = src->from ? src->from[c] : *src->name ? src->name : NULL;
+            unsigned char as = src->from ? src->kind[c] : NEST_SEEN;
+            if (as == NEST_SEEN && s->brackets &&
+                ((next && uses_name(next, src->t->cols[c].name)) || (k > 0 && uses_name(&s->from[k], src->t->cols[c].name)))) {
+                as = NEST_NAMED;
+            }
+            if (as == NEST_SEEN && src->hidden && src->hidden[c]) as = NEST_NAMED;
+            if (as == NEST_SEEN && src->using_k && src->using_k[c]) {
+                vec_push(cols, star_column(a, sl, k, c, true, off));
+                vec_push(&from, NULL);
+                vec_push(&kind, NEST_SEEN);
+                as = NEST_NAMED;
+            }
+            if (as == NEST_NAMED && !table) continue; /* (nothing can name it) */
+            vec_push(cols, star_column(a, sl, k, c, false, off));
+            vec_push(&from, table);
+            vec_push(&kind, as);
+        }
+        if (!src->from && !src->t->auto_index && !src->t->norowid) { /* a table's rowid */
+            ResultCol x = {0};
+            x.e = arena_alloc(a, sizeof(Expr));
+            x.e->kind = EX_COLUMN;
+            x.e->off = off;
+            x.e->name = "rowid";
+            x.e->star = 0;
+            x.e->table = src->name;
+            x.text = "rowid";
+            vec_push(cols, x);
+            vec_push(&from, src->name);
+            vec_push(&kind, NEST_ROWID);
+        }
+    }
+    s->nest_from = arena_alloc(a, sizeof(char *) * (from.len + 1));
+    s->nest_kind = arena_alloc(a, kind.len + 1);
+    if (from.len) {
+        memcpy(s->nest_from, from.items, sizeof(char *) * from.len);
+        memcpy(s->nest_kind, kind.items, kind.len);
+    }
+    vec_free(&from);
+    vec_free(&kind);
+}
+
+/* Names, affinities and the like of the result columns rcs (for the sink). */
+bool ready_columns(Select *s, const RowSink *sink, EvalCtx *ctx, ReadySelect *r) {
+    Arena *a = ctx->arena;
+    const size_t n = (size_t)r->ncols + 1;
+    r->names = arena_alloc(a, sizeof(char *) * n);
+    r->affs = arena_alloc(a, sizeof(int) * n);
+    r->colls = arena_alloc(a, sizeof(int) * n);
+    r->decl = arena_alloc(a, sizeof(char *) * n);
+    const Expr **res = arena_alloc(a, sizeof(Expr *) * n);
+    for (int i = 0; i < r->ncols; i++) {
+        const Expr *e = r->rcs[i].e;
+        while (sink->typed && e->kind == EX_COLLATE) e = e->a;
+        if (sink->typed && e->kind == EX_SUBQUERY && !check_unrun(ctx, (Expr *)e)) return false;
+        e = res[i] = r->rcs[i].e;
+        r->names[i] = result_name(&r->rcs[i]);
+        r->affs[i] = expr_affinity_of(e);
+        r->colls[i] = expr_own_collation(e);
+        r->decl[i] = "";
+        for (int k = 0; e->kind == EX_COLUMN && e->depth == 0 && k < r->sl->n; k++) {
+            const int c = access_level_col(r->sl, k, e);
+            const Table *t = r->sl->src[k].t;
+            if (c >= 0 && c < t->ncols && t->cols[c].decl_type) r->decl[i] = t->cols[c].decl_type;
+        }
+    }
+    s->res0 = r->ncols > 0 ? r->rcs[0].e : NULL;
+    s->res = res;
+    s->nres = r->ncols;
+    return true;
+}
+
+/* The result columns, * written out, and WHERE: bound. */
+bool ready_bind(Select *s, EvalCtx *ctx, ReadySelect *r) {
+    Arena *a = ctx->arena;
+    const SourceList *sl = r->sl;
+    DbError *err = ctx->err;
+    /* expand * into one expression per column */
+    VEC(ResultCol) cols = {0};
+    for (int i = 0; i < s->ncols; i++) {
+        ResultCol rc = s->cols[i];
+        if (rc.e->kind != EX_STAR) {
+            vec_push(&cols, rc);
+            continue;
+        }
+        if (sl->n == 0) {
+            vec_free(&cols);
+            return db_error(err, "syntax_error", rc.e->off, "no tables specified");
+        }
+        bool found = s->nested;
+        if (s->nested) expand_nested(a, s, sl, rc.e->off, &cols);
+        for (int k = 0; k < sl->n && !s->nested; k++) {
+            const char *q = rc.e->table;
+            if (q && !source_named(&sl->src[k], q)) continue;
+            if (name_probe && q && name_probe->col < 0 && sl->src[k].t == name_probe->t && !ascii_casecmp_n(q, strlen(q), sl->src[k].t->name, strlen(sl->src[k].t->name))) {
+                vec_push(&name_probe->places, rc.e->off);
+            }
+            expand_source(a, sl, k, q, rc.e->off, &cols);
+            found = true;
+        }
+        if (!found) {
+            vec_free(&cols);
+            return db_error(err, "no_such_table", rc.e->off, "no such table: %s", rc.e->table);
+        }
+    }
+    r->ncols = (int)cols.len;
+    r->rcs = arena_alloc(a, sizeof(ResultCol) * (cols.len + 1));
+    if (cols.len) memcpy(r->rcs, cols.items, sizeof(ResultCol) * cols.len);
+    vec_free(&cols);
+
+    const BindScope base = {sl, NULL, 0, ctx->parent, s};
+    for (int i = 0; i < r->ncols; i++) {
+        if (!bind_scoped(r->rcs[i].e, &base, err)) return false;
+    }
+    const BindScope where_scope = {sl, r->rcs, r->ncols, ctx->parent, s};
+    const bool again = s->costly_last;
+    if (!again) s->where = costly_last(a, s->where);
+    s->costly_last = true;
+    if (!bind_scoped(s->where, &where_scope, err) || !agg_check_where(s->where, err)) return false;
+    bool flat = false; /* (columns of a folded subquery show what they cost now) */
+    for (int k = 0; k < sl->n; k++) flat = flat || sl->src[k].flat;
+    if (flat && !again) s->where = costly_last(a, s->where);
+    return true;
+}
+
+/* Is it an aggregate query, which window functions has it, and which
+ * result columns do its ORDER BY terms name? */
+bool ready_kind(Select *s, EvalCtx *ctx, ReadySelect *r) {
+    /* as SQLite: GROUP BY, HAVING or an aggregate in the result makes the
+     * query aggregate; an aggregate in ORDER BY alone is a misuse */
+    if (agg_in_subs(s) && !bind_unrun(ctx)) return false;
+    r->grouped = s->ngroup > 0 || s->having || s->outer_aggs;
+    for (int i = 0; i < r->ncols && !r->grouped; i++) r->grouped = has_aggregate(r->rcs[i].e);
+    for (int i = 0; i < s->norder && !r->grouped; i++) {
+        const Expr *ag = agg_find(s->order[i].e);
+        if (ag) {
+            db_error(ctx->err, "misuse_of_aggregate", ag->off, "misuse of aggregate: %s()", ag->name);
+            db_error_hint(ctx->err, "an aggregate in ORDER BY needs an aggregate query: GROUP BY, or an aggregate in the "
+                                    "SELECT list");
+            return false;
+        }
+    }
+    ExprList wins = {0};
+    for (int i = 0; i < r->ncols; i++) collect_windows(r->rcs[i].e, &wins);
+    for (int i = 0; i < s->norder; i++) collect_windows(s->order[i].e, &wins);
+    if (wins.len) {
+        r->wins.items = arena_alloc(ctx->arena, sizeof *wins.items * wins.len);
+        memcpy(r->wins.items, wins.items, sizeof *wins.items * wins.len);
+        r->wins.len = r->wins.cap = wins.len;
+    }
+    vec_free(&wins);
+    ready_functions(s, r);
+    if (!r->wins.len && !r->grouped && !s->norder && !s->distinct) return true;
+    r->ref = arena_alloc(ctx->arena, sizeof(int) * (size_t)(s->norder + 1));
+    const BindScope base = {r->sl, NULL, 0, ctx->parent, s};
+    const bool ok = resolve_order(s, &base, r->rcs, r->ncols, r->ref, ctx->err);
+    s->order_ref = r->ref;
+    return ok;
+}

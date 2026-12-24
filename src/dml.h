@@ -36,6 +36,15 @@ bool is_constraint_error(const DbError *err);
  * found while running: they point to the start of the statement (SPEC
  * stage 9), whatever off says. */
 bool convert_for_column(Arena *a, const Table *t, int col, Value v, Value *out, DbError *err, uint32_t off);
+/* dml_self.c: do u's SET expressions read what u changes in t (changed: by
+ * column, the last one the rowid)? Binds their subqueries (false with
+ * ctx->err set on an error). */
+bool set_reads_changes(EvalCtx *ctx, const Update *u, const Table *t, const bool *changed);
+/* fresh stands in for the row at position r, which goes to old[r]. */
+void stand_in(Table *t, Row **old, const bool *changed, size_t r, Row *fresh);
+/* The rows old[order[0..n)] (NULL: none) back in t, which was at v_start
+ * before the first stood in. */
+void stand_back(Table *t, Row **old, const bool *changed, const size_t *order, size_t n, Arena *a, uint64_t v_start);
 /* The one-table SourceList of a statement that writes to the table. */
 bool single_source(Db *db, const char *name, char schema, uint32_t off, SourceList *sl, Source *src, DbError *err);
 

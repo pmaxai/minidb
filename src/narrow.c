@@ -45,7 +45,12 @@ static bool numeric_aff(int a) {
 bool narrow_fixed(const Expr *e) {
     if (!e || e->konst) return true;
     if (e->kind == EX_COLUMN) return e->depth > 0;
-    if (e->sub || e->kind == EX_SUBQUERY || e->kind == EX_EXISTS || e->win || e->kind == EX_STAR) return false;
+    if (e->kind == EX_SUBQUERY && !e->rown && e->sub->ran && !e->sub->no_memo) { /* (bound: it says what it reads) */
+        bool fixed = true;
+        for (int i = 0; i < e->sub->nouter; i++) fixed = fixed && e->sub->outer[i]->depth > 0;
+        return fixed;
+    }
+    if (e->sub || e->kind == EX_EXISTS || e->win || e->kind == EX_STAR) return false;
     if (e->kind == EX_FUNC && !e->fdef) return false;
     if (e->kind == EX_MATCH || e->kind == EX_FTS_AUX) return false;
     if (!narrow_fixed(e->a) || !narrow_fixed(e->b) || !narrow_fixed(e->c)) return false;
@@ -386,9 +391,10 @@ static bool has_sub(const Expr *e) {
 static bool fixed_terms_hold(Scan *sc, const Expr *where) {
     EvalCtx *ctx = sc->ctx;
     const Db *db = ctx->db;
-    if (!where || !db || db->dry || db->plan) return true;
+    if (!where || !db || db->dry || db->plan || (ctx->sel && ctx->sel->by_row && where == ctx->sel->where)) return true;
     const Expr *w[AND_TERMS];
     const int n = narrow_terms(where, w, 0);
+    bool none = n < AND_TERMS;
     for (int i = 0; i < n; i++) {
         Value v;
         const bool sub = has_sub(w[i]);
@@ -397,6 +403,7 @@ static bool fixed_terms_hold(Scan *sc, const Expr *where) {
             return false;
         }
         if (!reads_no_row(sc->sl, w[i])) continue;
+        none = false;
         DbError *saved = ctx->err, scratch = {0};
         if (sub) ctx->err = &scratch;
         const bool ok = eval_expr(ctx, w[i], &v);
@@ -409,6 +416,7 @@ static bool fixed_terms_hold(Scan *sc, const Expr *where) {
         sc->done = true;
         return false;
     }
+    if (none && ctx->sel && where == ctx->sel->where) ctx->sel->by_row = true;
     return true;
 }
 

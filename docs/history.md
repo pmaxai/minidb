@@ -1748,6 +1748,21 @@ search, keyword index from the file, column indexes through writes).
   queries 0 differ).
 
 ## Done entries moved 2026-12-24 12:10 UTC
+- 07:48 UTC (24 Dec) WITHOUT ROWID tables (labels.c: rows in PRIMARY KEY order;
+  tools/probe_norowid.py: 110,000 statements, 0 differ), and rows without
+  ORDER BY as SQLite gives them in more cases: IS NULL, IS NOT NULL, IS;
+  indexes with DESC (also in joins); GROUP BY and DISTINCT of several columns;
+  UPDATE OR IGNORE. The planner is in three files now (jointerms, joinloops,
+  joincost). tools/probe_orders.py: 0.08% of queries in another order (before:
+  8%). Fix: ON CONFLICT DO UPDATE without a target took the oldest of several
+  unique keys that a row breaks, SQLite the newest: another row was changed.
+- 06:55 UTC (24 Dec) functions agents try: generate_series, median,
+  percentile, percentile_cont/_disc (also over windows), like(), glob(),
+  if(), unistr(), iif of any length, dates with 'end of month' and
+  'weekday -5'; coalesce and iif compute only what they need. A script of 44
+  forms and 4,000 random calls against SQLite: no new difference. Fix: what a
+  BEFORE trigger had changed before INSERT OR FAIL failed on its first row was
+  not written to the file (found by the triggers' probe through a server).
 - 06:22 UTC (24 Dec) foreign keys (fkey.c …): REFERENCES and FOREIGN KEY were
   skipped and lost; now kept, shown and, after PRAGMA foreign_keys = ON,
   enforced as in SQLite (all actions, deferred, to the table itself, DROP

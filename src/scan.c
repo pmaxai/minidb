@@ -1,5 +1,6 @@
 /* FROM lists: building the sources and iterating over joined rows
  * (nested loops). See exec_int.h. */
+#include "astwalk.h"
 #include "cold.h"
 #include "colcache.h"
 #include "colindex.h"
@@ -386,6 +387,41 @@ static int lateral_args(Db *db, Select *s, FromItem *it, SourceList *sl, int k, 
     return 1;
 }
 
+/* Will item it, which was read into t, be the same when its query runs again
+ * within the statement? As SQLite: views, WITH tables and subqueries that
+ * depend on no row are made once (but for random() and the like). */
+static bool same_again(Db *db, const FromItem *it, const Table *t, const EvalCtx *ctx) {
+    if (db->dry || t->gen) return false;
+    if (it->sub) {
+        if (it->sub->correlated || it->sub->no_memo) return false;
+        for (size_t i = 0; i < db->ctes.len; i++) { /* (a recursion's rows of this step) */
+            const Cte *c = db->ctes.items[i];
+            if (c->working && select_reads_table(it->sub, c->name)) return false;
+        }
+        return true;
+    }
+    if (it->is_func) {
+        bool fixed = !it->lateral;
+        for (int i = 0; i < it->nargs; i++) fixed = fixed && it->args[i]->konst;
+        return fixed;
+    }
+    for (size_t i = 0; i < db->ctes.len; i++) {
+        const Cte *c = db->ctes.items[i];
+        if (c->table == t) return !cte_correlated(c);
+        if (c->working == t) return false;
+    }
+    const Table *v = it->schema || !it->name ? NULL : catalog_find(&db->catalog, it->name);
+    return v && v != t && v->view_sql && !(ctx->sel && ctx->sel->no_memo);
+}
+
+/* The table that item it of a query stands for. */
+static Table *open_item(Db *db, FromItem *it, EvalCtx *ctx) {
+    if (it->kept && !db->dry) return it->kept;
+    Table *t = open_source(db, it, ctx);
+    if (t && same_again(db, it, t, ctx)) it->kept = t;
+    return t;
+}
+
 bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
     Arena *a = ctx->arena;
     memset(sl, 0, sizeof *sl);
@@ -410,7 +446,7 @@ bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
             sl->width += t->ncols + 1;
             continue;
         }
-        Table *t = open_source(db, it, ctx);
+        Table *t = open_item(db, it, ctx);
         if (!t) return false;
         if (t->fts && it->nargs == 2 && !it->rank_w && !fts_rank_set(ctx, it, &(Source){.t = t}, it->args[1])) return false;
         sl->src[k].rank_w = it->rank_w;
@@ -512,8 +548,12 @@ static void lateral_run(Scan *sc, int k) {
     Table *t = src->t;
     if (!sc->past) sc->past = arena_alloc(ctx->arena, sizeof *sc->past * (size_t)sc->sl->n);
     if (!sc->past[k]) {
-        sc->past[k] = table_function_shape(src->lateral);
-        if (sc->past[k]) vec_push(&((Db *)ctx->db)->temps, sc->past[k]);
+        FromItem *it = (FromItem *)src->lateral;
+        if (!it->past) {
+            it->past = table_function_shape(it);
+            if (it->past) vec_push(&((Db *)ctx->db)->temps, it->past);
+        }
+        sc->past[k] = it->past;
     }
     Table *past = t->rb ? NULL : sc->past[k];
     /* the earlier rows stay until the statement ends: grouping and
@@ -586,7 +626,7 @@ bool scan_join_by(Scan *sc, const Expr *e, bool desc, int64_t keep) {
     if (sc->sl->src[k].lateral || t->stream || t->gen) return false;
     const int c = access_level_col(sc->sl, k, e);
     if (c < 0) return false;
-    if (c != t->ncols && c != t->ipk) return !e->coll && keep > 0 && scan_walk_for(sc, k, c, desc, keep);
+    if (c != t->ncols && c != t->ipk) return keep > 0 && scan_walk_for(sc, k, e, desc, keep);
     if (!colidx_rowid_ordered(t)) return false;
     for (size_t i = 1; sc->outer && sc->outer->ix && i < sc->outer->ix_n; i++) { /* (an index's rows: of one key, they come by rowid) */
         if (sc->outer->ix[i] < sc->outer->ix[i - 1]) return false;

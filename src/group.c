@@ -206,6 +206,26 @@ static bool reads_bare(const Select *s, const ResultCol *rcs, int ncols, const i
     return bare;
 }
 
+/* A term of w gives column x one value or a list of them: SQLite does not
+ * look for an end of x's index then. */
+static bool gives_value(const Expr *w, const Expr *x) {
+    if (!w) return false;
+    if (w->kind == EX_BINARY && w->op == OP_AND) return gives_value(w->a, x) || gives_value(w->b, x);
+    if (w->kind != EX_IN && (w->kind != EX_BINARY || (w->op != OP_EQ && w->op != OP_IS))) return false;
+    const Expr *a = w->a, *b = w->kind == EX_IN ? w->a : w->b;
+    return !w->negated && ((a->kind == EX_COLUMN && !a->depth && a->col == x->col) || (b->kind == EX_COLUMN && !b->depth && b->col == x->col));
+}
+
+/* An index on t's column col goes down: max() finds the first row with the
+ * greatest value at its start, as a scan of the rows does. */
+static bool goes_down(const Table *t, int col) {
+    for (size_t k = 0; k < t->indexes.len; k++) {
+        const TableKey *ix = &t->indexes.items[k];
+        if (ix->desc && ix->desc[0] && ix->cols[0] == col) return true;
+    }
+    return false;
+}
+
 /* The only aggregate is min() or max() of a column whose order the scan
  * can follow (the rowid, or an index; no index narrowed it for WHERE, or
  * the same one with a range): as in SQLite, the scan goes in that order
@@ -216,10 +236,12 @@ static bool reads_bare(const Select *s, const ResultCol *rcs, int ncols, const i
 static bool scan_to_end(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, bool bare) {
     if (!nagg || s->ngroup || (kinds[0] != AGG_MIN && kinds[0] != AGG_MAX) || sc->sl->n != 1 || sc->done || sc->failed) return false;
     const Expr *x = calls[0]->nargs == 1 ? calls[0]->args[0] : NULL;
-    if (!x) return false;
+    if (!x || (x->kind == EX_COLUMN && !x->depth && gives_value(s->where, x))) return false;
     Table *t = sc->sl->src[0].t;
+    if (kinds[0] == AGG_MAX && (bare || x->coll) && x->kind == EX_COLUMN && !x->depth && goes_down(t, x->col)) return false;
     if (x->kind != EX_COLUMN || x->depth != 0 || x->coll) { /* (an index on the expression, or with the collation) */
-        if (nagg > 1 || calls[0]->agg_filter || t->rows.len < 64 || !scan_order_index(sc, s->where, &x, 1, bare)) return false;
+        const bool shows = bare || x->coll; /* (equal texts differ: 'b' and 'B') */
+        if (nagg > 1 || calls[0]->agg_filter || (t->rows.len < 64 && !shows) || !scan_order_index(sc, s->where, &x, 1, shows)) return false;
         if (kinds[0] == AGG_MAX) scan_reverse(sc);
         return true;
     }
@@ -474,7 +496,7 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
         return false;
     }
     Expr *on_keys, *on_all;
-    having_split(a, s, &on_keys, &on_all);
+    having_split(ctx, s, &on_keys, &on_all);
     int nagg = (int)calls.len;
     AggKind *kinds = arena_alloc(a, sizeof(AggKind) * (size_t)(nagg + 1));
     for (int i = 0; i < nagg; i++) kinds[i] = aggregate_kind(calls.items[i]);
@@ -510,8 +532,11 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     sc.any_order = !wins->len && !bare && !any_coll;
     for (int i = 0; i < nagg; i++) sc.any_order = sc.any_order && in_any_order(calls.items[i], kinds[i]);
     if (!near) scan_narrow(&sc, s->where);
-    if (!near) scan_covering(&sc, s);
-    const bool one_end = !wins->len && !near && scan_to_end(&sc, s, calls.items, kinds, nagg, bare);
+    /* (a column that is not BINARY: as long as the scan has no order yet) */
+    const bool texts = nagg && calls.items[0]->nargs == 1 && calls.items[0]->args[0]->kind == EX_COLUMN && calls.items[0]->args[0]->coll;
+    bool one_end = texts && !wins->len && !near && scan_to_end(&sc, s, calls.items, kinds, nagg, bare);
+    if (!near && !one_end) scan_covering(&sc, s);
+    one_end = one_end || (!wins->len && !near && scan_to_end(&sc, s, calls.items, kinds, nagg, bare));
     if (!near) group_walk(&sc, s, rcs, ref, kinds, nagg, bare, a);
     const GroupOrder *order = sc.groups;
     if (sl->n == 1 && !near && order_shows(s, sl->src[0].t)) {

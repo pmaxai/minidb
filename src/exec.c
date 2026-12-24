@@ -33,6 +33,7 @@ Db *db_open(const char *path, char *errbuf, size_t errlen) {
     catalog_init(&db->catalog);
     hm_init(&db->vindexes, true);
     arena_init(&db->stmt_arena, 64 * 1024);
+    arena_init(&db->run_arena, 64 * 1024);
     branch_init(db);
     if (path && !store_open(db, errbuf, errlen)) {
         db_close(db);
@@ -189,9 +190,9 @@ static bool point_select(Db *db, Stmt *st, Output *out, DbError *err, bool *ok) 
     return true;
 }
 
-void db_set_over(Db *db, bool (*over)(void *ud), void *ud) {
-    db->over = over;
-    db->over_ud = ud;
+void db_set_left(Db *db, InputLeft (*left)(void *ud), void *ud) {
+    db->left = left;
+    db->left_ud = ud;
 }
 
 void db_done(Db *db) {
@@ -235,6 +236,7 @@ void db_close(Db *db) {
     free(db->behind);
     branch_free_all(db);
     arena_free(&db->stmt_arena);
+    arena_free(&db->run_arena);
     commits_free(db);
     free(db->path);
     free(db->open_error);

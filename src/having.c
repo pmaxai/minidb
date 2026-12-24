@@ -75,25 +75,36 @@ static Expr *both(Arena *a, Expr *x, Expr *y) {
 }
 
 /* e's terms: into s->where (in front: terms with subqueries stand last
- * there), *keys and *rest. */
-static void sort_out(Arena *a, Select *s, Expr *e, Expr **keys, Expr **rest) {
+ * there; true if there is one), *keys and *rest. */
+static bool sort_out(const EvalCtx *ctx, Select *s, Expr *e, Expr **keys, Expr **rest) {
+    Arena *a = ctx->arena;
     if (e->kind == EX_BINARY && e->op == OP_AND) {
-        sort_out(a, s, e->a, keys, rest);
-        sort_out(a, s, e->b, keys, rest);
-    } else if (!of_keys(e, s)) {
+        const bool l = sort_out(ctx, s, e->a, keys, rest), r = sort_out(ctx, s, e->b, keys, rest);
+        return l || r;
+    }
+    if (!of_keys(e, s)) {
         *rest = both(a, *rest, e);
     } else if (finds_rows(e)) {
-        s->where = both(a, e, s->where);
+        s->where = both(eval_kept(ctx), e, s->where);
+        s->by_row = false; /* (e is not known) */
+        return true;
     } else {
         *keys = both(a, *keys, e);
     }
+    return false;
 }
 
-void having_split(Arena *a, Select *s, Expr **keys, Expr **rest) {
+/* x AND y, whose ANDs are to stay while the statement runs. */
+static Expr *copy_ands(Arena *a, Expr *x, Expr *y) {
+    if (x && x->kind == EX_BINARY && x->op == OP_AND) x = copy_ands(a, x->a, x->b);
+    if (y && y->kind == EX_BINARY && y->op == OP_AND) y = copy_ands(a, y->a, y->b);
+    return both(a, x, y);
+}
+
+void having_split(const EvalCtx *ctx, Select *s, Expr **keys, Expr **rest) {
     *keys = NULL;
     *rest = s->having;
     if (!s->having || !s->ngroup || s->outer_aggs) return;
     *rest = NULL;
-    sort_out(a, s, s->having, keys, rest);
-    s->having = both(a, *keys, *rest);
+    if (sort_out(ctx, s, s->having, keys, rest)) s->having = copy_ands(eval_kept(ctx), *keys, *rest);
 }

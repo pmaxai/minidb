@@ -190,6 +190,11 @@ static bool each_rows(FromItem *s, EvalCtx *ctx, bool tree, bool binary, Table *
     return true;
 }
 
+bool table_function_refills(const FromItem *s) {
+    bool tree, binary;
+    return is_each(s, &tree, &binary);
+}
+
 bool table_function_again(FromItem *s, EvalCtx *ctx, Table *t, bool *ok) {
     bool tree = false, binary = false;
     if (!is_each(s, &tree, &binary)) return false;

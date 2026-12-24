@@ -424,7 +424,7 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         if (u->from) hm_free(&from_vals);
         return false;
     }
-    const uint64_t v_start = t->version; /* (the indexes and key lookups right now follow the change) */
+    uint64_t v_start = t->version; /* (the indexes and key lookups right now follow the change) */
     bool *sel = flags_take(&db->flags, t->rows.len + 1);
     size_t n = 0, *order;
     const int *key = NULL;
@@ -488,8 +488,15 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
      * subquery that reads this table sees the rows updated before its
      * row, as in SQLite (they stand in the table while the values are
      * computed; the old rows come back before the checks). */
-    bool progressive = false;
-    for (int i = 0; i < u->n && !progressive && !t->fts && exprs; i++) progressive = expr_reads_table(u->exprs[i], t->name);
+    bool *sets = arena_alloc(a, (size_t)t->ncols + 1);
+    for (int i = 0; i < u->n; i++) sets[target[i]] = true;
+    for (int c = 0; c < t->ncols; c++) sets[c] = sets[c] || t->cols[c].gen_sql;
+    const bool progressive = exprs && n > 1 && set_reads_changes(&ctx, u, t, sets);
+    if (err->set) return false;
+    const bool memo = db->memo, steady = db->steady;
+    db->memo = memo || !progressive;
+    db->steady = true;
+    db->changing = progressive ? t : NULL;
     Row **old_rows = progressive ? arena_alloc(a, sizeof(Row *) * (t->rows.len + 1)) : NULL;
     Value **vals = arena_alloc(a, sizeof(Value *) * (n + 1));
     size_t j = 0;
@@ -522,24 +529,20 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         }
         if (!vals_ok) break;
         vals[j++] = nv;
-        if (progressive) { /* the new row stands in until the checks */
-            rows_writable(t);
-            /* (values read from rows standing in now: copied, those rows go) */
-            for (int i = 0; i < u->n; i++) nv[target[i]] = value_copy(a, nv[target[i]]);
-            old_rows[r] = t->rows.items[r];
+        /* (values read from rows standing in now: copied, those rows go) */
+        for (int i = 0; i < u->n && progressive; i++) nv[target[i]] = value_copy(a, nv[target[i]]);
+        if (progressive && x + 1 < n) { /* the new row stands in until the checks */
             int64_t rid = nv[t->ncols].type == VT_INT ? nv[t->ncols].u.i : row->rowid;
             if (t->ipk >= 0 && nv[t->ipk].type == VT_INT) rid = nv[t->ipk].u.i;
-            t->rows.items[r] = row_new(t, nv, rid);
-            table_touch(t);
+            stand_in(t, old_rows, sets, r, row_new(t, nv, rid));
         }
     }
-    if (progressive) { /* the old rows back */
-        for (size_t r = 0; r < t->rows.len; r++) {
-            if (!old_rows[r]) continue;
-            row_unref(t->rows.items[r]);
-            t->rows.items[r] = old_rows[r];
-        }
-        table_touch(t);
+    db->memo = memo;
+    db->steady = steady;
+    db->changing = NULL;
+    if (progressive) {
+        stand_back(t, old_rows, sets, order, n, a, v_start);
+        v_start = t->version;
         ctx.row = NULL;
     }
     if (!vals_ok) return false;

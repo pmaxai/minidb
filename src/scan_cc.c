@@ -33,8 +33,13 @@ static bool like_term(EvalCtx *ctx, const Expr *w, const Table *t, LikeTerm *x) 
     return ok && v.type == VT_TEXT && like_plain(v.u.s, v.n, &x->p);
 }
 
+/* Fewer rows than this found by an index or a range of rowids are tested as
+ * they are. */
+enum { CC_FEW = 512 };
+
 void scan_cc_prepare(Scan *sc, const Table *t, const Expr *where) {
     if (!where || t->rows.len < CC_MIN_ROWS || !colcache_on()) return;
+    if (sc->ix ? sc->ix_n < CC_FEW : sc->narrowed && !sc->reverse && sc->end < sc->next + CC_FEW) return;
     NumTerm *nt = arena_alloc(sc->ctx->arena, sizeof(NumTerm) * CC_TERMS);
     bool all;
     const int n = colcache_terms(sc->ctx, where, t, nt, CC_TERMS, &all);
@@ -82,7 +87,6 @@ static size_t pass_like(const Table *t, const LikeTerm *x, uint32_t *pos, size_t
 enum { CC_BLOCK = 4096 };
 
 void scan_cc_start(Scan *sc, Table *t) {
-    enum { FEW = 512 };
     size_t n = t->rows.len;
     if (n < CC_MIN_ROWS || n >= CC_UNDECIDED || sc->exact || sc->covering) return;
     sc->cc_lo = sc->cc_bn = sc->cc_bi = 0;
@@ -94,7 +98,7 @@ void scan_cc_start(Scan *sc, Table *t) {
         sc->cc_lo = sc->next;
         sc->cc_end = sc->ix ? sc->ix_n : sc->reverse ? sc->rev_hi - sc->rev_lo : sc->end < n ? sc->end : n;
         const size_t rows = sc->cc_end > sc->cc_lo ? sc->cc_end - sc->cc_lo : 0;
-        if (rows < FEW || !colcache_worth(t, sc->cc_terms, sc->cc_n, rows)) return;
+        if (rows < CC_FEW || !colcache_worth(t, sc->cc_terms, sc->cc_n, rows)) return;
     }
     sc->cc_buf = arena_alloc_raw(sc->ctx->arena, sizeof(uint32_t) * CC_BLOCK * 2);
     sc->cc_on = true;

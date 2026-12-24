@@ -27,23 +27,31 @@
 
 static _Thread_local const char **marks;
 static _Thread_local size_t marks_cap, marks_n;
+static _Thread_local VEC(const char *) marks_log; /* all of them in the order they were made */
 
 void json_statement_start(void) {
     if (marks_n) memset(marks, 0, sizeof *marks * marks_cap);
     marks_n = 0;
+    marks_log.len = 0;
 }
 
 void json_marks_push(JsonMarks *was) {
-    *was = (JsonMarks){marks, marks_cap, marks_n};
+    *was = (JsonMarks){marks, marks_cap, marks_n, marks_log.items, marks_log.len, marks_log.cap};
     marks = NULL;
     marks_cap = marks_n = 0;
+    marks_log.items = NULL;
+    marks_log.len = marks_log.cap = 0;
 }
 
 void json_marks_pop(const JsonMarks *was) {
     free(marks);
+    vec_free(&marks_log);
     marks = was->at;
     marks_cap = was->cap;
     marks_n = was->n;
+    marks_log.items = was->log;
+    marks_log.len = was->nlog;
+    marks_log.cap = was->caplog;
 }
 
 static size_t mark_slot(const char *p) {
@@ -60,9 +68,11 @@ void json_mark(const char *p) {
         const char **old = marks;
         marks_cap = oc ? oc * 2 : 256;
         marks = xcalloc(marks_cap, sizeof *marks);
-        marks_n = 0;
-        for (size_t i = 0; i < oc; i++) {
-            if (old[i]) json_mark(old[i]);
+        for (size_t k = 0; k < oc; k++) {
+            if (!old[k]) continue;
+            size_t i = mark_slot(old[k]);
+            while (marks[i]) i = (i + 1) & (marks_cap - 1);
+            marks[i] = old[k];
         }
         free(old);
     }
@@ -71,7 +81,38 @@ void json_mark(const char *p) {
     if (!marks[i]) {
         marks[i] = p;
         marks_n++;
+        vec_push(&marks_log, p);
     }
+}
+
+void json_unmark(const char *p) {
+    if (!marks_n || !p) return;
+    size_t i = mark_slot(p);
+    while (marks[i] != p) {
+        if (!marks[i]) return;
+        i = (i + 1) & (marks_cap - 1);
+    }
+    /* those after it move up, but none before its own place */
+    for (size_t k = (i + 1) & (marks_cap - 1); marks[k]; k = (k + 1) & (marks_cap - 1)) {
+        const size_t home = mark_slot(marks[k]);
+        if (((k - home) & (marks_cap - 1)) < ((k - i) & (marks_cap - 1))) continue;
+        marks[i] = marks[k];
+        i = k;
+    }
+    marks[i] = NULL;
+    marks_n--;
+}
+
+size_t json_marks_made(void) { return marks_log.len; }
+
+void json_marks_drop(size_t since, bool (*gone)(void *ud, const char *p), void *ud) {
+    size_t n = since;
+    for (size_t i = since; i < marks_log.len; i++) {
+        const char *p = marks_log.items[i];
+        if (gone(ud, p)) json_unmark(p);
+        else marks_log.items[n++] = p;
+    }
+    if (n < marks_log.len) marks_log.len = n;
 }
 
 bool json_is_marked(Value v) {
@@ -86,6 +127,7 @@ bool json_is_marked(Value v) {
 
 void json_free_marks(void) {
     free(marks);
+    vec_free(&marks_log);
     marks = NULL;
     marks_cap = marks_n = 0;
 }

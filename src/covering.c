@@ -195,15 +195,30 @@ static bool found_soon(Scan *sc, const Table *t, bool back, int64_t keep) {
     return passed && (uint64_t)keep * step * SAMPLE / passed < part;
 }
 
+/* The outermost table's rows by an index on e that its own conditions
+ * select: a partial one, or one that holds more of them. */
+static bool outer_walk(Scan *sc, int k, const Expr *e, bool desc) {
+    Scan *o = sc->outer ? sc->outer : sc->own || !e->coll ? NULL : access_alone(sc, k); /* (no conditions: an index with its collation) */
+    if (!o || o->reverse) return false;
+    const Expr *by = access_rebased(sc->ctx->arena, e, &sc->sl->src[k]);
+    if (!scan_order_index(o, sc->own, &by, 1, true)) return false;
+    if (desc) scan_reverse(o);
+    sc->outer = o;
+    return true;
+}
+
 /* ORDER BY an indexed column of the outermost table with a LIMIT: rows are
  * read in the index's order, all over memory, which pays for a small part. */
-bool scan_walk_for(Scan *sc, int k, int col, bool desc, int64_t keep) {
+bool scan_walk_for(Scan *sc, int k, const Expr *e, bool desc, int64_t keep) {
     Table *t = sc->sl->src[k].t;
+    const int col = access_level_col(sc->sl, k, e);
     if (sc->outer && sc->outer->ix) { /* a range of that index */
-        if (!scan_sorted_by(sc->outer, &col, 1)) return false;
+        if (e->coll || !scan_sorted_by(sc->outer, &col, 1)) return outer_walk(sc, k, e, desc);
         if (desc) scan_reverse(sc->outer);
         return true;
     }
+    if (outer_walk(sc, k, e, desc)) return true;
+    if (e->coll) return false;
     const size_t n = t->rows.len;
     if (!sc->walk || sc->walk->cols[0] != col || !colidx_of(t, col) || (uint64_t)keep > n / 16 || n < 1024) return false;
     const uint32_t *run;

@@ -7,6 +7,7 @@
 #ifndef MINIDB_ARENA_H
 #define MINIDB_ARENA_H
 
+#include <stdbool.h>
 #include <stddef.h>
 
 typedef struct ArenaBlock ArenaBlock;
@@ -35,6 +36,8 @@ typedef struct ArenaMark {
 } ArenaMark;
 ArenaMark arena_mark(const Arena *a);
 void arena_release(Arena *a, ArenaMark m);
+/* Does p point into what was allocated since m? */
+bool arena_holds(const Arena *a, ArenaMark m, const void *p);
 /* What everything allocated so far holds, as one malloc'd buffer of *n
  * bytes; arena_restore puts it back (nothing may have been allocated or
  * freed in between): pointers into the arena stay valid. */

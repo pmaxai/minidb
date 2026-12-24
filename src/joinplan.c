@@ -255,6 +255,21 @@ const Expr *access_own_terms(Scan *sc, int k) {
     return own;
 }
 
+/* A scan of source k's table by itself, not started. */
+Scan *access_alone(Scan *sc, int k) {
+    Arena *a = sc->ctx->arena;
+    Source *src = arena_alloc(a, sizeof *src);
+    *src = sc->sl->src[k];
+    src->base = 0;
+    SourceList *one = arena_alloc(a, sizeof *one);
+    *one = (SourceList){.src = src, .n = 1, .width = src->t->ncols + 1};
+    EvalCtx *ctx = arena_alloc(a, sizeof *ctx); /* (its rows are not the join's) */
+    *ctx = *sc->ctx;
+    Scan *o = arena_alloc(a, sizeof *o);
+    scan_init(o, one, &sc->items[k], ctx);
+    return o;
+}
+
 void access_plan_outer(Scan *sc) {
     const SourceList *sl = sc->sl;
     const int k = sc->ord ? sc->ord[0] : 0;
@@ -275,15 +290,7 @@ void access_plan_outer(Scan *sc) {
         sc->by_outer |= 1u << (more ? jt->of[i - jt->n] : i);
     }
     if (!own) return;
-    Source *src = arena_alloc(a, sizeof *src);
-    *src = *s;
-    src->base = 0;
-    SourceList *one = arena_alloc(a, sizeof *one);
-    *one = (SourceList){.src = src, .n = 1, .width = t->ncols + 1};
-    EvalCtx *ctx = arena_alloc(a, sizeof *ctx); /* (its rows are not the join's) */
-    *ctx = *sc->ctx;
-    Scan *o = arena_alloc(a, sizeof *o);
-    scan_init(o, one, &sc->items[k], ctx);
+    Scan *o = access_alone(sc, k);
     scan_narrow(o, own);
     if (o->failed) sc->failed = true;
     else if (o->narrowed || o->cc_n || o->cc_nlike) sc->outer = o;

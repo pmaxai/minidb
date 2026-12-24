@@ -47,7 +47,7 @@ Status is one of: default, kept, dropped, in progress.
 
 | Area | Method | Status | Key numbers | Branch or commit |
 |---|---|---|---|---|
-| text_index | pair_runs (explorer, 2026-12-24): the word pairs as sorted runs, one per range of rows, merged by the logarithm of the table | dropped by the explorer | phrases asked first 6.7 -> 8.9 ms per 200, keyword benchmark no better than all pairs made at the end of a load; the load 1013 -> 643 ms (main will not take a pause in a load for its end instead) | exp/text_index-pair_runs at 91611df |
+| text_index | pair_runs (explorer, 2026-12-24): the word pairs as sorted runs, one per range of rows, merged by the logarithm of the table | dropped by the explorer | phrases asked first 6.7 -> 8.9 ms per 200, keyword benchmark no better than all pairs made at the end of a load; the load 1013 -> 643 ms (main: 1552 -> 1009 ms by a better sign of a load's end, below) | exp/text_index-pair_runs at 91611df |
 | vector_index | flat (exact scan, no index data) | kept (default before 2026-12-19) | quick vec_index_query 0.28 s (30 queries) | main |
 | filter_scan | rows: WHERE evaluated on each row block | kept (default before 2026-12-19) | see above | main |
 | filter_scan | `column LIKE 'text%' / '%text%'` tested block by block on the rows the column copies leave (scan_cc.c, 2026-12-23 17:55 UTC): rows and texts prefetched 24 and 10 ahead, eight bytes at a time looked at for the pattern's first character | default (ASCII patterns without `_`) | 200k rows: count with '%fix login%' 14.3-16.7 -> 5.7 ms, '%1234 ship%' 16.1 -> 2.8, 'Task 1234%' 12.0 -> 4.6 (sqlite3 12-17) | main |
@@ -3449,3 +3449,54 @@ way. json_each(outer.column) fills one table again per row instead of making one
 Results (200,000 rows of `{"a": 1, "b": {"c": …}, "tags": […]}`): json_extract
 110 -> 30 ms, json_each per row 62 -> 12 ms per 20,000. tools/probe_json_skim.py
 compares both ways and sqlite3.
+
+## text_index: when a load is over (2026-12-24, main)
+Word pairs are made when a load ends (95540c8). Whether it had ended was read
+from "the next statement is in memory whole", which an INSERT cut at the end of
+a 1 MB read is not: the pairs were made after 12,500 of 200,000 documents, and
+every later row then changed their lists (found by the explorer,
+exp/text_index-pair_runs). Now a load goes on as long as one byte of another
+statement is in memory or waits in the pipe (reader_left).
+Results: the bench's 200,000 documents by 400 INSERTs of 500 rows, one process,
+medians of 5: 1552 -> 1009 ms; the searches after it as before (0.015 / 0.013 s).
+Not worth it: letting go of the pairs again when many rows follow (a client that
+waits for every INSERT): remaking them at each quarter more costs what the
+upkeep does.
+
+## executor: correlated subqueries that run again (2026-12-24, main)
+Found by a second set of everyday queries (a forum's: posts, users, tags,
+comments, readings of sensors) next to sqlite3, 200,000 rows. Every run of a
+correlated subquery bound its names, made its FROM list and planned anew, and
+what it allocated stayed until the statement ended: 0.3-8 KB a run, so an EXISTS
+with a join over 200,000 rows ended with `too_complex` (1536 MB), and so did any
+subquery on a grouped view (stored again in each run) over 2,000 rows.
+Idea: the first run leaves what it bound (ReadySelect); the later ones start
+from it and allocate in an arena that is let go of after each run. Views, WITH
+tables and subqueries in FROM that depend on no row are stored once per
+statement, as in SQLite. A scalar subquery may be the key of a lookup.
+Results (2 cores Xeon @ 2.10 GHz, ms, before -> after, sqlite3 in brackets):
+
+| Query, per 200,000 outer rows unless said | before | after | sqlite3 |
+|---|---|---|---|
+| `EXISTS (SELECT 1 FROM p JOIN q … WHERE p.k = o.k …)` | fails | 250 | 185 |
+| `(SELECT p.y + o.x FROM p WHERE p.k = o.k)` | 420 | 126 | 168 |
+| `(SELECT max(p.y) + o.x FROM p WHERE p.k = o.k AND …)` | 637 | 309 | 200 |
+| `(SELECT m FROM grouped_view WHERE k = o.k)`, 2,000 rows | fails | 12 | 9 |
+| `LEFT JOIN p ON p.id = (SELECT … WHERE b.k = o.k ORDER BY … LIMIT 1)`, 2,000 rows | 3195 | 2.8 | 2.4 |
+| `EXISTS (SELECT 1 FROM json_each(o.j) WHERE …)`, 20,000 rows | 99 | 23 | 7 |
+| `UPDATE o SET x = (SELECT count(*) FROM o b WHERE b.id > o.id - 3 AND b.id < o.id)` | 180,000 | 238 | 119 |
+| `UPDATE o SET x = (SELECT max(p.y) FROM p WHERE p.k = o.k AND …)` | 560 | 344 | 167 |
+| `posts JOIN users … WHERE deleted = 0 ORDER BY created DESC LIMIT 20`, a partial index on created | 62 | 0.06 | 0.03 |
+
+An UPDATE whose SET reads its own table: only when it reads a column that
+changes do the changed rows stand in the table while the values are computed,
+and then every index and cache follows them row by row (before: all made anew
+for each row, 180 s).
+Weaknesses: a run still decides its access path anew (1-1.5 us a run against
+0.6-0.8 in sqlite3); subqueries that are compounds or read a correlated subquery
+in FROM go the old way (0.6-2 KB a run).
+Bugs found by tools/probe_rerun.py on the way: a window function's query with a
+subquery in WHERE that reads a column two levels out gave the first row's result
+for all; `UPDATE t SET x = EXISTS (SELECT … FROM t …)` looked in a set of the
+old values; max() of a NOCASE column takes the last of equal texts, as SQLite's
+walk of the index does.

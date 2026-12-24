@@ -1,0 +1,21 @@
+-- max() and min() over an index in SQLite take the row at its end: which of equal texts shows
+CREATE TABLE p(id INTEGER PRIMARY KEY, k INT, s TEXT COLLATE NOCASE, n INT);
+INSERT INTO p VALUES (13,NULL,'b',2),(14,13,'b',2),(19,9,'b',2),(34,1,'B',2),(50,6,'b',2),(87,1,'B',2),(95,NULL,'B',2),(96,3,'a',1),(97,3,'A',1);
+SELECT max(s), min(s) FROM p;
+SELECT max(s) FROM p;
+CREATE INDEX p_s ON p(s);
+CREATE INDEX p_n ON p(n);
+SELECT max(s) FROM p;
+SELECT min(s) FROM p;
+SELECT max(s) FROM p WHERE k BETWEEN 1 AND 9;
+SELECT max(s) FROM p WHERE s LIKE 'b%';
+SELECT max(s), id FROM p WHERE s BETWEEN 'a' AND 'c' AND id < 60;
+SELECT max(s) FROM p WHERE s = 'b' AND k BETWEEN 1 AND 9;
+SELECT max(s), k FROM p WHERE s IN ('a', 'b') AND k > 5;
+SELECT max(n), id FROM p;
+SELECT max(n), id FROM p WHERE n = 2;
+SELECT max(n), id FROM p WHERE n IN (1, 2) AND k < 10;
+SELECT max(n), id FROM p WHERE n > 0 AND k < 10;
+DROP INDEX p_s;
+CREATE INDEX p_s ON p(s DESC);
+SELECT max(s), id FROM p;

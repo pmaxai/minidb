@@ -58,11 +58,14 @@ bool reader_next_ready(StmtReader *r, const char **text, size_t *len, int *line,
 /* After reader_next_ready returned false: nothing more will arrive (what
  * is left, if anything, is reader_next's last statement). */
 static inline bool reader_ended(const StmtReader *r) { return r->ended; }
-/* While a statement runs: whether it is known to be the last one (a script
- * from a file or a closed pipe that ends with it). */
-bool reader_over(const StmtReader *r);
+/* What is known, while a statement runs, of those after it: there are none
+ * (a script from a file or a closed pipe that ends with it), there are some
+ * (the first bytes of one are here already), or neither. */
+typedef enum InputLeft { INPUT_OPEN, INPUT_OVER, INPUT_COMING } InputLeft;
+InputLeft reader_left(const StmtReader *r);
 /* The same for input read from fd of which nothing waits in memory. */
-bool input_over(int fd);
+InputLeft input_left(int fd);
+static inline bool reader_over(const StmtReader *r) { return reader_left(r) == INPUT_OVER; }
 
 /* Line and column (1-based, column counted in characters) of byte `off`
  * of text that starts at (line, col). */

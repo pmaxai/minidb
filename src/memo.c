@@ -22,7 +22,11 @@ struct Memo {
     Entry **slot;      /* open addressing, mask + 1 places */
     size_t mask, n, asked, hits;
     int nkey;
-    bool off;
+    bool off;             /* nothing more is kept in slot; only the last result: */
+    const Value *vals;    /* (NULL: none) */
+    uint32_t nvals;
+    Value last[OUTER_MAX];
+    char text[OUTER_MAX][TEXT_MAX];
     Value key[OUTER_MAX]; /* the values asked for last */
     uint64_t hash;
     bool usable;
@@ -89,7 +93,7 @@ static bool make_key(struct Memo *m, EvalCtx *ctx, const Select *q) {
 
 static bool wanted(const EvalCtx *ctx, const Select *q) {
     const Db *db = ctx->db;
-    return db->memo && !db->dry && q->correlated && !q->no_memo && q->nouter && !(q->memo && q->memo->off);
+    return db->memo && !db->dry && q->correlated && !q->no_memo && q->nouter;
 }
 
 bool memo_find(EvalCtx *ctx, Select *q, const Value **vals, size_t *n) {
@@ -103,6 +107,12 @@ bool memo_find(EvalCtx *ctx, Select *q, const Value **vals, size_t *n) {
     }
     m->usable = make_key(m, ctx, q);
     if (!m->usable) return false;
+    if (m->off) { /* (a lookup by the value, then the condition itself tested on the row found) */
+        if (!m->vals || !same_key(m->last, m->key, m->nkey)) return false;
+        *vals = m->vals;
+        *n = m->nvals;
+        return true;
+    }
     m->asked++;
     for (size_t i = m->hash & m->mask;; i = (i + 1) & m->mask) {
         const Entry *e = m->slot[i];
@@ -133,7 +143,17 @@ static void grow(struct Memo *m, Arena *a) {
 
 void memo_keep(EvalCtx *ctx, Select *q, const Value *vals, size_t n) {
     struct Memo *m = q->memo;
-    if (!m || !wanted(ctx, q) || !m->usable || m->nkey != q->nouter || n > VALUES_MAX || m->n == MOST) return;
+    if (!m || !wanted(ctx, q) || !m->usable || m->nkey != q->nouter || n > VALUES_MAX) return;
+    if (m->off) {
+        for (int i = 0; i < m->nkey; i++) {
+            m->last[i] = m->key[i];
+            if (m->key[i].type == VT_TEXT) m->last[i].u.s = memcpy(m->text[i], m->key[i].u.s, m->key[i].n);
+        }
+        m->vals = vals;
+        m->nvals = (uint32_t)n;
+        return;
+    }
+    if (m->n == MOST) return;
     if (m->n * 2 > m->mask) grow(m, ctx->arena);
     Entry *e = arena_alloc_raw(ctx->arena, sizeof *e + sizeof(Value) * (size_t)m->nkey);
     e->hash = m->hash;

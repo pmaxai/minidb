@@ -390,11 +390,12 @@ static void plan_order(Scan *sc, const Expr *where) {
     sc->groups = NULL;
     sc->by_rowids = false;
     sc->walk = NULL;
+    if (n >= 2 && !bind_subqueries(sc)) return; /* (they say what they read) */
     access_drop_right(sc, where);
     if (access_reorders(sc)) access_drop_fills(sc, where);
     access_terms(sc, where);
     if (access_reorders(sc)) access_derive(sc);
-    if (n < 2 || !bind_subqueries(sc) || n > PLANNED || sc->rj) return;
+    if (n < 2 || n > PLANNED || sc->rj) return;
     Arena *a = sc->ctx->arena;
     Plan plan, *p = &plan; /* (not in the arena: a subquery is planned in each run) */
     plan_init(p, sc, where);
@@ -453,6 +454,8 @@ RowOrder access_row_order(Scan *sc, const Expr *where) {
     if (!t->indexes.len && !t->keys.len && !(q && q->ngroup)) return o;
     if (q && q->plan && q->plan->where == where && q->from == sc->items) return q->plan->one;
     if (!bind_subqueries(sc)) return o;
+    const bool keep = q && q->correlated && q->from == sc->items;
+    Arena *a = keep ? eval_kept(sc->ctx) : sc->ctx->arena;
     sc->fills = none;
     Plan p;
     Path best = {0};
@@ -468,10 +471,10 @@ RowOrder access_row_order(Scan *sc, const Expr *where) {
         if (best.sorted <= 0 && p.want.n && !p.want.any && l->order == BY_INDEX && sorted_by(&p, best.loop, 1, true, &back, NULL) == p.want.n) o.back = back;
         o.finds = l->finds || l->ranges;
         o.covers = l->order == BY_INDEX && !o.finds && jc_covered(&sc->sl->src[0], l->key);
-        o.groups = group_order(&p, &best, sc->ctx->arena);
+        o.groups = group_order(&p, &best, a);
     }
-    if (q && q->correlated && q->from == sc->items) {
-        q->plan = arena_alloc(sc->ctx->arena, sizeof *q->plan);
+    if (keep) {
+        q->plan = arena_alloc(a, sizeof *q->plan);
         q->plan->where = where;
         q->plan->one = o;
     }
@@ -534,7 +537,7 @@ void access_plan_order(Scan *sc, const Expr *where) {
     }
     plan_order(sc, where);
     if (!sc->failed) place_ons(sc);
-    if (!q || !q->correlated || sc->failed) return;
+    if (!q || !q->correlated || sc->failed || eval_kept(sc->ctx) != sc->ctx->arena) return; /* (what it points to has to stay) */
     q->plan = arena_alloc(sc->ctx->arena, sizeof *q->plan);
     q->plan->where = where;
     take_plan(&q->plan->as, sc);

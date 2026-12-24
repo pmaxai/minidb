@@ -1,74 +1,11 @@
 /* SELECT pipeline: see exec_int.h. */
 #include "select_int.h"
 #include "colindex.h"
+#include "func_json.h"
+#include "rows.h"
 
 #include <math.h>
 #include <string.h>
-
-static const char *result_name(const ResultCol *rc) {
-    if (rc->alias) return rc->alias;
-    if (rc->e->as) return rc->e->as; /* (a folded subquery's column) */
-    if (rc->e->kind == EX_COLUMN) return rc->e->name; /* binding set the table's spelling */
-    if (rc->e->kind == EX_FTS_AUX && rc->e->fts_fn == FTS_FN_RANK) return "rank"; /* hidden column */
-    return rc->text;
-}
-
-bool term_number(const Expr *e, int64_t *n) {
-    if (e->kind == EX_UNARY && (e->op == OP_POS || e->op == OP_NEG) && e->a && term_number(e->a, n)) {
-        if (e->op == OP_NEG) *n = -*n;
-        return true;
-    }
-    if (e->kind != EX_LITERAL || e->lit.type != VT_INT || e->truefalse || e->bound) return false;
-    if (e->lit.u.i < INT32_MIN || e->lit.u.i > INT32_MAX) return false;
-    *n = e->lit.u.i;
-    return true;
-}
-
-/* ORDER BY terms that are a column number or a result alias refer to a
- * result column (index >= 0); others are evaluated on the source row. */
-static bool resolve_order(const Select *s, const BindScope *base, const ResultCol *rcs, int ncols,
-                          int *ref, DbError *err) {
-    for (int i = 0; i < s->norder; i++) {
-        Expr *e = s->order[i].e;
-        Expr *core = e; /* a column number or alias may carry a COLLATE (SQLite skips it to find them) */
-        while (core->kind == EX_COLLATE && core->a) core = core->a;
-        ref[i] = -1;
-        int64_t num;
-        if (term_number(core, &num)) {
-            if (num < 1 || num > ncols) {
-                return db_error(err, "syntax_error", e->off,
-                                "%d%s ORDER BY term out of range - should be between 1 and %d", i + 1, nth(i), ncols);
-            }
-            ref[i] = (int)num - 1;
-        } else if (core->kind == EX_COLUMN && !core->table) {
-            for (int c = 0; c < ncols; c++) {
-                const char *al = rcs[c].alias;
-                if (al && ascii_casecmp_n(al, strlen(al), core->name, strlen(core->name)) == 0) {
-                    ref[i] = c;
-                    break;
-                }
-            }
-        }
-        if (ref[i] >= 0) { /* sorted under the COLLATE, else the result expression's collation */
-            if (e == core) e->coll = expr_collation(rcs[ref[i]].e);
-            continue;
-        }
-        /* inside an expression, a name that is no column may be a result
-         * alias (SQLite: ORDER BY y * -1 with … AS y) */
-        BindScope scope = *base;
-        scope.aliases = rcs;
-        scope.nalias = ncols;
-        if (!bind_scoped(e, &scope, err)) return false;
-        /* written out again (ORDER BY vec_distance_cosine(emb, '[…]'), or
-         * count(*), next to the same in the result): computed once */
-        for (int c = 0; c < ncols && e->kind != EX_COLUMN && e->kind != EX_LITERAL; c++) {
-            if (!expr_same(e, rcs[c].e)) continue;
-            ref[i] = c;
-            break;
-        }
-    }
-    return true;
-}
 
 /* Rows of a SELECT whose result (or ORDER BY) calls embed(): they wait in
  * batches so that their texts are computed together on all cores
@@ -84,13 +21,11 @@ typedef struct EmbedRows {
     Value *copies;
 } EmbedRows;
 
-static void er_init(EmbedRows *er, const Select *s, const SourceList *sl, const ResultCol *rcs, int ncols,
-                    bool order, EvalCtx *ctx) {
-    memset(er, 0, sizeof *er);
-    for (int i = 0; i < ncols && !er->on; i++) er->on = embed_calls_in(rcs[i].e);
-    for (int i = 0; order && i < s->norder && !er->on; i++) er->on = embed_calls_in(s->order[i].e);
+static void er_init(EmbedRows *er, const ReadySelect *r, EvalCtx *ctx) {
+    er->on = r->embeds;
+    er->n = 0;
     if (!er->on) return;
-    er->width = sl->n > 1 ? sl->width : 0;
+    er->width = r->sl->n > 1 ? r->sl->width : 0;
     if (er->width) er->copies = arena_alloc_raw(ctx->arena, sizeof(Value) * (size_t)er->width * EMBED_ROWS);
 }
 
@@ -107,15 +42,14 @@ static void er_push(EmbedRows *er, const EvalCtx *ctx) {
 
 /* The queued rows' embed() texts at once, then fn(ud) for each row with
  * ctx on it. */
-static bool er_flush(EmbedRows *er, const Select *s, const ResultCol *rcs, int ncols, bool order, EvalCtx *ctx,
-                     bool (*fn)(void *), void *ud) {
+static bool er_flush(EmbedRows *er, const Select *s, const ReadySelect *w, EvalCtx *ctx, bool (*fn)(void *), void *ud) {
     if (!er->n) return true;
     EmbedBatch eb = {0};
     for (int r = 0; r < er->n; r++) {
         ctx->row = er->row[r];
         ctx->rowid = er->rowid[r];
-        for (int i = 0; i < ncols; i++) embed_batch_add(&eb, ctx, rcs[i].e);
-        for (int i = 0; order && i < s->norder; i++) embed_batch_add(&eb, ctx, s->order[i].e);
+        for (int i = 0; i < w->ncols; i++) embed_batch_add(&eb, ctx, w->rcs[i].e);
+        for (int i = 0; i < s->norder; i++) embed_batch_add(&eb, ctx, s->order[i].e);
     }
     embed_batch_run(&eb);
     bool ok = true;
@@ -127,14 +61,6 @@ static bool er_flush(EmbedRows *er, const Select *s, const ResultCol *rcs, int n
     embed_batch_forget(&eb);
     er->n = 0;
     return ok;
-}
-
-/* Nothing keeps a row once its values are computed (Scan.can_stream). */
-static bool no_row_kept(const Select *s, const ResultCol *rcs, int ncols) {
-    bool embeds = false; /* (rows wait in batches then) */
-    for (int i = 0; i < ncols && !embeds; i++) embeds = embed_calls_in(rcs[i].e);
-    for (int i = 0; i < s->norder && !embeds; i++) embeds = embed_calls_in(s->order[i].e);
-    return !embeds;
 }
 
 static bool collect_one(void *ud) { return collect_row(ud); }
@@ -158,8 +84,11 @@ static bool emit_one(void *ud) {
 
 /* The first `most` rows of a join in the order of a distance or rank of one
  * of its tables (jointopk.c), in c: 1, or 0 if not so, -1 on an error. */
-static int join_topk(Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx, int64_t most, Collector *c) {
-    const SourceList *sl = ctx->scope;
+static int join_topk(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most, Collector *c) {
+    const SourceList *sl = r->sl;
+    ResultCol *rcs = r->rcs;
+    const int ncols = r->ncols;
+    int *ref = r->ref;
     JoinTopk j;
     Scan sc;
     const Expr *e = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
@@ -170,7 +99,7 @@ static int join_topk(Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ct
     scan_init(&sc, sl, s->from, ctx);
     const bool late = sl->n == 1 && (one.in->kind == EX_FTS_AUX ? scan_rank_late(&sc, s->where, &own) : scan_vec_late(&sc, s->where, one.in, &own, &share));
     if (sl->n == 1 && !late && !one.n) return 0;
-    if (!join_topk_plan(&j, &sc, e, &s->order[0], most) || !no_row_kept(s, rcs, ncols)) return 0;
+    if (!join_topk_plan(&j, &sc, e, &s->order[0], most) || r->embeds) return 0;
     j.exact = j.exact || c->keep;
     j.late = late;
     j.own = own;
@@ -198,14 +127,17 @@ static int join_topk(Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ct
 }
 
 /* keep: the rows themselves are the result (collector_keep, ncols 0). */
-static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
-                            int64_t limit, int64_t offset, RowSink *sink, bool keep) {
+static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t offset, RowSink *sink, bool keep) {
+    const SourceList *sl = r->sl;
+    ResultCol *rcs = r->rcs;
+    const int ncols = r->ncols;
+    int *ref = r->ref;
     Collector c;
     collector_init(&c, s, rcs, ncols, ref, ctx, limit, offset);
     if (keep) collector_keep(&c, sl->n > 1 ? sl->width : 0);
     bool ok = true;
     if (sl->n && limit > 0 && limit < INT64_MAX - offset && !s->distinct) {
-        const int got = join_topk(s, rcs, ncols, ref, ctx, limit + offset, &c);
+        const int got = join_topk(s, r, ctx, limit + offset, &c);
         if (got) {
             ok = got > 0 && collector_finish(&c, limit, offset, sink);
             collector_free(&c);
@@ -237,7 +169,7 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
         sc.topk_k = limit + offset;
     }
     sc.topk_exact = keep;
-    sc.can_stream = !keep && no_row_kept(s, rcs, ncols);
+    sc.can_stream = !keep && !r->embeds; /* (rows of embed() wait in batches) */
     if (sl->n == 1 && any_desc(s)) { /* (walked backwards, an index decides the order of ties: presorted_scan) */
         const Table *t = sl->src[0].t;
         if (t->indexes.len || t->keys.len) sc.can_stream = false;
@@ -252,7 +184,7 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
     /* DESC also without LIMIT: ties then come as from SQLite's index walk */
     presorted = presorted || (ok && (limit >= 0 || any_desc(s)) && presorted_scan(s, sl, rcs, ref, &sc, ctx));
     EmbedRows er;
-    er_init(&er, s, sl, rcs, ncols, true, ctx);
+    er_init(&er, r, ctx);
     bool all = false;
     const int prefix = ok && !presorted && limit > 0 && c.k && !er.on ? sorted_prefix(s, sl, rcs, ref, &sc, ctx, most, &all) : 0;
     presorted = presorted || all;
@@ -281,7 +213,7 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
             }
             if (er.on) {
                 er_push(&er, ctx);
-                if (er.n == EMBED_ROWS) ok = er_flush(&er, s, rcs, ncols, true, ctx, collect_one, &c);
+                if (er.n == EMBED_ROWS) ok = er_flush(&er, s, r, ctx, collect_one, &c);
             } else {
                 ok = collect_row(&c);
             }
@@ -291,7 +223,7 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
             if (first && (int64_t)c.rows.len >= most) break;
         }
     }
-    if (ok) ok = er_flush(&er, s, rcs, ncols, true, ctx, collect_one, &c);
+    if (ok) ok = er_flush(&er, s, r, ctx, collect_one, &c);
     if (ok) ok = collector_finish(&c, limit, offset, sink);
     collector_free(&c);
     return ok;
@@ -317,18 +249,31 @@ static Select *ordered_by(const Select *s, const OrderTerm *by, int nby, int **r
     return t;
 }
 
-bool select_first_rows(const Select *s, const SourceList *sl, EvalCtx *ctx, const OrderTerm *by, int nby, int64_t k, WinRows *rows) {
+/* What binding a subquery in t, a copy of s, has told of s itself. */
+static void noted_back(Select *s, const Select *t) {
+    s->correlated = s->correlated || t->correlated;
+    s->no_memo = s->no_memo || t->no_memo;
+    s->outer_aggs = s->outer_aggs || t->outer_aggs;
+    s->subs = s->subs || t->subs;
+    s->outer = t->outer;
+    s->nouter = t->nouter;
+}
+
+bool select_first_rows(Select *s, const SourceList *sl, EvalCtx *ctx, const OrderTerm *by, int nby, int64_t k, WinRows *rows) {
     int *ref;
     Select *t = ordered_by(s, by, nby, &ref, ctx->arena);
     RowSink sink = {.row = kept_row, .ud = rows, .err = ctx->err};
     Select *was = ctx->sel; /* (the planner asks it for the order) */
     if (was == s) ctx->sel = t;
-    const bool ok = select_buffered(t, sl, NULL, 0, ref, ctx, k, 0, &sink, true);
+    ReadySelect r = {.of = t, .sl = sl, .ref = ref};
+    ready_functions(t, &r);
+    const bool ok = select_buffered(t, &r, ctx, k, 0, &sink, true);
     ctx->sel = was;
+    noted_back(s, t);
     return ok;
 }
 
-void scan_to_sort(Scan *sc, const Select *s, const SourceList *sl, EvalCtx *ctx, const OrderTerm *by, int nby) {
+void scan_to_sort(Scan *sc, Select *s, const SourceList *sl, EvalCtx *ctx, const OrderTerm *by, int nby) {
     int *ref;
     Select *t = ordered_by(s, by, nby, &ref, ctx->arena), *was = ctx->sel;
     if (was == s) ctx->sel = t;
@@ -337,20 +282,7 @@ void scan_to_sort(Scan *sc, const Select *s, const SourceList *sl, EvalCtx *ctx,
     scan_covering(sc, t);
     if (any_desc(t)) presorted_scan(t, sl, NULL, ref, sc, ctx);
     ctx->sel = was;
-}
-
-/* The window functions of e (window.c), numbered. */
-static void collect_windows(Expr *e, ExprList *out) {
-    if (!e) return;
-    if (e->kind == EX_FUNC && e->win) {
-        e->win_slot = (int)out->len + 1;
-        vec_push(out, e);
-        return;
-    }
-    collect_windows(e->a, out);
-    collect_windows(e->b, out);
-    collect_windows(e->c, out);
-    for (int i = 0; i < e->nargs; i++) collect_windows(e->args[i], out);
+    noted_back(s, t);
 }
 
 /* LIMIT / OFFSET: an integer, a real without a fraction or text that
@@ -379,6 +311,7 @@ bool eval_limit(EvalCtx *ctx, Expr *e, int64_t *out) {
 }
 
 static bool select_on(Db *db, Select *s, const SourceList *sl, RowSink *sink, EvalCtx *ctxp);
+static bool run_again(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer);
 
 /* VALUES (…), …: columns column1, column2, … */
 static bool run_values(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) {
@@ -457,6 +390,7 @@ bool run_select(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) 
 }
 
 static bool run_query(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) {
+    if (db->rerun == s) return run_again(db, s, sink, err, outer);
     if (s->compound) return run_compound(db, s, sink, err, outer);
     if (s->values) return run_values(db, s, sink, err, outer);
     EvalCtx ctx = {.arena = &db->stmt_arena, .err = err, .subquery = subquery_hook, .db = db,
@@ -465,115 +399,6 @@ static bool run_query(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *o
     if (!build_sources(db, s, &sl, &ctx)) return false;
     ctx.scope = &sl;
     return select_on(db, s, &sl, sink, &ctx);
-}
-
-/* Column c of source k as a result column; merged: as `*` shows it if a
- * RIGHT / FULL JOIN's USING merged it (the coalesce), not itself. */
-static ResultCol star_column(Arena *a, const SourceList *sl, int k, int c, bool merged, uint32_t off) {
-    const Source *src = &sl->src[k];
-    ResultCol x = {0};
-    x.e = arena_alloc(a, sizeof(Expr));
-    x.e->kind = EX_COLUMN;
-    x.e->off = off;
-    x.e->star = 1 + c;
-    x.e->star_src = k;
-    x.e->name = src->t->cols[c].name;
-    x.e->table = merged && src->using_k && src->using_k[c] ? NULL : src->name;
-    x.text = src->t->cols[c].name;
-    return x;
-}
-
-/* Appends one result column per column of source k: for * (table NULL),
- * or table.* */
-static void expand_source(Arena *a, const SourceList *sl, int k, const char *table, uint32_t off, void *vcols) {
-    VEC(ResultCol) *cols = vcols;
-    const Source *src = &sl->src[k];
-    for (int c = 0; src->flat && c < src->flat->ncols; c++) {
-        const ResultCol x = {.e = flat_column(src->flat, c, off, off, 0), .text = src->flat->names[c]};
-        vec_push(cols, x);
-    }
-    if (src->flat || src->part) return;
-    for (int c = 0; c < src->t->ncols; c++) {
-        if (!table && src->hidden && src->hidden[c]) continue;
-        if (table && src->from &&
-            (src->kind[c] == NEST_ROWID || !src->from[c] || ascii_casecmp_n(table, strlen(table), src->from[c], strlen(src->from[c])))) {
-            continue;
-        }
-        vec_push(cols, star_column(a, sl, k, c, !table, off));
-    }
-}
-
-static bool uses_name(const FromItem *it, const char *name) {
-    for (int u = 0; u < it->nusing; u++) {
-        if (ascii_casecmp_n(it->using_cols[u], strlen(it->using_cols[u]), name, strlen(name)) == 0) return true;
-    }
-    return false;
-}
-
-/* The result columns of a bracketed join: everything a name can reach,
- * with the table it is reached by (Select.nest_from, nest_kind). As
- * SQLite's `*` shows them, columns merged by USING or NATURAL come before
- * the others of the table on its left. */
-static void expand_nested(Arena *a, Select *s, const SourceList *sl, uint32_t off, void *vcols) {
-    VEC(ResultCol) *cols = vcols;
-    VEC(const char *) from = {0};
-    VEC(unsigned char) kind = {0};
-    for (int k = 0; k < sl->n; k++) {
-        const Source *src = &sl->src[k];
-        const FromItem *next = s->brackets && k + 1 < sl->n ? &s->from[k + 1] : NULL;
-        for (int u = 0; next && u < next->nusing; u++) {
-            bool before = false;
-            for (int j = 1; j <= k && !before; j++) before = uses_name(&s->from[j], next->using_cols[u]);
-            for (int j = 0; j <= k && !before; j++) {
-                const int c = source_column(&sl->src[j], NULL, next->using_cols[u], 0);
-                if (c < 0) continue;
-                vec_push(cols, star_column(a, sl, j, c, true, off));
-                vec_push(&from, NULL);
-                vec_push(&kind, NEST_SEEN);
-                break;
-            }
-        }
-        for (int c = 0; c < src->t->ncols; c++) {
-            const char *table = src->from ? src->from[c] : *src->name ? src->name : NULL;
-            unsigned char as = src->from ? src->kind[c] : NEST_SEEN;
-            if (as == NEST_SEEN && s->brackets &&
-                ((next && uses_name(next, src->t->cols[c].name)) || (k > 0 && uses_name(&s->from[k], src->t->cols[c].name)))) {
-                as = NEST_NAMED;
-            }
-            if (as == NEST_SEEN && src->hidden && src->hidden[c]) as = NEST_NAMED;
-            if (as == NEST_SEEN && src->using_k && src->using_k[c]) {
-                vec_push(cols, star_column(a, sl, k, c, true, off));
-                vec_push(&from, NULL);
-                vec_push(&kind, NEST_SEEN);
-                as = NEST_NAMED;
-            }
-            if (as == NEST_NAMED && !table) continue; /* (nothing can name it) */
-            vec_push(cols, star_column(a, sl, k, c, false, off));
-            vec_push(&from, table);
-            vec_push(&kind, as);
-        }
-        if (!src->from && !src->t->auto_index && !src->t->norowid) { /* a table's rowid */
-            ResultCol x = {0};
-            x.e = arena_alloc(a, sizeof(Expr));
-            x.e->kind = EX_COLUMN;
-            x.e->off = off;
-            x.e->name = "rowid";
-            x.e->star = 0;
-            x.e->table = src->name;
-            x.text = "rowid";
-            vec_push(cols, x);
-            vec_push(&from, src->name);
-            vec_push(&kind, NEST_ROWID);
-        }
-    }
-    s->nest_from = arena_alloc(a, sizeof(char *) * (from.len + 1));
-    s->nest_kind = arena_alloc(a, kind.len + 1);
-    if (from.len) {
-        memcpy(s->nest_from, from.items, sizeof(char *) * from.len);
-        memcpy(s->nest_kind, kind.items, kind.len);
-    }
-    vec_free(&from);
-    vec_free(&kind);
 }
 
 static bool out_sink_begin(RowSink *k, int ncols, const char *const *names) {
@@ -604,166 +429,26 @@ bool exec_select(Db *db, Select *s, Output *out, DbError *err) {
     return true;
 }
 
-static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sink, EvalCtx *ctxp, Pins *pins);
-
-static bool select_on(Db *db, Select *s, const SourceList *sl, RowSink *sink, EvalCtx *ctxp) {
-    Pins pins = {0};
-    bool ok = select_on_rows(db, s, sl, sink, ctxp, &pins);
-    if (ok && sink->typed && !s->expected) {
-        bool grouped = s->ngroup > 0 || s->having || s->outer_aggs;
-        for (int i = 0; i < s->nres && !grouped; i++) grouped = has_aggregate(s->res[i]);
-        s->expected = access_expected(ctxp, sl, s, grouped);
-    }
-    unpin_vectors(&pins);
-    if (!ok && ctxp->err->set) return false;
-    /* also when the sink stopped early (false without an error) */
-    return check_unrun_select(ctxp, s) && ok;
-}
-
-static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sink, EvalCtx *ctxp, Pins *pins) {
-    Arena *a = &db->stmt_arena;
-    EvalCtx ctx = *ctxp; /* subqueries run below point at this copy */
-    DbError *err = ctx.err;
-    BindScope base = {sl, NULL, 0, ctx.parent, s};
-    /* expand * into one expression per column */
-    VEC(ResultCol) cols = {0};
-    for (int i = 0; i < s->ncols; i++) {
-        ResultCol rc = s->cols[i];
-        if (rc.e->kind != EX_STAR) {
-            vec_push(&cols, rc);
-            continue;
-        }
-        if (sl->n == 0) {
-            vec_free(&cols);
-            return db_error(err, "syntax_error", rc.e->off, "no tables specified");
-        }
-        bool found = s->nested;
-        if (s->nested) expand_nested(a, s, sl, rc.e->off, &cols);
-        for (int k = 0; k < sl->n && !s->nested; k++) {
-            const char *q = rc.e->table;
-            if (q && !source_named(&sl->src[k], q)) continue;
-            if (name_probe && q && name_probe->col < 0 && sl->src[k].t == name_probe->t && !ascii_casecmp_n(q, strlen(q), sl->src[k].t->name, strlen(sl->src[k].t->name))) {
-                vec_push(&name_probe->places, rc.e->off);
-            }
-            expand_source(a, sl, k, q, rc.e->off, &cols);
-            found = true;
-        }
-        if (!found) {
-            vec_free(&cols);
-            return db_error(err, "no_such_table", rc.e->off, "no such table: %s", rc.e->table);
-        }
-    }
-    int ncols = (int)cols.len;
-    ResultCol *rcs = arena_alloc(a, sizeof(ResultCol) * (cols.len + 1));
-    if (cols.len) memcpy(rcs, cols.items, sizeof(ResultCol) * cols.len);
-    vec_free(&cols);
-
-    for (int i = 0; i < ncols; i++) {
-        if (!bind_scoped(rcs[i].e, &base, err)) return false;
-    }
-    BindScope where_scope = {sl, rcs, ncols, ctx.parent, s};
-    const bool again = s->costly_last;
-    if (!again) s->where = costly_last(a, s->where);
-    s->costly_last = true;
-    if (!bind_scoped(s->where, &where_scope, err) || !agg_check_where(s->where, err)) return false;
-    bool flat = false; /* (columns of a folded subquery show what they cost now) */
-    for (int k = 0; k < sl->n; k++) flat = flat || sl->src[k].flat;
-    if (flat && !again) s->where = costly_last(a, s->where);
-    int64_t limit = -1, offset = 0;
-    if (s->limit && !eval_limit(&ctx, s->limit, &limit)) return false;
-    if (s->offset && !eval_limit(&ctx, s->offset, &offset)) return false;
-    if (offset < 0) offset = 0;
-
-    const char **names = arena_alloc(a, sizeof(char *) * (size_t)(ncols + 1));
-    Value *row = arena_alloc(a, sizeof(Value) * (size_t)(ncols + 1));
-    for (int i = 0; i < ncols; i++) names[i] = result_name(&rcs[i]);
-    int *affs = arena_alloc(a, sizeof(int) * (size_t)(ncols + 1));
-    for (int i = 0; i < ncols; i++) {
-        const Expr *e = rcs[i].e;
-        while (sink->typed && e->kind == EX_COLLATE) e = e->a;
-        if (sink->typed && e->kind == EX_SUBQUERY && !check_unrun(&ctx, (Expr *)e)) return false;
-        e = rcs[i].e;
-        affs[i] = expr_affinity_of(e);
-    }
-    s->res0 = ncols > 0 ? rcs[0].e : NULL;
-    const Expr **res = arena_alloc(a, sizeof(Expr *) * (size_t)(ncols + 1));
-    for (int i = 0; i < ncols; i++) res[i] = rcs[i].e;
-    s->res = res;
-    s->nres = ncols;
-    const char **decl = arena_alloc(a, sizeof(char *) * (size_t)(ncols + 1));
-    for (int i = 0; i < ncols; i++) {
-        const Expr *e = rcs[i].e;
-        decl[i] = "";
-        for (int k = 0; e->kind == EX_COLUMN && e->depth == 0 && sl && k < sl->n; k++) {
-            const int c = access_level_col(sl, k, e);
-            if (c >= 0 && c < sl->src[k].t->ncols && sl->src[k].t->cols[c].decl_type) decl[i] = sl->src[k].t->cols[c].decl_type;
-        }
-    }
-    int *colls = arena_alloc(a, sizeof(int) * (size_t)(ncols + 1));
-    for (int i = 0; i < ncols; i++) colls[i] = expr_own_collation(rcs[i].e);
-    sink->aff = affs;
-    sink->colls = colls;
-    sink->decl = decl;
-    bool begun = sink->begin(sink, ncols, names);
-    sink->aff = NULL;
-    sink->colls = NULL;
-    sink->decl = NULL;
-    if (!begun) return false;
-
-    /* as SQLite: GROUP BY, HAVING or an aggregate in the result makes the
-     * query aggregate; an aggregate in ORDER BY alone is a misuse */
-    if (agg_in_subs(s) && !bind_unrun(&ctx)) return false;
-    bool grouped = s->ngroup > 0 || s->having || s->outer_aggs;
-    for (int i = 0; i < ncols && !grouped; i++) grouped = has_aggregate(rcs[i].e);
-    for (int i = 0; i < s->norder && !grouped; i++) {
-        const Expr *ag = agg_find(s->order[i].e);
-        if (ag) {
-            db_error(err, "misuse_of_aggregate", ag->off, "misuse of aggregate: %s()", ag->name);
-            db_error_hint(err, "an aggregate in ORDER BY needs an aggregate query: GROUP BY, or an aggregate in the "
-                               "SELECT list");
-            return false;
-        }
-    }
-    ExprList wins = {0};
-    for (int i = 0; i < ncols; i++) collect_windows(rcs[i].e, &wins);
-    for (int i = 0; i < s->norder; i++) collect_windows(s->order[i].e, &wins);
-    if (wins.len) {
-        int *ref = arena_alloc(a, sizeof(int) * (size_t)(s->norder + 1));
-        bool ok = resolve_order(s, &base, rcs, ncols, ref, err);
-        s->order_ref = ref;
-        if (ok) pin_vectors(&ctx, sl, s, rcs, ncols, pins);
-        if (ok && grouped) ok = select_grouped(s, sl, rcs, ncols, ref, &ctx, &wins, limit, offset, sink);
-        else if (ok) ok = select_windowed(s, sl, rcs, ncols, ref, &ctx, &wins, limit, offset, sink);
-        vec_free(&wins);
-        return ok;
-    }
-    if (grouped || s->norder || s->distinct) {
-        int *ref = arena_alloc(a, sizeof(int) * (size_t)(s->norder + 1));
-        if (!resolve_order(s, &base, rcs, ncols, ref, err)) return false;
-        s->order_ref = ref;
-        pin_vectors(&ctx, sl, s, rcs, ncols, pins);
-        if (grouped) return select_grouped(s, sl, rcs, ncols, ref, &ctx, &wins, limit, offset, sink);
-        return select_buffered(s, sl, rcs, ncols, ref, &ctx, limit, offset, sink, false);
-    }
+/* Rows as they come: no groups, no order, no DISTINCT. */
+static bool select_plain(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t offset, RowSink *sink) {
     int64_t produced = 0;
-    pin_vectors(&ctx, sl, s, rcs, ncols, pins);
     Scan sc;
-    scan_init(&sc, sl, s->from, &ctx);
+    scan_init(&sc, r->sl, s->from, ctx);
     if (limit >= 0 && limit < INT64_MAX - offset) sc.first_rows = limit + offset;
-    sc.can_stream = no_row_kept(s, rcs, ncols);
+    sc.can_stream = !r->embeds; /* (rows of embed() wait in batches) */
     sc.any_order = s->any_order && limit < 0 && !offset;
     scan_narrow(&sc, s->where);
     scan_covering(&sc, s);
     s->outermost = (short)(1 + (sc.ord ? sc.ord[0] : 0));
     bool ok = true;
     EmbedRows er;
-    er_init(&er, s, sl, rcs, ncols, false, &ctx);
-    EmitRow em = {&ctx, rcs, ncols, row, sink};
+    er_init(&er, r, ctx);
+    EmitRow em = {ctx, r->rcs, r->ncols, arena_alloc(ctx->arena, sizeof(Value) * (size_t)(r->ncols + 1)), sink};
     if (offset > 0 && (!s->where || sc.exact)) offset -= scan_skip(&sc, offset);
     while (limit != 0 && scan_next(&sc, &ok)) {
         if (s->where && !sc.exact) {
             Value w;
-            if (!eval_expr(&ctx, s->where, &w)) return false;
+            if (!eval_expr(ctx, s->where, &w)) return false;
             if (value_truth(w) != 1) continue;
         }
         if (offset > 0) {
@@ -772,13 +457,137 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
         }
         produced++;
         if (er.on) {
-            er_push(&er, &ctx);
-            if (er.n == EMBED_ROWS && !er_flush(&er, s, rcs, ncols, false, &ctx, emit_one, &em)) return false;
+            er_push(&er, ctx);
+            if (er.n == EMBED_ROWS && !er_flush(&er, s, r, ctx, emit_one, &em)) return false;
         } else if (!emit_one(&em)) {
             return false;
         }
         if (limit > 0 && produced >= limit) break;
     }
-    if (ok && !er_flush(&er, s, rcs, ncols, false, &ctx, emit_one, &em)) return false;
+    if (ok && !er_flush(&er, s, r, ctx, emit_one, &em)) return false;
+    return ok;
+}
+
+static bool ready_begin(const ReadySelect *r, RowSink *sink) {
+    sink->aff = r->affs;
+    sink->colls = r->colls;
+    sink->decl = r->decl;
+    const bool begun = sink->begin(sink, r->ncols, r->names);
+    sink->aff = NULL;
+    sink->colls = NULL;
+    sink->decl = NULL;
+    return begun;
+}
+
+static bool ready_limits(const Select *s, EvalCtx *ctx, int64_t *limit, int64_t *offset) {
+    *limit = -1, *offset = 0;
+    if (s->limit && !eval_limit(ctx, s->limit, limit)) return false;
+    if (s->offset && !eval_limit(ctx, s->offset, offset)) return false;
+    if (*offset < 0) *offset = 0;
+    return true;
+}
+
+static bool ready_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t offset, RowSink *sink) {
+    Pins pins = {0};
+    if (r->pins) pin_vectors(ctx, r->sl, s, r->rcs, r->ncols, &pins);
+    const bool ok = r->grouped    ? select_grouped(s, r->sl, r->rcs, r->ncols, r->ref, ctx, &r->wins, limit, offset, sink)
+                    : r->wins.len ? select_windowed(s, r->sl, r->rcs, r->ncols, r->ref, ctx, &r->wins, limit, offset, sink)
+                    : r->ref      ? select_buffered(s, r, ctx, limit, offset, sink, false)
+                                  : select_plain(s, r, ctx, limit, offset, sink);
+    unpin_vectors(&pins);
+    return ok;
+}
+
+/* Every run after the first of a correlated subquery that reads tables in
+ * memory: what the first one bound and looked up holds for all of them
+ * (nothing changes while the statement runs), and what a run allocates goes
+ * with it (Db.run_arena; subquery.c run_sub). */
+static bool can_run_again(Db *db, const Select *s, ReadySelect *r) {
+    if (s->ready || !(db->memo || db->steady) || db->dry || db->plan || !s->correlated || s->nested || s->nctes || s->next) return false;
+    if (r->sl->n > 1 && !s->plan) return false;
+    for (int k = 0; k < r->sl->n; k++) {
+        const Source *src = &r->sl->src[k];
+        const Table *t = src->t;
+        if (s->from[k].is_func && s->from[k].lateral && t != s->from[k].kept) {
+            if (!table_function_refills(&s->from[k])) return false;
+            r->funcs = true;
+            continue;
+        }
+        if (src->lateral || t->fts || t->cold || t->stream || t->origin || t->partial || t->view_sql) return false;
+        if (t != s->from[k].kept && catalog_find(&db->catalog, t->name) != t) return false;
+    }
+    return true;
+}
+
+static bool run_again(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) {
+    ReadySelect *r = s->ready;
+    db->rerun = NULL;
+    EvalCtx ctx = {.arena = &db->run_arena, .keep = &db->stmt_arena, .err = err, .subquery = subquery_hook, .db = db,
+                   .parent = outer, .sel = s, .scope = r->sl};
+    for (int k = 0; k < r->sl->n && r->funcs; k++) {
+        bool ok = true;
+        FromItem *it = &s->from[k];
+        if (!it->is_func || !it->lateral || r->sl->src[k].lateral) continue; /* (that one runs for each row: scan.c) */
+        table_function_again(it, &ctx, r->sl->src[k].t, &ok);
+        if (!ok) return false;
+    }
+    int64_t limit, offset;
+    return ready_limits(s, &ctx, &limit, &offset) && ready_begin(r, sink) && ready_rows(s, r, &ctx, limit, offset, sink);
+}
+
+static void put_away(Table *t) {
+    for (size_t i = 0; t && i < t->rows.len; i++) {
+        Row *r = t->rows.items[i];
+        for (int c = 0; c < t->ncols; c++) {
+            if (r->vals[c].type == VT_TEXT) json_unmark(r->vals[c].u.s);
+        }
+        row_unref(r);
+    }
+    if (t) t->rows.len = 0;
+}
+
+/* The rows of the first run stay until the statement ends: its result may
+ * point into them. */
+static void keep_first(Db *db, const Select *s) {
+    for (int k = 0; k < s->nfrom; k++) {
+        const FromItem *it = &s->from[k];
+        if (!it->is_func || !it->lateral) continue;
+        Table *from[2] = {s->ready->sl->src[k].t, it->past}, *stay = table_function_shape(it);
+        for (int j = 0; j < 2; j++) {
+            for (size_t i = 0; from[j] && i < from[j]->rows.len; i++) rows_push(stay, from[j]->rows.items[i]);
+            if (from[j]) from[j]->rows.len = 0;
+        }
+        vec_push(&db->temps, stay);
+    }
+}
+
+void ready_put_away(const Select *s) {
+    for (int k = 0; k < s->nfrom; k++) {
+        const FromItem *it = &s->from[k];
+        if (!it->is_func || !it->lateral) continue;
+        put_away(s->ready->sl->src[k].t);
+        put_away(it->past);
+    }
+}
+
+static bool select_on(Db *db, Select *s, const SourceList *sl, RowSink *sink, EvalCtx *ctxp) {
+    EvalCtx ctx = *ctxp; /* subqueries run below point at this copy */
+    ReadySelect r = {.of = s, .sl = sl};
+    int64_t limit, offset;
+    if (!ready_bind(s, &ctx, &r) || !ready_limits(s, &ctx, &limit, &offset) || !ready_columns(s, sink, &ctx, &r)) return false;
+    if (!ready_begin(&r, sink) || !ready_kind(s, &ctx, &r)) return false;
+    const bool ok = ready_rows(s, &r, &ctx, limit, offset, sink);
+    if (ok && sink->typed && !s->expected) s->expected = access_expected(ctxp, sl, s, r.grouped);
+    if (!ok && ctxp->err->set) return false;
+    /* also when the sink stopped early (false without an error) */
+    if (!check_unrun_select(ctxp, s)) return false;
+    if (can_run_again(db, s, &r)) {
+        SourceList *list = arena_alloc(ctx.arena, sizeof *list);
+        *list = *sl;
+        s->ready = arena_alloc(ctx.arena, sizeof r);
+        *s->ready = r;
+        s->ready->sl = list;
+        if (r.funcs) keep_first(db, s);
+    }
     return ok;
 }

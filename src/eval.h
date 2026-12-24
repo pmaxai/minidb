@@ -49,6 +49,9 @@ static inline Arena *eval_keeping(EvalCtx *ctx) {
     return was;
 }
 
+/* The arena of what the syntax tree keeps for later runs. */
+static inline Arena *eval_kept(const EvalCtx *ctx) { return ctx->keep ? ctx->keep : ctx->arena; }
+
 /* Returns false and sets ctx->err on error. */
 bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out);
 /* The same value for every row of the query it stands in, as long as that

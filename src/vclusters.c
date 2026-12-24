@@ -84,8 +84,10 @@ void vectors_loaded(Db *db) {
     free(db->behind);
     db->behind = db->loaded;
     db->loaded = NULL;
-    if (db->over && db->over(db->over_ud)) return; /* (nobody will search) */
+    const InputLeft left = db->left ? db->left(db->left_ud) : INPUT_OPEN;
+    if (left == INPUT_OVER) return; /* (nobody will search) */
     if (t && t->fts) {
+        if (left == INPUT_COMING) return; /* (maybe the load goes on: then more words come) */
         fts_pairs_loaded(t, added);
         cache_end();
         return;

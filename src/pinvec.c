@@ -187,6 +187,30 @@ static void pin_in(const Pinning *p, Expr *e) {
     for (int i = 0; i < e->win->norder; i++) pin_in(p, e->win->order[i].e);
 }
 
+static bool has_distance(const Expr *e) {
+    if (!e || e->konst) return false;
+    if (e->kind == EX_FUNC && e->nargs == 2 && e->fdef && strncmp(e->fdef->name, "vec_distance_", 13) == 0) return true;
+    if (has_distance(e->a) || has_distance(e->b) || has_distance(e->c)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (has_distance(e->args[i])) return true;
+    }
+    for (int i = 0; e->win && i < e->win->npart; i++) {
+        if (has_distance(e->win->part[i])) return true;
+    }
+    for (int i = 0; e->win && i < e->win->norder; i++) {
+        if (has_distance(e->win->order[i].e)) return true;
+    }
+    return false;
+}
+
+bool may_pin(const Select *s, const SourceList *sl, const ResultCol *rcs, int ncols) {
+    if ((!s->subs && !s->correlated && sl->n < 2) || !sl->n) return false;
+    bool any = has_distance(s->where);
+    for (int i = 0; i < ncols && !any; i++) any = has_distance(rcs[i].e);
+    for (int i = 0; i < s->norder && !any; i++) any = has_distance(s->order[i].e);
+    return any;
+}
+
 void pin_vectors(EvalCtx *ctx, const SourceList *sl, const Select *s, const ResultCol *rcs, int ncols, Pins *pins) {
     if ((!s->subs && !s->correlated && sl->n < 2) || ((const Db *)ctx->db)->dry || !sl->n) return;
     const Pinning p = {ctx, sl, s, pins};

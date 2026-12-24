@@ -163,13 +163,13 @@ void nest_begin(Db *db, Nest *n, bool ret) {
         *own = xmalloc(sizeof **own);
         arena_init(*own, 32 * 1024);
     }
-    *n = (Nest){db->stmt_arena, db->xpaths, db->temps, db->ctes, db->sub_groups, db->memo, db->ret, db->plan};
+    *n = (Nest){db->stmt_arena, db->xpaths, db->temps, db->ctes, db->sub_groups, db->memo, db->steady, db->ret, db->plan};
     db->stmt_arena = **own;
     db->xpaths = NULL;
     memset(&db->temps, 0, sizeof db->temps);
     memset(&db->ctes, 0, sizeof db->ctes);
     memset(&db->sub_groups, 0, sizeof db->sub_groups);
-    db->memo = false;
+    db->memo = db->steady = false;
     if (!ret) db->ret = NULL;
     db->plan = NULL;
     json_statement_start(); /* (marks are addresses of texts, which come again) */
@@ -195,6 +195,7 @@ void nest_end(Db *db, Nest *n) {
     db->ctes = n->ctes;
     db->sub_groups = n->groups;
     db->memo = n->memo;
+    db->steady = n->steady;
     db->ret = n->ret;
     db->plan = n->plan;
     if (g->depth >= ARENAS_KEPT) { /* (a deep one is rare) */

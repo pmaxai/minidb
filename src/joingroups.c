@@ -28,6 +28,7 @@ struct JoinGroups {
     Table *t;               /* … its table */
     Expr *where;            /* the query's own WHERE and FROM */
     FromItem *from;
+    struct JoinPlan *plan;  /* … and how it is run */
     GroupScan g;
 };
 
@@ -231,8 +232,11 @@ struct JoinGroups *join_groups_begin(Scan *sc, Select *s, Expr *const *calls, co
     }
     j->where = s->where;
     j->from = s->from;
+    j->plan = s->plan;
+    s->plan = NULL;
     j->src->t = table_of(db, t, &j->g, cols, n);
     s->where = where;
+    s->by_row = false;
     s->from = arena_alloc(a, sizeof *s->from * (size_t)sl->n);
     memcpy(s->from, j->from, sizeof *s->from * (size_t)sl->n);
     for (int i = 0; i < sl->n; i++) {
@@ -253,6 +257,8 @@ bool join_groups_add(const struct JoinGroups *j, const EvalCtx *ctx, AggState *s
 void join_groups_end(struct JoinGroups *j) {
     j->src->t = j->t;
     j->s->where = j->where;
+    j->s->by_row = false;
     j->s->from = j->from;
+    j->s->plan = j->plan;
     groups_free(&j->g);
 }

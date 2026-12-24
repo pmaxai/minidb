@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-24 14:10 UTC
+Updated: 2026-12-24 16:20 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/vector_index-tables and -qplanes merged 03:44 UTC 24 Dec)
-Last run: unfinished: this run is still working (14:10 UTC 24 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (16:20 UTC 24 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,17 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 16:20 UTC (24 Dec) correlated subqueries and updates (a second set of
+  everyday queries next to sqlite3): runs after the first start from what that
+  one bound (select.c run_again) and give their memory back: an EXISTS with a
+  join over 200,000 rows no longer fails (too_complex), others 2-3x faster;
+  views and subqueries in FROM of a correlated subquery are stored once (2,000
+  rows: failed -> 12 ms); a subquery's value is a lookup key in WHERE and ON
+  (3.2 s -> 3 ms); json_each per run 99 -> 23 ms; UPDATE with a subquery on its
+  own table 180 s -> 0.24 s (dml_self.c); ORDER BY … LIMIT of joins by partial
+  and collated indexes 60 -> 0.06 ms; a load of documents 1552 -> 1009 ms.
+  Fixes: a window query's WHERE reading two levels out, EXISTS on the table an
+  UPDATE changes, max() among equal NOCASE texts. tools/probe_rerun.py.
 - 14:10 UTC (24 Dec) speed of filters: conditions with OR, NOT, IN (a list, a
   subquery), BETWEEN, IS, coalesce(), % are tested on the column copies, block
   by block (coltree.c): 200,000 rows 10-17 -> 0.7-2 ms (sqlite3 5-12), vector
@@ -71,21 +82,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   BY there; a trigger that names what is not there fails before anything is
   changed; the same key written twice is one index. Speed: grouped joins of
   small tables 180 -> 9 us (a table was sorted for nothing since 07:48).
-- 07:48 UTC (24 Dec) WITHOUT ROWID tables (labels.c: rows in PRIMARY KEY order;
-  tools/probe_norowid.py: 110,000 statements, 0 differ), and rows without
-  ORDER BY as SQLite gives them in more cases: IS NULL, IS NOT NULL, IS;
-  indexes with DESC (also in joins); GROUP BY and DISTINCT of several columns;
-  UPDATE OR IGNORE. The planner is in three files now (jointerms, joinloops,
-  joincost). tools/probe_orders.py: 0.08% of queries in another order (before:
-  8%). Fix: ON CONFLICT DO UPDATE without a target took the oldest of several
-  unique keys that a row breaks, SQLite the newest: another row was changed.
-- 06:55 UTC (24 Dec) functions agents try: generate_series, median,
-  percentile, percentile_cont/_disc (also over windows), like(), glob(),
-  if(), unistr(), iif of any length, dates with 'end of month' and
-  'weekday -5'; coalesce and iif compute only what they need. A script of 44
-  forms and 4,000 random calls against SQLite: no new difference. Fix: what a
-  BEFORE trigger had changed before INSERT OR FAIL failed on its first row was
-  not written to the file (found by the triggers' probe through a server).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

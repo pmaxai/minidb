@@ -322,18 +322,20 @@ bool reader_next(StmtReader *r, const char **text, size_t *len, int *line, int *
     return true;
 }
 
-bool input_over(int fd) {
+InputLeft input_left(int fd) {
     struct stat st;
-    if (fstat(fd, &st) != 0) return false;
-    if (S_ISREG(st.st_mode)) return lseek(fd, 0, SEEK_CUR) >= st.st_size;
-    int left = 0;
+    if (fstat(fd, &st) != 0) return INPUT_OPEN;
+    if (S_ISREG(st.st_mode)) return lseek(fd, 0, SEEK_CUR) >= st.st_size ? INPUT_OVER : INPUT_COMING;
+    int bytes = 0;
     struct pollfd p = {.fd = fd, .events = POLLIN};
-    return S_ISFIFO(st.st_mode) && poll(&p, 1, 0) > 0 && (p.revents & POLLHUP) && ioctl(fd, FIONREAD, &left) == 0 && !left;
+    if (poll(&p, 1, 0) <= 0 || ioctl(fd, FIONREAD, &bytes) != 0) return INPUT_OPEN;
+    if (bytes > 0) return INPUT_COMING;
+    return S_ISFIFO(st.st_mode) && (p.revents & POLLHUP) ? INPUT_OVER : INPUT_OPEN;
 }
 
-bool reader_over(const StmtReader *r) {
+InputLeft reader_left(const StmtReader *r) {
     for (size_t i = r->start + r->taken; i < r->buf.len; i++) {
-        if (!strchr(" \t\r\n;", r->buf.buf[i])) return false;
+        if (!strchr(" \t\r\n;", r->buf.buf[i])) return INPUT_COMING;
     }
-    return r->eof || input_over(r->fd);
+    return r->eof ? INPUT_OVER : input_left(r->fd);
 }

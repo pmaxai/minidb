@@ -3,6 +3,7 @@
 #include "cold.h"
 #include "cold_cover.h"
 #include "colindex.h"
+#include "func_json.h"
 #include "narrow_int.h"
 #include "pipeline.h"
 #include "select_int.h"
@@ -181,6 +182,8 @@ static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off, bool *later) {
         return true;
     }
     const Table *own = sub_table(ctx, sub, 0);
+    const Table *changing = ((const Db *)ctx->db)->changing;
+    if (changing && (!own || own == changing)) return false;
     const bool looks_up = own && (in->col < 0 || in->col == own->ipk || colidx_of(own, in->col));
     const size_t rows = !own ? 0 : own->cold ? own->root_rows : own->rows.len;
     /* (ns a row: a table in the file is read, or only an index of it) */
@@ -290,6 +293,44 @@ static bool exists_by_set(EvalCtx *ctx, const Expr *e, const Value **vals, size_
     return true;
 }
 
+/* A run of a subquery that is ready (select.c): in an arena whose memory
+ * goes afterwards. */
+typedef struct SubRun {
+    const Select *sub; /* NULL: not such a run */
+    Arena *a;
+    ArenaMark m;
+    size_t marks; /* json_marks_made */
+} SubRun;
+
+static SubRun run_begin(Db *db, const Select *sub) {
+    SubRun r = {.a = &db->run_arena};
+    if (!sub->ready || sub->ready->of != sub) return r;
+    if (!r.a->head) arena_alloc(r.a, 16); /* (a block that stays) */
+    r.sub = db->rerun = sub;
+    r.m = arena_mark(r.a);
+    r.marks = json_marks_made();
+    return r;
+}
+
+static bool in_run(void *ud, const char *p) {
+    const SubRun *r = ud;
+    return arena_holds(r->a, r->m, p);
+}
+
+/* The values v stay. */
+static void run_end(EvalCtx *ctx, SubRun *r, Value *v, size_t n) {
+    if (!r->sub) return;
+    for (size_t i = 0; i < n; i++) {
+        if ((v[i].type != VT_TEXT && v[i].type != VT_BLOB && v[i].type != VT_VECTOR) || (!r->sub->ready->funcs && !in_run(r, v[i].u.s))) continue;
+        const bool json = json_is_marked(v[i]);
+        v[i] = value_copy(ctx->arena, v[i]);
+        if (json) json_mark(v[i].u.s);
+    }
+    if (r->sub->ready->funcs) ready_put_away(r->sub);
+    json_marks_drop(r->marks, in_run, r);
+    arena_release(r->a, r->m);
+}
+
 /* e->sub with ctx as the enclosing query. Uncorrelated results are
  * computed once per statement. */
 static bool subquery_values(EvalCtx *ctx, const Expr *e, size_t max, const Value **vals, size_t *n) {
@@ -314,14 +355,17 @@ static bool subquery_values(EvalCtx *ctx, const Expr *e, size_t max, const Value
     const int64_t start = timed ? pipeline_now() : 0;
     const uint64_t colds = ((Db *)ctx->db)->cold_uses;
     sub->any_order = e->kind == EX_IN;
+    SubRun r = run_begin(ctx->db, sub);
     bool ok = run_select(ctx->db, sub, &sink, ctx->err, ctx);
     if (timed) sub->xspent += pipeline_now() - start;
     if (!ok && ctx->err->set) {
+        run_end(ctx, &r, NULL, 0);
         vec_free(&ls.vals);
         return false;
     }
     Value *copy = arena_alloc_raw(ctx->arena, sizeof(Value) * (ls.vals.len + 1));
     if (ls.vals.len) memcpy(copy, ls.vals.items, sizeof(Value) * ls.vals.len);
+    run_end(ctx, &r, copy, ls.vals.len);
     sub_release(ctx, colds, copy, ls.vals.len);
     if (e->kind == EX_SUBQUERY) sub_groups_none(sub, copy, ls.vals.len);
     *vals = copy;
