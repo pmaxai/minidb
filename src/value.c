@@ -1,6 +1,7 @@
 #include "value.h"
 #include "util.h"
 #include "vector.h"
+#include "vecfmt.h"
 
 #include <float.h>
 #include <math.h>
@@ -393,12 +394,7 @@ void value_to_json(StrBuf *sb, Value v) {
         break;
     case VT_VECTOR:
         sb_puts(sb, "{\"vector\": [");
-        for (uint32_t i = 0; i < v.n; i++) {
-            if (i) sb_puts(sb, ", ");
-            double d = v.u.v[i];
-            if (isnan(d) || isinf(d)) sb_puts(sb, "null");
-            else sb_printf(sb, "%.9g", d);
-        }
+        vecfmt_row(sb, v.u.v, v.n);
         sb_puts(sb, "]}");
         break;
     }

@@ -1,5 +1,6 @@
 #include "vector.h"
 #include "util.h"
+#include "vecfmt.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -132,14 +133,6 @@ bad:
 
 void vector_to_json(StrBuf *sb, const float *v, uint32_t n) {
     sb_putc(sb, '[');
-    for (uint32_t i = 0; i < n; i++) {
-        if (i) sb_putc(sb, ',');
-        char buf[32];
-        for (int p = 1; p <= 9; p++) {
-            snprintf(buf, sizeof buf, "%.*g", p, (double)v[i]);
-            if ((float)strtod(buf, NULL) == v[i]) break;
-        }
-        sb_puts(sb, buf);
-    }
+    vecfmt_text(sb, v, n);
     sb_putc(sb, ']');
 }
