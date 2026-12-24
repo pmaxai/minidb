@@ -222,6 +222,7 @@ typedef struct Passing {
     DbError err;
     Arena a;
     Value *vals;
+    int value;  /* only rows with a value in this column count (min(); -1: all) */
     uint64_t n; /* rows that do */
 } Passing;
 
@@ -234,7 +235,7 @@ static bool passes(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
     p->ctx.rowid = rowid;
     Value v;
     const bool ok = d.ok && eval_expr(&p->ctx, p->where, &v);
-    p->n += ok && value_truth(v) == 1;
+    p->n += ok && value_truth(v) == 1 && (p->value < 0 || p->vals[p->value].type != VT_NULL);
     arena_reset(&p->a);
     return ok;
 }
@@ -244,7 +245,7 @@ static bool passes(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
  * that enough do. False: there are too few among as many as are worth it. */
 static bool first_passing(Scan *sc, ColdIndex *c, const Expr *where, uint64_t from, uint64_t to, int i, Need *need) {
     const uint64_t k = (uint64_t)sc->first_rows, most = cold_index_most(c->db, c->t) / 2;
-    Passing p = {.t = c->t, .where = where, .vals = xcalloc((size_t)c->t->ncols + 1, sizeof(Value))};
+    Passing p = {.t = c->t, .where = where, .value = sc->order_nulls ? sc->order_by : -1, .vals = xcalloc((size_t)c->t->ncols + 1, sizeof(Value))};
     eval_ctx_for(&p.ctx, c->db, NULL, &p.err);
     arena_init(&p.a, 4096);
     eval_borrow(&p.ctx, &p.a);

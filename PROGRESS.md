@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-24 16:20 UTC
+Updated: 2026-12-24 16:30 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
-Proposals: none waiting (exp/vector_index-tables and -qplanes merged 03:44 UTC 24 Dec)
-Last run: unfinished: this run is still working (16:20 UTC 24 Dec); everything so far is pushed and passed the gate
+Proposals: none waiting (exp/commits-wide merged 16:30 UTC 24 Dec, exp/text_index-pair_runs dropped)
+Last run: unfinished: this run is still working (16:30 UTC 24 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,13 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 16:30 UTC (24 Dec) exp/commits-wide merged as default (INSERTs of many rows or of
+  texts that wait share a sync: vec_index_insert 0.056 -> 0.041 s, embed_docs_potion
+  0.051 -> 0.041). Aggregates and GROUP BY keys that are computed (products, CASE,
+  FILTER) from the column copies (colexpr.c): 200,000 rows 15-26 -> 3-7 ms (sqlite3
+  12-170); IN over an indexed column of a large table by lookups, GLOB and instr()
+  as LIKE. Fix: min() over an index in a file counted NULLs as found (the explorer's
+  find, probe_cold_ends seed 122404).
 - 16:20 UTC (24 Dec) correlated subqueries and updates (a second set of
   everyday queries next to sqlite3): runs after the first start from what that
   one bound (select.c run_again) and give their memory back: an EXISTS with a

@@ -331,12 +331,9 @@ static bool fn_instr(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Valu
     Value x = blobs ? argv[0] : value_to_text(ctx->arena, argv[0]);
     Value y = blobs ? argv[1] : value_to_text(ctx->arena, argv[1]);
     int64_t pos = 0;
-    for (size_t i = 0; i + y.n <= x.n; i++) {
-        if (memcmp(x.u.s + i, y.u.s, y.n) == 0) {
-            pos = blobs ? (int64_t)i + 1 : (int64_t)utf8_length(x.u.s, i) + 1;
-            break;
-        }
-    }
+    const char *at = !y.n ? x.u.s : x.n ? memmem(x.u.s, x.n, y.u.s, y.n) : NULL;
+    if (!y.n) pos = 1;
+    else if (at) pos = blobs ? at - x.u.s + 1 : (int64_t)utf8_length(x.u.s, (size_t)(at - x.u.s)) + 1;
     *out = v_int(pos);
     return true;
 }

@@ -1,0 +1,23 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6000}
+{"ok": true, "columns": ["count(*) FILTER (WHERE s = 'open')", "count(*) FILTER (WHERE b > 50)", "sum(r) FILTER (WHERE a < 3)"], "rows": [[1500, 2520, 519316.875]]}
+{"ok": true, "columns": ["sum(CASE WHEN s = 'open' THEN r ELSE 0 END)", "sum(CASE WHEN s = 'paid' THEN 1 ELSE 0 END)", "count(CASE WHEN s = 'a text of its own 3' THEN 1 END)"], "rows": [[562875.0, 1500, 0]]}
+{"ok": true, "columns": ["sum(a * b)", "sum(a - b)", "avg(r * 1.5)", "sum(b / 3)", "sum(b % 7)", "sum(-a)", "max(r / a)", "min(b / 0)"], "rows": [[1526046, -223691, 562.59375, 83146, 15213, -35986, 749.25, null]]}
+{"ok": true, "columns": ["total(big + 1)", "max(big * 2)", "min(big - 9223372036854775807)", "sum(big / 1000000000000)"], "rows": [[2.7670116110564327e+22, 1.8446744073709552e+19, -9223372036854775807, 27670116000]]}
+{"ok": true, "columns": ["sum(m + 1)", "sum(m)", "count(m > 2)", "avg(CASE WHEN m > 2 THEN m ELSE a END)"], "rows": [[18360, 12360.0, 6000, 4.758166666666667]]}
+{"ok": true, "columns": ["sum(b > 50)", "sum(s IS NULL)", "sum(s = 'open' AND b > 10)", "total(NOT b)", "sum(b IN (1, 2, 3))", "sum(b BETWEEN 5 AND 9)"], "rows": [[2520, 1500, 1131, 52.0, 154, 257]]}
+{"ok": true, "columns": ["min(CASE WHEN a > 5 THEN s END)", "max(s) FILTER (WHERE b < 5)", "count(coalesce(b, m))", "sum(ifnull(b, 0))", "sum(iif(a > 5, a, -1))"], "rows": [["0", "paid", 6000, 254529, 26285]]}
+{"ok": true, "columns": ["s", "sum(CASE WHEN b > 50 THEN 1 ELSE 0 END)", "sum(r * 2)"], "rows": [[null, 669, 1125375.0], ["0", 617, 1125000.0], ["open", 616, 1125750.0], ["paid", 618, 1124625.0]]}
+{"ok": true, "columns": ["k", "count(*)", "sum(b)"], "rows": [[1, 1384, 58837], [2, 1385, 58650], [3, 1385, 58669], [4, 923, 39099], [5, 923, 39274]]}
+{"ok": true, "columns": ["k", "count(*)", "max(b + a)"], "rows": [[1, 1500, 108], [2, 1500, 109], [3, 3000, 111]]}
+{"ok": true, "columns": ["a", "sum(a * r) / count(*)"], "rows": [[0, 0.0], [1, 376.76158146964855], [2, 746.8958333333334]]}
+{"ok": true, "columns": ["sum(big * a)"], "rows": [[1.6600686160533068e+23]]}
+{"ok": true, "columns": ["sum(CASE WHEN a > 100 THEN b END)", "avg(CASE WHEN a > 100 THEN b END)", "count(CASE WHEN a > 100 THEN b END)"], "rows": [[null, null, 0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["count(*)", "min(id)"], "rows": [[0, null]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[3000]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[772]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[120]]}
+{"ok": true, "columns": ["id"], "rows": [[13], [14], [15]]}

@@ -19,14 +19,16 @@ size_t utf8_offset(const char *s, size_t n, size_t cp);
 /* SQL LIKE: % and _, ASCII letters case-insensitive; esc = 0 for none. */
 bool like_match(const char *pat, size_t pn, const char *s, size_t sn, uint32_t esc);
 /* A LIKE pattern of ASCII characters without '_' whose '%' are only at its
- * ends (`abc`, `abc%`, `%abc`, `%abc%`): m[0..k) between them. False: another
- * one. */
+ * ends (`abc`, `abc%`, `%abc`, `%abc%`): m[0..k) between them; or a GLOB
+ * pattern whose '*' are (exact: the bytes as they are). False: another one. */
 typedef struct LikePlain {
     const char *m;
     size_t k;
     bool lead, trail;
+    bool exact;
 } LikePlain;
 bool like_plain(const char *pat, size_t pn, LikePlain *p);
+bool glob_plain(const char *pat, size_t pn, LikePlain *p);
 bool like_plain_match(const LikePlain *p, const char *s, size_t n);
 /* SQL GLOB: *, ?, [...], case-sensitive. */
 bool glob_match(const char *pat, size_t pn, const char *s, size_t sn);

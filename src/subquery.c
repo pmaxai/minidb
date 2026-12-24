@@ -89,7 +89,7 @@ static Table *only_table(const EvalCtx *ctx, const Select *sub) {
 
 /* Lookups in an index of t beat hashing all its values while there are
  * no more of them. */
-static size_t few_lookups(const Table *t) { return t->rows.len / 16; }
+static size_t few_lookups(const Table *t) { return t->rows.len / 3; }
 
 /* EXISTS (SELECT … FROM t WHERE t.col = outer), col indexed: a lookup per
  * outer row, while those are few beside t's rows. The two columns compare
@@ -215,26 +215,39 @@ static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off, bool *later) {
     return ok;
 }
 
-/* x IN (SELECT col FROM t), all of an indexed column (or the rowid): a
- * lookup per value x, while those are few beside t's rows. False: not so,
- * the values are to be had as usual. */
-bool in_by_index(EvalCtx *ctx, const Expr *e, Value x, Value *out) {
+/* x IN (SELECT col FROM t), all of an indexed column (or the rowid): the
+ * table t whose index answers it, NULL: not so. */
+static Table *in_index_table(EvalCtx *ctx, const Expr *e) {
     Select *sub = e->sub;
-    if (sub->xstate < 0 || sub->cached || e->rown || sub->where || ((Db *)ctx->db)->dry) return false;
-    if (sub->compound || sub->next || sub->ngroup || sub->having || sub->nwin || sub->limit || sub->offset || sub->nctes || sub->ncols != 1) return false;
+    if (sub->xstate < 0 || sub->cached || e->rown || sub->where || ((Db *)ctx->db)->dry) return NULL;
+    if (sub->compound || sub->next || sub->ngroup || sub->having || sub->nwin || sub->limit || sub->offset || sub->nctes || sub->ncols != 1) return NULL;
     Table *t = only_table(ctx, sub);
     if (!sub->xstate) {
         sub->xstate = -1;
-        if (!t || t->rows.len < 1024 || (!sub->ran && !check_unrun(ctx, (Expr *)e))) return false;
+        if (!t || t->rows.len < 1024 || (!sub->ran && !check_unrun(ctx, (Expr *)e))) return NULL;
         const Expr *col = sub->res0;
-        if (!col || col->kind != EX_COLUMN || col->depth || in_select_coll(e) != COLL_BINARY || narrow_converts(e->a, col->aff)) return false;
-        if (col->col >= 0 && col->col != t->ipk && !colidx_of(t, col->col)) return false;
+        if (!col || col->kind != EX_COLUMN || col->depth || in_select_coll(e) != COLL_BINARY || narrow_converts(e->a, col->aff)) return NULL;
+        if (col->col >= 0 && col->col != t->ipk && !colidx_of(t, col->col)) return NULL;
         if (col->col >= 0 && col->col != t->ipk) colidx_build_now(t, col->col);
-        else if (!colidx_rowid_ordered(t)) return false;
+        else if (!colidx_rowid_ordered(t)) return NULL;
         sub->xinner = col;
         sub->xstate = 1;
     }
-    if (!t || ++sub->xlooked > few_lookups(t)) {
+    return t;
+}
+
+bool in_wants_index(EvalCtx *ctx, const Expr *e, size_t rows) {
+    const Table *t = in_index_table(ctx, e);
+    return t && e->sub->xlooked + rows <= few_lookups(t);
+}
+
+/* … a lookup per value x, while those are few beside t's rows. False: not so,
+ * the values are to be had as usual. */
+bool in_by_index(EvalCtx *ctx, const Expr *e, Value x, Value *out) {
+    Select *sub = e->sub;
+    Table *t = in_index_table(ctx, e);
+    if (!t) return false;
+    if (++sub->xlooked > few_lookups(t)) {
         sub->xstate = -1;
         return false;
     }

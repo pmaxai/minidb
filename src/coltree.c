@@ -252,6 +252,7 @@ static const TreeNode *node_of(Build *b, const Expr *w) {
         return n && w->negated ? not_of(b, n) : n;
     }
     if (w->kind == EX_IN) {
+        if (w->sub && in_wants_index(b->ctx, w, b->t->rows.len)) return NULL;
         const TreeNode *n = list_term(b, w);
         return n && w->negated ? not_of(b, n) : n;
     }
@@ -640,4 +641,15 @@ size_t coltree_filter(const ColTree *x, ColCache *const *cs, size_t lo, size_t h
         }
     }
     return o;
+}
+
+bool coltree_masks(const ColTree *x, ColCache *const *cs, size_t lo, size_t rows, uint8_t *yes, uint8_t *no, uint8_t *open) {
+    Masks m;
+    node_block(x->root, cs, lo, rows, leaf_fn(), &m);
+    memcpy(yes, m.t, rows);
+    memcpy(no, m.f, rows);
+    memcpy(open, m.u, rows);
+    uint8_t any = 0;
+    for (size_t i = 0; i < rows; i++) any |= m.u[i];
+    return !any;
 }

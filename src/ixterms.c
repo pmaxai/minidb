@@ -233,7 +233,7 @@ static bool make_values(EvalCtx *ctx, const Table *t, Term *x) {
         x->none = x->v.type == VT_NULL && x->w->op == OP_EQ;
         x->exact = true;
     } else if (x->how == T_IN) {
-        ok = narrow_in_list(ctx, x->in, x->aff, narrow_lookups_max(t), &x->list, &x->nlist);
+        ok = !(x->in->sub && in_wants_index(ctx, x->in, t->rows.len)) && narrow_in_list(ctx, x->in, x->aff, narrow_lookups_max(t), &x->list, &x->nlist);
         if (ok) {
             for (int i = 0; i < x->nlist && x->coll; i++) x->list[i] = value_coll_key(ctx->arena, x->list[i], x->coll);
             qsort(x->list, (size_t)x->nlist, sizeof *x->list, cmp_value);
@@ -397,7 +397,7 @@ static bool find_rowids(Scan *sc, Table *t, const Terms *ts, const Pick *p, Foun
     }
     int64_t *id;
     int n;
-    if (!colidx_rowid_ordered(t) || !narrow_rowids(sc->ctx, ts->t[p->at[0]].in, narrow_lookups_max(t), &id, &n)) return false;
+    if (!colidx_rowid_ordered(t) || (ts->t[p->at[0]].in->sub && in_wants_index(sc->ctx, ts->t[p->at[0]].in, t->rows.len)) || !narrow_rowids(sc->ctx, ts->t[p->at[0]].in, narrow_lookups_max(t), &id, &n)) return false;
     uint32_t *pos = arena_alloc_raw(sc->ctx->arena, ((size_t)n + 1) * sizeof *pos);
     size_t m = 0;
     for (int i = 0; i < n; i++) {

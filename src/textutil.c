@@ -106,6 +106,7 @@ static bool ascii_ifind(const char *m, size_t k, const char *s, size_t n) {
 }
 
 bool like_plain(const char *pat, size_t pn, LikePlain *p) {
+    p->exact = false;
     p->lead = pn > 0 && pat[0] == '%';
     p->trail = pn > (size_t)p->lead && pat[pn - 1] == '%';
     p->m = pat + p->lead;
@@ -117,7 +118,28 @@ bool like_plain(const char *pat, size_t pn, LikePlain *p) {
     return true;
 }
 
+bool glob_plain(const char *pat, size_t pn, LikePlain *p) {
+    p->exact = true;
+    p->lead = pn > 0 && pat[0] == '*';
+    p->trail = pn > (size_t)p->lead && pat[pn - 1] == '*';
+    p->m = pat + p->lead;
+    p->k = pn - p->lead - p->trail;
+    for (size_t i = 0; i < p->k; i++) {
+        const unsigned char c = (unsigned char)p->m[i];
+        if (c >= 0x80 || c == '*' || c == '?' || c == '[') return false;
+    }
+    return true;
+}
+
+static bool exact_match(const LikePlain *p, const char *s, size_t n) {
+    if (n < p->k) return false;
+    if (p->lead && p->trail) return !p->k || memmem(s, n, p->m, p->k) != NULL;
+    if (p->lead) return !p->k || memcmp(p->m, s + n - p->k, p->k) == 0;
+    return (p->trail || n == p->k) && (!p->k || memcmp(p->m, s, p->k) == 0);
+}
+
 bool like_plain_match(const LikePlain *p, const char *s, size_t n) {
+    if (p->exact) return exact_match(p, s, n);
     if (p->lead && p->trail) return ascii_ifind(p->m, p->k, s, n);
     if (p->lead) return n >= p->k && ascii_ieq(p->m, s + n - p->k, p->k);
     return (p->trail ? n >= p->k : n == p->k) && ascii_ieq(p->m, s, p->k);
@@ -190,6 +212,8 @@ static bool glob_class(const char *pat, size_t pn, size_t *p, uint32_t c) {
 }
 
 bool glob_match(const char *pat, size_t pn, const char *s, size_t sn) {
+    LikePlain plain;
+    if (glob_plain(pat, pn, &plain)) return exact_match(&plain, s, sn);
     size_t p = 0, i = 0;
     size_t star_p = (size_t)-1, star_i = 0;
     while (i < sn) {

@@ -87,6 +87,8 @@ tools/param_shell.py probe_fkeys.py --rounds 6
 ./minidb-check probe_norowid.py --rounds 30 --file
 tools/serve_shell.py probe_norowid.py --rounds 8
 tools/param_shell.py probe_norowid.py --rounds 8
+./minidb probe_colexpr.py --rounds 6
+./minidb-check probe_colexpr.py --rounds 3
 ./minidb probe_rerun.py --n 300 --rows 90
 ./minidb-check probe_rerun.py --n 200 --rows 50
 ./minidb probe_orders.py --rounds 200

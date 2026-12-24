@@ -3442,6 +3442,29 @@ Results (200,000 rows; 2 cores Xeon @ 2.10 GHz): `a = 1 OR b > 5`, `NOT (…)`,
 such a filter (20,000 x 384) 3 -> 0.3 ms. tools/probe_filter_scan.py: no
 difference from sqlite3 or from the rows' own way.
 
+## aggregate: computed columns (2026-12-24, main)
+Idea: aggregates read plain columns from the column copies; `sum(price * qty)`,
+`sum(CASE WHEN … THEN 1 ELSE 0 END)` and FILTER were evaluated row by row (as
+slow as sqlite3, or slower). Now the argument, or a GROUP BY key, is computed for
+all rows, 4096 at a time, into arrays laid out like a copy (colexpr.c; the
+conditions by coltree.c), and the loops over copies go on as before. What a
+block's loops cannot do (a text in a product, an overflow) is evaluated for its
+row alone. Without groups each aggregate has a pass of its own, integers are
+summed 2048 at a time.
+Results (200,000 rows, 2 cores Xeon @ 2.10 GHz, ms, before -> after, sqlite3):
+three FILTERs 21.9 -> 4.1 (12); two sum(CASE …) 19 -> 6 (14); sum(total * 1.5), avg(a
++ b), sum(a * 2 - 1) 15 -> 6 (18); GROUP BY cust with sum(total * 1.1) and a FILTER
+26 -> 7 (127-177); GROUP BY CASE … 19 -> 3.3 (44).
+tools/probe_colexpr.py: 7,500 queries, 0 differ.
+Next: the same for WHERE (`price * qty > 100`), and functions of texts.
+
+## filter_scan: smaller things (2026-12-24, main)
+- `x [NOT] IN (SELECT col FROM t)` with an index on col: a lookup per row while the
+  rows are fewer than a third of t's, also where a tree or a list would have
+  gathered all of t's values first (20-36 ms -> 0.01-1.5 ms; 200,000 rows in t).
+- `GLOB '*text*'` and `instr(col, 'text') > 0` by memmem over the rows the copies
+  leave (62 -> 6 ms, 41 -> 15 ms for 200,000 texts).
+
 ## executor: JSON values without a tree (2026-12-24, main)
 Idea: json_extract, `->`, `->>`, json_valid and json_each read the text once,
 skipping what the path does not name (jsonskim.c), instead of making a tree of

@@ -3,19 +3,23 @@
 
 #include "aggregate.h"
 #include "colcache.h"
+#include "colexpr.h"
 #include "colindex.h"
 #include "exec_int.h"
 
 enum { AGG_COPIES_MAX = 16, AGG_COPIES_MIN_ROWS = 32 };
 
+/* count, sum, total, avg, min or max of one value. */
+static bool plain_call(const Expr *call, AggKind kind) {
+    return (kind == AGG_COUNT || kind == AGG_SUM || kind == AGG_TOTAL || kind == AGG_AVG || kind == AGG_MIN || kind == AGG_MAX) &&
+           !call->distinct && !call->nagg_order && call->nargs == 1;
+}
+
 /* The argument column of call when the fast loop can take it from a copy
  * (-1: count(*)); -2 when the call needs the general path. */
 static int arg_col(const Expr *call, AggKind kind, const Table *t) {
     if (kind == AGG_COUNT_STAR) return -1;
-    if (kind != AGG_COUNT && kind != AGG_SUM && kind != AGG_TOTAL && kind != AGG_AVG && kind != AGG_MIN &&
-        kind != AGG_MAX)
-        return -2;
-    if (call->distinct || call->nagg_order || call->nargs != 1) return -2;
+    if (!plain_call(call, kind)) return -2;
     const Expr *a = call->args[0];
     if (a->kind != EX_COLUMN || a->depth != 0 || a->col < 0 || a->col >= t->ncols) return -2;
     if (t->cols[a->col].coll) return -2; /* (text min/max by prefixes are BINARY) */
@@ -178,9 +182,23 @@ static bool copy_setup(Scan *sc, const Select *s, Expr *const *calls, const AggK
     Table *t = sl->src[0].t;
     const Db *db = sc->ctx->db;
     if (t->fts || t->stream || (db && (db->plan || db->dry))) return false;
+    const ColExpr *made[AGG_COPIES_MAX], *kmade[2] = {NULL, NULL}; /* arguments and keys that are computed */
+    bool any_made = false;
     for (int i = 0; i < nagg; i++) {
         cols[i] = arg_col(calls[i], kinds[i], t);
-        if (cols[i] == -2) return false;
+        made[i] = NULL;
+        if (cols[i] != -2) continue;
+        if (t->rows.len < AGG_COPIES_MIN_ROWS * 8 || !plain_call(calls[i], kinds[i])) return false;
+        made[i] = colexpr_of(sc->ctx, calls[i]->args[0], t);
+        if (!made[i] || made[i]->text == -2) return false;
+        cols[i] = made[i]->text < 0 ? 0 : made[i]->text;
+        any_made = true;
+    }
+    for (int k = 0; k < nk; k++) {
+        if (kcols[k] >= 0) continue;
+        kmade[k] = t->rows.len < AGG_COPIES_MIN_ROWS * 8 ? NULL : colexpr_of(sc->ctx, s->group[k], t);
+        if (!kmade[k] || kmade[k]->text != -1) return false;
+        any_made = true;
     }
     /* the rows scan_next would yield, in its order */
     *ixp = sc->ix;
@@ -205,15 +223,26 @@ static bool copy_setup(Scan *sc, const Select *s, Expr *const *calls, const AggK
         *lo = sc->next, *hi = sc->end < t->rows.len ? sc->end : t->rows.len;
     }
     if (*hi < *lo + AGG_COPIES_MIN_ROWS) return false;
+    if (any_made) { /* (for every row of the table) */
+        if ((*hi - *lo) * 2 < t->rows.len) return false;
+        for (int i = 0; i < nagg; i++) {
+            if (made[i] && !colexpr_view(sc->ctx, made[i], t, &view[i])) return false;
+        }
+        for (int k = 0; k < nk; k++) {
+            if (kmade[k] && !colexpr_view(sc->ctx, kmade[k], t, &kviews[k])) return false;
+        }
+    }
     /* the whole table: every row would be read anyway, so the copies are
      * brought up to date at once, in one pass */
     if (!*ixp && *lo == 0 && *hi == t->rows.len) {
         int want[AGG_COPIES_MAX + 2], slot[AGG_COPIES_MAX + 2], nw = 0;
         ColView got[AGG_COPIES_MAX + 2];
         for (int i = 0; i < nagg; i++) {
-            if (cols[i] >= 0) slot[nw] = i, want[nw++] = cols[i];
+            if (cols[i] >= 0 && !made[i]) slot[nw] = i, want[nw++] = cols[i];
         }
-        for (int k = 0; k < nk; k++) slot[nw] = -1 - k, want[nw++] = kcols[k];
+        for (int k = 0; k < nk; k++) {
+            if (!kmade[k]) slot[nw] = -1 - k, want[nw++] = kcols[k];
+        }
         if (!colcache_views(t, want, nw, got)) return false;
         for (int k = 0; k < nw; k++) {
             if (slot[k] >= 0) view[slot[k]] = got[k];
@@ -222,7 +251,7 @@ static bool copy_setup(Scan *sc, const Select *s, Expr *const *calls, const AggK
         return true;
     }
     bool all = true;
-    if (ord && *ixp && *ixp == sc->ix) { /* a slice of a column index: in that index's order, if it is worth that now */
+    if (ord && !any_made && *ixp && *ixp == sc->ix) { /* a slice of a column index: in that index's order, if it is worth that now */
         int r = 1;
         for (int i = 0; i < nagg && r >= 0; i++) {
             if (cols[i] < 0) continue;
@@ -237,12 +266,68 @@ static bool copy_setup(Scan *sc, const Select *s, Expr *const *calls, const AggK
     /* every copy asked for (a refusal counts as wanting it: the next such
      * query builds them all) */
     for (int i = 0; i < nagg; i++) {
-        if (cols[i] >= 0 && !colcache_view_cheap(t, cols[i], *hi - *lo, &view[i])) all = false;
+        if (cols[i] >= 0 && !made[i] && !colcache_view_cheap(t, cols[i], *hi - *lo, &view[i])) all = false;
     }
     for (int k = 0; k < nk; k++) {
-        if (!colcache_view_cheap(t, kcols[k], *hi - *lo, &kviews[k])) all = false;
+        if (!kmade[k] && !colcache_view_cheap(t, kcols[k], *hi - *lo, &kviews[k])) all = false;
     }
     return all;
+}
+
+/* A block of integers without NULLs into a sum that they cannot make
+ * overflow; false: nothing was added. */
+static bool sum_ints(AggState *st, const uint8_t *k, const int64_t *v, size_t n) {
+    const uint64_t edge = 1ull << 48;
+    uint64_t far = 0, sum = 0;
+    uint8_t other = 0;
+    for (size_t i = 0; i < n; i++) other |= k[i] ^ 1;
+    if (other || st->approx || st->isum > INT64_MAX / 2 || st->isum < INT64_MIN / 2) return false;
+    for (size_t i = 0; i < n; i++) far |= (uint64_t)((uint64_t)v[i] + edge >= 2 * edge);
+    if (far) return false;
+    for (size_t i = 0; i < n; i++) sum += (uint64_t)v[i];
+    st->isum += (int64_t)sum;
+    st->count += (int64_t)n;
+    return true;
+}
+
+/* One aggregate over the rows lo … hi - 1, or those listed there, without a
+ * look at which row its value came from. */
+static inline __attribute__((always_inline)) bool one_agg(AggState *st, AggKind kind, Expr *call, const ColView *w, int col, const Table *t,
+                                                          const uint32_t *ix, size_t lo, size_t hi, EvalCtx *ctx) {
+    enum { STEP = 2048 };
+    TextBest tb = {0};
+    for (size_t x = lo; x < hi;) {
+        const size_t end = hi - x < STEP ? hi : x + STEP;
+        if (!ix && kind == AGG_COUNT) {
+            size_t some = 0;
+            for (size_t i = x; i < end; i++) some += w->kind[i] != 0;
+            st->count += (int64_t)some;
+        } else if (ix || (kind != AGG_SUM && kind != AGG_TOTAL && kind != AGG_AVG) || !sum_ints(st, w->kind + x, w->iv + x, end - x)) {
+            for (size_t i = x; i < end; i++) {
+                if (ix && i + 16 < hi) {
+                    __builtin_prefetch(&w->kind[ix[i + 16]]);
+                    __builtin_prefetch(&w->iv[ix[i + 16]]);
+                }
+                if (!step_one(st, kind, call, w, t, col, ix ? ix[i] : i, ctx, &tb)) return false;
+            }
+        }
+        x = end;
+    }
+    return true;
+}
+
+static bool one_agg_any(AggState *st, AggKind kind, Expr *call, const ColView *w, int col, const Table *t, const uint32_t *ix, size_t lo,
+                        size_t hi, EvalCtx *ctx) {
+#define ONE(K) (ix ? one_agg(st, K, call, w, col, t, ix, lo, hi, ctx) : one_agg(st, K, call, w, col, t, NULL, lo, hi, ctx))
+    switch (kind) {
+    case AGG_COUNT: return ONE(AGG_COUNT);
+    case AGG_SUM: return ONE(AGG_SUM);
+    case AGG_TOTAL: return ONE(AGG_TOTAL);
+    case AGG_AVG: return ONE(AGG_AVG);
+    case AGG_MIN: return ONE(AGG_MIN);
+    default: return ONE(AGG_MAX);
+    }
+#undef ONE
 }
 
 bool agg_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, int bare_agg,
@@ -289,6 +374,20 @@ bool agg_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggKin
         sc->done = true;
         *any = true;
         *rowpos = rp;
+        return true;
+    }
+    if (bare_agg < 0) { /* one after the other */
+        if (!ix && hi > n) hi = n; /* (scan_next ends there too) */
+        for (size_t x = lo; ix && x < hi; x++) {
+            if (ix[x] >= n) hi = x;
+        }
+        for (int i = 0; i < nagg && *ok; i++) {
+            if (cols[i] < 0) states[i].count += (int64_t)(hi - lo);
+            else *ok = one_agg_any(&states[i], kinds[i], calls[i], &view[i], cols[i], t, ix, lo, hi, ctx);
+        }
+        sc->done = true;
+        *any = *ok && hi > lo;
+        *rowpos = hi > lo ? (ix ? ix[lo] : lo) : 0;
         return true;
     }
     for (size_t x = lo; x < hi; x++) {
@@ -531,7 +630,7 @@ bool group_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggK
     size_t lo = 0, hi = 0;
     if (s->ngroup < 1 || s->ngroup > 2) return false;
     for (int k = 0; k < s->ngroup; k++) {
-        if (!key_form(s->group[k], sc->sl->src[0].t, &kcols[k], &ops[k], &cs[k])) return false;
+        if (!key_form(s->group[k], sc->sl->src[0].t, &kcols[k], &ops[k], &cs[k])) kcols[k] = -1, ops[k] = 0, cs[k] = 1; /* (computed: copy_setup) */
     }
     const uint32_t *ix = NULL;
     if (!copy_setup(sc, s, calls, kinds, nagg, cols, view, kcols, s->ngroup, kvs, &ix, &lo, &hi, NULL, NULL)) return false;

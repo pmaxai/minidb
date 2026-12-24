@@ -1,9 +1,10 @@
 /* One-table scans that test WHERE's first terms block by block (Scan.cc_*,
  * exec_int.h): numbers and short texts in the column copies (colcache.h),
- * then `column LIKE '%text%'` on the rows that are left, which are fetched
+ * then `column LIKE '%text%'` (GLOB, instr()) on the rows that are left, which are fetched
  * ahead. */
 #include "colcache.h"
 #include "exec_int.h"
+#include "functions.h"
 #include "narrow_int.h"
 #include "textutil.h"
 
@@ -21,16 +22,36 @@ typedef struct LikeTerm {
     LikePlain p;
 } LikeTerm;
 
+/* `instr(column, text)` as a condition: itself, > 0, <> 0, >= 1 or = 0
+ * (*no); its call, or NULL. */
+static const Expr *instr_term(const Expr *w, bool *no) {
+    *no = false;
+    if (w->kind == EX_BINARY && w->b->kind == EX_LITERAL && w->b->lit.type == VT_INT) {
+        const int64_t k = w->b->lit.u.i;
+        *no = w->op == OP_EQ;
+        if (!(k == 0 && (w->op == OP_GT || w->op == OP_NE || *no)) && !(k == 1 && w->op == OP_GE)) return NULL;
+        w = w->a;
+    }
+    return w->kind == EX_FUNC && w->fdef && w->nargs == 2 && strcmp(w->fdef->name, "instr") == 0 ? w : NULL;
+}
+
 /* w as such a term. */
 static bool like_term(EvalCtx *ctx, const Expr *w, const Table *t, LikeTerm *x) {
-    if (w->kind != EX_LIKE || w->glob || w->c || w->a->kind != EX_COLUMN || w->a->depth || w->a->col < 0 || w->a->col >= t->ncols || !expr_fixed(w->b)) return false;
+    bool no;
+    const Expr *in = instr_term(w, &no);
+    if (!in && (w->kind != EX_LIKE || w->c)) return false;
+    const Expr *col = in ? in->args[0] : w->a, *text = in ? in->args[1] : w->b;
+    if (col->kind != EX_COLUMN || col->depth || col->col < 0 || col->col >= t->ncols || !expr_fixed(text)) return false;
     DbError *saved = ctx->err, scratch = {0};
     ctx->err = &scratch;
     Value v;
-    const bool ok = eval_expr(ctx, w->b, &v);
+    const bool ok = eval_expr(ctx, text, &v);
     ctx->err = saved;
-    *x = (LikeTerm){.col = w->a->col, .negated = w->negated};
-    return ok && v.type == VT_TEXT && like_plain(v.u.s, v.n, &x->p);
+    *x = (LikeTerm){.col = col->col, .negated = in ? no : w->negated};
+    if (!ok || v.type != VT_TEXT) return false;
+    if (!in) return w->glob ? glob_plain(v.u.s, v.n, &x->p) : like_plain(v.u.s, v.n, &x->p);
+    x->p = (LikePlain){.m = v.u.s, .k = v.n, .lead = true, .trail = true, .exact = true};
+    return true;
 }
 
 /* Fewer rows than this found by an index or a range of rowids are tested as
@@ -40,6 +61,13 @@ enum { CC_FEW = 512 };
 void scan_cc_prepare(Scan *sc, const Table *t, const Expr *where) {
     if (!where || t->rows.len < CC_MIN_ROWS || !colcache_on()) return;
     if (sc->ix ? sc->ix_n < CC_FEW : sc->narrowed && !sc->reverse && sc->end < sc->next + CC_FEW) return;
+    if (sc->first_rows >= 0) { /* (a few rows may be all: no list of a whole table's values for them) */
+        const Expr *w[AND_TERMS];
+        const int m = narrow_terms(where, w, 0);
+        for (int i = 0; i < m; i++) {
+            if (w[i]->kind == EX_IN && w[i]->sub && in_wants_index(sc->ctx, w[i], 0)) return;
+        }
+    }
     NumTerm *nt = arena_alloc(sc->ctx->arena, sizeof(NumTerm) * CC_TERMS);
     bool all;
     const int n = colcache_terms(sc->ctx, where, t, nt, CC_TERMS, &all);

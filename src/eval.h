@@ -87,6 +87,8 @@ int in_select_coll(const Expr *e);
 /* x IN (SELECT col FROM t) by a lookup in t's index on col (subquery.c):
  * false if it is not that, or an error is set. */
 bool in_by_index(EvalCtx *ctx, const Expr *e, Value x, Value *out);
+/* … and is it to answer it for that many rows? */
+bool in_wants_index(EvalCtx *ctx, const Expr *e, size_t rows);
 /* A hash set of n values for tests `left = col` (col's values; affinity
  * and collation coll as that comparison has them), in ctx's arena;
  * in_set_has: whether a (not NULL) equals one of them. */
