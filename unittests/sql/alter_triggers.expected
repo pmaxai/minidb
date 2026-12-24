@@ -1,0 +1,43 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name", "sql"], "rows": [["t1", "CREATE TRIGGER t1 AFTER INSERT ON t WHEN new.aa > 1 BEGIN INSERT INTO log(m, n) SELECT aa, new.b FROM t WHERE t.id = new.id; UPDATE t SET b = b + 1 WHERE aa = new.aa; DELETE FROM log WHERE n = new.aa; END"], ["t2", "CREATE TRIGGER t2 AFTER UPDATE OF aa, b ON t BEGIN INSERT INTO log VALUES (old.aa, new.b); END"]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id", "aa", "b"], "rows": [[1, 5, 7]]}
+{"ok": true, "columns": ["m", "n"], "rows": [[5, 6], [5, 7]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name", "sql"], "rows": [["t1", "CREATE TRIGGER t1 AFTER INSERT ON t WHEN new.aa > 1 BEGIN INSERT INTO log(m, \"n x\") SELECT aa, new.b FROM t WHERE t.id = new.id; UPDATE t SET b = b + 1 WHERE aa = new.aa; DELETE FROM log WHERE \"n x\" = new.aa; END"], ["t2", "CREATE TRIGGER t2 AFTER UPDATE OF aa, b ON t BEGIN INSERT INTO log VALUES (old.aa, new.b); END"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name", "sql", "tbl_name"], "rows": [["t1", "CREATE TRIGGER t1 AFTER INSERT ON \"tt\" WHEN new.aa > 1 BEGIN INSERT INTO log(m, \"n x\") SELECT aa, new.b FROM \"tt\" WHERE \"tt\".id = new.id; UPDATE \"tt\" SET b = b + 1 WHERE aa = new.aa; DELETE FROM log WHERE \"n x\" = new.aa; END", "tt"], ["t2", "CREATE TRIGGER t2 AFTER UPDATE OF aa, b ON \"tt\" BEGIN INSERT INTO log VALUES (old.aa, new.b); END", "tt"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name", "sql", "tbl_name"], "rows": [["t1", "CREATE TRIGGER t1 AFTER INSERT ON \"tt\" WHEN new.aa > 1 BEGIN INSERT INTO \"logs\"(m, \"n x\") SELECT aa, new.b FROM \"tt\" WHERE \"tt\".id = new.id; UPDATE \"tt\" SET b = b + 1 WHERE aa = new.aa; DELETE FROM \"logs\" WHERE \"n x\" = new.aa; END", "tt"], ["t2", "CREATE TRIGGER t2 AFTER UPDATE OF aa, b ON \"tt\" BEGIN INSERT INTO \"logs\" VALUES (old.aa, new.b); END", "tt"]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["m", "n x"], "rows": [[5, 6], [7, 6]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "error in trigger t1 after drop column: no such column: new.b", "line": 18, "column": 28, "hint": "DROP TRIGGER t1 first: it names tt.b"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name", "sql", "tbl_name"], "rows": [["t1", "CREATE TRIGGER t1 AFTER INSERT ON \"tt\" WHEN new.aa > 1 BEGIN INSERT INTO \"logs\"(m, \"n x\") SELECT aa, new.c FROM \"tt\" WHERE \"tt\".id = new.id; UPDATE \"tt\" SET c = c + 1 WHERE aa = new.aa; DELETE FROM \"logs\" WHERE \"n x\" = new.aa; END", "tt"], ["t2", "CREATE TRIGGER t2 AFTER UPDATE OF aa, c ON \"tt\" BEGIN INSERT INTO \"logs\" VALUES (old.aa, new.c); END", "tt"]]}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.logs", "line": 23, "column": 1, "hint": "in trigger t1 of tt: tables: tt, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "error in trigger t1: no such table: main.logs", "line": 24, "column": 1, "hint": "DROP TRIGGER t1, or make what it names again, before you change the tables"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "error in trigger t1: no such table: main.logs", "line": 26, "column": 1, "hint": "DROP TRIGGER t1, or make what it names again, before you change the tables"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name", "sql"], "rows": [["v", "CREATE VIEW v AS SELECT id, aa AS x, c FROM t WHERE t.c > 0"], ["vi", "CREATE TRIGGER vi INSTEAD OF INSERT ON v BEGIN INSERT INTO t(aa, c) VALUES (new.x, new.c); UPDATE t SET d = (SELECT max(oo) FROM log) WHERE id IN (SELECT id FROM v); END"], ["vu", "CREATE TRIGGER vu INSTEAD OF UPDATE OF x ON v WHEN new.x > 0 BEGIN UPDATE t AS k SET aa = new.x FROM log WHERE k.id = old.id AND log.oo = k.d; SELECT raise(abort, 'no') WHERE new.c = 99; END"]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "error in trigger vi after rename: no such column: new.c", "line": 35, "column": 1, "hint": "DROP TRIGGER vi, or make what it names again, before you change the tables"}}
+{"ok": true, "columns": ["name", "sql"], "rows": [["v", "CREATE VIEW v AS SELECT id, aa AS x, c FROM t WHERE t.c > 0"], ["vi", "CREATE TRIGGER vi INSTEAD OF INSERT ON v BEGIN INSERT INTO t(aa, c) VALUES (new.x, new.c); UPDATE t SET d = (SELECT max(oo) FROM log) WHERE id IN (SELECT id FROM v); END"], ["vu", "CREATE TRIGGER vu INSTEAD OF UPDATE OF x ON v WHEN new.x > 0 BEGIN UPDATE t AS k SET aa = new.x FROM log WHERE k.id = old.id AND log.oo = k.d; SELECT raise(abort, 'no') WHERE new.c = 99; END"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name", "sql"], "rows": [["v", "CREATE VIEW v AS SELECT id, aa AS x, c FROM \"t9\" WHERE \"t9\".c > 0"], ["vi", "CREATE TRIGGER vi INSTEAD OF INSERT ON v BEGIN INSERT INTO \"t9\"(aa, c) VALUES (new.x, new.c); UPDATE \"t9\" SET d = (SELECT max(o3) FROM log) WHERE id IN (SELECT id FROM v); END"], ["vu", "CREATE TRIGGER vu INSTEAD OF UPDATE OF x ON v WHEN new.x > 0 BEGIN UPDATE \"t9\" AS k SET aa = new.x FROM log WHERE k.id = old.id AND log.o3 = k.d; SELECT raise(abort, 'no') WHERE new.c = 99; END"]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "error in trigger vu after drop column: no such column: k.d", "line": 40, "column": 28, "hint": "DROP TRIGGER vu first: it names t9.d"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "error in view v after drop column: no such column: aa", "line": 41, "column": 28, "hint": "DROP VIEW v first: it reads t9.aa"}}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "aa", "c", "d"], "rows": [[1, 2, 3, null]]}

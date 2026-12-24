@@ -147,6 +147,33 @@ static FromItem nested_item(Parser *p, const FromItem *items, int n) {
     return (FromItem){.name = "(join)", .off = items[0].off, .sub = s};
 }
 
+/* [INDEXED BY i | NOT INDEXED] after a table: the index must exist (it is a hint here). */
+static bool parse_indexed(Parser *p, const char **name, uint32_t *off) {
+    if (accept_kw(p, "INDEXED")) {
+        if (!accept_kw(p, "BY")) return syntax_error(p, "BY");
+        if (!parse_name(p, name, off, "an index name")) return false;
+    } else if (tok_is_kw(&p->tok, "NOT")) {
+        Lexer save = p->lx;
+        Token t = p->tok, prev = p->prev;
+        advance(p);
+        if (!accept_kw(p, "INDEXED")) { /* (not ours: put it back) */
+            p->lx = save;
+            p->tok = t;
+            p->prev = prev;
+        }
+    }
+    return true;
+}
+
+/* [AS name] after the table that a statement changes. */
+static bool parse_changed_alias(Parser *p, const char **alias) {
+    if (!accept_kw(p, "AS")) return true;
+    if (p->tok.kind != TK_IDENT && p->tok.kind != TK_QIDENT) return syntax_error(p, "an alias");
+    *alias = tok_name(p, &p->tok);
+    advance(p);
+    return true;
+}
+
 /* One FROM item: [schema.]name [(args)] [[AS] alias], (SELECT …) [[AS]
  * alias] or (item JOIN item …). */
 static bool parse_from_item(Parser *p, FromItem *it) {
@@ -206,20 +233,7 @@ static bool parse_from_item(Parser *p, FromItem *it) {
         it->alias = tok_name(p, &p->tok);
         advance(p);
     }
-    if (accept_kw(p, "INDEXED")) { /* INDEXED BY i: the index must exist (it is a hint here) */
-        if (!accept_kw(p, "BY")) return syntax_error(p, "BY");
-        if (!parse_name(p, &it->indexed_by, &it->indexed_by_off, "an index name")) return false;
-    } else if (tok_is_kw(&p->tok, "NOT")) {
-        Lexer save = p->lx;
-        Token t = p->tok, prev = p->prev;
-        advance(p);
-        if (!accept_kw(p, "INDEXED")) { /* (not ours: put it back) */
-            p->lx = save;
-            p->tok = t;
-            p->prev = prev;
-        }
-    }
-    return true;
+    return parse_indexed(p, &it->indexed_by, &it->indexed_by_off);
 }
 
 /* FROM item {(, | [INNER|LEFT [OUTER]|CROSS] JOIN) item [ON expr | USING (cols)]} */
@@ -727,6 +741,7 @@ static Update *parse_update(Parser *p) {
     QualName q;
     if (!parse_qualified(p, &q, "a table name", false)) return NULL;
     u->table = q.name, u->table_off = q.off, u->schema = q.schema;
+    if (!parse_changed_alias(p, &u->alias) || !parse_indexed(p, &u->indexed_by, &u->indexed_by_off)) return NULL;
     if (!accept_kw(p, "SET")) return syntax_error(p, "SET");
     if ((u->n = parse_assignments(p, &u->cols, &u->col_offs, &u->exprs)) < 0) return NULL;
     if (accept_kw(p, "FROM")) { /* UPDATE … FROM (SQLite 3.33+) */
@@ -746,6 +761,7 @@ static Delete *parse_delete(Parser *p) {
     QualName q;
     if (!parse_qualified(p, &q, "a table name", false)) return NULL;
     d->table = q.name, d->table_off = q.off, d->schema = q.schema;
+    if (!parse_changed_alias(p, &d->alias) || !parse_indexed(p, &d->indexed_by, &d->indexed_by_off)) return NULL;
     if (accept_kw(p, "WHERE")) {
         d->where = row_implied_terms(p, parse_expr(p, 0));
         if (!d->where) return NULL;
@@ -765,6 +781,7 @@ static Insert *parse_insert(Parser *p, bool replace) {
     QualName q;
     if (!parse_qualified(p, &q, "a table name", false)) return NULL;
     ins->table = q.name, ins->table_off = q.off, ins->schema = q.schema;
+    if (!parse_changed_alias(p, &ins->alias)) return NULL;
     if (accept_op(p, "(")) {
         VEC(const char *) names = {0};
         VEC(uint32_t) offs = {0};
@@ -958,6 +975,7 @@ static bool parse_upserts(Parser *p, Insert *ins) {
         if (accept_kw(p, "WHERE") && !(u.where = parse_expr(p, 0))) break;
         vec_push(&ups, u);
     }
+    for (size_t i = 0; i < ups.len; i++) ups.items[i].alias = ins->alias;
     if (!failed(p) && ups.len) {
         ins->nups = (int)ups.len;
         ins->ups = arena_alloc(p->a, sizeof(Upsert) * ups.len);

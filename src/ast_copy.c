@@ -6,6 +6,7 @@
 
 #include <string.h>
 
+#include "exec_int.h"
 #include "textutil.h"
 
 typedef struct Copy {
@@ -68,6 +69,7 @@ static Expr *ex(const Copy *c, const Expr *e) {
         int coll;
         const Value *v = r ? row_value(r, e->name, &coll) : NULL;
         if (v) {
+            if (name_probe && name_probe->rows && v != &r->rowid && v - r->vals == name_probe->col) vec_push(&name_probe->places, e->off);
             *o = (Expr){.kind = EX_LITERAL, .off = e->off, .end = e->end, .lit = *v, .bound = true, .of_row = true, .coll = coll, .height = e->height};
             return o;
         }

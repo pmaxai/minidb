@@ -6,6 +6,7 @@
 #include "fkey.h"
 #include "rows.h"
 #include "lexer.h"
+#include "trigger.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -92,7 +93,7 @@ bool alter_rename_column(Db *db, Table *t, const AlterTable *al, Output *out, Db
         db_error_hint(err, "expected a name no other column of %s has, found '%s'", t->name, al->new_name);
         return false;
     }
-    if (!views_rename(db, t, col, al->new_name, err)) return false;
+    if (!triggers_rename(db, t, col, al->new_name, err) || !views_rename(db, t, col, al->new_name, err)) return false;
     for (int i = 0; i < t->nchecks; i++) {
         int hits, others;
         char *fresh = scan_check(&db->stmt_arena, t, t->checks[i].sql, col, al->new_name, &hits, &others);
@@ -203,7 +204,7 @@ bool alter_drop_column(Db *db, Table *t, const AlterTable *al, Output *out, DbEr
         }
         return false;
     }
-    if (!fk_drop_column_ok(t, col, al->column_off, err) || !views_drop_ok(db, t, col, al->column_off, err)) return false;
+    if (!fk_drop_column_ok(t, col, al->column_off, err) || !triggers_drop_ok(db, t, col, al->column_off, err) || !views_drop_ok(db, t, col, al->column_off, err)) return false;
     fk_column_gone(t, col);
     /* its own CHECKs go with it (as far as is known, else those that name only it) */
     int keep = 0;

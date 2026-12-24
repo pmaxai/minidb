@@ -17,6 +17,76 @@
 #include <string.h>
 
 /* Stores the constraints of a CREATE TABLE in the new table t. */
+/* A key on the same columns with the same collations. */
+static TableKey *same_key(Table *t, const TableKey *k) {
+    for (size_t i = 0; i < t->keys.len; i++) {
+        TableKey *o = &t->keys.items[i];
+        bool same = o->n == k->n;
+        for (int j = 0; j < k->n && same; j++) same = o->cols[j] == k->cols[j] && key_coll(t, o, j) == key_coll(t, k, j);
+        if (same) return o;
+    }
+    return NULL;
+}
+
+/* key (owned from now on) for t; one that is there already is not made
+ * twice, as in SQLite. */
+static bool add_key(Table *t, TableKey *key, uint32_t off, DbError *err) {
+    TableKey *twin = same_key(t, key);
+    if (!twin) {
+        vec_push(&t->keys, *key);
+        return true;
+    }
+    twin->primary |= key->primary;
+    const bool other = key->conflict != OC_NONE && twin->conflict != OC_NONE && key->conflict != twin->conflict;
+    if (twin->conflict == OC_NONE) twin->conflict = key->conflict;
+    table_key_free(key);
+    return !other || db_error(err, "syntax_error", off, "conflicting ON CONFLICT clauses specified");
+}
+
+/* The PRIMARY KEY and UNIQUE constraints; *late: the one to add at last. */
+static bool set_keys(Table *t, const CreateTable *c, TableKey *late, DbError *err) {
+    bool have_pk = false;
+    for (int k = 0; k < c->nkeys; k++) {
+        const KeyDef *kd = &c->keys[k];
+        if (kd->primary) {
+            if (have_pk) {
+                return db_error(err, "syntax_error", kd->offs[0], "table %s has more than one primary key",
+                                t->name);
+            }
+            have_pk = true;
+        }
+        TableKey key = {.cols = xmalloc(sizeof(int) * (size_t)kd->n), .colls = key_colls_dup(kd->colls, kd->n), .desc = key_desc_dup(kd->descs, kd->n),
+                        .n = kd->n, .primary = kd->primary, .conflict = kd->conflict, .seq = catalog_next_seq()};
+        t->conflicts |= kd->conflict != OC_NONE;
+        for (int j = 0; j < kd->n; j++) {
+            key.cols[j] = table_find_column(t, kd->cols[j]);
+            if (key.cols[j] < 0) {
+                table_key_free(&key);
+                return db_error(err, "no_such_column", kd->offs[j], "no such column: %s", kd->cols[j]);
+            }
+        }
+        const char *ty = t->cols[key.cols[0]].decl_type;
+        bool last = false;
+        if (kd->primary && t->norowid) {
+            for (int j = 0; j < kd->n; j++) t->cols[key.cols[j]].not_null = true;
+            if (kd->n == 1 && kd->desc) key.desc = key_desc_dup(&(bool){true}, 1);
+            t->ipk_conflict = kd->conflict;
+            if (kd->n == 1 && !kd->desc && ascii_casecmp_n(ty, strlen(ty), "INTEGER", 7) == 0) last = true;
+        } else if (kd->primary && kd->n == 1 && !kd->desc && ascii_casecmp_n(ty, strlen(ty), "INTEGER", 7) == 0) {
+            t->ipk = key.cols[0]; /* rowid alias: unique through the rowid */
+            t->ipk_conflict = kd->conflict;
+            table_key_free(&key);
+            continue;
+        }
+        if (last) {
+            *late = key;
+            continue;
+        }
+        if (!add_key(t, &key, kd->offs[0], err)) return false;
+    }
+    return have_pk || !t->norowid || db_error(err, "syntax_error", c->norowid - 1, "PRIMARY KEY missing on table %s", t->name);
+}
+
 bool table_set_constraints(Table *t, const CreateTable *c, DbError *err) {
     for (int i = 0; i < c->ncols; i++) {
         const ColumnDef *cd = &c->cols[i];
@@ -39,47 +109,14 @@ bool table_set_constraints(Table *t, const CreateTable *c, DbError *err) {
     }
     if (c->norowid && t->autoinc) return db_error(err, "syntax_error", c->norowid - 1, "AUTOINCREMENT not allowed on WITHOUT ROWID tables");
     t->norowid = c->norowid != 0;
-    bool have_pk = false;
-    size_t late = SIZE_MAX;
-    for (int k = 0; k < c->nkeys; k++) {
-        const KeyDef *kd = &c->keys[k];
-        if (kd->primary) {
-            if (have_pk) {
-                return db_error(err, "syntax_error", kd->offs[0], "table %s has more than one primary key",
-                                t->name);
-            }
-            have_pk = true;
-        }
-        TableKey key = {.cols = xmalloc(sizeof(int) * (size_t)kd->n), .colls = key_colls_dup(kd->colls, kd->n), .desc = key_desc_dup(kd->descs, kd->n),
-                        .n = kd->n, .primary = kd->primary, .conflict = kd->conflict, .seq = catalog_next_seq()};
-        t->conflicts |= kd->conflict != OC_NONE;
-        for (int j = 0; j < kd->n; j++) {
-            key.cols[j] = table_find_column(t, kd->cols[j]);
-            if (key.cols[j] < 0) {
-                table_key_free(&key);
-                return db_error(err, "no_such_column", kd->offs[j], "no such column: %s", kd->cols[j]);
-            }
-        }
-        const char *ty = t->cols[key.cols[0]].decl_type;
-        if (kd->primary && t->norowid) {
-            for (int j = 0; j < kd->n; j++) t->cols[key.cols[j]].not_null = true;
-            if (kd->n == 1 && kd->desc) key.desc = key_desc_dup(&(bool){true}, 1);
-            t->ipk_conflict = kd->conflict;
-            if (kd->n == 1 && !kd->desc && ascii_casecmp_n(ty, strlen(ty), "INTEGER", 7) == 0) late = t->keys.len;
-        } else if (kd->primary && kd->n == 1 && !kd->desc && ascii_casecmp_n(ty, strlen(ty), "INTEGER", 7) == 0) {
-            t->ipk = key.cols[0]; /* rowid alias: unique through the rowid */
-            t->ipk_conflict = kd->conflict;
-            table_key_free(&key);
-            continue;
-        }
-        vec_push(&t->keys, key);
+    TableKey late = {0}; /* (SQLite makes the index of an INTEGER PRIMARY KEY WITHOUT ROWID last) */
+    if (!set_keys(t, c, &late, err)) {
+        if (late.n) table_key_free(&late);
+        return false;
     }
-    if (t->norowid && !have_pk) return db_error(err, "syntax_error", c->norowid - 1, "PRIMARY KEY missing on table %s", t->name);
-    if (late < t->keys.len) { /* (SQLite makes the index of an INTEGER PRIMARY KEY last) */
-        TableKey pk = t->keys.items[late];
-        for (; late + 1 < t->keys.len; late++) t->keys.items[late] = t->keys.items[late + 1];
-        pk.seq = catalog_next_seq();
-        t->keys.items[late] = pk;
+    if (late.n) {
+        late.seq = catalog_next_seq();
+        if (!add_key(t, &late, c->norowid - 1, err)) return false;
     }
     for (int i = 0; i < c->ncols; i++) {
         if (c->cols[i].autoinc && i != t->ipk) {

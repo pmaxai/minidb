@@ -10,6 +10,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+void sb_quoted(StrBuf *sb, const char *s) {
+    sb_putc(sb, '"');
+    for (const char *p = s; *p; p++) {
+        if (*p == '"') sb_putc(sb, '"');
+        sb_putc(sb, *p);
+    }
+    sb_putc(sb, '"');
+}
+
 void sb_name(StrBuf *sb, const char *s) {
     bool plain = (s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z') || s[0] == '_';
     for (const char *p = s; *p && plain; p++) {
@@ -23,12 +32,7 @@ void sb_name(StrBuf *sb, const char *s) {
         sb_puts(sb, s);
         return;
     }
-    sb_putc(sb, '"');
-    for (const char *p = s; *p; p++) {
-        if (*p == '"') sb_putc(sb, '"');
-        sb_putc(sb, *p);
-    }
-    sb_putc(sb, '"');
+    sb_quoted(sb, s);
 }
 
 static void put_cols(StrBuf *sb, const Table *t, const int *cols, int n, const int *colls, const bool *desc) {

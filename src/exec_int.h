@@ -62,6 +62,7 @@ struct Db {
      * (level 1), and the savepoints on top (levels 2.. as savepoints[1..];
      * savepoints[0] is level 1: BEGIN's, or the SAVEPOINT that began it) */
     bool in_txn;
+    uint64_t ddl;       /* statements so far that may have changed the schema (or the branch) */
     bool partial;       /* the failed statement (OR FAIL) left changes that stay */
     OnConflict failed;  /* what the broken constraint asked for (FAIL, ROLLBACK …) */
     /* last_insert_rowid(), changes(), total_changes() (func_conn.c) */
@@ -255,10 +256,16 @@ bool name_allowed(const char *name, uint32_t off, DbError *err);
 typedef struct NameProbe {
     const Table *t;
     int col;
+    bool rows; /* NEW and OLD are rows of t */
+    bool read; /* only what is read, not the columns that are written */
     VEC(uint32_t) places;
 } NameProbe;
 #define PLACE_FROM 0x80000000u
 extern _Thread_local NameProbe *name_probe;
+/* text with new_name at the places found. */
+char *names_replaced(const char *text, NameProbe *p, const char *new_name);
+/* The name at the first place, as it is written there (t.a), in the arena. */
+const char *name_written(Arena *a, const char *text, NameProbe *p);
 /* Before column col of t (col -1: t itself) is called new_name: the views'
  * texts say so. False if a view does not bind (nothing is changed). */
 bool views_rename(Db *db, const Table *t, int col, const char *new_name, DbError *err);
@@ -1007,6 +1014,8 @@ bool returning_may_fail(const Stmt *st);
 bool returning_emit(Db *db, const Stmt *st, const char *table, RetRows *rr, Output *out, DbError *err);
 /* The row of t that a new row (all columns; its rowid if known) conflicts
  * with under ON CONFLICT clause u (*hit NULL if none). */
+/* Whether the names in DO UPDATE's expressions mean something. */
+bool upsert_names(Db *db, Table *t, const struct Upsert *u, DbError *err);
 bool upsert_find(Db *db, Table *t, const struct Upsert *u, const Value *row, bool rowid_known, int64_t rowid,
                  Row **hit, DbError *err);
 /* What can be wrong with clause u whatever the rows are: its target, names. */
@@ -1149,6 +1158,8 @@ Table *schema_table(Db *db, bool sqlite);
 Table *sequence_table(Db *db);
 /* A name as SQL reads it back: in quotes if it has to be. */
 void sb_name(StrBuf *sb, const char *s);
+/* … always in quotes. */
+void sb_quoted(StrBuf *sb, const char *s);
 /* CREATE TABLE text of t (appended to sb). */
 void schema_table_sql(StrBuf *sb, const Table *t);
 

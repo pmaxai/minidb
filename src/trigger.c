@@ -23,6 +23,7 @@ typedef struct TrigProg {
     char *sql; /* (def points into it) */
     Arena a;
     const TriggerDef *def;
+    uint64_t checked; /* 1 + Db.ddl when all it names was there */
 } TrigProg;
 
 /* What the session keeps for triggers. */
@@ -61,7 +62,7 @@ void trig_free(Db *db) {
 
 static bool same(const char *a, const char *b) { return ascii_casecmp_n(a, strlen(a), b, strlen(b)) == 0; }
 
-static const TrigProg *program(Db *db, const char *sql, const char *name, DbError *err) {
+static TrigProg *program(Db *db, const char *sql, const char *name, DbError *err) {
     struct Trig *g = state(db);
     for (size_t i = 0; i < g->progs.len; i++) {
         if (strcmp(g->progs.items[i]->sql, sql) == 0) return g->progs.items[i];
@@ -98,9 +99,13 @@ bool trig_set(Db *db, const Table *t, StmtKind event, const Update *u, TrigSet *
     for (size_t i = t->triggers.len; i-- > 0;) { /* (the newest first) */
         const Trigger *x = &t->triggers.items[i];
         if (x->event != (int)event) continue;
-        const TrigProg *p = program(db, x->sql, x->name, err);
+        TrigProg *p = program(db, x->sql, x->name, err);
         if (!p) return false;
         if (u && !sets_one_of(u, p->def)) continue;
+        if (p->checked != db->ddl + 1) {
+            if (!trigger_names_ok(db, t, x, err)) return false;
+            p->checked = db->ddl + 1;
+        }
         s->at[p->def->time][s->n[p->def->time]++] = p;
     }
     return true;
@@ -372,7 +377,10 @@ static bool new_row(Db *db, const InsertBuf *b, const Value *raw, bool check, Tr
     vec_free(&one.rows);
     int64_t rowid = -1;
     const bool known = ok && insert_rowid(b, raw, full, &rowid);
-    if (t->ipk >= 0 && !known) full[t->ipk] = v_int(-1);
+    if (t->ipk >= 0 && !known) {
+        full[t->ipk] = v_int(-1);
+        if (ok && cs.late && !cons_late(&cs, full, -1, b->off, err)) return false;
+    }
     *nw = row_of(db, t, full, v_int(rowid));
     if (!ok || !check || cons_row_checks(&cs, full, rowid, b->ins->conflict, b->off, err)) return ok;
     db->failed = cs.failed;
@@ -531,12 +539,12 @@ static int by_id(const void *a, const void *b) {
 
 /* The rowids of the rows WHERE keeps, ascending (as SQLite goes through
  * them when a table has triggers). */
-static bool find_rows(Db *db, const char *table, char schema, uint32_t off, const Expr *where, Found *f, DbError *err) {
+static bool find_rows(Db *db, const char *table, const char *alias, char schema, uint32_t off, const Expr *where, Found *f, DbError *err) {
     Nest n;
     nest_begin(db, &n, false);
     Arena *a = &db->stmt_arena;
     ResultCol col = {rowid_of(a, NULL, off), NULL, "rowid"};
-    FromItem from = {.name = table, .off = off, .schema = schema};
+    FromItem from = {.name = table, .alias = alias, .off = off, .schema = schema};
     Select q = {.off = off, .cols = &col, .ncols = 1, .from = &from, .nfrom = 1, .where = ast_copy_expr(a, where, NULL, NULL)};
     RowSink sink = {.begin = found_begin, .row = found_row, .ud = f, .err = err};
     const bool ok = run_select(db, &q, &sink, err, NULL);
@@ -589,6 +597,7 @@ static bool set_values(Db *db, Table *t, const Update *u, const Row *row, Update
     SourceList sl;
     Source src;
     if (!single_source(db, t->name, 0, u->table_off, &sl, &src, err)) return false;
+    if (u->alias) src.name = u->alias;
     EvalCtx ctx;
     eval_ctx_for(&ctx, db, &sl, err);
     ctx.row = row->vals;
@@ -674,13 +683,13 @@ static bool from_rows(Db *db, const Update *u, FromRows *f, DbError *err) {
     Update *c = ast_copy_update(a, u);
     Select *q = c->from;
     FromItem *from = arena_alloc(a, sizeof *from * (size_t)(q->nfrom + 2));
-    from[0] = (FromItem){.name = u->table, .off = u->table_off, .schema = u->schema};
+    from[0] = (FromItem){.name = u->table, .alias = u->alias, .off = u->table_off, .schema = u->schema};
     memcpy(from + 1, q->from, sizeof *from * (size_t)q->nfrom);
     if (q->nfrom && !from[1].on && from[1].join == JOIN_INNER && !from[1].natural) from[1].join = JOIN_CROSS, from[1].comma = true;
     q->from = from;
     q->nfrom++;
     q->cols = arena_alloc(a, sizeof *q->cols * (size_t)(u->n + 2));
-    q->cols[0] = (ResultCol){rowid_of(a, u->table, u->table_off), NULL, "rowid"};
+    q->cols[0] = (ResultCol){rowid_of(a, u->alias ? u->alias : u->table, u->table_off), NULL, "rowid"};
     for (int i = 0; i < u->n; i++) q->cols[1 + i] = (ResultCol){c->exprs[i], NULL, u->cols[i]};
     q->ncols = 1 + u->n;
     q->where = c->where;
@@ -723,7 +732,7 @@ bool trig_update(Db *db, Update *u, const TrigSet *s, uint32_t off, Output *out,
         return finish(db, done, changes, out, err);
     }
     Found f = {0};
-    bool ok = find_rows(db, name, u->schema, u->table_off, u->where, &f, err);
+    bool ok = find_rows(db, name, u->alias, u->schema, u->table_off, u->where, &f, err);
     if (ok && !f.ids.len) ok = update_rows(db, u, off, out, err); /* (changes nothing, but looks at the names) */
     for (size_t i = 0; i < f.ids.len && ok; i++) {
         Nest n;
@@ -740,7 +749,7 @@ bool trig_delete(Db *db, Delete *d, const TrigSet *s, Output *out, DbError *err)
     const char *name = d->table;
     Found f = {0};
     start(db);
-    bool ok = find_rows(db, name, d->schema, d->table_off, d->where, &f, err);
+    bool ok = find_rows(db, name, d->alias, d->schema, d->table_off, d->where, &f, err);
     for (size_t i = 0; i < f.ids.len && ok; i++) {
         Nest n;
         nest_begin(db, &n, true);
@@ -807,7 +816,7 @@ static bool view_row(RowSink *k, const Value *vals) {
 }
 
 /* SELECT v.*, more … FROM v WHERE where [LIMIT 0] */
-static bool view_rows(Db *db, const char *view, uint32_t off, Expr *const *more, int nmore, Expr *where, bool none, ViewRows *v, DbError *err) {
+static bool view_rows(Db *db, const char *view, const char *alias, uint32_t off, Expr *const *more, int nmore, Expr *where, bool none, ViewRows *v, DbError *err) {
     Arena *a = &db->stmt_arena;
     *v = (ViewRows){.a = a};
     Expr *star = arena_alloc(a, sizeof *star), *zero = arena_alloc(a, sizeof *zero);
@@ -817,7 +826,7 @@ static bool view_rows(Db *db, const char *view, uint32_t off, Expr *const *more,
     cols[0] = (ResultCol){star, NULL, "*"};
     for (int i = 0; i < nmore; i++) cols[1 + i] = (ResultCol){more[i], NULL, "value"};
     FromItem *from = arena_alloc(a, sizeof *from);
-    *from = (FromItem){.name = view, .off = off};
+    *from = (FromItem){.name = view, .alias = alias, .off = off};
     Select *q = arena_alloc(a, sizeof *q);
     *q = (Select){.off = off, .cols = cols, .ncols = 1 + nmore, .from = from, .nfrom = 1, .where = where, .limit = none ? zero : NULL};
     RowSink sink = {.begin = view_begin, .row = view_row, .ud = v, .err = err};
@@ -867,10 +876,23 @@ static bool given_row(RowSink *k, const Value *vals) {
     return true;
 }
 
+bool trig_no_row(Db *db, const Table *t, TrigRow *r, DbError *err) {
+    Arena *a = &db->stmt_arena;
+    if (!t->view_sql) {
+        Value *none = arena_alloc(a, sizeof *none * (size_t)(t->ncols + 1)); /* (NULLs) */
+        *r = row_of(db, t, none, v_null());
+        return true;
+    }
+    ViewRows v;
+    if (!view_rows(db, t->name, NULL, 0, NULL, 0, NULL, true, &v, err)) return false;
+    *r = (TrigRow){v.n, v.names, arena_alloc(a, sizeof(Value) * (size_t)(v.n + 1)), v.colls, false, v_null()};
+    return true;
+}
+
 bool trig_view_insert(Db *db, const Insert *ins, const TrigSet *s, uint32_t off, Output *out, DbError *err) {
     Arena *a = &db->stmt_arena;
     ViewRows v;
-    if (!view_rows(db, ins->table, ins->table_off, NULL, 0, NULL, true, &v, err)) return false;
+    if (!view_rows(db, ins->table, NULL, ins->table_off, NULL, 0, NULL, true, &v, err)) return false;
     vec_free(&v.rows);
     int *target = arena_alloc(a, sizeof *target * (size_t)(ins->ncols + v.n + 1));
     for (int i = 0; i < ins->ncols; i++) {
@@ -908,7 +930,7 @@ bool trig_view_update(Db *db, Update *u, const TrigSet *s, uint32_t off, Output 
     Arena *a = &db->stmt_arena;
     if (u->from) return db_error(err, "syntax_error", u->table_off, "UPDATE … FROM on a view is not supported");
     ViewRows v;
-    if (!view_rows(db, u->table, u->table_off, u->exprs, u->n, u->where, false, &v, err)) return false;
+    if (!view_rows(db, u->table, u->alias, u->table_off, u->exprs, u->n, u->where, false, &v, err)) return false;
     const int n = v.n - u->n;
     int *target = arena_alloc(a, sizeof *target * (size_t)(u->n + 1));
     bool ok = true;
@@ -932,7 +954,7 @@ bool trig_view_update(Db *db, Update *u, const TrigSet *s, uint32_t off, Output 
 
 bool trig_view_delete(Db *db, Delete *d, const TrigSet *s, Output *out, DbError *err) {
     ViewRows v;
-    if (!view_rows(db, d->table, d->table_off, NULL, 0, d->where, false, &v, err)) return false;
+    if (!view_rows(db, d->table, d->alias, d->table_off, NULL, 0, d->where, false, &v, err)) return false;
     bool ok = true;
     start(db);
     for (size_t k = 0; k < v.rows.len && ok; k++) {

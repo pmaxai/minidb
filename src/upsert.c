@@ -228,7 +228,7 @@ bool upsert_find(Db *db, Table *t, const Upsert *u, const Value *row, bool rowid
 static bool bind_do_update(Db *db, Table *t, const Upsert *u, Source src[2], SourceList *sl, DbError *err) {
     memset(src, 0, 2 * sizeof src[0]);
     src[0].t = t;
-    src[0].name = t->name;
+    src[0].name = u->alias ? u->alias : t->name;
     src[1].t = t;
     src[1].name = "excluded";
     src[1].by_name = true;
@@ -240,6 +240,12 @@ static bool bind_do_update(Db *db, Table *t, const Upsert *u, Source src[2], Sou
         if (!bind_expr(u->exprs[i], sl, err)) return false;
     }
     return bind_expr(u->where, sl, err);
+}
+
+bool upsert_names(Db *db, Table *t, const Upsert *u, DbError *err) {
+    Source src[2];
+    SourceList sl;
+    return !u->do_update || bind_do_update(db, t, u, src, &sl, err);
 }
 
 bool upsert_key(const Table *t, const Upsert *u, const TableKey **key, DbError *err) {

@@ -134,8 +134,8 @@ SELECT name FROM emp WHERE dept IS DISTINCT FROM 'dev';
   the results, `a:1` for a repeated name, declared types `INT`, `REAL`,
   `TEXT`, `NUM` or none from each result's affinity, as SQLite; `changes`
   counts the rows); `DROP TABLE`; `ALTER TABLE … ADD COLUMN / RENAME TO /
-  RENAME COLUMN / DROP COLUMN` (views that use the table follow a new
-  name; a column that a view reads cannot be dropped). `CREATE [UNIQUE]
+  RENAME COLUMN / DROP COLUMN` (views and triggers that use the table
+  follow a new name; a column that one reads cannot be dropped). `CREATE [UNIQUE]
   INDEX`, `DROP INDEX`
   (unique indexes are enforced). See "Indexes and query plans" below.
   Collations `BINARY`, `NOCASE` (ASCII letters fold) and `RTRIM`
@@ -651,8 +651,10 @@ SELECT key, value, type FROM json_each('{"x": 1, "y": [2, 3]}');
 
 `RETURNING` on `INSERT`/`UPDATE`/`DELETE` (the statement then answers
 rows; if an expression in it fails, the statement changes nothing), upserts (`ON CONFLICT [(cols)] DO NOTHING | DO UPDATE SET … [WHERE
-…]` with `excluded.col`, several clauses; also `INSERT OR REPLACE/IGNORE`,
-`REPLACE INTO`), views (`CREATE [TEMP] VIEW [IF NOT EXISTS] v [(cols)] AS
+…]` with `excluded.col`, several clauses, `INSERT INTO t AS x … DO UPDATE SET
+n = x.n + 1`; also `INSERT OR REPLACE/IGNORE`, `REPLACE INTO`), a second name
+for the table in `UPDATE t AS x` and `DELETE FROM t AS x` (and `INDEXED BY i`,
+which only has to exist), views (`CREATE [TEMP] VIEW [IF NOT EXISTS] v [(cols)] AS
 …`, `DROP VIEW`; listed in `minidb_schema` with type `view`) and
 savepoints (`SAVEPOINT s`, `RELEASE s`, `ROLLBACK TO s`, inside or
 outside `BEGIN`):
@@ -732,9 +734,11 @@ UPDATE stock SET qty = qty - 4;
   table; `DROP TRIGGER [IF EXISTS] name`, or with the table.
 - A table with triggers for a statement is changed row by row (about 2 µs a
   row and trigger statement); tables without cost nothing.
-- Not as in SQLite: `TEMP` triggers only on `TEMP` tables, and `ALTER TABLE`
-  does not rewrite triggers that name the table (in their statements) or the
-  column: it says which one to drop first.
+- `ALTER TABLE … RENAME TO / RENAME COLUMN` change the names in all triggers;
+  a column that a trigger reads cannot be dropped. A trigger that names
+  what is not there fails the statement before anything is changed, also
+  when its `WHEN` would not hold.
+- Not as in SQLite: `TEMP` triggers only on `TEMP` tables.
 
 ### Foreign keys
 
@@ -1440,5 +1444,4 @@ built in memory first; add a `LIMIT`).
 
 ## Planned (not done yet)
 
-`ALTER TABLE` that rewrites triggers; `TEMP`
-triggers on stored tables; a stored `rank` function for fts5 tables.
+`TEMP` triggers on stored tables; a stored `rank` function for fts5 tables.

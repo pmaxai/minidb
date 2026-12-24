@@ -53,3 +53,25 @@
 {"ok": true, "columns": ["y"], "rows": [["new 0"], ["new q4"], ["q2>aa"]]}
 {"ok": true, "columns": ["k", "n"], "rows": [["aa", 1], ["p", 1], ["q", 1], ["q4", 1], ["0", 2], ["c", 2], ["xz", 3], ["bz", 8], ["zz", 13]]}
 {"ok": true, "columns": ["integrity_check"], "rows": [["ok"]]}
+{"ok": false, "error": {"code": "table_exists", "message": "table a already exists", "line": 56, "column": 14, "hint": "use CREATE TABLE IF NOT EXISTS, or DROP TABLE first"}}
+{"ok": true, "columns": ["seq", "name", "unique", "origin", "partial"], "rows": [[0, "sqlite_autoindex_a_1", 1, "pk", 0]]}
+{"ok": false, "error": {"code": "table_exists", "message": "table b already exists", "line": 58, "column": 14, "hint": "use CREATE TABLE IF NOT EXISTS, or DROP TABLE first"}}
+{"ok": true, "columns": ["seq", "name", "unique", "origin", "partial"], "rows": [[0, "sqlite_autoindex_b_1", 1, "pk", 0]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "conflicting ON CONFLICT clauses specified", "line": 60, "column": 55, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["seq", "name", "unique", "origin", "partial"], "rows": [[0, "sqlite_autoindex_d_1", 1, "u", 0]]}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["x", "y"], "rows": [[1, 2]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["seq", "name", "unique", "origin", "partial"], "rows": [[0, "sqlite_autoindex_e_3", 1, "u", 0], [1, "sqlite_autoindex_e_2", 1, "u", 0], [2, "sqlite_autoindex_e_1", 1, "pk", 0]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["seq", "name", "unique", "origin", "partial"], "rows": [[0, "sqlite_autoindex_f_1", 1, "u", 0]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["seq", "name", "unique", "origin", "partial"], "rows": [[0, "sqlite_autoindex_g_2", 1, "pk", 0], [1, "sqlite_autoindex_g_1", 1, "u", 0]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["seq", "name", "unique", "origin", "partial"], "rows": [[0, "sqlite_autoindex_h_1", 1, "pk", 0]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["seq", "name", "unique", "origin", "partial"], "rows": [[0, "sqlite_autoindex_i_2", 1, "u", 0], [1, "sqlite_autoindex_i_1", 1, "pk", 0]]}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["x", "y"], "rows": [[1, 2], [2, 3], [3, 1]]}
+{"ok": true, "columns": ["x"], "rows": [[1], [2], [3]]}

@@ -95,6 +95,13 @@ def change(r):
     return "UPDATE t SET a = coalesce(a, 0) + 1 WHERE %s RETURNING id, a, c;" % cond(r)
 
 
+def aliased(r, q):
+    """UPDATE t SET … as UPDATE t AS k SET … now and then (no name says t. in it)."""
+    if r.random() < 0.8 or " t." in q or "(t." in q or "RETURNING" in q or " FROM u" in q:
+        return q
+    return q.replace("UPDATE t SET", "UPDATE t AS k SET").replace("DELETE FROM t WHERE", "DELETE FROM t AS k WHERE k.id > 0 AND").replace("INSERT INTO t(", "INSERT INTO t AS k(")
+
+
 def script(r, steps):
     s = ["CREATE TABLE t(id INTEGER PRIMARY KEY, a%s, b TEXT%s%s, c INTEGER%s);" % (r.choice(["", " INTEGER"]), r.choice(["", "", " COLLATE NOCASE", " COLLATE RTRIM"]), r.choice(["", " DEFAULT 'dd'", " UNIQUE"]), r.choice(["", " DEFAULT 3"])),
          "CREATE TABLE u(id INTEGER PRIMARY KEY, a INTEGER, b%s, c);" % r.choice(["", "", " COLLATE NOCASE"]), "CREATE TABLE log(n INTEGER PRIMARY KEY, m TEXT);",
@@ -109,11 +116,11 @@ def script(r, steps):
         if k < 0.05:
             s.append(r.choice(["BEGIN;", "COMMIT;", "ROLLBACK;", "SAVEPOINT s;", "ROLLBACK TO s;", "RELEASE s;"]))
         elif k < 0.08:
-            s.append(trigger(r, n + i))
+            s.append(aliased(r, trigger(r, n + i)))
         elif k < 0.1:
             s.append("DROP TRIGGER IF EXISTS tr%d;" % r.randint(0, n))
         else:
-            s.append(change(r))
+            s.append(aliased(r, change(r)))
         s += LOOKS
     s.append("SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE type = 'trigger' ORDER BY name;")
     return s

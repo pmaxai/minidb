@@ -63,6 +63,11 @@ static Stmt *step(Parser *p) {
         db_error_hint(p->err, "write the table's name without main. in front");
         return NULL;
     }
+    if ((st->update && st->update->indexed_by) || (st->del && st->del->indexed_by)) {
+        db_error(p->err, "syntax_error", st->update ? st->update->indexed_by_off : st->del->indexed_by_off, "the INDEXED BY clause is not allowed on UPDATE or DELETE statements within triggers");
+        db_error_hint(p->err, "leave out INDEXED BY: the index is found without");
+        return NULL;
+    }
     if (st->nret) {
         db_error(p->err, "syntax_error", st->off, "cannot use RETURNING in a trigger");
         db_error_hint(p->err, "leave out RETURNING: nobody reads the rows there");

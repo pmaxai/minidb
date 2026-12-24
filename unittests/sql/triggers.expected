@@ -43,10 +43,10 @@
 {"ok": true, "changes": 0}
 {"ok": false, "error": {"code": "syntax_error", "message": "no such trigger: x", "line": 47, "column": 14, "hint": "did you mean 't1', 't2' or 't3'? triggers: t1, t2, t3, t4, t5, t6, t7, t8, r1, v1, v2"}}
 {"ok": true, "changes": 0}
-{"ok": false, "error": {"code": "syntax_error", "message": "error in trigger t4: it names column a", "line": 49, "column": 27, "hint": "DROP TRIGGER \"t4\", then ALTER TABLE, then create it again with the new name (its text is in minidb_schema)"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "error in trigger t4 after drop column: no such column: old.a", "line": 49, "column": 27, "hint": "DROP TRIGGER t4 first: it names t.a"}}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 26}
 {"ok": true, "changes": 1}
-{"ok": true, "columns": ["m"], "rows": [["t3 -1 -1"], ["t2 6"], ["t1 6 6 26 84"]]}
+{"ok": true, "columns": ["m"], "rows": [["t3 -1 -1"], ["t2 6"], ["t1 6 6 26 83"]]}

@@ -70,10 +70,14 @@ def change(r):
     if k < 0.55:
         return "INSERT OR IGNORE INTO t(a, b, c) SELECT %s, %s, d FROM t LIMIT 5;" % (r.choice(["a + 1", "b", "c"]), r.choice(["b", "a", "7"]))
     if k < 0.62:
+        if r.random() < 0.3:
+            return "INSERT INTO t AS q VALUES %s ON CONFLICT DO UPDATE SET c = excluded.c, d = q.a || 'q' WHERE q.b IS NOT excluded.d;" % rows(r.choice([1, 3]))
         return "INSERT INTO t VALUES %s ON CONFLICT DO UPDATE SET c = excluded.c, d = 'up';" % rows(r.choice([1, 3]))
     if k < 0.85:
         s = r.sample(["a = %s" % key(r), "b = %s" % key(r), "c = %s" % value(r), "d = %s" % value(r), "a = a + 1", "a = a || 'z'", "b = c", "c = a"], r.choice([1, 1, 2]))
-        return "UPDATE %st SET %s WHERE %s;" % (r.choice(["", "", "OR IGNORE "]), ", ".join(s), cond(r))
+        return "UPDATE %st%s SET %s WHERE %s;" % (r.choice(["", "", "OR IGNORE "]), r.choice(["", "", " AS q", " NOT INDEXED"]), ", ".join(s), cond(r))
+    if r.random() < 0.2:
+        return "DELETE FROM t AS q WHERE q.%s;" % cond(r)
     return "DELETE FROM t WHERE %s;" % cond(r)
 
 

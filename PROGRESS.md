@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-24 07:48 UTC
+Updated: 2026-12-24 08:14 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -22,6 +22,12 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 08:14 UTC (24 Dec) ALTER TABLE … RENAME rewrites triggers as SQLite does
+  (trigger_names.c; tools/probe_alter.py has triggers now: 210,000 statements,
+  1 differs); UPDATE t AS x, DELETE FROM t AS x, INSERT INTO t AS x, INDEXED
+  BY there; a trigger that names what is not there fails before anything is
+  changed; the same key written twice is one index. Speed: grouped joins of
+  small tables 180 -> 9 us (a table was sorted for nothing since 07:48).
 - 07:48 UTC (24 Dec) WITHOUT ROWID tables (labels.c: rows in PRIMARY KEY order;
   tools/probe_norowid.py: 110,000 statements, 0 differ), and rows without
   ORDER BY as SQLite gives them in more cases: IS NULL, IS NOT NULL, IS;
@@ -80,11 +86,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   tests' queries, 742 problems -> 0 (in the gate). A wrong table name before a
   column (u.id) says what the tables of FROM are called; SELECTs of another
   number of columns are pointed to themselves, not to the line before.
-- 00:55 UTC (24 Dec) fix: distances of vectors of 32 or more dimensions with
-  numbers beyond 1e18 were NULL or infinite, with ones below 1e-20 wrong (sums
-  in 32 bits; distance.c computes those again in 64). tools/twist_shell.py:
-  the same work in roundabout ways (rollbacks, branches, views, style); all
-  four stand-ins also work in a conversation; in the gate.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's
@@ -96,8 +97,7 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
 3. Hub sessions store no indexes yet (index data is written inside their
    commits).
 4. SQL not done (found by trying everyday statements, 04:45 UTC):
-   TEMP triggers on stored tables, ALTER TABLE that rewrites triggers,
-   TEMP tables in the server, a stored rank function of fts5 tables; compounds with a COLLATE term in ORDER BY or 4+ cores of
+   TEMP triggers on stored tables, TEMP tables in the server, a stored rank function of fts5 tables; compounds with a COLLATE term in ORDER BY or 4+ cores of
    mixed collations (probe_compound --coll 2 of 6400). The unique keys of
    indexes on expressions / partial ones (xindex.c) are kept through
    appends and in-place UPDATEs, made again after a DELETE.

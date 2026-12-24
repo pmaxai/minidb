@@ -92,9 +92,9 @@ def change(r):
         sets = {"p": ["id = %d" % r.randint(1, 9), "id = id + 10", "k = %s" % key(r), "a = %d" % r.randint(1, 4), "b = b + 1", "k = k"],
                 "c": ["pid = %s" % num(r), "pk = %s" % key(r), "a = %d" % r.randint(1, 4), "id = %d" % r.randint(1, 9), "id = id + 10", "pid = pid"],
                 "g": ["cid = %s" % num(r), "pid = %s" % num(r)], "s": ["up = %s" % num(r), "id = %d" % r.randint(1, 9), "n = n + 1", "up = id", "id = id + 10"]}[t]
-        return "UPDATE %s%s SET %s WHERE %s;" % (r.choice(["", "", "", "OR IGNORE "]), t, ", ".join(r.sample(sets, r.choice([1, 1, 2]))) if r.random() < 0.9 else sets[0], cond(r, t))
+        return "UPDATE %s%s%s SET %s WHERE %s;" % (r.choice(["", "", "", "OR IGNORE "]), t, r.choice(["", "", "", " AS k"]), ", ".join(r.sample(sets, r.choice([1, 1, 2]))) if r.random() < 0.9 else sets[0], cond(r, t))
     if k < 0.98:
-        return "DELETE FROM %s WHERE %s;" % (t, cond(r, t))
+        return "DELETE FROM %s%s WHERE %s;" % (t, r.choice(["", "", " AS k"]), cond(r, t))
     return "DELETE FROM %s;" % t
 
 

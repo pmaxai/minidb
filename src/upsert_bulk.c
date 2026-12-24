@@ -191,7 +191,7 @@ static bool store(Bulk *k) {
         db->failed = OC_NONE;
         return false;
     }
-    Update up = {.conflict = OC_ABORT, .table = t->name, .table_off = k->b->off, .cols = u->cols, .col_offs = u->col_offs, .exprs = u->exprs, .n = u->n};
+    Update up = {.conflict = OC_ABORT, .table = t->name, .alias = u->alias, .table_off = k->b->off, .cols = u->cols, .col_offs = u->col_offs, .exprs = u->exprs, .n = u->n};
     up.at = arena_alloc_raw(a, sizeof *up.at * (k->nmet + 1));
     up.to = arena_alloc_raw(a, sizeof *up.to * (k->nmet + 1));
     for (size_t i = 0; i < k->nmet; i++) {

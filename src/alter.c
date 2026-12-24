@@ -127,7 +127,7 @@ static bool rename_table(Db *db, Table *t, const AlterTable *al, Output *out, Db
         return db_error(err, "table_exists", al->new_name_off,
                         "there is already another table or index with this name: %s", al->new_name);
     }
-    if (!triggers_rename_table(db, t, al->new_name, al->new_name_off, err) || !views_rename(db, t, -1, al->new_name, err)) return false;
+    if (!triggers_rename(db, t, -1, al->new_name, err) || !views_rename(db, t, -1, al->new_name, err)) return false;
     fk_rename(db, t, NULL, al->new_name);
     hm_remove(&db->catalog.tables, t->name, strlen(t->name), NULL);
     vindex_rename_table(db, t->name, al->new_name);
@@ -159,7 +159,6 @@ static bool alter_table(Db *db, AlterTable *al, Output *out, DbError *err) {
     }
     if (t->fts && !(al->rename && !al->column)) return fts_refuse(t, "altered", al->table_off, err);
     t = table_for_write(db, t);
-    if (al->column && !triggers_drop_ok(db, t, al->column, al->column_off, err)) return false;
     if (al->rename && al->column) return alter_rename_column(db, t, al, out, err);
     if (al->rename) return rename_table(db, t, al, out, err);
     if (al->drop_column) return alter_drop_column(db, t, al, out, err);
@@ -167,9 +166,9 @@ static bool alter_table(Db *db, AlterTable *al, Output *out, DbError *err) {
 }
 
 bool exec_alter_table(Db *db, AlterTable *al, Output *out, DbError *err) {
-    if (!al->rename || !views_exist(db)) return alter_table(db, al, out, err);
-    txn_stmt_begin(db); /* (a view may stop working through another one) */
-    const bool ok = alter_table(db, al, out, err) && views_bind(db, " after rename", err);
+    if (!al->rename || !(views_exist(db) || triggers_exist(db))) return alter_table(db, al, out, err);
+    txn_stmt_begin(db); /* (a view may stop working through another one, a trigger on it, too) */
+    const bool ok = alter_table(db, al, out, err) && views_bind(db, " after rename", err) && triggers_bind(db, " after rename", err);
     txn_stmt_end(db, ok);
     return ok;
 }

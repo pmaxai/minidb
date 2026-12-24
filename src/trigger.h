@@ -18,6 +18,7 @@
 #ifndef MINIDB_TRIGGER_H
 #define MINIDB_TRIGGER_H
 
+#include "ast_copy.h"
 #include "insert_int.h"
 
 /* The triggers of t that an event starts, by TrigTime, newest first (in the
@@ -69,10 +70,19 @@ void nest_end(Db *db, Nest *n);
 /* ---- trigger_ddl.c ---- */
 bool exec_create_trigger(Db *db, const Stmt *st, const char *text, Output *out, DbError *err);
 bool exec_drop_trigger(Db *db, const Stmt *st, Output *out, DbError *err);
-/* Before t is renamed: its triggers' texts for the new name. False: a
- * trigger's statements name it (they are not rewritten). */
-bool triggers_rename_table(Db *db, Table *t, const char *new_name, uint32_t off, DbError *err);
-/* Before column name of t is renamed or dropped: no trigger may name it. */
-bool triggers_drop_ok(Db *db, const Table *t, const char *column, uint32_t off, DbError *err);
+/* ---- trigger_names.c ---- */
+/* Whether all that trigger tr of table of names is there. */
+bool trigger_names_ok(Db *db, const Table *of, const Trigger *tr, DbError *err);
+/* Before column col of t (col -1: t itself) is called new_name: every
+ * trigger's text says so, its own table's or that of others. False if one
+ * does not bind (nothing is changed). */
+bool triggers_rename(Db *db, const Table *t, int col, const char *new_name, DbError *err);
+/* Whether no trigger names column col of t. */
+bool triggers_drop_ok(Db *db, const Table *t, int col, uint32_t off, DbError *err);
+bool triggers_exist(Db *db);
+/* Whether every trigger binds; `when` goes into the error. */
+bool triggers_bind(Db *db, const char *when, DbError *err);
+/* NEW or OLD without a row: t's names (a view's, too), all NULL. */
+bool trig_no_row(Db *db, const Table *t, TrigRow *r, DbError *err);
 
 #endif

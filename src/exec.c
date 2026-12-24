@@ -473,6 +473,7 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
     commits_enter(db, st, out);
     bool ok = false, put_off = false;
     bool writes = st && stmt_writes(st);
+    if (st && st->kind != ST_SELECT && st->kind != ST_INSERT && st->kind != ST_UPDATE && st->kind != ST_DELETE) db->ddl++;
     const bool reads = st && stmt_reads(db, st);
     const bool waits = writes && db->pager && !(db->in_txn && db->locked) && !db->group.open;
     if (waits) out_sync(out); /* (it may wait for the write lock) */

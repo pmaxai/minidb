@@ -74,6 +74,12 @@ bool single_source(Db *db, const char *name, char schema, uint32_t off, SourceLi
     return true;
 }
 
+/* INDEXED BY name. */
+static bool index_there(Db *db, const char *name, uint32_t off, DbError *err) {
+    if (!name || index_name_used(db, name)) return true;
+    return db_error(err, "syntax_error", off, "no such index: %s", name);
+}
+
 /* Evaluates WHERE for the rows the scan's access path finds (rowid,
  * column index, ranges; else all rows): sel[position] for the rows it
  * keeps, and their positions (*order, *n of them, in the arena) in the
@@ -140,7 +146,8 @@ static void in_table_order(Arena *a, size_t *pos, size_t n, size_t nrows) {
 bool delete_rows(Db *db, Delete *d, Output *out, DbError *err) {
     SourceList sl;
     Source src;
-    if (!single_source(db, d->table, d->schema, d->table_off, &sl, &src, err)) return false;
+    if (!single_source(db, d->table, d->schema, d->table_off, &sl, &src, err) || !index_there(db, d->indexed_by, d->indexed_by_off, err)) return false;
+    if (d->alias) src.name = d->alias;
     Table *t = src.t;
     EvalCtx ctx;
     eval_ctx_for(&ctx, db, &sl, err);
@@ -238,7 +245,7 @@ static bool update_from_values(Db *db, Update *u, Table *t, HashMap *map, Value 
     Expr *rid = arena_alloc(a, sizeof(Expr));
     rid->kind = EX_COLUMN;
     rid->name = OWN_ROWID;
-    rid->table = t->name;
+    rid->table = u->alias ? u->alias : t->name;
     rid->off = u->table_off;
     q->cols[0] = (ResultCol){rid, NULL, "rowid"};
     for (int i = 0; i < u->n; i++) q->cols[1 + i] = (ResultCol){u->exprs[i], NULL, u->cols[i]};
@@ -247,6 +254,7 @@ static bool update_from_values(Db *db, Update *u, Table *t, HashMap *map, Value 
     q->from = arena_alloc(a, sizeof(FromItem) * (size_t)(q->nfrom + 1));
     q->from[0].name = t->name;
     q->from[0].off = u->table_off;
+    q->from[0].alias = u->alias;
     memcpy(q->from + 1, f->from, sizeof(FromItem) * (size_t)f->nfrom);
     if (f->nfrom && !q->from[1].on && q->from[1].join == JOIN_INNER && !q->from[1].natural) {
         q->from[1].join = JOIN_CROSS; /* (the first item: as after a comma) */
@@ -350,7 +358,8 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     Arena *a = &db->stmt_arena;
     SourceList sl;
     Source src;
-    if (!single_source(db, u->table, u->schema, u->table_off, &sl, &src, err)) return false;
+    if (!single_source(db, u->table, u->schema, u->table_off, &sl, &src, err) || !index_there(db, u->indexed_by, u->indexed_by_off, err)) return false;
+    if (u->alias) src.name = u->alias;
     Table *t = src.t;
     int *target = arena_alloc(a, sizeof(int) * (size_t)(u->n + 1));
     bool rowid_set = false;

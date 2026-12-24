@@ -1,0 +1,33 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.nope", "line": 5, "column": 1, "hint": "in trigger g of t: tables: log, t, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.nope", "line": 6, "column": 1, "hint": "in trigger g of t: tables: log, t, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "table log has 2 columns but 1 values were supplied", "line": 9, "column": 1, "hint": "in trigger g of t"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_column", "message": "table log has no column named zz", "line": 12, "column": 1, "hint": "in trigger g of t"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: zz", "line": 15, "column": 1, "hint": "in trigger g of t"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: new.zz", "line": 18, "column": 1, "hint": "in trigger g of t: tables in FROM: log; did you mean 'm' or 'n'? columns of log: m, n"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: zz", "line": 21, "column": 1, "hint": "in trigger g of t: did you mean 'm' or 'n'? columns of log: m, n"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "table log has 2 columns but 1 values were supplied", "line": 24, "column": 1, "hint": "in trigger g of t"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: zz", "line": 27, "column": 1, "hint": "in trigger g of t: did you mean 'a' or 'b'? columns of t: a, b"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: new.zz", "line": 30, "column": 1, "hint": "in trigger g of t"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: zz", "line": 33, "column": 1, "hint": "in trigger g of t"}}

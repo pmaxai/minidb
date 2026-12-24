@@ -1,9 +1,7 @@
-/* CREATE TRIGGER, DROP TRIGGER, and what ALTER TABLE does to triggers: see
- * trigger.h. */
+/* CREATE TRIGGER, DROP TRIGGER: see trigger.h. */
 #include <stdlib.h>
 #include <string.h>
 
-#include "lexer.h"
 #include "parser.h"
 #include "store.h"
 #include "trigger.h"
@@ -116,79 +114,5 @@ bool exec_drop_trigger(Db *db, const Stmt *st, Output *out, DbError *err) {
     memmove(&t->triggers.items[at], &t->triggers.items[at + 1], sizeof(Trigger) * (t->triggers.len - at - 1));
     t->triggers.len--;
     out_changes(out, 0);
-    return true;
-}
-
-/* ---- ALTER TABLE ---- */
-
-/* The next word of a trigger's text that is this name. */
-static bool names(const Token *k, const char *name) {
-    const size_t n = strlen(name);
-    if (k->kind == TK_IDENT) return k->n == n && ascii_casecmp_n(k->p, n, name, n) == 0;
-    return k->kind == TK_QIDENT && k->n == n + 2 && ascii_casecmp_n(k->p + 1, n, name, n) == 0;
-}
-
-static bool refuse(const Trigger *x, const char *what, const char *name, uint32_t off, DbError *err) {
-    db_error(err, "syntax_error", off, "error in trigger %s: it names %s %s", x->name, what, name);
-    db_error_hint(err, "DROP TRIGGER \"%s\", then ALTER TABLE, then create it again with the new name (its text is in minidb_schema)", x->name);
-    return false;
-}
-
-bool triggers_rename_table(Db *db, Table *t, const char *new_name, uint32_t off, DbError *err) {
-    size_t it = 0;
-    const HmEntry *e;
-    while (hm_next(&db->catalog.tables, &it, &e)) {
-        Table *x = e->value;
-        for (size_t i = 0; i < x->triggers.len; i++) {
-            Lexer lx;
-            lexer_init(&lx, x->triggers.items[i].sql, strlen(x->triggers.items[i].sql));
-            bool body = false;
-            for (Token k = lexer_next(&lx); k.kind != TK_EOF; k = lexer_next(&lx)) {
-                body = body || tok_is_kw(&k, "BEGIN");
-                if (body && names(&k, t->name)) return refuse(&x->triggers.items[i], "table", t->name, off, err);
-            }
-        }
-    }
-    for (size_t i = 0; i < t->triggers.len; i++) { /* ON old → ON "new" */
-        Trigger *x = &t->triggers.items[i];
-        Lexer lx;
-        lexer_init(&lx, x->sql, strlen(x->sql));
-        bool on = false;
-        for (Token k = lexer_next(&lx); k.kind != TK_EOF; k = lexer_next(&lx)) {
-            if (on) {
-                StrBuf sb = {0};
-                sb_append(&sb, x->sql, k.off);
-                sb_putc(&sb, '"');
-                for (const char *c = new_name; *c; c++) {
-                    if (*c == '"') sb_putc(&sb, '"');
-                    sb_putc(&sb, *c);
-                }
-                sb_putc(&sb, '"');
-                sb_puts(&sb, x->sql + k.off + k.n);
-                free(x->sql);
-                x->sql = xstrndup(sb.buf, sb.len);
-                sb_free(&sb);
-                break;
-            }
-            on = tok_is_kw(&k, "ON");
-        }
-    }
-    return true;
-}
-
-bool triggers_drop_ok(Db *db, const Table *t, const char *column, uint32_t off, DbError *err) {
-    (void)t;
-    size_t it = 0;
-    const HmEntry *e;
-    while (hm_next(&db->catalog.tables, &it, &e)) {
-        const Table *x = e->value;
-        for (size_t i = 0; i < x->triggers.len; i++) {
-            Lexer lx;
-            lexer_init(&lx, x->triggers.items[i].sql, strlen(x->triggers.items[i].sql));
-            for (Token k = lexer_next(&lx); k.kind != TK_EOF; k = lexer_next(&lx)) {
-                if (names(&k, column)) return refuse(&x->triggers.items[i], "column", column, off, err);
-            }
-        }
-    }
     return true;
 }

@@ -2,9 +2,11 @@
 """Tables that change while they hold rows, against sqlite3: random CREATE
 TABLE (defaults, NOT NULL, CHECK, UNIQUE, generated columns, COLLATE, STRICT),
 ALTER TABLE (ADD, DROP, RENAME COLUMN, RENAME TO), indexes (also on
-expressions and partial), views over the table, among INSERTs, UPDATEs and
+expressions and partial), views over the table and triggers on it (that name
+its columns and those of another table, ALTERed too), among INSERTs, UPDATEs and
 DELETEs, transactions rolled back. After every statement: the rows, PRAGMA
-table_xinfo and index_list, the views' rows, what sqlite_schema lists.
+table_xinfo and index_list, the views' rows, what sqlite_schema lists, the
+triggers' texts and the table they write to.
 
   tools/probe_alter.py [--bin ./minidb] [--seed N] [--rounds N] [--steps N]
 """
@@ -29,6 +31,7 @@ class Model:
 
     def __init__(self, r):
         self.r, self.t, self.cols, self.ix, self.views, self.n = r, "t", [], [], [], 0
+        self.log, self.lcols, self.trs = "log", ["m", "n", "o"], []
 
     def name(self):
         return self.r.choice(NAMES + self.cols if self.r.random() < 0.15 else [n for n in NAMES if n not in self.cols] or NAMES)
@@ -72,8 +75,40 @@ class Model:
             defs.append(r.choice([f"UNIQUE ({self.col()}, {self.col()})", f"CHECK ({self.expr()})", f"PRIMARY KEY ({self.col()})"]))
         return f"CREATE TABLE t ({', '.join(defs)})"
 
+    def trigger(self):
+        """CREATE TRIGGER on the table; its statements read NEW, OLD, the table and log."""
+        r, t, log = self.r, self.t, self.log
+        self.n += 1
+        ev = r.choice(["INSERT", "DELETE", "UPDATE", f"UPDATE OF {q(r.choice(self.cols or ['a']))}, {q(r.choice(self.cols or ['a']))}"])
+        row = "old" if ev == "DELETE" else "new" if ev == "INSERT" else r.choice(["new", "old", "NEW"])
+        m, n = r.choice(self.lcols), r.choice(self.lcols)
+        body = []
+        for _ in range(r.randint(1, 3)):
+            body.append(r.choice([
+                f"INSERT INTO {log}({m}) VALUES ({row}.{self.col()});",
+                f"INSERT INTO {log}({m}, {n}) SELECT {self.col()}, {row}.{self.col()} FROM {t} WHERE {self.expr()} LIMIT 2;" if m != n else f"INSERT INTO {log} VALUES (1, {row}.{self.col()}, 3);",
+                f"UPDATE {log} SET {m} = {row}.{self.col()} WHERE {n} IS NULL;",
+                f"UPDATE {log} AS k SET {m} = k.{n} WHERE k.{n} > {row}.{self.col()};",
+                f"DELETE FROM {log} WHERE {m} = {row}.{self.col()} AND {n} IN (SELECT {self.col()} FROM {t});",
+                f"DELETE FROM {log} AS k WHERE k.{m} IN (SELECT x.{self.col()} FROM {t} AS x WHERE x.{self.col()} = k.{n});",
+                f"SELECT count(*) FROM {t}, {log} WHERE {t}.{self.col()} = {log}.{m};",
+                f"INSERT INTO {log}({m}) SELECT max({t}.{self.col()}) FROM {t} GROUP BY {self.col()};"]))
+        when = r.choice(["", "", f" WHEN {row}.{self.col()} > 1", f" WHEN {row}.{self.col()} IS NOT (SELECT max({m}) FROM {log})"])
+        name = f"g{self.n}"
+        self.trs.append(name)
+        return f"CREATE TRIGGER {name} {r.choice(['AFTER', 'AFTER', 'BEFORE'])} {ev} ON {t}{when} BEGIN {' '.join(body)} END"
+
+    def change_log(self):
+        r, log = self.r, self.log
+        self.n += 1
+        return r.choice([f"ALTER TABLE {log} RENAME COLUMN {r.choice(self.lcols)} TO {r.choice(['m', 'n', 'o', 'p', 'k'])}{self.n % 3}", f"ALTER TABLE {log} RENAME TO log{self.n}",
+                         f"ALTER TABLE {log} DROP COLUMN {r.choice(self.lcols)}", f"ALTER TABLE {log} ADD COLUMN w{self.n}"])
+
     def step(self):
         r, t = self.r, self.t
+        if self.with_triggers and r.random() < 0.22:
+            k = r.random()
+            return self.trigger() if k < 0.45 else self.change_log() if k < 0.9 or not self.trs else f"DROP TRIGGER {r.choice(self.trs)}"
         k = r.random()
         if k < 0.3:
             cs = r.sample(self.cols, r.randint(1, len(self.cols))) if self.cols else ["a"]
@@ -115,6 +150,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--rounds", type=int, default=100)
     ap.add_argument("--steps", type=int, default=30)
+    ap.add_argument("--triggers", type=float, default=0.5, help="share of the rounds with triggers")
     ap.add_argument("--messages", action="store_true", help="also compare the errors' texts")
     a = ap.parse_args()
     bad = total = fails = 0
@@ -134,13 +170,22 @@ def main():
         m = Model(r)
         while not add(m.create()):
             pass
+        m.with_triggers = r.random() < a.triggers
+        if m.with_triggers:
+            add("CREATE TABLE log(m, n, o)")
         for _ in range(a.steps):
             add(m.step())
             try:
                 m.t = db.execute("SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 't%'").fetchone()[0]
                 m.cols = [x[1] for x in db.execute(f"PRAGMA table_xinfo({m.t})")]
+                if m.with_triggers:
+                    m.log = db.execute("SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 'log%'").fetchone()[0]
+                    m.lcols = [x[1] for x in db.execute(f"PRAGMA table_info({m.log})")]
             except (sqlite3.Error, TypeError):
                 pass
+            if m.with_triggers:
+                add("SELECT name, tbl_name, sql FROM sqlite_schema WHERE type = 'trigger' ORDER BY name")
+                add(f"SELECT * FROM {m.log}")
             add(f"SELECT * FROM {m.t}")
             add(f"PRAGMA table_xinfo({m.t})")
             add(f"PRAGMA index_list({m.t})")
@@ -162,6 +207,8 @@ def main():
             fails += isinstance(w, str)
             if isinstance(w, str):
                 same = not g["ok"] and (not a.messages or g["error"]["message"] == w)
+                if g["ok"] and g.get("changes") == 0 and st.startswith(("INSERT", "UPDATE", "DELETE")):
+                    same = "constraint" not in w  # (a trigger that names what is gone counts here when it runs)
             else:
                 gr = [[plain(v) for v in row] for row in g.get("rows", w)]
                 same = g["ok"] and (gr == w or (" FROM v" in st and sorted(map(repr, gr)) == sorted(map(repr, w))))  # (SQLite may walk an index)

@@ -450,6 +450,7 @@ typedef enum { OC_NONE = 0, OC_ABORT, OC_IGNORE, OC_REPLACE, OC_FAIL, OC_ROLLBAC
 /* INSERT … ON CONFLICT [(target) [WHERE …]] DO NOTHING | DO UPDATE SET
  * cols = exprs [WHERE where] (lang_upsert.html). */
 typedef struct Upsert {
+    const char *alias;     /* INSERT INTO t AS alias, or NULL */
     const char **target;   /* NULL = any uniqueness constraint */
     uint32_t *target_offs;
     int ntarget;
@@ -470,6 +471,7 @@ typedef struct Insert {
     const char *table;
     uint32_t table_off;
     char schema;           /* as FromItem.schema */
+    const char *alias;     /* INTO t AS alias, or NULL */
     const char **cols;     /* NULL = all columns in order */
     uint32_t *col_offs;
     int ncols;
@@ -487,6 +489,9 @@ typedef struct Update {
     const char *table;
     uint32_t table_off;
     char schema;           /* as FromItem.schema */
+    const char *alias;     /* UPDATE t AS alias, or NULL */
+    const char *indexed_by; /* … INDEXED BY (checked to exist), or NULL */
+    uint32_t indexed_by_off;
     const char **cols;
     uint32_t *col_offs;
     Expr **exprs;
@@ -503,6 +508,9 @@ typedef struct Delete {
     const char *table;
     uint32_t table_off;
     char schema;           /* as FromItem.schema */
+    const char *alias;     /* DELETE FROM t AS alias, or NULL */
+    const char *indexed_by; /* … INDEXED BY (checked to exist), or NULL */
+    uint32_t indexed_by_off;
     Expr *where;
     size_t *at, nat;       /* not NULL: the rows by position (fkey_act.c) */
 } Delete;
