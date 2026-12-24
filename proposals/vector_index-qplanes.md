@@ -1,0 +1,79 @@
+# Proposal: vector_index qplanes
+Status: in progress
+Checked at: — (not ready yet)
+Switch: MINIDB_IVF_QPLANES=plain (the planes one dimension at a time, as before); asks to become the default: yes (on this branch it is, where the processor has AVX2)
+
+## Idea
+Every search below recall 1 first turns the query into bit planes for the two short
+codes (`src/ivf_bits.c` `bits_query`: 4 planes for the signs, 6 for the 3-bit codes).
+`planes` does that one dimension at a time in doubles (a division, two conversions and
+two sums each): 15,400 cycles a query at 384 dimensions on this machine, whatever the
+size of the index. A search of 60,000 rows takes about 170,000 cycles in all, one of
+200,000 rows 330,000: this fixed part is 9% and 5% of them (2% at 1M rows here; main's
+machine searches 1M rows in 100 us, where it should be about 4%).
+
+Approaches considered:
+
+1. **The same arithmetic, 4 dimensions at a time (built).** AVX2: 4 doubles per step
+   with the same division and additions, so the levels are those of the plain loop; a
+   plane's word is one bit of each of 64 bytes, taken by two `movemask`s instead of
+   eight multiplications. Only the order in which the sums over the dimensions (Σ q²,
+   what rounding lost, the sum of the rounded numbers) add up differs, in their last
+   bits as doubles.
+2. **Floats, 8 or 16 dimensions at a time.** Twice as fast again, but a level changes
+   wherever a number lies within 1e-7 of a boundary: other planes for about one query
+   in a thousand, so answers that differ now and then. Not needed once 1 is at 4,500
+   cycles.
+3. **Unusual: keep the planes of the last queries.** A table of the last few query
+   vectors (by hash) with their planes: the same vector searched again (another filter,
+   the next page) costs nothing. Helps only repeated queries, and needs memory per
+   thread. Not built.
+4. **Make the 4-bit planes only when needed.** They are needed by every refinement
+   (`bits_refine` reads both codes), so nearly always: nothing to gain.
+
+Built: 1. `planes_avx2` next to `planes_plain` (the old function under a new name);
+`planes` picks by the processor and the switch. `bits_query` itself is untouched.
+
+## Results (2026-12-24, machine: 2 cores, Intel Xeon 2.80 GHz model 85 (Cascade Lake), bench data 384 dimensions)
+`bits_query` alone (both sets of planes, 20,000 calls): 15,390 -> 4,470 cycles.
+
+Searches, processes of both kinds in turn, 8 each, 400 queries, thread CPU time per
+search (medians; 60,000 rows of the bench's 1M):
+
+| Search | plain (main) | AVX2 | |
+|---|---|---|---|
+| target 0.95 | 74.5 us | 69.1 us | x1.08 |
+| target 0.99 | 79.4 | 71.5 | x1.11 |
+| target 0.95, cat < 50 | 62.8 | 58.6 | x1.07 |
+
+The answers of all 1,200 searches are the same, byte for byte, in all 16 processes.
+
+Command to repeat them: `python3 tools/qplanes_ab.py` (`--rows 200000` for more rows)
+
+## Tests
+So far: `unittests/test_bits.c` (new: both ways give the same planes for 7 sizes from 64
+to 4095 dimensions and 4 kinds of queries, among them numbers far beyond the cut-off,
+all zeros, a single number; step and sums equal to 1e-12 and 1e-9) passes with the
+address and undefined-behaviour sanitizers; quick run 1820/1820.
+Still to do: the gate both ways, clang, warnings, macOS and ARM64 checks, recall probes.
+
+## Changes
+- `src/ivf_bits.c`: `planes_plain` (renamed), `planes_avx2`, `planes` (choice),
+  `bits_planes` (for tests); `src/ivf_bits.h`: its declaration.
+- `unittests/test_bits.c`, `tools/qplanes_ab.py` (new).
+- Nothing in the file format, `build.sh` or the core types.
+
+## Risks and open points
+- Not bit for bit the plain loop's numbers: the step and the two sums can differ in the
+  last bits of a double (their floats, which is all a search uses, differ then about
+  once in 1e8 queries), and a level where a number falls on a boundary to 16 digits.
+  The planes were the same in every case tried.
+- Independent of exp/vector_index-tables (ready): that one changes the end of
+  `bits_query` and adds functions further down; this one changes `planes` above it and
+  the end of the header. The two should merge without conflict (not tried on one
+  branch yet).
+
+## Log (newest first)
+2026-12-24 02:20 UTC: built and measured (above). Next: gates both ways, the other
+compilers and checks, a merge with exp/vector_index-tables on a scratch branch to see
+that they fit, then `ready`.

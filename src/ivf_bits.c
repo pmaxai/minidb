@@ -1,6 +1,7 @@
 #include "ivf_bits.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if defined(__x86_64__)
@@ -218,8 +219,8 @@ float bits_code(const float *x, const float *c, const float *m, float mm, uint32
 /* q in nb bits per dimension: value = step · (u − half), half = (2^nb − 1) / 2.
  * A few large values are cut off (at cut times the usual size), as a
  * larger step would cost more on all others. Returns what is lost. */
-static double planes(const float *q, uint32_t dims, int nb, double cut, size_t pad, uint64_t *plane, double *step,
-                     double *sum) {
+static double planes_plain(const float *q, uint32_t dims, int nb, double cut, size_t pad, uint64_t *plane, double *step,
+                           double *sum) {
     double ss = 0, top = 0;
     for (uint32_t i = 0; i < dims; i++) {
         double x = fabs((double)q[i]);
@@ -255,6 +256,114 @@ static double planes(const float *q, uint32_t dims, int nb, double cut, size_t p
     }
     *sum = total;
     return lost;
+}
+
+#ifdef HAVE_X86
+/* planes_plain, 4 dimensions at a time, in doubles as there: the sums over
+ * the dimensions add up in another order, so the step and the two sums
+ * differ in their last bits (which their floats show once in some 1e8
+ * queries) and a level where a number falls on a boundary to as many
+ * digits. A plane's 64 bits: one bit of each of 64 bytes, by two movemasks.
+ * (Measured for 384 dimensions, both sets of planes of a query: 15,600
+ * cycles plain, 4,500 so; a search of 60,000 rows takes 170,000.) */
+__attribute__((target("avx2"))) static double planes_avx2(const float *q, uint32_t dims, int nb, double cut, size_t pad,
+                                                          uint64_t *plane, double *step, double *sum) {
+    const __m256d sign = _mm256_set1_pd(-0.0);
+    __m256d ss4 = _mm256_setzero_pd(), top4 = ss4;
+    double ss = 0, top = 0;
+    uint32_t i = 0;
+    for (; i + 4 <= dims; i += 4) {
+        const __m256d x = _mm256_andnot_pd(sign, _mm256_cvtps_pd(_mm_loadu_ps(q + i)));
+        ss4 = _mm256_add_pd(ss4, _mm256_mul_pd(x, x));
+        top4 = _mm256_max_pd(top4, x);
+    }
+    _Alignas(32) double t[4];
+    _mm256_store_pd(t, ss4);
+    ss = t[0] + t[1] + t[2] + t[3];
+    _mm256_store_pd(t, top4);
+    for (int k = 0; k < 4; k++) top = t[k] > top ? t[k] : top;
+    for (; i < dims; i++) {
+        const double x = fabs((double)q[i]);
+        ss += x * x;
+        if (x > top) top = x;
+    }
+    cut *= sqrt(ss / dims);
+    if (top < cut) cut = top;
+    const double half = ((1 << nb) - 1) / 2.0, st = cut > 0 ? cut / half : 1;
+    *step = st;
+    const __m256d vst = _mm256_set1_pd(st), vhalf = _mm256_set1_pd(half), v05 = _mm256_set1_pd(0.5), most = _mm256_set1_pd(2 * half),
+                  none = _mm256_setzero_pd();
+    __m256d lost4 = none, total4 = none;
+    double lost = 0, total = 0;
+    for (uint32_t w0 = 0; w0 < dims; w0 += 64) {
+        const uint32_t n = dims - w0 < 64 ? dims - w0 : 64;
+        _Alignas(32) uint8_t u8[64] = {0};
+        uint32_t k = 0;
+        for (; k + 4 <= n; k += 4) {
+            const __m256d qd = _mm256_cvtps_pd(_mm_loadu_ps(q + w0 + k));
+            __m256d x = _mm256_add_pd(_mm256_add_pd(_mm256_div_pd(qd, vst), vhalf), v05);
+            x = _mm256_min_pd(_mm256_max_pd(x, none), most); /* (as planes_plain's two ends; the cut-off takes the rest) */
+            const __m128i u = _mm256_cvttpd_epi32(x);
+            const __m256d back = _mm256_mul_pd(_mm256_sub_pd(_mm256_cvtepi32_pd(u), vhalf), vst), d = _mm256_sub_pd(back, qd);
+            lost4 = _mm256_add_pd(lost4, _mm256_mul_pd(d, d));
+            total4 = _mm256_add_pd(total4, back);
+            const __m128i b16 = _mm_packus_epi32(u, u);
+            const int four = _mm_cvtsi128_si32(_mm_packus_epi16(b16, b16));
+            memcpy(u8 + k, &four, 4);
+        }
+        for (; k < n; k++) { /* (a number of dimensions that is no multiple of 4: as planes_plain) */
+            const double qi = q[w0 + k], x = qi / st + half + 0.5;
+            const int u = x < 0 ? 0 : x >= 2 * half + 1 ? (int)(2 * half) : (int)x;
+            const double back = (u - half) * st;
+            lost += (back - qi) * (back - qi);
+            total += back;
+            u8[k] = (uint8_t)u;
+        }
+        const __m256i lo = _mm256_load_si256((const void *)u8), hi = _mm256_load_si256((const void *)(u8 + 32));
+        for (int p = 0; p < nb; p++) {
+            const __m128i by = _mm_cvtsi32_si128(7 - p); /* (bit p of every byte to its top) */
+            const uint64_t word = (uint64_t)(uint32_t)_mm256_movemask_epi8(_mm256_sll_epi16(lo, by)) |
+                                  (uint64_t)(uint32_t)_mm256_movemask_epi8(_mm256_sll_epi16(hi, by)) << 32;
+            plane[(size_t)p * pad + w0 / 64] |= word;
+        }
+    }
+    _mm256_store_pd(t, lost4);
+    lost += t[0] + t[1] + t[2] + t[3];
+    _mm256_store_pd(t, total4);
+    *sum = total + t[0] + t[1] + t[2] + t[3];
+    return lost;
+}
+#endif
+
+/* MINIDB_IVF_QPLANES=plain: the query's planes one dimension at a time, as
+ * before; otherwise with AVX2 where the processor has it. */
+static bool planes_fast(void) {
+    static int fast = -1; /* (the same for every thread) */
+    int f = __atomic_load_n(&fast, __ATOMIC_RELAXED);
+    if (f < 0) {
+        const char *env = getenv("MINIDB_IVF_QPLANES");
+        f = 0;
+#ifdef HAVE_X86
+        f = !(env && strcmp(env, "plain") == 0) && __builtin_cpu_supports("avx2");
+#else
+        (void)env;
+#endif
+        __atomic_store_n(&fast, f, __ATOMIC_RELAXED);
+    }
+    return f;
+}
+
+double bits_planes(int way, const float *q, uint32_t dims, int nb, double cut, size_t pad, uint64_t *plane, double *step,
+                   double *sum) {
+#ifdef HAVE_X86
+    if (way > 0 && __builtin_cpu_supports("avx2")) return planes_avx2(q, dims, nb, cut, pad, plane, step, sum);
+#endif
+    (void)way;
+    return planes_plain(q, dims, nb, cut, pad, plane, step, sum);
+}
+
+static double planes(const float *q, uint32_t dims, int nb, double cut, size_t pad, uint64_t *plane, double *step, double *sum) {
+    return bits_planes(planes_fast(), q, dims, nb, cut, pad, plane, step, sum);
 }
 
 void bits_query(BitQuery *b, const float *q, uint32_t dims, Arena *a) {

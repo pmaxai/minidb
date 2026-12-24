@@ -27,6 +27,35 @@ static double half_d2(const float *x, const float *q, uint32_t n) {
     return s / 2;
 }
 
+/* A query's planes made 4 dimensions at a time (bits_planes way 1) are
+ * the planes made one by one: the same bits; the step and the two sums
+ * over the dimensions as near as their order of adding allows. (Random numbers
+ * of its own: the tests below keep theirs.) */
+static void query_planes(uint32_t dims, int kind) {
+    static uint64_t own = 99;
+    float *q = malloc(sizeof(float) * dims);
+    for (uint32_t i = 0; i < dims; i++) {
+        own = own * 6364136223846793005ULL + 1442695040888963407ULL;
+        const double u = (double)(own >> 11) / 9007199254740992.0 - 0.5;
+        /* 0: all alike; 1: a few far beyond the cut-off; 2: zeros; 3: one number only */
+        q[i] = kind == 0 ? (float)(u * 0.2) : kind == 1 ? (float)(i % 37 == 5 ? u * 40 : u * 0.1) : kind == 2 ? 0 : i == dims / 2 ? 3.5f : 0;
+    }
+    const size_t pad = ((size_t)(dims + 63) / 64 + 7) / 8 * 8;
+    for (int set = 0; set < 2; set++) {
+        const int nb = set ? 6 : 4;
+        const double cut = set ? 5 : 4;
+        uint64_t *one = calloc(pad * 6, 8), *two = calloc(pad * 6, 8);
+        double step1, step2, sum1, sum2;
+        const double lost1 = bits_planes(0, q, dims, nb, cut, pad, one, &step1, &sum1);
+        const double lost2 = bits_planes(1, q, dims, nb, cut, pad, two, &step2, &sum2);
+        CHECK(memcmp(one, two, pad * 6 * 8) == 0);
+        CHECK(fabs(step1 - step2) <= 1e-12 * step1); /* (from Σ q², added up in another order) */
+        CHECK(fabs(sum1 - sum2) <= 1e-9 * step1 * dims * 64 && fabs(lost1 - lost2) <= 1e-9 * (lost1 + 1e-30));
+        free(one), free(two);
+    }
+    free(q);
+}
+
 /* Rows around a centroid c, a query near it (near) or anywhere. */
 static void try(uint32_t dims, float spread, bool near) {
     enum { ROWS = 4000 };
@@ -99,6 +128,10 @@ static void try(uint32_t dims, float spread, bool near) {
 
 int main(void) {
     CHECK(bits_stride(63) == 0 && bits_stride(384) == 64 && bits_stride2(384) == 128);
+    for (int kind = 0; kind < 4; kind++) {
+        const uint32_t sizes[] = {64, 100, 384, 385, 1025, 2048, 4095};
+        for (size_t i = 0; i < sizeof sizes / sizeof *sizes; i++) query_planes(sizes[i], kind);
+    }
     const uint32_t dims[] = {64, 100, 384, 385, 512, 768, 1025};
     for (size_t i = 0; i < sizeof dims / sizeof *dims; i++) {
         try(dims[i], 0.45f, true);

@@ -63,5 +63,11 @@ uint32_t bits_scan(const BitQuery *b, const uint8_t *codes, uint32_t n, float ba
 /* The estimate for one row from both codes; *err: its error for
  * √(|q − c|² + round2) = 1. */
 float bits_refine(const BitQuery *b, const uint8_t *code, const uint8_t *code2, float base, float *err);
+/* For tests: a query's nb planes (pad words apart, zeroed by the caller), its
+ * step and the sum of its rounded numbers; returns what the rounding lost.
+ * way 0: one dimension at a time; 1: with AVX2 if the processor has it (as
+ * bits_query makes them unless MINIDB_IVF_QPLANES=plain). */
+double bits_planes(int way, const float *q, uint32_t dims, int nb, double cut, size_t pad, uint64_t *plane, double *step,
+                   double *sum);
 
 #endif
