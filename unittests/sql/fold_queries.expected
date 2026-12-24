@@ -51,7 +51,7 @@
 {"ok": false, "error": {"code": "no_such_column", "message": "no such column: v.rowid", "line": 52, "column": 8, "hint": "columns of v: k, dbl, b"}}
 {"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 53, "column": 8, "hint": "columns of v: k, dbl, b"}}
 {"ok": false, "error": {"code": "no_such_column", "message": "no such column: v.a", "line": 54, "column": 8, "hint": "did you mean 'k' or 'b'? columns of v: k, dbl, b"}}
-{"ok": false, "error": {"code": "no_such_column", "message": "no such column: tt.id", "line": 55, "column": 8, "hint": "check the column name and the tables in FROM"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: tt.id", "line": 55, "column": 8, "hint": "did you mean 's'? tables in FROM: s; did you mean 'id'? columns of s: id"}}
 {"ok": false, "error": {"code": "ambiguous_column", "message": "ambiguous column name: k", "line": 56, "column": 8, "hint": "qualify the name: x.k, y.k"}}
 {"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 57, "column": 27, "hint": "columns of t: id, a, b, c"}}
 {"ok": false, "error": {"code": "no_such_function", "message": "no such function: nosuch", "line": 58, "column": 28, "hint": "no function with a similar name exists; check the name"}}

@@ -18,5 +18,5 @@
 {"ok": true, "columns": ["count(*)", "sum(id)", "sum(amount)"], "rows": [[393, 77663, 97035]]}
 {"ok": true, "columns": ["id"], "rows": []}
 {"ok": false, "error": {"code": "no_such_column", "message": "no such column: nope", "line": 22, "column": 48, "hint": "columns of c: id, city"}}
-{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 23, "column": 1, "hint": "see the message; error codes are listed in docs/USAGE.md"}}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 23, "column": 1, "hint": "the result does not fit in 64 bits: total(x) and x * 1.0 count in REAL numbers"}}
 {"ok": true, "columns": ["count(*)", "sum(id)", "sum(amount)"], "rows": [[393, 77663, 97035]]}

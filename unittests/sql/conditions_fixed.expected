@@ -6,8 +6,8 @@
 {"ok": true, "columns": ["a", "b"], "rows": []}
 {"ok": true, "columns": ["count(*)"], "rows": [[0]]}
 {"ok": true, "columns": ["x"], "rows": []}
-{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 10, "column": 1, "hint": "see the message; error codes are listed in docs/USAGE.md"}}
-{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 11, "column": 1, "hint": "see the message; error codes are listed in docs/USAGE.md"}}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 10, "column": 1, "hint": "the result does not fit in 64 bits: total(x) and x * 1.0 count in REAL numbers"}}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 11, "column": 1, "hint": "the result does not fit in 64 bits: total(x) and x * 1.0 count in REAL numbers"}}
 {"ok": true, "columns": ["a", "b", "x"], "rows": [[1, 2, null], [2, 3, null]]}
 {"ok": true, "columns": ["a", "(SELECT count(*) FROM t y WHERE x.b = 2 AND y.b > 1)"], "rows": [[1, 2], [2, 0]]}
 {"ok": true, "columns": ["a", "(SELECT count(*) FROM t y WHERE x.b = 2 AND (SELECT x.a) = 1)"], "rows": [[1, 2], [2, 0]]}

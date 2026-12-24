@@ -14,4 +14,4 @@
 {"ok": true, "columns": ["count(*)", "count(a.id)", "count(b.id)"], "rows": [[182, 171, 182]]}
 {"ok": true, "columns": ["count(*)"], "rows": [[0]]}
 {"ok": true, "columns": ["count(*)"], "rows": [[0]]}
-{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 18, "column": 1, "hint": "see the message; error codes are listed in docs/USAGE.md"}}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 18, "column": 1, "hint": "the result does not fit in 64 bits: total(x) and x * 1.0 count in REAL numbers"}}

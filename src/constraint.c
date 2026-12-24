@@ -747,7 +747,7 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
                 break;
             }
             if (oc != OC_REPLACE) {
-                if (xk >= 0) return xkey_error(t, &cs->xkeys[xk], vals[i], off, err);
+                if (xk >= 0) return xkey_error(&cs->ctx, t, &cs->xkeys[xk], vals[i], off, err);
                 return key ? key_error(cs, key, vals[i], off, err) : rowid_error(cs, vals[i], off, err);
             }
             if (r >= 0) { /* REPLACE deletes the older row */

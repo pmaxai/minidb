@@ -93,6 +93,10 @@ void db_error_default_hint(DbError *e) {
         {"columns assigned", "expected as many values as columns: SET (a, b) = (1, 2) or = (SELECT x, y …)"},
         {"sub-select returns", "expected a subquery with that many columns; as a value it has one: name the column wanted instead of *"},
     };
+    if (strcmp(e->message, "integer overflow") == 0) {
+        db_error_hint(e, "the result does not fit in 64 bits: total(x) and x * 1.0 count in REAL numbers");
+        return;
+    }
     for (size_t i = 0; e->code && strcmp(e->code, "syntax_error") == 0 && i < sizeof says / sizeof *says; i++) {
         if (strstr(e->message, says[i].part)) {
             db_error_hint(e, "%s", says[i].hint);

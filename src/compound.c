@@ -511,7 +511,7 @@ static bool run_cores(Db *db, Select *w, size_t need, RowSink *sink, DbError *er
     VEC(RowBuf) bufs = {0};
     for (Select *c = core; ok && c->next; c = c->next) {
         Select *right = c->next;
-        RowBuf rb = {.a = a, .ncols = acc.ncols, .names = acc.names, .op = op_name(c->next_op), .aff = acc.aff};
+        RowBuf rb = {.a = a, .ncols = acc.ncols, .names = acc.names, .op = op_name(c->next_op), .off = c->next->off, .aff = acc.aff};
         RowSink rsk = {.begin = buf_begin, .row = buf_row, .ud = &rb, .err = err, .typed = sink->typed};
         const bool full = need && have >= need;
         rb.enough = need && !full ? need - have : 0;

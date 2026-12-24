@@ -19,7 +19,7 @@
 {"ok": true, "columns": ["id", "g"], "rows": [[7, "7:1"], [8, "8:2"], [9, "9:3"]]}
 {"ok": true, "columns": ["id", "k", "n", "m", "u", "g", "h"], "rows": [[1, "xinteger7.0", 5, 3.0, 10, "1:5", 3], [2, "yinteger8.0", 40, 2.0, 20, "2:40", 4], [4, "z", 4, 4.0, null, "4:4", 3], [6, "o", 1, null, 21, "6:1", 3], [7, "s", 1, null, 22, "7:1", 3], [8, null, 2, null, null, "8:2", 3], [9, null, 3, null, null, "9:3", 3]]}
 {"ok": true, "columns": ["name", "seq"], "rows": [["t", 9]]}
-{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 28, "column": 1, "hint": "see the message; error codes are listed in docs/USAGE.md"}}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 28, "column": 1, "hint": "the result does not fit in 64 bits: total(x) and x * 1.0 count in REAL numbers"}}
 {"ok": true, "columns": ["changes()", "total_changes()"], "rows": [[0, 20]]}
 {"ok": false, "error": {"code": "no_such_column", "message": "no such column: rowid", "line": 30, "column": 29, "hint": "check the column name and the tables in FROM"}}
 {"ok": true, "changes": 0}

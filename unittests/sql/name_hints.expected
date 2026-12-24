@@ -1,10 +1,30 @@
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
-{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nmae", "line": 5, "column": 8, "hint": "did you mean 'name'? columns of users: id, name"}}
-{"ok": false, "error": {"code": "no_such_table", "message": "no such table: user", "line": 6, "column": 15, "hint": "did you mean 'users'? tables: users, orders, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
-{"ok": false, "error": {"code": "no_such_function", "message": "no such function: uper", "line": 7, "column": 8, "hint": "did you mean upper()?"}}
-{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nme", "line": 8, "column": 8, "hint": "did you mean 'name'? columns available here: id, name, user_id"}}
-{"ok": false, "error": {"code": "no_such_function", "message": "no such function: cont", "line": 9, "column": 8, "hint": "did you mean count()?"}}
-{"ok": false, "error": {"code": "no_such_column", "message": "table users has no column named nam", "line": 10, "column": 20, "hint": "did you mean 'name'? columns of users: id, name"}}
-{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nme", "line": 11, "column": 18, "hint": "did you mean 'name'? columns of users: id, name"}}
-{"ok": false, "error": {"code": "no_such_table", "message": "no such table: recnt", "line": 12, "column": 41, "hint": "did you mean 'recent'? tables: users, orders, recent, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: index 'low'", "line": 6, "column": 1, "hint": "table users already has a row with the key \"ann\" of the index low: CREATE UNIQUE INDEX low on users(lower(name)) where name is not null"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: index 'two'", "line": 9, "column": 1, "hint": "table orders already has a row with the key 5, 5.0 of the index two: CREATE UNIQUE INDEX two on orders(user_id, total * 2)"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: user.name", "line": 10, "column": 8, "hint": "did you mean 'users'? tables in FROM: users; did you mean 'name'? columns of users: id, name, email"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: usr.nme", "line": 11, "column": 8, "hint": "did you mean 'users'? tables in FROM: users, orders; did you mean 'name'? columns of users: id, name, email"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: x.id", "line": 12, "column": 8, "hint": "did you mean 'u' or 'o'? tables in FROM: u, o; did you mean 'id'? columns of users: id, name, email"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: zzzzz.total", "line": 13, "column": 8, "hint": "tables in FROM: u, o; did you mean 'total'? columns available here: id, name, email, user_id, total"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: orders.id", "line": 14, "column": 8, "hint": "tables in FROM: q; did you mean 'a'? columns of (subquery): a"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: z.a", "line": 15, "column": 8, "hint": "did you mean 'a'? columns of (subquery): a"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: o.name", "line": 16, "column": 25, "hint": "tables in FROM: users; did you mean 'name'? columns of users: id, name, email"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: q.id", "line": 17, "column": 8, "hint": "tables in FROM: users; did you mean 'id'? columns of users: id, name, email"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: users.id", "line": 18, "column": 8, "hint": "table users has the alias u here: u.id"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: v.a", "line": 19, "column": 34, "hint": "did you mean 'w'? tables in FROM: w; did you mean 'a'? columns of w: a"}}
+{"ok": false, "error": {"code": "no_such_function", "message": "no such function: conut", "line": 20, "column": 8, "hint": "did you mean count()?"}}
+{"ok": false, "error": {"code": "no_such_function", "message": "no such function: dtae", "line": 21, "column": 8, "hint": "did you mean date()?"}}
+{"ok": false, "error": {"code": "no_such_function", "message": "no such function: highlihgt", "line": 22, "column": 8, "hint": "did you mean highlight()?"}}
+{"ok": false, "error": {"code": "no_such_function", "message": "no such function: json_gorup_array", "line": 23, "column": 8, "hint": "did you mean json_group_array()?"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table-valued function: json_ecah", "line": 24, "column": 19, "hint": "did you mean 'json_each'? table-valued functions: json_each, json_tree, read_vectors, pragma_table_info, pragma_table_xinfo, pragma_table_list, pragma_index_list, pragma_index_info, pragma_index_xinfo"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table-valued function: jsn_each", "line": 25, "column": 26, "hint": "did you mean 'json_each'? table-valued functions: json_each, json_tree, read_vectors, pragma_table_info, pragma_table_xinfo, pragma_table_list, pragma_index_list, pragma_index_info, pragma_index_xinfo"}}
+{"ok": false, "error": {"code": "no_such_function", "message": "no such window function: row_nubmer", "line": 26, "column": 8, "hint": "window functions: row_number(), rank(), dense_rank(), percent_rank(), cume_dist(), ntile(n), lag(x[, n[, default]]), lead(…), first_value(x), last_value(x), nth_value(x, n)"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "table users has 3 columns but 2 values were supplied", "line": 27, "column": 1, "hint": "expected 3 values per row, found 2; columns of users: id, name, email (to leave some out, name the others: INSERT INTO users (…))"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "1 values for 2 columns", "line": 28, "column": 1, "hint": "expected 2 values per row, found 1; the columns named: id, name"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "table orders has 3 columns but 1 values were supplied", "line": 29, "column": 20, "hint": "expected 3 values per row, found 1; columns of orders: id, user_id, total (to leave some out, name the others: INSERT INTO orders (…))"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "SELECTs to the left and right of UNION do not have the same number of result columns", "line": 30, "column": 16, "hint": "expected as many columns in every SELECT of UNION, INTERSECT and EXCEPT: add NULL AS name where one is missing"}}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 31, "column": 1, "hint": "the result does not fit in 64 bits: total(x) and x * 1.0 count in REAL numbers"}}

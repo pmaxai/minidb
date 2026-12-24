@@ -55,6 +55,7 @@ typedef struct CteGen {
     size_t steps, bytes;
     bool batch;          /* the recursive select runs for many rows at once (batch_step) */
     RowBulk bulk;        /* (the rows of a long recursion lie together) */
+    uint32_t step_off; /* where the recursive select that runs begins */
 } Rec;
 
 enum { FEW_ROWS = 256, BATCH = 4096 };
@@ -200,7 +201,7 @@ static bool step_begin(RowSink *k, int ncols, const char *const *names) {
     (void)names;
     Rec *rc = k->ud;
     if (ncols != rc->ncols) {
-        return db_error(k->err, "syntax_error", ERR_AT_STATEMENT,
+        return db_error(k->err, "syntax_error", rc->step_off,
                         "SELECTs to the left and right of UNION do not have the same number of result columns");
     }
     return true;
@@ -420,6 +421,7 @@ static bool gen_more(Rec *rc) {
     c->working = work;
     CtesHidden hidden = ctes_hide(rc->db, c->scope); /* (also when the rows are made on demand) */
     for (Select *s = rc->first_step; s && ok; s = s->next) {
+        rc->step_off = s->off;
         ok = run_select(rc->db, s, &step_sink, rc->err, rc->parent);
         if (s->correlated) cte_reader_correlated(c, rc->reader);
     }
