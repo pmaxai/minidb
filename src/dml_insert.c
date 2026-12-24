@@ -6,6 +6,7 @@
 #include "keyidx.h"
 #include "rows.h"
 #include "store.h"
+#include "fkey.h"
 #include "trigger.h"
 #include "vcache.h"
 
@@ -284,6 +285,7 @@ bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     Row **placed = arena_alloc(b->a, sizeof(Row *) * (n + 1));
     if (db->ret) cs.later = arena_alloc(b->a, n + 1);
     if (!cons_check(&cs, b->rows.items, rowids, n, gone, skip, b->ins->conflict, true, false, b->off, err)) {
+        const bool notes = fk_noting(db);
         db->failed = is_constraint_error(err) ? cs.failed : OC_NONE;
         if (cs.done_rows) db->last_insert_rowid = cs.done_rowid; /* (SQLite had stored those before) */
         if (db->failed == OC_FAIL) { /* the rows before the failing one stay */
@@ -291,8 +293,10 @@ bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
             for (size_t r = 0; r < cs.at; r++) {
                 if (skip[r]) continue;
                 if (!placed[r]) table_insert_rowid(t, b->rows.items[r], rowids[r]);
+                if (notes) fk_row(db, t, NULL, placed[r] ? placed[r] : t->rows.items[t->rows.len - 1], NULL);
                 db->last_insert_rowid = rowids[r];
             }
+            for (size_t i = 0; notes && i < cs.ngone; i++) fk_row(db, t, old[i], NULL, NULL);
             let_go(old, cs.ngone);
             if (cs.done_rows && t->fts && !t->partial) fts_index_get(t, &db->stmt_arena);
             db->partial |= cs.done_rows > 0;
@@ -304,6 +308,18 @@ bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
         flags_unset(gone, cs.gone, cs.ngone);
         flags_give(&db->flags, gone);
     }
+    bool late;
+    if (!fk_rows_ok(db, t, b->rows.items, rowids, skip, n, NULL, &late, err)) {
+        /* (but for a single row, SQLite looks when they are stored) */
+        const bool single = !late && !replaces && b->ins->nrows == 1 && !b->ins->select && !b->ins->nups;
+        for (size_t r = n; r-- > 0 && !single;) {
+            if (skip[r]) continue;
+            db->last_insert_rowid = rowids[r];
+            break;
+        }
+        return false;
+    }
+    const bool notes = fk_noting(db);
     Row **old = take_replaced(t, &cs, b->rows.items, rowids, skip, n, placed);
     /* changes = rows inserted, also new rows a later one replaced */
     const long long changes = (long long)cs.done_rows;
@@ -318,8 +334,10 @@ bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
         }
         if (!placed[r]) table_insert_bulk(bulk, t, b->rows.items[r], rowids[r]);
         ret_add(db, placed[r] ? placed[r] : t->rows.items[t->rows.len - 1]);
+        if (notes) fk_row(db, t, NULL, placed[r] ? placed[r] : t->rows.items[t->rows.len - 1], NULL);
         db->last_insert_rowid = rowids[r]; /* (last_insert_rowid()) */
     }
+    for (size_t i = 0; notes && i < cs.ngone; i++) fk_row(db, t, old[i], NULL, NULL);
     let_go(old, cs.ngone);
     if (t->autoinc && cs.auto_max > t->last_rowid) t->last_rowid = cs.auto_max;
     /* keyword index: new rows are indexed now, not at the next query */
@@ -355,7 +373,7 @@ bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
         if (!upsert_check(db, b->t, &ins->ups[k], err)) return false;
     }
     long long changes = 0;
-    if (!b->t->triggers.len && upsert_bulk(db, b, &changes, err)) {
+    if (!b->t->triggers.len && !fk_matters(db, b->t) && upsert_bulk(db, b, &changes, err)) {
         if (!err->set) out_changes(out, changes);
         return !err->set;
     }
@@ -479,9 +497,17 @@ bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
     if (t->triggers.len && !trig_set(db, t, ST_INSERT, NULL, &trig, err)) return false;
     TrigSet updates = {0}; /* (DO UPDATE starts UPDATE triggers) */
     if (t->triggers.len && ins->nups && !trig_set(db, t, ST_UPDATE, NULL, &updates, err)) return false;
-    const bool by_row = trig_any(&trig) || trig_any(&updates);
+    FkPlan fk;
+    if (!fk_plan(db, t, ST_INSERT, NULL, NULL, ins->conflict, ins->table_off, &fk, err)) return false;
+    for (int k = 0; k < ins->nups && fk < FK_AFTER && ins->ups[k].do_update; k++) { /* (what its UPDATE is in for) */
+        const Update u = {.table = ins->table, .cols = ins->ups[k].cols, .n = ins->ups[k].n};
+        FkPlan then;
+        if (!fk_plan(db, t, ST_UPDATE, &u, NULL, OC_ABORT, ins->table_off, &then, err)) return false;
+        if (then >= FK_AFTER) fk = FK_BY_ROW;
+    }
+    const bool by_row = trig_any(&trig) || trig_any(&updates) || fk == FK_BY_ROW;
     if (t->view_sql) return trig_any(&trig) ? trig_view_insert(db, ins, &trig, st->off, out, err) : view_write_error(t, ins->table_off, err);
-    if (ins->batch && (t->conflicts || t->triggers.len)) return db_error(err, "internal_error", st->off, "one row at a time");
+    if (ins->batch && (t->conflicts || t->triggers.len || fk > FK_BEFORE || fk_reads_itself(db, t))) return db_error(err, "internal_error", st->off, "one row at a time");
     if (is_fts_command(t, ins)) return fts_command(db, t, ins, out, err);
     t = table_for_write(db, t);
     /* without a column list: every column except the generated ones */
@@ -528,9 +554,17 @@ bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
     }
     if (ok) {
         b.off = st->off;
+        const bool noted = !by_row && !fk_noting(db) && (fk == FK_AFTER || (b.rows.len > 1 && (ins->nups || ins->conflict == OC_FAIL) && fk_matters(db, t)));
+        if (noted) { /* (the table is copied: its rows as they were stay) */
+            const char *name = arena_strndup(a, t->name, strlen(t->name));
+            fk_open(db);
+            txn_stmt_begin(db);
+            b.t = t = table_for_write(db, db_table(db, name));
+        }
         ok = by_row          ? trig_insert(db, &b, &trig, out, err)
              : ins->nups     ? insert_upsert(db, &b, out, err)
                              : insert_store(db, &b, out, err);
+        if (noted) ok = fk_end(db, ok, err);
     }
     if (ok && !ins->nups && b.rows.len && (!by_row || (t = db_table_in(db, ins->table, ins->schema)))) { /* (another version now) */
         bool vectors = false;

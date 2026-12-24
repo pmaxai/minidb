@@ -41,6 +41,31 @@ bool trig_view_update(Db *db, Update *u, const TrigSet *s, uint32_t off, Output 
 bool trig_view_delete(Db *db, Delete *d, const TrigSet *s, Output *out, DbError *err);
 void trig_free(Db *db);
 
+/* What a foreign key does to other rows (fkey.c): the statements of text (a
+ * CREATE TRIGGER on t), once, for a row that changed or went (now NULL).
+ * Unlike a trigger it may start while it runs (a tree is deleted by one). */
+bool trig_action(Db *db, const Table *t, const char *text, const Row *old, const Row *now, DbError *err);
+
+/* As if a trigger ran (what goes on from table to table without one): false
+ * if that is too deep. */
+bool trig_enter(Db *db, DbError *err);
+void trig_leave(Db *db);
+
+/* A statement inside another: what belongs to the outer one waits in n.
+ * ret: the rows changed are still the outer statement's (RETURNING). */
+typedef struct Nest {
+    Arena arena;
+    struct BoundPaths *xpaths;
+    __typeof__(((Db *)0)->temps) temps;
+    __typeof__(((Db *)0)->ctes) ctes;
+    __typeof__(((Db *)0)->sub_groups) groups;
+    bool memo;
+    struct RetRows *ret;
+    __typeof__(((Db *)0)->plan) plan;
+} Nest;
+void nest_begin(Db *db, Nest *n, bool ret);
+void nest_end(Db *db, Nest *n);
+
 /* ---- trigger_ddl.c ---- */
 bool exec_create_trigger(Db *db, const Stmt *st, const char *text, Output *out, DbError *err);
 bool exec_drop_trigger(Db *db, const Stmt *st, Output *out, DbError *err);

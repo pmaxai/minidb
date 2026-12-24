@@ -9,11 +9,14 @@
 #include "cacheset.h"
 #include "cold.h"
 #include "embed.h"
+#include "fkey.h"
 #include "func_json.h"
 #include "parser.h"
 #include "store.h"
 
-enum { DEPTH_MAX = 100 }; /* triggers started by statements of triggers */
+/* Triggers (and actions of foreign keys) started by statements of others:
+ * as deep as SQLite, but no deeper than fits the stack. */
+enum { DEPTH_MAX = 1000, STACK_MOST = 5 << 20, ARENAS_KEPT = 16 };
 
 /* A trigger parsed: only copies of it run. */
 typedef struct TrigProg {
@@ -26,8 +29,9 @@ typedef struct TrigProg {
 struct Trig {
     VEC(TrigProg *) progs;
     VEC(const TrigProg *) running; /* innermost last */
-    Arena *arenas[DEPTH_MAX * 2 + 2]; /* of the statements inside others, by depth */
+    VEC(Arena *) arenas; /* of the statements inside others, by depth (NULL: none yet) */
     int depth;
+    uintptr_t base; /* the stack where depth is 0 */
     bool ignored; /* RAISE(IGNORE) ends the running trigger, not the statement */
 };
 
@@ -46,23 +50,24 @@ void trig_free(Db *db) {
     }
     vec_free(&g->progs);
     vec_free(&g->running);
-    for (size_t i = 0; i < sizeof g->arenas / sizeof *g->arenas; i++) {
-        if (g->arenas[i]) arena_free(g->arenas[i]);
-        free(g->arenas[i]);
+    for (size_t i = 0; i < g->arenas.len; i++) {
+        if (g->arenas.items[i]) arena_free(g->arenas.items[i]);
+        free(g->arenas.items[i]);
     }
+    vec_free(&g->arenas);
     free(g);
     db->trig = NULL;
 }
 
 static bool same(const char *a, const char *b) { return ascii_casecmp_n(a, strlen(a), b, strlen(b)) == 0; }
 
-static const TrigProg *program(Db *db, const Trigger *t, DbError *err) {
+static const TrigProg *program(Db *db, const char *sql, const char *name, DbError *err) {
     struct Trig *g = state(db);
     for (size_t i = 0; i < g->progs.len; i++) {
-        if (strcmp(g->progs.items[i]->sql, t->sql) == 0) return g->progs.items[i];
+        if (strcmp(g->progs.items[i]->sql, sql) == 0) return g->progs.items[i];
     }
     TrigProg *p = xcalloc(1, sizeof *p);
-    p->sql = xstrndup(t->sql, strlen(t->sql));
+    p->sql = xstrndup(sql, strlen(sql));
     arena_init(&p->a, 16 * 1024);
     DbError perr = {0};
     const Stmt *st = parse_statement(&p->a, p->sql, strlen(p->sql), &perr);
@@ -70,7 +75,7 @@ static const TrigProg *program(Db *db, const Trigger *t, DbError *err) {
         arena_free(&p->a);
         free(p->sql);
         free(p);
-        db_error(err, "internal_error", ERR_AT_STATEMENT, "the definition of trigger %s cannot be read", t->name);
+        db_error(err, "internal_error", ERR_AT_STATEMENT, "the definition of trigger %s cannot be read", name);
         return NULL;
     }
     p->def = st->trigger;
@@ -93,7 +98,7 @@ bool trig_set(Db *db, const Table *t, StmtKind event, const Update *u, TrigSet *
     for (size_t i = t->triggers.len; i-- > 0;) { /* (the newest first) */
         const Trigger *x = &t->triggers.items[i];
         if (x->event != (int)event) continue;
-        const TrigProg *p = program(db, x, err);
+        const TrigProg *p = program(db, x->sql, x->name, err);
         if (!p) return false;
         if (u && !sets_one_of(u, p->def)) continue;
         s->at[p->def->time][s->n[p->def->time]++] = p;
@@ -103,21 +108,10 @@ bool trig_set(Db *db, const Table *t, StmtKind event, const Update *u, TrigSet *
 
 /* ---- a statement inside another ---- */
 
-typedef struct Nest {
-    Arena arena;
-    struct BoundPaths *xpaths;
-    __typeof__(((Db *)0)->temps) temps;
-    __typeof__(((Db *)0)->ctes) ctes;
-    __typeof__(((Db *)0)->sub_groups) groups;
-    bool memo;
-    struct RetRows *ret;
-    __typeof__(((Db *)0)->plan) plan;
-} Nest;
-
-/* ret: the rows changed are still the outer statement's (RETURNING). */
-static void nest_begin(Db *db, Nest *n, bool ret) {
+void nest_begin(Db *db, Nest *n, bool ret) {
     struct Trig *g = state(db);
-    Arena **own = &g->arenas[g->depth++];
+    if ((size_t)g->depth == g->arenas.len) vec_push(&g->arenas, NULL);
+    Arena **own = &g->arenas.items[g->depth++];
     if (!*own) {
         *own = xmalloc(sizeof **own);
         arena_init(*own, 32 * 1024);
@@ -134,7 +128,7 @@ static void nest_begin(Db *db, Nest *n, bool ret) {
     json_statement_start(); /* (marks are addresses of texts, which come again) */
 }
 
-static void nest_end(Db *db, Nest *n) {
+void nest_end(Db *db, Nest *n) {
     struct Trig *g = db->trig;
     for (size_t i = 0; i < db->temps.len; i++) table_free(db->temps.items[i]);
     vec_free(&db->temps);
@@ -146,7 +140,8 @@ static void nest_end(Db *db, Nest *n) {
     cache_end();
     json_statement_start();
     arena_reset(&db->stmt_arena);
-    *g->arenas[--g->depth] = db->stmt_arena;
+    Arena *own = g->arenas.items[--g->depth];
+    *own = db->stmt_arena;
     db->stmt_arena = n->arena;
     db->xpaths = n->xpaths;
     db->temps = n->temps;
@@ -155,6 +150,11 @@ static void nest_end(Db *db, Nest *n) {
     db->memo = n->memo;
     db->ret = n->ret;
     db->plan = n->plan;
+    if (g->depth >= ARENAS_KEPT) { /* (a deep one is rare) */
+        arena_free(own);
+        free(own);
+        g->arenas.items[g->depth] = NULL;
+    }
 }
 
 /* ---- the statements of a trigger ---- */
@@ -222,6 +222,43 @@ static bool run_program(Db *db, const TrigProg *p, const TrigRow *nw, const Trig
     return ok;
 }
 
+static bool room_for_more(const struct Trig *g, DbError *err) {
+    const char here = 0;
+    const uintptr_t at = (uintptr_t)&here, used = at > g->base ? at - g->base : g->base - at;
+    if (g->running.len < DEPTH_MAX && used < STACK_MOST) return true;
+    db_error(err, "too_complex", ERR_AT_STATEMENT, "too many levels of trigger recursion");
+    db_error_hint(err, "triggers (and ON DELETE, ON UPDATE of foreign keys) may start each other at most %zu levels deep here", g->running.len);
+    return false;
+}
+
+bool trig_enter(Db *db, DbError *err) {
+    struct Trig *g = state(db);
+    const char here = 0;
+    if (!g->depth) g->base = (uintptr_t)&here;
+    if (!room_for_more(g, err)) return false;
+    vec_push(&g->running, NULL);
+    return true;
+}
+
+void trig_leave(Db *db) { db->trig->running.len--; }
+
+/* A failed statement of p: where, and as SQLite says it. */
+static void place_error(const TrigProg *p, DbError *err) {
+    if (!err->set) db_error(err, "internal_error", ERR_AT_STATEMENT, "statement failed");
+    if (strncmp(err->message, "no such table: ", 15) == 0 && !strstr(err->message, "main.")) {
+        char what[sizeof err->message];
+        snprintf(what, sizeof what, "%s", err->message + 15);
+        snprintf(err->message, sizeof err->message, "no such table: main.%.200s", what);
+    }
+    if (err->off != ERR_AT_STATEMENT) { /* (a place in the trigger's text) */
+        err->off = ERR_AT_STATEMENT;
+        const size_t had = strlen(err->hint);
+        char was[sizeof err->hint];
+        memcpy(was, err->hint, had + 1);
+        db_error_hint(err, "in trigger %s of %s%s%s", p->def->name, p->def->table, had ? ": " : "", was);
+    }
+}
+
 /* The triggers of one time for one row. *skip: RAISE(IGNORE), the row is
  * left as it is. */
 static bool fire(Db *db, const TrigSet *s, TrigTime time, const TrigRow *nw, const TrigRow *old, OnConflict oc, bool *skip, DbError *err) {
@@ -234,29 +271,13 @@ static bool fire(Db *db, const TrigSet *s, TrigTime time, const TrigRow *nw, con
         bool busy = false;
         for (size_t k = 0; k < g->running.len; k++) busy |= g->running.items[k] == p;
         if (busy) continue;
-        if (g->running.len >= DEPTH_MAX) {
-            db_error(err, "too_complex", ERR_AT_STATEMENT, "too many levels of trigger recursion");
-            db_error_hint(err, "triggers may start each other at most %d levels deep", DEPTH_MAX);
-            return false;
-        }
+        if (!room_for_more(g, err)) return false;
         vec_push(&g->running, p);
         ok = run_program(db, p, nw, old, oc, err);
         g->running.len--;
         db->last_insert_rowid = last;
         db->last_changes = changes;
-        if (!ok && !err->set) db_error(err, "internal_error", ERR_AT_STATEMENT, "statement failed");
-        if (!ok && strncmp(err->message, "no such table: ", 15) == 0 && !strstr(err->message, "main.")) { /* (as SQLite says it here) */
-            char what[sizeof err->message];
-            snprintf(what, sizeof what, "%s", err->message + 15);
-            snprintf(err->message, sizeof err->message, "no such table: main.%.200s", what);
-        }
-        if (!ok && err->off != ERR_AT_STATEMENT) { /* (a place in the trigger's text) */
-            err->off = ERR_AT_STATEMENT;
-            const size_t had = strlen(err->hint);
-            char was[sizeof err->hint];
-            memcpy(was, err->hint, had + 1);
-            db_error_hint(err, "in trigger %s of %s%s%s", p->def->name, p->def->table, had ? ": " : "", was);
-        }
+        if (!ok) place_error(p, err);
     }
     if (!ok && g->ignored) {
         g->ignored = false;
@@ -269,10 +290,36 @@ static bool fire(Db *db, const TrigSet *s, TrigTime time, const TrigRow *nw, con
 
 /* ---- the rows of a statement ---- */
 
-static const char *const *column_names(Db *db, const Table *t) {
-    const char **names = arena_alloc(&db->stmt_arena, sizeof *names * (size_t)(t->ncols + 1));
-    for (int i = 0; i < t->ncols; i++) names[i] = arena_strndup(&db->stmt_arena, t->cols[i].name, strlen(t->cols[i].name));
-    return names;
+/* What NEW or OLD stands for: a row of t. */
+static TrigRow row_of(Db *db, const Table *t, const Value *vals, Value rowid) {
+    Arena *a = &db->stmt_arena;
+    const char **names = arena_alloc(a, sizeof *names * (size_t)(t->ncols + 1));
+    int *colls = arena_alloc(a, sizeof *colls * (size_t)(t->ncols + 1));
+    for (int i = 0; i < t->ncols; i++) {
+        names[i] = arena_strndup(a, t->cols[i].name, strlen(t->cols[i].name));
+        colls[i] = t->cols[i].coll;
+    }
+    return (TrigRow){t->ncols, names, vals, colls, true, rowid};
+}
+
+bool trig_action(Db *db, const Table *t, const char *text, const Row *old, const Row *now, DbError *err) {
+    struct Trig *g = state(db);
+    char name[] = "foreign key";
+    const TrigProg *p = program(db, text, name, err);
+    if (!p || !room_for_more(g, err)) return false;
+    Nest n; /* (for the names) */
+    nest_begin(db, &n, false);
+    const TrigRow was = row_of(db, t, old->vals, v_int(old->rowid));
+    const TrigRow nw = now ? row_of(db, t, now->vals, v_int(now->rowid)) : (TrigRow){0};
+    const int64_t last = db->last_insert_rowid, changes = db->last_changes;
+    vec_push(&g->running, p);
+    const bool ok = run_program(db, p, now ? &nw : NULL, &was, OC_ABORT, err);
+    g->running.len--;
+    db->last_insert_rowid = last;
+    db->last_changes = changes;
+    if (!ok) place_error(p, err);
+    nest_end(db, &n);
+    return ok;
 }
 
 /* The change of one row is over: the table may be sorted again. */
@@ -287,10 +334,20 @@ static Table *writable(Db *db, const char *name, DbError *err) {
     return NULL;
 }
 
-/* A statement's changes, row after row: all or nothing, but for OR FAIL. */
-static bool finish(Db *db, bool ok, long long changes, Output *out) {
+/* A statement that changes row after row: all or nothing, but for OR FAIL
+ * (one inside others goes with the outermost). */
+static void start(Db *db) {
+    struct Trig *g = state(db);
+    if (g->depth) return;
+    const char here = 0;
+    g->base = (uintptr_t)&here;
+    fk_open(db);
+    txn_stmt_begin(db);
+}
+
+static bool finish(Db *db, bool ok, long long changes, Output *out, DbError *err) {
+    if (!db->trig->depth) ok = fk_end(db, ok, err);
     const bool stay = !ok && db->failed == OC_FAIL;
-    txn_stmt_end(db, ok || stay);
     db->partial |= stay && changes > 0;
     if (ok) out_changes(out, changes);
     else out->changes = changes;
@@ -298,8 +355,9 @@ static bool finish(Db *db, bool ok, long long changes, Output *out) {
 }
 
 /* The row as a BEFORE INSERT trigger sees it: defaults and generated
- * columns are there, a rowid still to be found is -1. */
-static bool new_row(Db *db, const InsertBuf *b, const Value *raw, TrigRow *nw, DbError *err) {
+ * columns are there, a rowid still to be found is -1. check: NOT NULL and
+ * CHECK, too. */
+static bool new_row(Db *db, const InsertBuf *b, const Value *raw, bool check, TrigRow *nw, DbError *err) {
     Arena *a = &db->stmt_arena;
     const Table *t = b->t;
     InsertBuf one = *b;
@@ -315,7 +373,74 @@ static bool new_row(Db *db, const InsertBuf *b, const Value *raw, TrigRow *nw, D
     int64_t rowid = -1;
     const bool known = ok && insert_rowid(b, raw, full, &rowid);
     if (t->ipk >= 0 && !known) full[t->ipk] = v_int(-1);
-    *nw = (TrigRow){t->ncols, column_names(db, t), full, true, v_int(rowid)};
+    *nw = row_of(db, t, full, v_int(rowid));
+    if (!ok || !check || cons_row_checks(&cs, full, rowid, b->ins->conflict, b->off, err)) return ok;
+    db->failed = cs.failed;
+    return false;
+}
+
+static Expr *rowid_of(Arena *a, const char *table, uint32_t off) {
+    Expr *e = arena_alloc(a, sizeof *e);
+    *e = (Expr){.kind = EX_COLUMN, .name = "_rowid_", .table = table, .off = off};
+    return e;
+}
+
+static Expr *is_rowid(Arena *a, int64_t rowid, uint32_t off) {
+    Expr *key = arena_alloc(a, sizeof *key), *eq = arena_alloc(a, sizeof *eq);
+    *key = (Expr){.kind = EX_LITERAL, .lit = v_int(rowid), .off = off};
+    *eq = (Expr){.kind = EX_BINARY, .op = OP_EQ, .a = rowid_of(a, NULL, off), .b = key, .off = off};
+    return eq;
+}
+
+/* The new row b has gets the rowid it would get now (rows go first, and
+ * then another would be free). */
+static void fix_rowid(InsertBuf *b) {
+    Table *t = b->t;
+    const int64_t rowid = t->rows.len || t->autoinc ? t->last_rowid + 1 : 1;
+    b->rows.items[0][t->ipk >= 0 ? t->ipk : t->ncols] = v_int(rowid);
+    if (t->ipk >= 0) return;
+    int *target = arena_alloc(b->a, sizeof *target * (size_t)(b->ntarget + 1));
+    memcpy(target, b->target, sizeof *target * (size_t)b->ntarget);
+    target[b->ntarget] = t->ncols;
+    bool *again = arena_alloc(b->a, (size_t)b->ntarget + 1);
+    if (b->again) memcpy(again, b->again, (size_t)b->ntarget);
+    b->target = target, b->again = again;
+    b->ntarget++;
+}
+
+/* OR REPLACE where foreign keys mean the table: the rows in the way of b's
+ * one go first, each followed by what ON DELETE does, in SQLite's order: by
+ * the rowid, then by the keys, the newest first. A row that is in the way
+ * after that (an action's trigger stored it) is an error. */
+static bool make_way(Db *db, InsertBuf *b, Insert *ins, const char *name, DbError *err) {
+    struct RetRows *ret = db->ret;
+    int64_t rowid = 0;
+    const bool known = insert_rowid(b, b->rows.items[0], b->rows.items[0], &rowid);
+    bool ok = true, first = true, others = false;
+    for (size_t x = 0; x < b->t->xindexes.len; x++) others |= b->t->xindexes.items[x].unique; /* (left to insert_store) */
+    db->ret = NULL;
+    for (size_t k = b->t->keys.len + 1; ok && k-- > 0;) { /* (the last: the rowid) */
+        TrigRow nw;
+        ok = new_row(db, b, b->rows.items[0], first, &nw, err);
+        if (!ok) break;
+        const Row *hit = k < b->t->keys.len ? row_with_key(b->t, &b->t->keys.items[k], nw.vals, false)
+                         : known ? row_with_rowid(b->t, rowid) : NULL;
+        if (!hit) continue;
+        for (int c = 0; first && c < b->t->ncols; c++) { /* (REPLACE stores the DEFAULT for a NULL that may not be) */
+            if (b->t->cols[c].not_null && c != b->t->ipk && b->rows.items[0][c].type == VT_NULL) b->rows.items[0][c] = nw.vals[c];
+        }
+        if (first && !known && b->t->last_rowid < INT64_MAX) fix_rowid(b);
+        first = false;
+        Delete one = {.table = name, .table_off = b->off, .where = is_rowid(b->a, hit->rowid, b->off)};
+        Output count;
+        out_init(&count, NULL, true);
+        ok = delete_rows(db, &one, &count, err);
+        out_free(&count);
+        settle(db);
+        ok = ok && fk_actions(db, false, err) && (b->t = writable(db, name, err)) != NULL;
+    }
+    if (!first && !others) ins->conflict = OC_ABORT;
+    db->ret = ret;
     return ok;
 }
 
@@ -331,14 +456,15 @@ bool trig_insert(Db *db, InsertBuf *b, const TrigSet *s, Output *out, DbError *e
     /* (each row binds ON CONFLICT's clauses to the table as it is then) */
     Insert head = *ins;
     head.rows = NULL, head.lits = NULL, head.select = NULL;
-    txn_stmt_begin(db);
+    start(db);
     for (size_t r = 0; r < b->rows.len && ok; r++) {
         Nest n;
         nest_begin(db, &n, true);
         Arena *a = &db->stmt_arena;
         InsertBuf one = *b;
         one.a = a;
-        one.ins = ast_copy_insert(a, &head);
+        Insert *own = ast_copy_insert(a, &head);
+        one.ins = own;
         one.t = writable(db, name, err);
         ok = one.t != NULL;
         memset(&one.rows, 0, sizeof one.rows);
@@ -351,9 +477,11 @@ bool trig_insert(Db *db, InsertBuf *b, const TrigSet *s, Output *out, DbError *e
         }
         if (ok && s->n[TR_BEFORE]) {
             TrigRow nw;
-            ok = new_row(db, &one, one.rows.items[0], &nw, err) && fire(db, s, TR_BEFORE, &nw, NULL, ins->conflict, &skip, err);
+            ok = new_row(db, &one, one.rows.items[0], false, &nw, err) && fire(db, s, TR_BEFORE, &nw, NULL, ins->conflict, &skip, err);
             if (ok && !skip) ok = (one.t = writable(db, name, err)) != NULL;
         }
+        const bool replaces = ins->conflict == OC_REPLACE || (ins->conflict == OC_NONE && b->t->conflicts);
+        if (ok && !skip && replaces && fk_noting(db)) ok = make_way(db, &one, own, name, err);
         if (ok && !skip) {
             Output count;
             out_init(&count, NULL, true);
@@ -363,11 +491,12 @@ bool trig_insert(Db *db, InsertBuf *b, const TrigSet *s, Output *out, DbError *e
             const bool stored = ins->nups ? one.stored > 0 : count.changes > 0;
             out_free(&count);
             settle(db);
+            ok = ok && fk_actions(db, false, err);
             Row *row = ok && stored && s->n[TR_AFTER] ? row_with_rowid(db_table(db, name), db->last_insert_rowid) : NULL;
             if (row) {
                 row_ref(row);
                 const Table *t = db_table(db, name);
-                const TrigRow nw = {t->ncols, column_names(db, t), row->vals, true, v_int(row->rowid)};
+                const TrigRow nw = row_of(db, t, row->vals, v_int(row->rowid));
                 ok = fire(db, s, TR_AFTER, &nw, NULL, ins->conflict, &skip, err);
                 row_unref(row);
             }
@@ -376,7 +505,7 @@ bool trig_insert(Db *db, InsertBuf *b, const TrigSet *s, Output *out, DbError *e
         vec_free(&one.given);
         nest_end(db, &n);
     }
-    return finish(db, ok, changes, out);
+    return finish(db, ok, changes, out, err);
 }
 
 typedef struct Found {
@@ -399,12 +528,6 @@ static int by_id(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
-static Expr *rowid_of(Arena *a, const char *table, uint32_t off) {
-    Expr *e = arena_alloc(a, sizeof *e);
-    *e = (Expr){.kind = EX_COLUMN, .name = "_rowid_", .table = table, .off = off};
-    return e;
-}
-
 /* The rowids of the rows WHERE keeps, ascending (as SQLite goes through
  * them when a table has triggers). */
 static bool find_rows(Db *db, const char *table, char schema, uint32_t off, const Expr *where, Found *f, DbError *err) {
@@ -419,13 +542,6 @@ static bool find_rows(Db *db, const char *table, char schema, uint32_t off, cons
     nest_end(db, &n);
     if (f->ids.len > 1) qsort(f->ids.items, f->ids.len, sizeof *f->ids.items, by_id);
     return ok;
-}
-
-static Expr *is_rowid(Arena *a, int64_t rowid, uint32_t off) {
-    Expr *key = arena_alloc(a, sizeof *key), *eq = arena_alloc(a, sizeof *eq);
-    *key = (Expr){.kind = EX_LITERAL, .lit = v_int(rowid), .off = off};
-    *eq = (Expr){.kind = EX_BINARY, .op = OP_EQ, .a = rowid_of(a, NULL, off), .b = key, .off = off};
-    return eq;
 }
 
 /* The column of t that cols[i] names; ncols: the rowid; -1: none. */
@@ -460,7 +576,7 @@ static bool updated_row(Db *db, Table *t, const Update *u, const Row *row, TrigR
             if (!cons_generated(&cs, c, v, rowid.type == VT_INT ? rowid.u.i : 0, &x) || !convert_for_column(a, t, c, x, &v[c], err, ERR_AT_STATEMENT)) return false;
         }
     }
-    *nw = (TrigRow){t->ncols, column_names(db, t), v, true, rowid};
+    *nw = row_of(db, t, v, rowid);
     return true;
 }
 
@@ -496,7 +612,7 @@ static bool update_one(Db *db, const Update *u, const char *name, const TrigSet 
     Row *old = row_with_rowid(t, rowid);
     if (!old) return true; /* (a trigger deleted it) */
     row_ref(old);
-    const TrigRow was = {t->ncols, column_names(db, t), old->vals, true, v_int(rowid)};
+    const TrigRow was = row_of(db, t, old->vals, v_int(rowid));
     Update one;
     bool skip = false;
     bool ok = set_values(db, t, u, old, &one, err);
@@ -521,11 +637,12 @@ static bool update_one(Db *db, const Update *u, const char *name, const TrigSet 
         const bool done = ok && count.changes > 0;
         out_free(&count);
         settle(db);
-        t = done && s->n[TR_AFTER] ? db_table(db, name) : NULL;
+        ok = ok && fk_actions(db, false, err);
+        t = ok && done && s->n[TR_AFTER] ? db_table(db, name) : NULL;
         Row *row = t ? row_with_rowid(t, now) : NULL;
         if (row) {
             row_ref(row);
-            const TrigRow nw = {t->ncols, column_names(db, t), row->vals, true, v_int(now)};
+            const TrigRow nw = row_of(db, t, row->vals, v_int(now));
             ok = fire(db, s, TR_AFTER, &nw, &was, u->conflict, &skip, err);
             row_unref(row);
         }
@@ -605,10 +722,10 @@ static bool update_from(Db *db, Update *u, const char *name, const TrigSet *s, u
 bool trig_update(Db *db, Update *u, const TrigSet *s, uint32_t off, Output *out, DbError *err) {
     long long changes = 0;
     const char *name = u->table;
-    txn_stmt_begin(db);
+    start(db);
     if (u->from) {
         const bool done = update_from(db, u, name, s, off, &changes, err);
-        return finish(db, done, changes, out);
+        return finish(db, done, changes, out, err);
     }
     Found f = {0};
     bool ok = find_rows(db, name, u->schema, u->table_off, u->where, &f, err);
@@ -620,14 +737,14 @@ bool trig_update(Db *db, Update *u, const TrigSet *s, uint32_t off, Output *out,
         nest_end(db, &n);
     }
     vec_free(&f.ids);
-    return finish(db, ok, changes, out);
+    return finish(db, ok, changes, out, err);
 }
 
 bool trig_delete(Db *db, Delete *d, const TrigSet *s, Output *out, DbError *err) {
     long long changes = 0;
     const char *name = d->table;
     Found f = {0};
-    txn_stmt_begin(db);
+    start(db);
     bool ok = find_rows(db, name, d->schema, d->table_off, d->where, &f, err);
     for (size_t i = 0; i < f.ids.len && ok; i++) {
         Nest n;
@@ -637,7 +754,7 @@ bool trig_delete(Db *db, Delete *d, const TrigSet *s, Output *out, DbError *err)
         ok = t != NULL;
         if (row) {
             row_ref(row);
-            const TrigRow was = {t->ncols, column_names(db, t), row->vals, true, v_int(row->rowid)};
+            const TrigRow was = row_of(db, t, row->vals, v_int(row->rowid));
             bool skip = false;
             ok = fire(db, s, TR_BEFORE, NULL, &was, OC_NONE, &skip, err);
             if (ok && !skip) {
@@ -650,14 +767,15 @@ bool trig_delete(Db *db, Delete *d, const TrigSet *s, Output *out, DbError *err)
                 const bool done = ok && count.changes > 0;
                 out_free(&count);
                 settle(db);
-                if (done) ok = fire(db, s, TR_AFTER, NULL, &was, OC_NONE, &skip, err);
+                ok = ok && fk_actions(db, false, err);
+                if (ok && done) ok = fire(db, s, TR_AFTER, NULL, &was, OC_NONE, &skip, err);
             }
             row_unref(row);
         }
         nest_end(db, &n);
     }
     vec_free(&f.ids);
-    return finish(db, ok, changes, out);
+    return finish(db, ok, changes, out, err);
 }
 
 /* ---- views ---- */
@@ -667,7 +785,7 @@ typedef struct ViewRows {
     Arena *a;
     int n;
     const char **names;
-    int *aff; /* the columns' types */
+    int *aff, *colls; /* the columns' types and collations */
     VEC(Value *) rows;
 } ViewRows;
 
@@ -676,9 +794,11 @@ static bool view_begin(RowSink *k, int ncols, const char *const *names) {
     v->n = ncols;
     v->names = arena_alloc(v->a, sizeof *v->names * (size_t)(ncols + 1));
     v->aff = arena_alloc(v->a, sizeof *v->aff * (size_t)(ncols + 1));
+    v->colls = arena_alloc(v->a, sizeof *v->colls * (size_t)(ncols + 1));
     for (int i = 0; i < ncols; i++) {
         v->names[i] = arena_strndup(v->a, names[i], strlen(names[i]));
         v->aff[i] = k->aff && k->aff[i] > 0 ? k->aff[i] : AFF_NONE;
+        v->colls[i] = k->colls && k->colls[i] > 0 ? k->colls[i] : 0;
     }
     return true;
 }
@@ -776,16 +896,16 @@ bool trig_view_insert(Db *db, const Insert *ins, const TrigSet *s, uint32_t off,
         }
         if (ok) given_row(&sink, vals);
     }
-    txn_stmt_begin(db);
+    start(db);
     for (size_t k = 0; k < r.rows.len && ok; k++) {
         Value *full = arena_alloc(a, sizeof(Value) * (size_t)(v.n + 1));
         for (int i = 0; i < r.want; i++) full[target[i]] = r.rows.items[k][i];
-        const TrigRow nw = {v.n, v.names, full, true, v_int(-1)};
+        const TrigRow nw = {v.n, v.names, full, v.colls, true, v_int(-1)};
         bool skip;
         ok = fire(db, s, TR_INSTEAD, &nw, NULL, ins->conflict, &skip, err);
     }
     vec_free(&r.rows);
-    return finish(db, ok, 0, out);
+    return finish(db, ok, 0, out, err);
 }
 
 bool trig_view_update(Db *db, Update *u, const TrigSet *s, uint32_t off, Output *out, DbError *err) {
@@ -801,30 +921,30 @@ bool trig_view_update(Db *db, Update *u, const TrigSet *s, uint32_t off, Output 
         target[i] = view_column(&v, n, u->cols[i]);
         if (target[i] < 0) ok = no_view_column(u->table, u->cols[i], u->col_offs[i], &v, n, NULL, err);
     }
-    txn_stmt_begin(db);
+    start(db);
     for (size_t k = 0; k < v.rows.len && ok; k++) {
         const Value *was = v.rows.items[k];
         Value *now = arena_alloc_raw(a, sizeof(Value) * (size_t)(n + 1));
         memcpy(now, was, sizeof(Value) * (size_t)n);
         for (int i = 0; i < u->n; i++) now[target[i]] = apply_affinity(a, was[n + i], (Affinity)v.aff[target[i]]);
-        const TrigRow old = {n, v.names, was, false, v_null()}, nw = {n, v.names, now, false, v_null()};
+        const TrigRow old = {n, v.names, was, v.colls, false, v_null()}, nw = {n, v.names, now, v.colls, false, v_null()};
         bool skip;
         ok = fire(db, s, TR_INSTEAD, &nw, &old, u->conflict, &skip, err);
     }
     vec_free(&v.rows);
-    return finish(db, ok, 0, out);
+    return finish(db, ok, 0, out, err);
 }
 
 bool trig_view_delete(Db *db, Delete *d, const TrigSet *s, Output *out, DbError *err) {
     ViewRows v;
     if (!view_rows(db, d->table, d->table_off, NULL, 0, d->where, false, &v, err)) return false;
     bool ok = true;
-    txn_stmt_begin(db);
+    start(db);
     for (size_t k = 0; k < v.rows.len && ok; k++) {
-        const TrigRow old = {v.n, v.names, v.rows.items[k], false, v_null()};
+        const TrigRow old = {v.n, v.names, v.rows.items[k], v.colls, false, v_null()};
         bool skip;
         ok = fire(db, s, TR_INSTEAD, NULL, &old, OC_NONE, &skip, err);
     }
     vec_free(&v.rows);
-    return finish(db, ok, 0, out);
+    return finish(db, ok, 0, out, err);
 }

@@ -74,6 +74,18 @@ typedef struct Trigger {
 } Trigger;
 void trigger_clear(Trigger *t);
 
+/* FOREIGN KEY … REFERENCES … (fkey.h). */
+typedef struct ForeignKey {
+    int *cols;         /* the table's own columns */
+    int n;
+    char *parent;      /* the table meant (it need not exist) */
+    char **to;         /* its columns; NULL: its PRIMARY KEY */
+    unsigned char on_delete, on_update; /* FkAction */
+    bool deferred;     /* checked at COMMIT */
+    bool of_column;    /* written at its column (the schema text) */
+} ForeignKey;
+void fkey_clear(ForeignKey *f);
+
 /* The collation key column j compares under (declared in the key, else
  * the column's). */
 #define key_coll(t, k, j) ((k)->colls && (k)->colls[j] >= 0 ? (k)->colls[j] : (k)->cols[j] >= 0 ? (t)->cols[(k)->cols[j]].coll : 0)
@@ -186,6 +198,7 @@ typedef struct Table {
     VEC(TableKey) indexes; /* plain CREATE INDEX (not enforced, unused yet) */
     VEC(XIndex) xindexes;  /* indexes on expressions or with a WHERE (owned) */
     VEC(Trigger) triggers; /* in creation order (owned) */
+    VEC(ForeignKey) fkeys; /* as written (owned) */
     bool strict;           /* CREATE TABLE … STRICT (Column.strict) */
     bool temp;             /* CREATE TEMP TABLE: this process's own, never written to the file
                             * (kept when the catalog is read again), not in minidb_schema */

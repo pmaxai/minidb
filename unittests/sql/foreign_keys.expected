@@ -1,0 +1,76 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE p (id INTEGER PRIMARY KEY, k TEXT COLLATE NOCASE, a, b, UNIQUE (k), UNIQUE (a, b))"], ["CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p ON DELETE CASCADE ON UPDATE CASCADE, pk TEXT DEFAULT 'one' REFERENCES p (k) ON DELETE SET DEFAULT, a, b, FOREIGN KEY (a, b) REFERENCES p (a, b) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED)"], ["CREATE TABLE r (x NOT NULL REFERENCES p (id) ON DELETE RESTRICT, y REFERENCES c (id))"]]}
+{"ok": true, "columns": ["foreign_keys"], "rows": [[0]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["table", "rowid", "parent", "fkid"], "rows": [["c", 100, "p", 1], ["c", 100, "p", 2]]}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["foreign_keys"], "rows": [[1]]}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 3}
+{"ok": false, "error": {"code": "check_violation", "message": "FOREIGN KEY constraint failed", "line": 14, "column": 1, "hint": "a row of c would have pid = 9, but p has no such row: insert that first, or delete or change the row of c"}}
+{"ok": false, "error": {"code": "check_violation", "message": "FOREIGN KEY constraint failed", "line": 15, "column": 1, "hint": "a row of c would have pk = 'nobody', but p has no such row by its column k: insert that first, or delete or change the row of c"}}
+{"ok": false, "error": {"code": "check_violation", "message": "FOREIGN KEY constraint failed", "line": 16, "column": 1, "hint": "a row of c would have pid = 77, but p has no such row: insert that first, or delete or change the row of c"}}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id", "pid", "pk", "a", "b"], "rows": [[1, 1, "ONE", 1, 1], [2, 20, "two", 1, 2], [3, 20, null, null, 7]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["changes()", "total_changes()"], "rows": [[1, 16]]}
+{"ok": true, "columns": ["id", "pid", "pk", "a", "b"], "rows": [[1, 1, "ONE", 1, 1]]}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "check_violation", "message": "FOREIGN KEY constraint failed", "line": 23, "column": 1, "hint": "rows of r refer to the row of p with id = 1 (RESTRICT): delete or change them first"}}
+{"ok": false, "error": {"code": "check_violation", "message": "FOREIGN KEY constraint failed", "line": 24, "column": 1, "hint": "rows of r refer to the row of c with id = 1: delete or change them first"}}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "check_violation", "message": "FOREIGN KEY constraint failed", "line": 29, "column": 1, "hint": "a row of c would have a = 5, b = 5, but p has no such row by its columns a, b: insert that first, or delete or change the row of c"}}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "check_violation", "message": "FOREIGN KEY constraint failed", "line": 32, "column": 1, "hint": "a row of c would have a = 6, b = 5, but p has no such row by its columns a, b: insert that first, or delete or change the row of c"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["foreign_keys"], "rows": [[1]]}
+{"ok": true, "columns": ["defer_foreign_keys"], "rows": [[0]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": false, "error": {"code": "check_violation", "message": "FOREIGN KEY constraint failed", "line": 44, "column": 1, "hint": "a row of t would have up = 6, but t has no such row: insert that first, or delete or change the row of t"}}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "check_violation", "message": "FOREIGN KEY constraint failed", "line": 46, "column": 1, "hint": "a row of t would have up = 9, but t has no such row: insert that first, or delete or change the row of t"}}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id", "up", "n"], "rows": [[1, null, 0], [2, 1, 1], [4, 4, 0]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id", "up", "n"], "rows": [[4, 4, 0]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["m"], "rows": [["c 1 went with p 1"], ["c 8 went with p 8"]]}
+{"ok": true, "columns": ["id", "seq", "table", "from", "to", "on_update", "on_delete", "match"], "rows": [[0, 0, "p", "a", "a", "NO ACTION", "SET NULL", "NONE"], [0, 1, "p", "b", "b", "NO ACTION", "SET NULL", "NONE"], [1, 0, "p", "pk", "k", "NO ACTION", "SET DEFAULT", "NONE"], [2, 0, "p", "pid", null, "CASCADE", "CASCADE", "NONE"]]}
+{"ok": true, "columns": ["table", "from", "to"], "rows": [["c", "y", "id"], ["p", "x", "id"]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key on a should reference only one column of table p", "line": 59, "column": 32, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "number of columns in foreign key does not match the number of columns in the referenced table", "line": 60, "column": 55, "hint": "expected 2 columns after REFERENCES p, found 1"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "unknown column \"q\" in foreign key definition", "line": 61, "column": 35, "hint": "did you mean 'a'? columns of bad3: a"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'VANISH': syntax error", "line": 62, "column": 44, "hint": "expected CASCADE, SET NULL, SET DEFAULT, RESTRICT or NO ACTION, found 'VANISH'"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.nowhere", "line": 64, "column": 13, "hint": "table m REFERENCES it: create nowhere, or PRAGMA foreign_keys = OFF"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"m\" referencing \"p\"", "line": 66, "column": 13, "hint": "expected columns of p that are its PRIMARY KEY or UNIQUE: correct REFERENCES in m, or CREATE UNIQUE INDEX on them"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "error in table c after drop column: unknown column \"b\" in foreign key definition", "line": 68, "column": 27, "hint": "a constraint, a generated column or a view uses the column: change that first"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES parents ON DELETE CASCADE ON UPDATE CASCADE, pk TEXT DEFAULT 'one' REFERENCES parents (\"the key\") ON DELETE SET DEFAULT, a, b, FOREIGN KEY (a, b) REFERENCES parents (a, b) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED)"], ["CREATE TABLE r (x NOT NULL REFERENCES parents (id) ON DELETE RESTRICT, y REFERENCES c (id))"]]}
+{"ok": false, "error": {"code": "check_violation", "message": "FOREIGN KEY constraint failed", "line": 72, "column": 1, "hint": "a row of c would have pk = 'one', but parents has no such row by its column the key: insert that first, or delete or change the row of c"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "duplicate column name: more", "line": 74, "column": 26, "hint": "expected column names that differ (letter case does not count): rename or leave out one of them"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "check_violation", "message": "FOREIGN KEY constraint failed", "line": 78, "column": 1, "hint": "rows of r refer to the row of parents with id = 3 (RESTRICT): delete or change them first"}}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["table", "rowid", "parent", "fkid"], "rows": []}

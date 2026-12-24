@@ -1,5 +1,6 @@
 /* CREATE TABLE (also … AS SELECT) and DROP TABLE. */
 #include "dml.h"
+#include "fkey.h"
 #include "fts_index.h"
 #include "parser.h"
 #include "store.h"
@@ -104,7 +105,7 @@ bool exec_create_table(Db *db, CreateTable *c, Output *out, DbError *err) {
         table_add_column(t, c->cols[i].name, c->cols[i].type);
         t->cols[i].coll = c->cols[i].coll;
     }
-    if (!table_set_constraints(t, c, err) || !create_exprs_ok(db, t, c, err) || (c->strict && !table_set_strict(t, err))) {
+    if (!table_set_constraints(t, c, err) || !fk_define(t, c, err) || !create_exprs_ok(db, t, c, err) || (c->strict && !table_set_strict(t, err))) {
         catalog_drop(&db->catalog, c->name);
         return false;
     }
@@ -129,6 +130,7 @@ bool exec_drop_table(Db *db, DropTable *d, Output *out, DbError *err) {
         table_list_hint(db, err, d->name);
         return false;
     }
+    if (!fk_drop_rows(db, found, err)) return false;
     drop_table_indexes(db, d->name);
     txn_drop_table(db, catalog_find(&db->catalog, d->name));
     out_changes(out, 0);

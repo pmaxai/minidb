@@ -22,6 +22,16 @@ static void enc_keys(StrBuf *sb, const TableKey *k, size_t n) {
     }
 }
 
+static void enc_fkey(StrBuf *sb, const ForeignKey *f) {
+    enc_u32(sb, (uint32_t)f->n);
+    for (int k = 0; k < f->n; k++) enc_u32(sb, (uint32_t)f->cols[k]);
+    enc_str(sb, f->parent);
+    enc_u8(sb, (uint8_t)((f->to != NULL) | f->deferred << 1 | f->of_column << 2));
+    for (int k = 0; f->to && k < f->n; k++) enc_str(sb, f->to[k]);
+    enc_u8(sb, f->on_delete);
+    enc_u8(sb, f->on_update);
+}
+
 void catrec_enc_def(StrBuf *sb, const Table *t) {
     enc_str(sb, t->name);
     enc_i64(sb, (int64_t)t->seq);
@@ -46,7 +56,7 @@ void catrec_enc_def(StrBuf *sb, const Table *t) {
     enc_str(sb, t->fts ? t->fts->sql : NULL);
     bool places = false; /* (where the CHECKs were written) */
     for (int i = 0; i < t->nchecks; i++) places |= t->checks[i].col != CHECK_ANYWHERE;
-    if (t->xindexes.len || t->strict || t->autoinc || t->conflicts || places || t->triggers.len) { /* (later additions: older records end before them) */
+    if (t->xindexes.len || t->strict || t->autoinc || t->conflicts || places || t->triggers.len || t->fkeys.len) { /* (later additions: older records end before them) */
         enc_u32(sb, (uint32_t)t->xindexes.len);
         for (size_t i = 0; i < t->xindexes.len; i++) {
             const XIndex *x = &t->xindexes.items[i];
@@ -59,8 +69,8 @@ void catrec_enc_def(StrBuf *sb, const Table *t) {
          * ON CONFLICT actions follow (NOT NULL per column, the INTEGER
          * PRIMARY KEY, every key), 8 = after them, the column of each CHECK
          * (TableCheck.col + 2; since 2026-12-23), 16 = after them, the
-         * triggers (since 2026-12-24) */
-        enc_u8(sb, (uint8_t)(t->strict | t->autoinc << 1 | t->conflicts << 2 | places << 3 | (t->triggers.len > 0) << 4));
+         * triggers, 32 = after them, the foreign keys (both since 2026-12-24) */
+        enc_u8(sb, (uint8_t)(t->strict | t->autoinc << 1 | t->conflicts << 2 | places << 3 | (t->triggers.len > 0) << 4 | (t->fkeys.len > 0) << 5));
         for (int i = 0; t->conflicts && i < t->ncols; i++) enc_u8(sb, t->cols[i].nn_conflict);
         if (t->conflicts) enc_u8(sb, t->ipk_conflict);
         for (size_t i = 0; t->conflicts && i < t->keys.len; i++) enc_u8(sb, t->keys.items[i].conflict);
@@ -73,6 +83,8 @@ void catrec_enc_def(StrBuf *sb, const Table *t) {
             enc_u8(sb, (uint8_t)(x->event == ST_INSERT ? 0 : x->event == ST_UPDATE ? 1 : 2));
             enc_i64(sb, (int64_t)x->seq);
         }
+        if (t->fkeys.len) enc_u32(sb, (uint32_t)t->fkeys.len);
+        for (size_t i = 0; i < t->fkeys.len; i++) enc_fkey(sb, &t->fkeys.items[i]);
     }
 }
 
@@ -171,6 +183,36 @@ static void dec_triggers(Dec *d, Arena *a, Table *t) {
     }
 }
 
+static void dec_fkeys(Dec *d, Arena *a, Table *t) {
+    const uint32_t count = dec_u32(d);
+    if (!d->ok || count > (uint32_t)(d->end - d->p)) d->ok = false;
+    for (uint32_t i = 0; i < count && d->ok; i++) {
+        const uint32_t n = dec_u32(d);
+        if (!d->ok || !n || n > (uint32_t)(d->end - d->p)) {
+            d->ok = false;
+            break;
+        }
+        ForeignKey f = {.cols = xcalloc(n, sizeof *f.cols), .n = (int)n};
+        for (uint32_t k = 0; k < n; k++) {
+            const uint32_t c = dec_u32(d);
+            if (c >= (uint32_t)t->ncols) d->ok = false;
+            else f.cols[k] = (int)c;
+        }
+        const char *parent = dec_str(d, a);
+        f.parent = xstrndup(parent ? parent : "", parent ? strlen(parent) : 0);
+        const uint8_t bits = dec_u8(d);
+        f.deferred = (bits & 2) != 0, f.of_column = (bits & 4) != 0;
+        if (bits & 1) f.to = xcalloc(n, sizeof *f.to);
+        for (uint32_t k = 0; f.to && k < n; k++) {
+            const char *to = dec_str(d, a);
+            f.to[k] = xstrndup(to ? to : "", to ? strlen(to) : 0);
+        }
+        f.on_delete = dec_u8(d), f.on_update = dec_u8(d);
+        if (f.on_delete > FK_CASCADE || f.on_update > FK_CASCADE || !parent) d->ok = false;
+        vec_push(&t->fkeys, f);
+    }
+}
+
 static unsigned char dec_action(Dec *d) {
     uint8_t v = dec_u8(d);
     return v <= OC_ROLLBACK ? v : OC_NONE;
@@ -222,6 +264,7 @@ Table *catrec_dec_def(Dec *d, Arena *a) {
             t->checks[i].col = at < (uint32_t)t->ncols + 2 ? (int)at - 2 : CHECK_ANYWHERE;
         }
         if (flags & 16) dec_triggers(d, a, t);
+        if (flags & 32) dec_fkeys(d, a, t);
         ok = ok && d->ok;
     }
     if (ok) return t;

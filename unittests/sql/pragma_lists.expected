@@ -14,4 +14,4 @@
 {"ok": true, "columns": ["quick_check"], "rows": [["ok"]]}
 {"ok": true, "columns": ["encoding"], "rows": [["UTF-8"]]}
 {"ok": true, "changes": 0}
-{"ok": true, "columns": ["foreign_keys"], "rows": [[0]]}
+{"ok": true, "columns": ["foreign_keys"], "rows": [[1]]}

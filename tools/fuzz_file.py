@@ -31,11 +31,14 @@ CREATE UNIQUE INDEX tl ON t(lower(a), id);
 CREATE INDEX tp ON t(b) WHERE a = 'name7';
 CREATE VIRTUAL TABLE d USING fts5(body);
 CREATE TABLE seen(n INTEGER PRIMARY KEY, id INT);
+CREATE TABLE kid(id INTEGER PRIMARY KEY, tid INT DEFAULT 5 REFERENCES t ON DELETE CASCADE, up INT REFERENCES kid(id) ON DELETE SET NULL, x, FOREIGN KEY (x) REFERENCES t(id) ON DELETE SET DEFAULT DEFERRABLE INITIALLY DEFERRED);
+CREATE INDEX kt ON kid(tid);
 CREATE TRIGGER t_del AFTER DELETE ON t WHEN old.id < 200 BEGIN INSERT INTO seen(id) VALUES (old.id); END;
 CREATE TRIGGER t_ins AFTER INSERT ON t BEGIN INSERT INTO d(rowid, body) VALUES (new.id + 10000, new.a); END;
 WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<3000) INSERT INTO t SELECT x, 'name' || (x % 97), x * 0.5, vector('[' || x || ',1,2,3,4,5,6,' || (x%7) || ']') FROM c;
 WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<2000) INSERT INTO d(rowid, body) SELECT x, 'word' || (x % 13) || ' other text ' || x FROM c;
 CREATE VECTOR INDEX te ON t(e) METRIC l2;
+INSERT INTO kid SELECT id, id % 300 + 1, nullif(id / 2, 0), id FROM t WHERE id < 1000;
 CREATE BRANCH b1;
 USE BRANCH b1;
 DELETE FROM t WHERE id % 3 = 0;
@@ -69,6 +72,12 @@ DELETE FROM t WHERE id = 77;
 INSERT INTO d(body) VALUES ('word3 new');
 UPDATE t SET e = vector('[1,2,3,4,5,6,7,8]') WHERE id = 100;
 PRAGMA integrity_check;
+PRAGMA foreign_key_check;
+PRAGMA foreign_key_list(kid);
+PRAGMA foreign_keys = ON;
+INSERT INTO kid VALUES (5000, 299, 4, 7);
+DELETE FROM t WHERE id IN (50, 77, 78);
+UPDATE kid SET tid = 11 WHERE id = 60;
 """
 
 STATEMENTS = [x.strip() + ";\n" for x in QUERIES.split(";") if x.strip()]

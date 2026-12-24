@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-24 05:05 UTC
+Updated: 2026-12-24 06:22 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -22,6 +22,13 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 06:22 UTC (24 Dec) foreign keys (fkey.c …): REFERENCES and FOREIGN KEY were
+  skipped and lost; now kept, shown and, after PRAGMA foreign_keys = ON,
+  enforced as in SQLite (all actions, deferred, to the table itself, DROP
+  TABLE). tools/probe_fkeys.py: 3 million random statements, 0 differ (also a
+  server, files, a process per statement). Actions run for all rows of a table
+  at once where nobody can tell: a tree of 100,000 rows goes in 13 ms (row by
+  row 806, SQLite 235). NEW.x and OLD.x in triggers have their column's collation.
 - 05:05 UTC (24 Dec) speed: a search parsed its query vector's text twice (once
   for the index, once for the distances shown): 60,000 rows 68 -> 61 us a
   search; an ORDER BY term written out as in the result list is computed once
@@ -80,9 +87,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   are an error now (btree.c checks the rowids' order; fuzz_file.py aims at
   the pages' fields). tools/macos.sh and tools/warnings.sh: compile checks
   for macOS and for what another gcc could warn about.
-- 20:51 UTC (23 Dec) proposals merged, both as defaults: exp/vector_index-tree
-  (groups of lists: searches at 1M vectors x1.2-2.4 with the same answers) and
-  exp/vector_index-place (without AMX tiles: hybrid 0.096 -> 0.014 s).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

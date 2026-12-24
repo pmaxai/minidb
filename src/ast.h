@@ -108,6 +108,7 @@ struct Expr {
     bool hexmin;           /* EX_LITERAL 0x8000000000000000 (a minus in front is an error, as SQLite) */
     bool truefalse;        /* EX_LITERAL TRUE or FALSE (not a column number in ORDER/GROUP BY) */
     bool bound;            /* EX_LITERAL: a parameter's value (not a column number either) */
+    bool of_row;           /* EX_LITERAL for a trigger's NEW.column or OLD.column: it has the column's collation (coll) */
     int coll;              /* Collation: EX_COLLATE's; EX_COLUMN's column's and a comparison's (bind);
                             * other nodes: SQLite's collation of the expression (bind) */
     bool has_coll;         /* an explicit COLLATE in the tree (SQLite's EP_Collate; bind) */
@@ -365,6 +366,23 @@ typedef struct KeyDef {
     unsigned char conflict;  /* ON CONFLICT … (OnConflict) */
 } KeyDef;
 
+/* What ON DELETE and ON UPDATE do. */
+typedef enum FkAction { FK_NO_ACTION, FK_RESTRICT, FK_SET_NULL, FK_SET_DEFAULT, FK_CASCADE } FkAction;
+
+/* FOREIGN KEY (cols) REFERENCES parent (to), or a column's REFERENCES. */
+typedef struct FkDef {
+    const char **cols;
+    uint32_t *offs;
+    int n;
+    const char *parent;
+    uint32_t parent_off;
+    const char **to;         /* NULL: the parent's PRIMARY KEY */
+    int nto;
+    unsigned char on_delete, on_update; /* FkAction */
+    bool deferred;           /* DEFERRABLE INITIALLY DEFERRED */
+    bool of_column;          /* written at its column */
+} FkDef;
+
 typedef struct CreateTable {
     const char *name;
     uint32_t name_off;
@@ -380,6 +398,8 @@ typedef struct CreateTable {
     uint32_t *check_offs;  /* where each starts in the statement */
     int *check_cols;       /* the column (its number) each was written at; -1: none */
     int nchecks;
+    FkDef *fks;
+    int nfks;
     /* CREATE VIRTUAL TABLE name USING module(args): module != NULL, the
      * arguments as raw source texts (split at top-level commas), and the
      * text SQLite stores: "CREATE VIRTUAL TABLE " + source from the name. */
@@ -482,6 +502,7 @@ typedef struct Delete {
     uint32_t table_off;
     char schema;           /* as FromItem.schema */
     Expr *where;
+    size_t *at, nat;       /* not NULL: the rows by position (fkey_act.c) */
 } Delete;
 
 typedef struct VecIndexDef {

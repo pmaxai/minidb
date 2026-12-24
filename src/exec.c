@@ -18,6 +18,7 @@
 #include "prep.h"
 #include "reader.h"
 #include "store.h"
+#include "fkey.h"
 #include "trigger.h"
 
 #include <poll.h>
@@ -220,6 +221,7 @@ void db_close(Db *db) {
     vec_free(&db->temps);
     vec_free(&db->ctes);
     trig_free(db);
+    fk_free(db);
     catalog_free(&db->catalog);
     if (db->point) table_free(db->point);
     cold_free(db);
@@ -278,6 +280,7 @@ void db_reader_attach(Db *r, Db *m) {
     r->last_insert_rowid = m->last_insert_rowid;
     r->last_changes = m->last_changes;
     r->total_changes = m->total_changes;
+    if (!m->in_txn) fk_transaction_end(m); /* (as after its own queries: execute) */
 }
 
 void db_reader_detach(Db *r, Db *m) {
@@ -470,6 +473,7 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
     commits_enter(db, st, out);
     bool ok = false, put_off = false;
     bool writes = st && stmt_writes(st);
+    const bool reads = st && stmt_reads(db, st);
     const bool waits = writes && db->pager && !(db->in_txn && db->locked) && !db->group.open;
     if (waits) out_sync(out); /* (it may wait for the write lock) */
     if (st && !begin_for(db, st, &err)) st = NULL;
@@ -538,6 +542,7 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
             err.off = st->off; /* (errors while running point to the statement's start) */
         }
     }
+    if (reads && !db->in_txn) fk_transaction_end(db); /* (defer_foreign_keys was for one) */
     if (db->deferred) text_position(text, stmt_start, line, col, &db->answer_line, &db->answer_col);
     db->may_defer = false;
     if (cold) cold_write_end(db, cold, ok);

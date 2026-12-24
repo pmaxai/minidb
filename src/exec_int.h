@@ -49,6 +49,7 @@ struct Db {
     HashMap vindexes; /* name (case-insensitive) → VecIndex* */
     Arena stmt_arena;
     struct Trig *trig; /* triggers, parsed (trigger.c; NULL: none yet) */
+    struct FkState *fk; /* PRAGMA foreign_keys (fkey.c; NULL: never on) */
     struct BoundPaths *xpaths; /* indexes on expressions and the like bound by the running statement (xvals.c, in stmt_arena) */
     VEC(Table *) temps; /* temporary tables of the running statement,
                            freed when it ends (rows may point into them) */

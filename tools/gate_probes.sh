@@ -63,5 +63,10 @@ tools/twist_shell.py probe_changes.py --steps 200
 ./minidb-check probe_triggers.py --rounds 12 --file
 tools/serve_shell.py probe_triggers.py --rounds 8
 tools/param_shell.py probe_triggers.py --rounds 8
+./minidb probe_fkeys.py --rounds 60
+./minidb-check probe_fkeys.py --rounds 15 --seed 500 --file
+tools/serve_shell.py probe_fkeys.py --rounds 6 --plain
+tools/param_shell.py probe_fkeys.py --rounds 6
+./minidb probe_fkeys.py --rounds 8 --process
 LIST
 [ $bad = 0 ] || exit 1

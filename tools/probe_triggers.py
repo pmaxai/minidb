@@ -22,7 +22,7 @@ ROW = {"INSERT": ["new"], "DELETE": ["old"], "UPDATE": ["new", "old"]}
 
 
 def value(r, rows=()):
-    c = [str(r.randint(-3, 30)), "'%s'" % r.choice(["a", "b", "xy", "5", ""]), "NULL", "%d.5" % r.randint(0, 9)]
+    c = [str(r.randint(-3, 30)), "'%s'" % r.choice(["a", "b", "xy", "5", "", "A", "XY", "b "]), "NULL", "%d.5" % r.randint(0, 9)]
     c += ["%s.%s" % (n, f) for n in rows for f in ("id", "a", "b", "c")] * 2
     c += ["%s.a + 1" % n for n in rows] + ["%s.b || 'z'" % n for n in rows] + ["coalesce(%s.a, 0) * 2" % n for n in rows]
     return r.choice(c)
@@ -33,7 +33,8 @@ def cond(r, rows=(), table="t"):
     c = ["%s.a > %d" % (table, r.randint(0, 20)), "%s.id = %d" % (table, r.randint(1, 12)), "%s.b IS NOT NULL" % table, "%s.id %% 3 = %d" % (table, r.randint(0, 2)),
          "%s.id IN (SELECT id FROM u WHERE a > 5)" % table]
     if n:
-        c += ["%s.id = %s.id" % (table, n)] * 4 + ["%s.a = %s.a" % (table, n), "%s.id = %s.id + 1" % (table, n)]
+        c += ["%s.id = %s.id" % (table, n)] * 4 + ["%s.a = %s.a" % (table, n), "%s.id = %s.id + 1" % (table, n), "%s.b = %s.b" % (n, table), "%s.b = %s.b" % (table, n), "%s.b IN ('A', 'xy', 'B ')" % n,
+              "CASE %s.b WHEN %s.b THEN 1 WHEN 'a' THEN %s.a ELSE 0 END" % (n, table, table), "%s.b BETWEEN 'A' AND %s.b" % (n, table)]
     return r.choice(c)
 
 
@@ -66,7 +67,7 @@ def trigger(r, i):
     rows = ROW[ev]
     of = " OF " + r.choice(["a", "b", "a, c", "id"]) if ev == "UPDATE" and on != "v" and r.random() < 0.4 else ""
     when = " WHEN " + r.choice(["%s.a > %d" % (r.choice(rows), r.randint(0, 20)), "%s.b IS NOT NULL" % r.choice(rows), "(SELECT count(*) FROM log) < 40",
-                                "%s.a IS NOT %s.a" % (rows[0], rows[-1])]) if r.random() < 0.3 else ""
+                                "%s.a IS NOT %s.a" % (rows[0], rows[-1]), "%s.b = 'A'" % rows[0], "%s.b < 'B'" % rows[0]]) if r.random() < 0.3 else ""
     return "CREATE TRIGGER tr%d %s %s%s ON %s%s%s BEGIN %s; END;" % (i, time, ev, of, on, r.choice(["", " FOR EACH ROW"]), when, "; ".join(body(r, rows)))
 
 
@@ -95,8 +96,8 @@ def change(r):
 
 
 def script(r, steps):
-    s = ["CREATE TABLE t(id INTEGER PRIMARY KEY, a%s, b TEXT%s, c INTEGER%s);" % (r.choice(["", " INTEGER"]), r.choice(["", " DEFAULT 'dd'", " UNIQUE"]), r.choice(["", " DEFAULT 3"])),
-         "CREATE TABLE u(id INTEGER PRIMARY KEY, a INTEGER, b, c);", "CREATE TABLE log(n INTEGER PRIMARY KEY, m TEXT);",
+    s = ["CREATE TABLE t(id INTEGER PRIMARY KEY, a%s, b TEXT%s%s, c INTEGER%s);" % (r.choice(["", " INTEGER"]), r.choice(["", "", " COLLATE NOCASE", " COLLATE RTRIM"]), r.choice(["", " DEFAULT 'dd'", " UNIQUE"]), r.choice(["", " DEFAULT 3"])),
+         "CREATE TABLE u(id INTEGER PRIMARY KEY, a INTEGER, b%s, c);" % r.choice(["", "", " COLLATE NOCASE"]), "CREATE TABLE log(n INTEGER PRIMARY KEY, m TEXT);",
          "CREATE VIEW v AS SELECT id, a, b, c FROM t WHERE id < 15;",
          "INSERT INTO t(id, a, b) VALUES (1, 5, 'a'), (2, 10, 'b'), (3, NULL, NULL), (7, 3, 'c'), (9, 28, 'e');", "INSERT INTO u(id, a, b) VALUES (1, 1, 'q'), (2, 8, NULL), (9, 9, 'r');"]
     if r.random() < 0.3:

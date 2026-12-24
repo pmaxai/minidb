@@ -72,7 +72,10 @@ of NULL), `substr(x'', 1)` (an empty blob), `substr(x, -9223372036854775808)`,
 `log(b, x)` with b < 1, JSON reals (17 digits instead of 15), the key of
 `json_tree(x, '$[#-1]')`, and `excluded.*` after a conflict on the rowid (the
 columns' types instead of the values as given), and a -0.0 in an INTEGER or
-NUMERIC column (3.55 keeps the REAL, 3.45 and minidb store 0). So the `*diff.py` tools below
+NUMERIC column (3.55 keeps the REAL, 3.45 and minidb store 0). Foreign keys
+between columns of different types follow 3.55 (a child's value counts as the
+parent's column would take it); its error for more than 1000 levels, "triggers
+nested too deep", is the older "too many levels of trigger recursion" here. So the `*diff.py` tools below
 report a few differences with 3.55 (datediff, jsondiff, funcdiff, printfdiff,
 probe_strings, probe_upsert).
 
@@ -173,6 +176,7 @@ probe_strings, probe_upsert).
 | `tools/samples.py FILE.sql [--db PATH] [--top N] [--lines FUNCTION]` | a sampling profiler (`tools/sampler.c`, preloaded) for machines without perf and code valgrind does not run (AVX-512, AMX): where the processor time goes, by function, line and caller |
 | `tools/probe_having.py [--bin B] [--seed S] [--rounds N] [--queries N]` | HAVING with conditions on the GROUP BY keys (having.c: moved to WHERE or checked before the aggregates' results): plain and expression keys, result names, NOCASE, joins, correlated subqueries, sums that overflow, with and without indexes, vs sqlite3; in the gate |
 | `tools/probe_triggers.py [--bin B] [--seed S] [--rounds N] [--steps N] [--file]` | random triggers (BEFORE, AFTER, UPDATE OF, WHEN, RAISE, INSTEAD OF; bodies that change and read their own table and others) and random changes, transactions and savepoints; every fourth round a keyword table with external content kept in step by triggers: after each statement its answer, changes(), total_changes(), last_insert_rowid() and all tables vs sqlite3; in the gate, also through the stand-ins |
+| `tools/probe_fkeys.py [--bin B] [--seed S] [--rounds N] [--steps N] [--file] [--triggers] [--plain] [--process] [--orphans]` | random foreign keys (by INTEGER PRIMARY KEY, UNIQUE, two columns, to the table itself; mixed types and collations; all actions; deferred) with and without triggers, random changes, REPLACE, upserts, transactions, DROP TABLE vs sqlite3; `--plain` without changes() and the like (for `serve_shell.py`), `--process` every statement a process of its own (cold tables; best with a small `LARGE_TABLE_ROWS`), `--orphans` with rows that refer to nothing from the start, where SQLite's counting differs; in the gate |
 | `tools/probe_join_groups.py [--bin B] [--seed S] [--rounds N] [--queries N] [--rows N]` | a large table joined with small ones (INNER and LEFT, by a rowid, a unique text, several rows per key), GROUP BY its key or a joined column, all aggregates, HAVING, conditions on either side; every answer against sqlite3 (joingroups.c; `--rows 300` with a build of tools/small_limits.sh) |
 | `tools/probe_cold_ends.py [--bin B] [--seed S] [--rounds N] [--steps N]` | tables of texts with the same start, large integers and close reals in a file, whose indexes store only 8 bytes of each: lookups, bounds, ORDER BY … LIMIT, min / max and joins, each in a process of its own, changes in between; every answer against sqlite3 |
 | `tools/probe_index_alter.py [--bin B] [--seed S] [--rounds N]` | a database file, each statement in a process of its own: such indexes made and dropped, columns and the table renamed, columns added and dropped, rows changed, lookups between them; every answer against sqlite3 |

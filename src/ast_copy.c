@@ -15,9 +15,13 @@ typedef struct Copy {
 
 static bool same(const char *x, const char *y) { return ascii_casecmp_n(x, strlen(x), y, strlen(y)) == 0; }
 
-const Value *trig_row_value(const TrigRow *r, const char *name) {
+/* The value of a column (or the rowid by one of its names), or NULL. */
+static const Value *row_value(const TrigRow *r, const char *name, int *coll) {
+    *coll = 0;
     for (int i = 0; i < r->n; i++) {
-        if (same(r->names[i], name)) return &r->vals[i];
+        if (!same(r->names[i], name)) continue;
+        *coll = r->colls[i];
+        return &r->vals[i];
     }
     return r->has_rowid && (same(name, "rowid") || same(name, "_rowid_") || same(name, "oid")) ? &r->rowid : NULL;
 }
@@ -61,9 +65,10 @@ static Expr *ex(const Copy *c, const Expr *e) {
     Expr *o = arena_alloc_raw(c->a, sizeof *o);
     if (e->kind == EX_COLUMN && e->table && (c->nw || c->old)) {
         const TrigRow *r = c->nw && same(e->table, "new") ? c->nw : c->old && same(e->table, "old") ? c->old : NULL;
-        const Value *v = r ? trig_row_value(r, e->name) : NULL;
+        int coll;
+        const Value *v = r ? row_value(r, e->name, &coll) : NULL;
         if (v) {
-            *o = (Expr){.kind = EX_LITERAL, .off = e->off, .end = e->end, .lit = *v, .bound = true, .height = e->height};
+            *o = (Expr){.kind = EX_LITERAL, .off = e->off, .end = e->end, .lit = *v, .bound = true, .of_row = true, .coll = coll, .height = e->height};
             return o;
         }
     }

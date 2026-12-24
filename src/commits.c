@@ -5,6 +5,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "fkey.h"
 #include "store.h"
 
 enum {
@@ -50,7 +51,7 @@ static const Table *group_table(Db *db, const Stmt *st) {
                        : st->kind == ST_DELETE ? st->del->table
                                                : NULL;
     const Table *t = name ? catalog_find(&db->catalog, name) : NULL;
-    return t && !t->triggers.len && store_table_ready(t) ? t : NULL;
+    return t && !t->triggers.len && !fk_matters(db, t) && store_table_ready(t) ? t : NULL;
 }
 
 /* May the group stay open after the running statement? */

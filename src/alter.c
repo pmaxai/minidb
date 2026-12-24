@@ -4,6 +4,7 @@
 #include "exec_int.h"
 #include "rows.h"
 #include "store.h"
+#include "fkey.h"
 #include "trigger.h"
 #include "parser.h"
 
@@ -38,6 +39,9 @@ static bool add_column(Db *db, Table *t, const CreateTable *c, Output *out, DbEr
     }
     if (cd->not_null && dflt.type == VT_NULL && t->rows.len && !cd->gen_sql) {
         return db_error(err, "not_null_violation", cd->off, "cannot add a NOT NULL column with default value NULL");
+    }
+    if (c->nfks && fk_on(db) && t->rows.len && dflt.type != VT_NULL) {
+        return db_error(err, "syntax_error", cd->off, "Cannot add a REFERENCES column with non-NULL default value");
     }
     /* schema first, so the constraint checks see the new column */
     int nchecks_before = t->nchecks;
@@ -100,6 +104,10 @@ static bool add_column(Db *db, Table *t, const CreateTable *c, Output *out, DbEr
         undo_add(t, nchecks_before);
         return false;
     }
+    if (!fk_define(t, c, err)) {
+        undo_add(t, nchecks_before);
+        return false;
+    }
     rows_writable(t);
     for (size_t r = 0; r < n; r++) {
         Row *fresh = row_new(t, vals[r], rowids[r]); /* copies out of the old row first */
@@ -120,6 +128,7 @@ static bool rename_table(Db *db, Table *t, const AlterTable *al, Output *out, Db
                         "there is already another table or index with this name: %s", al->new_name);
     }
     if (!triggers_rename_table(db, t, al->new_name, al->new_name_off, err) || !views_rename(db, t, -1, al->new_name, err)) return false;
+    fk_rename(db, t, NULL, al->new_name);
     hm_remove(&db->catalog.tables, t->name, strlen(t->name), NULL);
     vindex_rename_table(db, t->name, al->new_name);
     free(t->name);

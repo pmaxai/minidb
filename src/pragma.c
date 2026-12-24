@@ -2,6 +2,7 @@
 #include "pragma.h"
 
 #include "exec_int.h"
+#include "fkey.h"
 #include "hub.h"
 #include "parser.h"
 #include "store.h"
@@ -133,32 +134,57 @@ static bool listing(Db *db, const PragmaStmt *pr, int kind, Output *out, DbError
     return true;
 }
 
+static bool one_value(Output *out, const char *name, Value v) {
+    const char *const names[] = {name};
+    out_begin_rows(out, 1, names);
+    out_row(out, &v);
+    out_end_rows(out);
+    return true;
+}
+
+/* ON, OFF, yes, no, true, false or a number, as SQLite takes them (others: false). */
+static bool switch_value(Db *db, const PragmaStmt *pr, bool *on, DbError *err) {
+    Value v;
+    if (pr->is_name) {
+        v = v_text(pr->name_value, (uint32_t)strlen(pr->name_value));
+    } else {
+        EvalCtx ctx = {.arena = &db->stmt_arena, .err = err};
+        if (!bind_expr(pr->value, NULL, err) || !eval_expr(&ctx, pr->value, &v)) return false;
+    }
+    static const char *const yes[] = {"on", "yes", "true"};
+    *on = v.type == VT_INT && v.u.i != 0;
+    if (v.type == VT_REAL) *on = (int64_t)v.u.r != 0;
+    for (size_t i = 0; v.type == VT_TEXT && i < sizeof yes / sizeof *yes; i++) *on |= ascii_casecmp_n(v.u.s, v.n, yes[i], strlen(yes[i])) == 0;
+    if (v.type == VT_TEXT && v.n && v.u.s[0] >= '0' && v.u.s[0] <= '9') *on = strtol(arena_strndup(&db->stmt_arena, v.u.s, v.n), NULL, 10) != 0;
+    return true;
+}
+
+/* PRAGMA foreign_keys (not within a transaction), defer_foreign_keys. */
+static bool foreign_keys(Db *db, const PragmaStmt *pr, bool defer, Output *out, DbError *err) {
+    if (!pr->has_value) return one_value(out, defer ? "defer_foreign_keys" : "foreign_keys", v_int(defer ? fk_deferring(db) : fk_on(db)));
+    bool on;
+    if (!switch_value(db, pr, &on, err)) return false;
+    if (defer) fk_defer(db, on);
+    else if (!db->in_txn) fk_set(db, on);
+    out_changes(out, 0);
+    return true;
+}
+
 bool exec_pragma(Db *db, const PragmaStmt *pr, Output *out, DbError *err) {
     size_t nl = strlen(pr->name);
     if (pragma_is_check(pr)) return integrity_check(db, nl == 11 ? "quick_check" : "integrity_check", out);
     int kind = pragma_list_kind(pr->name, nl);
     if (kind >= 0) return listing(db, pr, kind, out, err);
-    const bool encoding = ascii_casecmp_n(pr->name, nl, "encoding", 8) == 0;
-    if (!pr->has_value && (encoding || ascii_casecmp_n(pr->name, nl, "foreign_keys", 12) == 0)) {
-        const char *const names[] = {encoding ? "encoding" : "foreign_keys"};
-        const Value v = encoding ? v_text("UTF-8", 5) : v_int(0); /* (they are never enforced) */
-        out_begin_rows(out, 1, names);
-        out_row(out, &v);
-        out_end_rows(out);
-        return true;
-    }
+    if (!pr->has_value && ascii_casecmp_n(pr->name, nl, "encoding", 8) == 0) return one_value(out, "encoding", v_text("UTF-8", 5));
+    const bool defer = ascii_casecmp_n(pr->name, nl, "defer_foreign_keys", 18) == 0;
+    if (defer || ascii_casecmp_n(pr->name, nl, "foreign_keys", 12) == 0) return foreign_keys(db, pr, defer, out, err);
     if (ascii_casecmp_n(pr->name, nl, "vector_recall", 13) != 0) {
         out_changes(out, 0); /* as SQLite: an unknown pragma does nothing */
         return true;
     }
     if (!pr->has_value) {
-        static const char *const names[] = {"vector_recall"};
-        out_begin_rows(out, 1, names);
-        double r = vector_recall();
-        Value v = r >= 1 ? v_int(1) : v_real(r);
-        out_row(out, &v);
-        out_end_rows(out);
-        return true;
+        const double r = vector_recall();
+        return one_value(out, "vector_recall", r >= 1 ? v_int(1) : v_real(r));
     }
     Value v;
     if (pr->is_name) {

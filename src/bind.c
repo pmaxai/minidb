@@ -558,7 +558,7 @@ bool bind_expr(Expr *e, const SourceList *sl, DbError *err) {
 /* A column's collation, seen through CAST and unary + (-1: none). */
 static int column_coll(const Expr *e) {
     while (e && (e->kind == EX_CAST || (e->kind == EX_UNARY && e->op == OP_POS))) e = e->a;
-    return e && e->kind == EX_COLUMN ? e->coll : -1;
+    return e && (e->kind == EX_COLUMN || e->of_row) ? e->coll : -1;
 }
 
 static int compare_collation3(const Expr *const ops[3]) {

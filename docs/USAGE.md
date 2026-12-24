@@ -270,8 +270,8 @@ UPDATE c SET (first, n) = ('Di', n * 10) WHERE last = 'Ng';
   PRAGMA table_list;
   {"ok": true, "columns": ["schema", "name", "type", "ncol", "wr", "strict"], "rows": [["main", "emp", "table", 2, 0, 0], ["main", "names", "view", 1, 0, 0], ["main", "sqlite_schema", "table", 5, 0, 0]]}
   ```
-  `PRAGMA database_list`, `encoding` and `foreign_keys` (always 0: foreign
-  keys are not enforced) answer too. Every other SQLite PRAGMA
+  `PRAGMA database_list` and `encoding` answer too, and those of foreign
+  keys (see "Foreign keys"). Every other SQLite PRAGMA
   (`journal_mode`, `synchronous`, `user_version` …) is accepted and does
   nothing.
 - Changes: `INSERT [OR ABORT|FAIL|IGNORE|REPLACE|ROLLBACK] … VALUES /
@@ -704,7 +704,7 @@ UPDATE stock SET qty = qty - 4;
   together. The newest trigger runs first; `changes()` counts the
   statement's own rows, `total_changes()` those of triggers, too.
 - A trigger does not start itself again (SQLite's default,
-  `recursive_triggers` off); others may start each other 100 levels deep.
+  `recursive_triggers` off); others may start each other 1000 levels deep.
   Rows that `OR REPLACE` deletes start no `DELETE` triggers (same default).
 - `INSTEAD OF` triggers make a view accept `INSERT`, `UPDATE` and `DELETE`.
 - `minidb_schema` lists them (`type` = `trigger`), `--describe` under their
@@ -714,6 +714,53 @@ UPDATE stock SET qty = qty - 4;
 - Not as in SQLite: `TEMP` triggers only on `TEMP` tables, and `ALTER TABLE`
   does not rewrite triggers that name the table (in their statements) or the
   column: it says which one to drop first.
+
+### Foreign keys
+
+`REFERENCES parent [(column)]` after a column, or `FOREIGN KEY (a, b)
+REFERENCES parent [(x, y)]` after the columns, with `ON DELETE` and `ON
+UPDATE` `CASCADE | SET NULL | SET DEFAULT | RESTRICT | NO ACTION` and
+`DEFERRABLE INITIALLY DEFERRED`. As in SQLite they are enforced only after
+`PRAGMA foreign_keys = ON`, which each connection (or run of `minidb`) says for
+itself, outside a transaction:
+
+```sql
+PRAGMA foreign_keys = ON;
+CREATE TABLE authors(id INTEGER PRIMARY KEY, name TEXT);
+CREATE TABLE books(id INTEGER PRIMARY KEY, title TEXT, author_id INTEGER REFERENCES authors(id) ON DELETE CASCADE);
+INSERT INTO authors VALUES (1, 'Le Guin'), (2, 'Lem');
+INSERT INTO books VALUES (1, 'The Dispossessed', 1), (2, 'Solaris', 2), (3, 'Fiasco', 2);
+INSERT INTO books VALUES (4, 'Unknown', 9);
+-- {"ok": false, "error": {"code": "check_violation", "message": "FOREIGN KEY constraint failed", "line": 6, "column": 1, "hint": "a row of books would have author_id = 9, but authors has no such row by its column id: insert that first, or delete or change the row of books"}}
+DELETE FROM authors WHERE id = 2;
+SELECT title FROM books;
+-- {"ok": true, "columns": ["title"], "rows": [["The Dispossessed"]]}
+```
+
+- The parent's columns must be its `PRIMARY KEY` or `UNIQUE` together (else
+  the first change of either table says `foreign key mismatch`); a row with a
+  `NULL` among its own columns refers to nothing.
+- Checked when the statement is over (so a statement may insert a child
+  before its parent), `RESTRICT` at once, `DEFERRABLE INITIALLY DEFERRED` at
+  `COMMIT`: if that fails, the transaction stays open. `PRAGMA
+  defer_foreign_keys = ON` puts off all checks until the end of this transaction.
+- What `ON DELETE` and `ON UPDATE` do goes from table to table (also through
+  a table that refers to itself: a tree goes with its root, up to 1000 levels
+  deep), starts triggers, and is undone with the statement if that fails.
+  `changes()` does not count it, `total_changes()` does.
+- `DROP TABLE` first deletes the rows of a table that others refer to, with
+  the same actions and checks.
+- An index on the referring column makes deleting and changing parents fast;
+  `minidb` makes one in memory when it is asked for often.
+- `PRAGMA foreign_key_list(t)` and `PRAGMA foreign_key_check[(t)]` (rows that
+  refer to nothing: table, rowid, parent, number of the foreign key), also as
+  `pragma_foreign_key_list('t')` and `pragma_foreign_key_check`. `--describe`
+  lists a table's foreign keys. Tables made before 2026-12-24 have lost theirs
+  (they were read, but not kept).
+- One lookup per row and key; what `ON DELETE` and `ON UPDATE` do is done for
+  all rows of a table at once where that comes to the same (200,000 rows, 2
+  keys each: 0.12 s to insert; a tree of 100,000 rows: 15 ms to delete), else row
+  by row: with triggers, foreign keys of several columns, two ways to one table.
 
 ## Requests and parameters (`--requests`)
 

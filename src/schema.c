@@ -1,6 +1,7 @@
 /* minidb_schema (SPEC stage 9): see exec_int.h. */
 #include "fts.h"
 #include "exec_int.h"
+#include "fkey.h"
 #include "store.h"
 #include "model.h"
 #include "parse_int.h"
@@ -73,6 +74,9 @@ void schema_table_sql(StrBuf *sb, const Table *t) {
         for (int k = 0; k < t->nchecks; k++) {
             if (t->checks[k].col == i) sb_printf(sb, " CHECK (%s)", t->checks[k].sql);
         }
+        for (size_t k = 0; k < t->fkeys.len; k++) {
+            if (t->fkeys.items[k].of_column && t->fkeys.items[k].cols[0] == i) fk_sql(sb, &t->fkeys.items[k]);
+        }
         if (c->gen_sql) sb_printf(sb, " GENERATED ALWAYS AS (%s)%s", c->gen_sql, c->gen_stored ? " STORED" : "");
     }
     for (size_t k = 0; k < t->keys.len; k++) {
@@ -84,6 +88,13 @@ void schema_table_sql(StrBuf *sb, const Table *t) {
     }
     for (int i = 0; i < t->nchecks; i++) {
         if (t->checks[i].col < 0) sb_printf(sb, ", CHECK (%s)", t->checks[i].sql);
+    }
+    for (size_t k = 0; k < t->fkeys.len; k++) {
+        const ForeignKey *f = &t->fkeys.items[k];
+        if (f->of_column) continue;
+        sb_puts(sb, ", FOREIGN KEY");
+        put_cols(sb, t, f->cols, f->n, NULL, NULL);
+        fk_sql(sb, f);
     }
     sb_putc(sb, ')');
     if (t->strict) sb_puts(sb, " STRICT");
@@ -337,6 +348,17 @@ static void describe_table(StrBuf *sb, Db *db, const Table *t) {
         sb_puts(sb, ", \"sql\": ");
         json_str(sb, t->triggers.items[j].sql);
         sb_puts(sb, j + 1 == t->triggers.len ? "}]" : "}");
+    }
+    for (size_t j = 0; j < t->fkeys.len; j++) {
+        const ForeignKey *f = &t->fkeys.items[j];
+        sb_puts(sb, j ? ", {\"columns\": [" : ", \"foreign_keys\": [{\"columns\": [");
+        for (int k = 0; k < f->n; k++) sb_puts(sb, k ? ", " : ""), json_str(sb, t->cols[f->cols[k]].name);
+        sb_puts(sb, "], \"table\": ");
+        json_str(sb, f->parent);
+        for (int k = 0; f->to && k < f->n; k++) sb_puts(sb, k ? ", " : ", \"to\": ["), json_str(sb, f->to[k]);
+        sb_printf(sb, "%s, \"on_delete\": \"%s\", \"on_update\": \"%s\"%s}", f->to ? "]" : "", fk_action_name(f->on_delete), fk_action_name(f->on_update),
+                  f->deferred ? ", \"deferred\": true" : "");
+        if (j + 1 == t->fkeys.len) sb_putc(sb, ']');
     }
     sb_puts(sb, "}");
 }

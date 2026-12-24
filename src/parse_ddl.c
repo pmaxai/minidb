@@ -11,18 +11,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Skips tokens up to the next ',' or ')' at depth 0 (FOREIGN KEY,
- * REFERENCES, GENERATED: accepted but not enforced). */
-static void skip_constraints(Parser *p) {
-    int depth = 0;
-    while (p->tok.kind != TK_EOF) {
-        if (depth == 0 && (tok_is_op(&p->tok, ",") || tok_is_op(&p->tok, ")"))) return;
-        if (tok_is_op(&p->tok, "(")) depth++;
-        if (tok_is_op(&p->tok, ")")) depth--;
-        advance(p);
-    }
-}
-
 /* Source text from offset start to the end of the last consumed token. */
 static const char *span_text(Parser *p, uint32_t start) {
     uint32_t end = p->prev.off + p->prev.n;
@@ -141,9 +129,38 @@ static bool parse_key_columns(Parser *p, KeyDef *k) {
     return !failed(p);
 }
 
-typedef VEC(KeyDef) KeyVec;
 typedef VEC(const char *) TextVec;
-typedef VEC(uint32_t) OffVec;
+
+/* What a CREATE TABLE has besides its columns. */
+typedef struct Parts {
+    VEC(KeyDef) keys;
+    TextVec checks;
+    VEC(uint32_t) offs; /* where each CHECK starts */
+    VEC(int) at;        /* the column it was written at; -1: none */
+    VEC(FkDef) fks;
+} Parts;
+
+/* … into c; frees the vectors. */
+static void take_parts(Parser *p, CreateTable *c, Parts *x) {
+    c->nkeys = (int)x->keys.len;
+    c->keys = arena_alloc(p->a, sizeof(KeyDef) * (x->keys.len + 1));
+    if (x->keys.len) memcpy(c->keys, x->keys.items, sizeof(KeyDef) * x->keys.len);
+    c->nchecks = (int)x->checks.len;
+    c->checks = arena_alloc(p->a, sizeof(char *) * (x->checks.len + 1));
+    if (x->checks.len) memcpy(c->checks, x->checks.items, sizeof(char *) * x->checks.len);
+    c->check_offs = arena_alloc(p->a, sizeof(uint32_t) * (x->offs.len + 1));
+    if (x->offs.len) memcpy(c->check_offs, x->offs.items, sizeof(uint32_t) * x->offs.len);
+    c->check_cols = arena_alloc(p->a, sizeof(int) * (x->checks.len + 1));
+    if (x->at.len) memcpy(c->check_cols, x->at.items, sizeof(int) * x->at.len);
+    c->nfks = (int)x->fks.len;
+    c->fks = arena_alloc(p->a, sizeof(FkDef) * (x->fks.len + 1));
+    if (x->fks.len) memcpy(c->fks, x->fks.items, sizeof(FkDef) * x->fks.len);
+    vec_free(&x->keys);
+    vec_free(&x->checks);
+    vec_free(&x->offs);
+    vec_free(&x->at);
+    vec_free(&x->fks);
+}
 
 static KeyDef single_key(Parser *p, const ColumnDef *cd, bool primary) {
     KeyDef k = {.n = 1, .primary = primary};
@@ -154,8 +171,75 @@ static KeyDef single_key(Parser *p, const ColumnDef *cd, bool primary) {
     return k;
 }
 
+static bool not_deferrable(Parser *p) {
+    if (!tok_is_kw(&p->tok, "NOT")) return false;
+    const Parser save = *p;
+    advance(p);
+    const bool yes = tok_is_kw(&p->tok, "DEFERRABLE");
+    *p = save;
+    return yes;
+}
+
+/* [[NOT] DEFERRABLE [INITIALLY DEFERRED | IMMEDIATE]]: true if the check
+ * waits for COMMIT. */
+static bool parse_deferrable(Parser *p) {
+    const bool no = accept_kw(p, "NOT");
+    if (!accept_kw(p, "DEFERRABLE")) {
+        if (no) syntax_error(p, "DEFERRABLE");
+        return false;
+    }
+    if (!accept_kw(p, "INITIALLY")) return false;
+    if (accept_kw(p, "DEFERRED")) return !no;
+    if (!accept_kw(p, "IMMEDIATE")) syntax_error(p, "DEFERRED or IMMEDIATE");
+    return false;
+}
+
+/* "(a, b)" of a foreign key. */
+static bool fk_columns(Parser *p, const char ***names, uint32_t **offs, int *n) {
+    KeyDef k = {0};
+    if (!parse_key_columns(p, &k)) return false;
+    *names = k.cols, *offs = k.offs, *n = k.n;
+    return true;
+}
+
+/* REFERENCES already consumed: parent [(cols)] [ON DELETE | UPDATE action]
+ * [MATCH name] …; f->cols are there. */
+static bool parse_references(Parser *p, FkDef *f) {
+    if (!parse_name(p, &f->parent, &f->parent_off, "a table name")) return false;
+    uint32_t *offs;
+    if (tok_is_op(&p->tok, "(") && !fk_columns(p, &f->to, &offs, &f->nto)) return false;
+    while (!failed(p)) {
+        const char *skipped;
+        uint32_t off;
+        if (accept_kw(p, "MATCH")) { /* (says nothing, as in SQLite) */
+            if (!parse_name(p, &skipped, &off, "SIMPLE, PARTIAL or FULL")) return false;
+            continue;
+        }
+        if (!accept_kw(p, "ON")) break;
+        unsigned char none, *to = accept_kw(p, "DELETE") ? &f->on_delete : accept_kw(p, "UPDATE") ? &f->on_update : accept_kw(p, "INSERT") ? &none : NULL;
+        if (!to) {
+            syntax_error(p, "DELETE or UPDATE");
+        } else if (accept_kw(p, "CASCADE")) {
+            *to = FK_CASCADE;
+        } else if (accept_kw(p, "RESTRICT")) {
+            *to = FK_RESTRICT;
+        } else if (accept_kw(p, "SET")) {
+            if (accept_kw(p, "NULL")) *to = FK_SET_NULL;
+            else if (accept_kw(p, "DEFAULT")) *to = FK_SET_DEFAULT;
+            else syntax_error(p, "NULL or DEFAULT");
+        } else if (accept_kw(p, "NO")) {
+            if (accept_kw(p, "ACTION")) *to = FK_NO_ACTION;
+            else syntax_error(p, "ACTION");
+        } else {
+            syntax_error(p, "CASCADE, SET NULL, SET DEFAULT, RESTRICT or NO ACTION");
+        }
+    }
+    return !failed(p);
+}
+
 /* Column constraints after the type, up to ',' or ')'. */
-static void parse_column_constraints(Parser *p, ColumnDef *cd, KeyVec *keys, TextVec *checks, OffVec *offs) {
+static void parse_column_constraints(Parser *p, ColumnDef *cd, Parts *x) {
+    const size_t fk0 = x->fks.len;
     while (!failed(p)) {
         if (accept_kw(p, "CONSTRAINT")) {
             const char *n;
@@ -170,7 +254,10 @@ static void parse_column_constraints(Parser *p, ColumnDef *cd, KeyVec *keys, Tex
             if (!accept_kw(p, "ASC")) k.desc = accept_kw(p, "DESC");
             k.conflict = (unsigned char)conflict_clause(p);
             if (accept_kw(p, "AUTOINCREMENT")) cd->autoinc = true;
-            vec_push(keys, k);
+            vec_push(&x->keys, k);
+        } else if (tok_is_kw(&p->tok, "DEFERRABLE") || not_deferrable(p)) {
+            const bool late = parse_deferrable(p);
+            if (x->fks.len > fk0) x->fks.items[x->fks.len - 1].deferred = late;
         } else if (accept_kw(p, "NOT")) {
             if (!accept_kw(p, "NULL")) {
                 syntax_error(p, "NULL");
@@ -183,13 +270,13 @@ static void parse_column_constraints(Parser *p, ColumnDef *cd, KeyVec *keys, Tex
         } else if (accept_kw(p, "UNIQUE")) {
             KeyDef k = single_key(p, cd, false);
             k.conflict = (unsigned char)conflict_clause(p);
-            vec_push(keys, k);
+            vec_push(&x->keys, k);
         } else if (accept_kw(p, "CHECK")) {
             uint32_t at = 0;
             const char *c = parse_check_at(p, &at);
             if (c) {
-                vec_push(checks, c);
-                vec_push(offs, at);
+                vec_push(&x->checks, c);
+                vec_push(&x->offs, at);
             }
         } else if (accept_kw(p, "DEFAULT")) {
             cd->default_sql = parse_default(p);
@@ -210,15 +297,19 @@ static void parse_column_constraints(Parser *p, ColumnDef *cd, KeyVec *keys, Tex
             cd->gen_sql = parse_check_at(p, &cd->gen_expr_off);
             cd->gen_stored = accept_kw(p, "STORED");
             if (!cd->gen_stored) accept_kw(p, "VIRTUAL");
-        } else if (tok_is_kw(&p->tok, "REFERENCES")) {
-            skip_constraints(p);
+        } else if (accept_kw(p, "REFERENCES")) {
+            FkDef f = {.n = 1, .of_column = true};
+            const KeyDef k = single_key(p, cd, false);
+            f.cols = k.cols, f.offs = k.offs;
+            if (!parse_references(p, &f)) return;
+            vec_push(&x->fks, f);
         } else {
             return;
         }
     }
 }
 
-static void parse_table_constraint(Parser *p, KeyVec *keys, TextVec *checks, OffVec *offs) {
+static void parse_table_constraint(Parser *p, Parts *x) {
     if (accept_kw(p, "CONSTRAINT")) {
         const char *n;
         uint32_t off;
@@ -233,21 +324,35 @@ static void parse_table_constraint(Parser *p, KeyVec *keys, TextVec *checks, Off
         k.primary = true;
         if (!parse_key_columns(p, &k)) return;
         k.conflict = (unsigned char)conflict_clause(p);
-        vec_push(keys, k);
+        vec_push(&x->keys, k);
     } else if (accept_kw(p, "UNIQUE")) {
         if (!parse_key_columns(p, &k)) return;
         k.conflict = (unsigned char)conflict_clause(p);
-        vec_push(keys, k);
+        vec_push(&x->keys, k);
     } else if (accept_kw(p, "CHECK")) {
         uint32_t at = 0;
         const char *c = parse_check_at(p, &at);
         if (c) {
-            vec_push(checks, c);
-            vec_push(offs, at);
+            vec_push(&x->checks, c);
+            vec_push(&x->offs, at);
         }
         conflict_clause(p); /* (a CHECK takes one, which says nothing, as in SQLite) */
-    } else {
-        skip_constraints(p); /* FOREIGN KEY … */
+    } else if (accept_kw(p, "FOREIGN")) {
+        FkDef f = {0};
+        if (!accept_kw(p, "KEY")) {
+            syntax_error(p, "KEY");
+            return;
+        }
+        if (!fk_columns(p, &f.cols, &f.offs, &f.n)) return;
+        if (!accept_kw(p, "REFERENCES")) {
+            syntax_error(p, "REFERENCES");
+            return;
+        }
+        if (!parse_references(p, &f)) return;
+        f.deferred = parse_deferrable(p);
+        vec_push(&x->fks, f);
+    } else if (!tok_is_op(&p->tok, ",") && !tok_is_op(&p->tok, ")")) { /* (a name alone says nothing) */
+        syntax_error(p, "PRIMARY KEY, UNIQUE, CHECK or FOREIGN KEY");
     }
 }
 
@@ -345,24 +450,21 @@ CreateTable *parse_create_table(Parser *p) {
     }
     if (!expect_op(p, "(")) return NULL;
     VEC(ColumnDef) cols = {0};
-    KeyVec keys = {0};
-    TextVec checks = {0};
-    OffVec check_offs = {0};
-    VEC(int) check_cols = {0};
+    Parts x = {0};
     for (bool constraints = false;;) {
         if (is_table_constraint(&p->tok)) {
             constraints = true;
-            while (!failed(p) && is_table_constraint(&p->tok)) parse_table_constraint(p, &keys, &checks, &check_offs); /* (commas between them may be left out) */
+            while (!failed(p) && is_table_constraint(&p->tok)) parse_table_constraint(p, &x); /* (commas between them may be left out) */
         } else if (constraints) {
             syntax_error(p, "a table constraint (columns come first)");
         } else {
             ColumnDef cd = {0};
             if (!parse_name(p, &cd.name, &cd.off, "a column name")) break;
             cd.type = parse_type_name(p);
-            parse_column_constraints(p, &cd, &keys, &checks, &check_offs);
+            parse_column_constraints(p, &cd, &x);
             vec_push(&cols, cd);
         }
-        while (check_cols.len < checks.len) vec_push(&check_cols, constraints ? -1 : (int)cols.len - 1);
+        while (x.at.len < x.checks.len) vec_push(&x.at, constraints ? -1 : (int)cols.len - 1);
         if (failed(p) || !accept_op(p, ",")) break;
     }
     if (!failed(p)) expect_op(p, ")");
@@ -386,22 +488,9 @@ CreateTable *parse_create_table(Parser *p) {
         c->ncols = (int)cols.len;
         c->cols = arena_alloc(p->a, sizeof(ColumnDef) * (cols.len + 1));
         if (cols.len) memcpy(c->cols, cols.items, sizeof(ColumnDef) * cols.len);
-        c->nkeys = (int)keys.len;
-        c->keys = arena_alloc(p->a, sizeof(KeyDef) * (keys.len + 1));
-        if (keys.len) memcpy(c->keys, keys.items, sizeof(KeyDef) * keys.len);
-        c->nchecks = (int)checks.len;
-        c->checks = arena_alloc(p->a, sizeof(char *) * (checks.len + 1));
-        if (checks.len) memcpy(c->checks, checks.items, sizeof(char *) * checks.len);
-        c->check_offs = arena_alloc(p->a, sizeof(uint32_t) * (checks.len + 1));
-        if (check_offs.len) memcpy(c->check_offs, check_offs.items, sizeof(uint32_t) * check_offs.len);
-        c->check_cols = arena_alloc(p->a, sizeof(int) * (checks.len + 1));
-        if (check_cols.len) memcpy(c->check_cols, check_cols.items, sizeof(int) * check_cols.len);
     }
     vec_free(&cols);
-    vec_free(&keys);
-    vec_free(&checks);
-    vec_free(&check_offs);
-    vec_free(&check_cols);
+    take_parts(p, c, &x);
     return failed(p) ? NULL : c;
 }
 
@@ -474,21 +563,11 @@ AlterTable *parse_alter(Parser *p) {
     ColumnDef *cd = arena_alloc(p->a, sizeof(ColumnDef));
     if (!parse_name(p, &cd->name, &cd->off, "a column name")) return NULL;
     cd->type = parse_type_name(p);
-    KeyVec keys = {0};
-    TextVec checks = {0};
-    OffVec check_offs = {0};
-    parse_column_constraints(p, cd, &keys, &checks, &check_offs);
+    Parts x = {0};
+    parse_column_constraints(p, cd, &x);
     c->cols = cd;
     c->ncols = 1;
-    c->nkeys = (int)keys.len;
-    c->nchecks = (int)checks.len;
-    c->checks = arena_alloc(p->a, sizeof(char *) * (checks.len + 1));
-    if (checks.len) memcpy(c->checks, checks.items, sizeof(char *) * checks.len);
-    c->check_offs = arena_alloc(p->a, sizeof(uint32_t) * (checks.len + 1));
-    if (check_offs.len) memcpy(c->check_offs, check_offs.items, sizeof(uint32_t) * check_offs.len);
-    vec_free(&keys);
-    vec_free(&checks);
-    vec_free(&check_offs);
+    take_parts(p, c, &x);
     al->add = c;
     return failed(p) ? NULL : al;
 }

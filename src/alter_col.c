@@ -3,6 +3,7 @@
  * indexes and vector indexes refer to columns by number. */
 #include "xindex.h"
 #include "exec_int.h"
+#include "fkey.h"
 #include "rows.h"
 #include "lexer.h"
 
@@ -111,6 +112,7 @@ bool alter_rename_column(Db *db, Table *t, const AlterTable *al, Output *out, Db
         free(x->sql);
         x->sql = fresh;
     }
+    fk_rename(db, t, t->cols[col].name, al->new_name);
     free(t->cols[col].name);
     t->cols[col].name = xstrndup(al->new_name, strlen(al->new_name));
     out_changes(out, 0);
@@ -201,7 +203,8 @@ bool alter_drop_column(Db *db, Table *t, const AlterTable *al, Output *out, DbEr
         }
         return false;
     }
-    if (!views_drop_ok(db, t, col, al->column_off, err)) return false;
+    if (!fk_drop_column_ok(t, col, al->column_off, err) || !views_drop_ok(db, t, col, al->column_off, err)) return false;
+    fk_column_gone(t, col);
     /* its own CHECKs go with it (as far as is known, else those that name only it) */
     int keep = 0;
     for (int i = 0; i < t->nchecks; i++) {

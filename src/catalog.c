@@ -43,6 +43,13 @@ void trigger_clear(Trigger *t) {
     free(t->sql);
 }
 
+void fkey_clear(ForeignKey *f) {
+    for (int i = 0; f->to && i < f->n; i++) free(f->to[i]);
+    free(f->to);
+    free(f->cols);
+    free(f->parent);
+}
+
 bool rows_threaded;
 
 void table_free(Table *t) {
@@ -76,6 +83,8 @@ void table_free(Table *t) {
     vec_free(&t->xindexes);
     for (size_t i = 0; i < t->triggers.len; i++) trigger_clear(&t->triggers.items[i]);
     vec_free(&t->triggers);
+    for (size_t i = 0; i < t->fkeys.len; i++) fkey_clear(&t->fkeys.items[i]);
+    vec_free(&t->fkeys);
     for (size_t i = 0; i < t->auto_keys.len; i++) table_key_free(&t->auto_keys.items[i]);
     vec_free(&t->auto_keys);
     for (int i = 0; i < t->nchecks; i++) free(t->checks[i].sql);
@@ -245,6 +254,16 @@ static Table *copy_def(Table *t) {
         x.name = dup_or_null(x.name);
         x.sql = dup_or_null(x.sql);
         vec_push(&c->triggers, x);
+    }
+    for (size_t i = 0; i < t->fkeys.len; i++) {
+        const ForeignKey *f = &t->fkeys.items[i];
+        ForeignKey x = *f;
+        x.cols = xmalloc(sizeof *x.cols * (size_t)f->n);
+        memcpy(x.cols, f->cols, sizeof *x.cols * (size_t)f->n);
+        x.parent = dup_or_null(f->parent);
+        x.to = f->to ? xmalloc(sizeof *x.to * (size_t)f->n) : NULL;
+        for (int k = 0; f->to && k < f->n; k++) x.to[k] = dup_or_null(f->to[k]);
+        vec_push(&c->fkeys, x);
     }
     c->nchecks = t->nchecks;
     c->checks = t->nchecks ? xmalloc(sizeof *c->checks * (size_t)t->nchecks) : NULL;

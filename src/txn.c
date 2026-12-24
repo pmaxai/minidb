@@ -10,6 +10,7 @@
  * ones nothing holds any more (free_unheld). */
 #include "colindex.h"
 #include "exec_int.h"
+#include "fkey.h"
 #include "keyidx.h"
 #include "store.h"
 
@@ -177,6 +178,7 @@ void txn_end(Db *db, bool commit) {
     pop_to(db, 0);
     vindex_txn_end(db, commit);
     db->in_txn = false;
+    fk_transaction_end(db);
     if (!commit) store_forget(db);
 }
 
@@ -195,6 +197,7 @@ bool exec_txn(Db *db, StmtKind kind, uint32_t off, Output *out, DbError *err) {
             db_error_hint(err, "%s without BEGIN", kind == ST_COMMIT ? "COMMIT" : "ROLLBACK");
             return false;
         }
+        if (kind == ST_COMMIT && !fk_commit_ok(db, err)) return false; /* (the transaction stays open) */
         txn_end(db, kind == ST_COMMIT);
     }
     out_changes(out, 0);
@@ -227,6 +230,8 @@ static bool no_such_savepoint(Db *db, const Stmt *st, DbError *err) {
     return false;
 }
 
+static const char STMT_SP[] = "minidb_statement"; /* (a statement's own) */
+
 bool exec_savepoint(Db *db, const Stmt *st, Output *out, DbError *err) {
     if (st->kind == ST_SAVEPOINT) {
         if (!db->in_txn) {
@@ -251,6 +256,7 @@ bool exec_savepoint(Db *db, const Stmt *st, Output *out, DbError *err) {
     if (!k) return no_such_savepoint(db, st, err);
     if (st->kind == ST_RELEASE) {
         if (k == 1) { /* the savepoint that began the transaction: commit */
+            if (st->sp_name != STMT_SP && !fk_commit_ok(db, err)) return false;
             txn_end(db, true);
             out_changes(out, 0);
             return true;
@@ -293,8 +299,6 @@ bool exec_savepoint(Db *db, const Stmt *st, Output *out, DbError *err) {
     out_changes(out, 0);
     return true;
 }
-
-static const char STMT_SP[] = "minidb_statement";
 
 void txn_stmt_begin(Db *db) {
     Stmt st = {0};

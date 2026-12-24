@@ -9,6 +9,7 @@
 #include "xvals.h"
 #include "rows.h"
 #include "store.h"
+#include "fkey.h"
 #include "trigger.h"
 
 #include <stdlib.h>
@@ -144,7 +145,7 @@ bool delete_rows(Db *db, Delete *d, Output *out, DbError *err) {
     eval_ctx_for(&ctx, db, &sl, err);
     d->where = subs_last(ctx.arena, d->where);
     if (!bind_expr(d->where, &sl, err) || !agg_check_where(d->where, err)) return false;
-    uint64_t all = !d->where && !db->ret ? cold_delete_all(t) : 0;
+    uint64_t all = !d->where && !db->ret && !fk_matters(db, t) ? cold_delete_all(t) : 0;
     if (all) {
         out_changes(out, (long long)all);
         return true;
@@ -154,11 +155,14 @@ bool delete_rows(Db *db, Delete *d, Output *out, DbError *err) {
     const size_t old_len = t->rows.len;
     bool *del = flags_take(&db->flags, old_len + 1);
     size_t n, *pos;
-    if (!match_rows(&ctx, &sl, d->where, db->ret != NULL, del, &n, &pos, NULL, NULL) || !check_unrun(&ctx, d->where)) return false;
-    flags_unset(del, pos, n);
+    if (d->at) n = d->nat, pos = d->at;
+    else if (!match_rows(&ctx, &sl, d->where, db->ret != NULL, del, &n, &pos, NULL, NULL) || !check_unrun(&ctx, d->where)) return false;
+    if (!d->at) flags_unset(del, pos, n);
     flags_give(&db->flags, del);
     if (n) {
         in_table_order(ctx.arena, pos, n, old_len);
+        if (!fk_deletes_ok(db, t, pos, n, err)) return false;
+        const bool notes = fk_noting(db);
         rows_own(t);
         const bool follow = t->nkeyidx && (n <= 64 || n * 16 < old_len); /* (else: the key lookups are made again) */
         const bool note = n <= NOTES_MOST;
@@ -170,6 +174,7 @@ bool delete_rows(Db *db, Delete *d, Output *out, DbError *err) {
         for (size_t k = 0; k < n; k++) {
             Row *row = t->rows.items[pos[k]];
             ret_add(db, row);
+            if (notes) fk_row(db, t, row, NULL, NULL);
             table_log(t, row->rowid);
             if (note) notes_row(t, row->rowid);
             rows_gone(t, row);
@@ -556,6 +561,9 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         unflag(db, sel, order, n, gone, &cs);
         return update_by_rowid(db, u, raw, rowids, n, stmt_off, out, err);
     }
+    bool late;
+    if (!db->partial && !fk_rows_ok(db, t, vals, rowids, skip, n, changed, &late, err)) return false;
+    const bool notes = fk_noting(db);
     Row **fresh = arena_alloc(a, sizeof(Row *) * (n + 1));
     for (j = 0; j < keep; j++) fresh[j] = skip[j] ? NULL : row_new(t, vals[j], rowids[j]);
     Row **later = cs.later ? arena_alloc(a, sizeof(Row *) * (n + 1)) : NULL; /* (as they were, for RETURNING) */
@@ -585,6 +593,7 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     for (j = 0; j < keep && in_place; j++) { /* no row is deleted (as nearly always) */
         Row *row = t->rows.items[order[j]];
         if (!fresh[j]) continue;
+        if (notes) fk_row(db, t, row, fresh[j], changed);
         table_log(t, row->rowid);
         if (note) notes_row(t, row->rowid);
         if (fresh[j]->rowid != row->rowid) table_log(t, fresh[j]->rowid);
@@ -600,6 +609,7 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         Row *row = t->rows.items[r];
         if (sel[r]) {
             Row *nr = fresh[jof[r]];
+            if (notes && (nr || !stays[jof[r]])) fk_row(db, t, row, nr, changed);
             if (nr) {
                 table_log(t, row->rowid);
                 if (nr->rowid != row->rowid) table_log(t, nr->rowid);
@@ -614,6 +624,7 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
                 deleted = true;
             }
         } else if (gone[r]) {
+            if (notes) fk_row(db, t, row, NULL, NULL);
             table_log(t, row->rowid);
             rows_gone(t, row); /* OR REPLACE deleted it */
             deleted = true;
@@ -646,20 +657,52 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     return true;
 }
 
+/* A statement whose keys are looked at when it is over (fkey.h). */
+static bool noted(Db *db, Update *u, uint32_t off, Delete *d, FkPlan fk, Output *out, DbError *err) {
+    const bool own = !fk_noting(db); /* (else: in one that is) */
+    if (own) {
+        fk_open(db);
+        txn_stmt_begin(db);
+    }
+    bool ok = u ? update_rows(db, u, off, out, err) : delete_rows(db, d, out, err);
+    if (fk == FK_SETS) ok = ok && fk_actions(db, true, err);
+    return own ? fk_end(db, ok, err) : ok;
+}
+
 bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err) {
     const Table *t = db_table_in(db, u->table, u->schema);
-    if (!t || !t->triggers.len) return update_rows(db, u, stmt_off, out, err);
-    TrigSet s;
-    if (!trig_set(db, t, ST_UPDATE, u, &s, err)) return false;
-    if (!trig_any(&s)) return update_rows(db, u, stmt_off, out, err);
-    return t->view_sql ? trig_view_update(db, u, &s, stmt_off, out, err) : trig_update(db, u, &s, stmt_off, out, err);
+    TrigSet s = {0};
+    if (t && t->triggers.len && !trig_set(db, t, ST_UPDATE, u, &s, err)) return false;
+    FkPlan fk;
+    if (!fk_plan(db, t, ST_UPDATE, u, u->where, (OnConflict)u->conflict, u->table_off, &fk, err)) return false;
+    if (trig_any(&s) && t->view_sql) return trig_view_update(db, u, &s, stmt_off, out, err);
+    if (trig_any(&s) || fk == FK_BY_ROW) return trig_update(db, u, &s, stmt_off, out, err);
+    if (fk < FK_AFTER && !(fk == FK_BEFORE && u->conflict == OC_FAIL)) return update_rows(db, u, stmt_off, out, err); /* (FAIL: some rows may stay) */
+    return noted(db, u, stmt_off, NULL, fk, out, err);
+}
+
+static bool delete_with(Db *db, Delete *d, FkPlan fk, Output *out, DbError *err) {
+    if (fk == FK_BY_ROW) return trig_delete(db, d, &(TrigSet){0}, out, err);
+    return fk < FK_AFTER ? delete_rows(db, d, out, err) : noted(db, NULL, 0, d, fk, out, err);
 }
 
 bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
     const Table *t = db_table_in(db, d->table, d->schema);
-    if (!t || !t->triggers.len) return delete_rows(db, d, out, err);
-    TrigSet s;
-    if (!trig_set(db, t, ST_DELETE, NULL, &s, err)) return false;
-    if (!trig_any(&s)) return delete_rows(db, d, out, err);
+    TrigSet s = {0};
+    if (t && t->triggers.len && !trig_set(db, t, ST_DELETE, NULL, &s, err)) return false;
+    FkPlan fk;
+    if (!fk_plan(db, t, ST_DELETE, NULL, d->where, OC_NONE, d->table_off, &fk, err)) return false;
+    if (!trig_any(&s)) return delete_with(db, d, fk, out, err);
     return t->view_sql ? trig_view_delete(db, d, &s, out, err) : trig_delete(db, d, &s, out, err);
+}
+
+bool delete_quietly(Db *db, Delete *d, long long *changes, DbError *err) {
+    FkPlan fk;
+    if (!fk_plan(db, db_table(db, d->table), ST_DELETE, NULL, NULL, OC_NONE, d->table_off, &fk, err)) return false;
+    Output count;
+    out_init(&count, NULL, true);
+    const bool ok = delete_with(db, d, fk == FK_BEFORE ? FK_AFTER : fk, &count, err);
+    *changes = count.changes;
+    out_free(&count);
+    return ok;
 }
