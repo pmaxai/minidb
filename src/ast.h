@@ -262,6 +262,7 @@ typedef struct Cte {
 enum { NEST_SEEN, NEST_NAMED, NEST_ROWID };
 
 typedef struct Select {
+    uint32_t off;          /* a core: source offset of its SELECT or VALUES */
     ResultCol *cols;
     int ncols;
     bool distinct;

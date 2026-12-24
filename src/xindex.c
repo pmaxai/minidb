@@ -201,11 +201,23 @@ void xkey_add(EvalCtx *ctx, XKey *k, const Value *vals, int64_t rowid, size_t j)
     if (xkey_bytes(ctx, k, vals, rowid, &k->sb, &in, &scratch) && in) chain_add(k, &k->sb, j);
 }
 
-bool xkey_error(const Table *t, const XKey *k, const Value *vals, uint32_t off, DbError *err) {
+bool xkey_error(EvalCtx *ctx, const Table *t, const XKey *k, const Value *vals, uint32_t off, DbError *err) {
     if (!k->cols) {
         db_error(err, "unique_violation", off, "UNIQUE constraint failed: index '%s'", k->x->name);
-        db_error_hint(err, "table %s already has a row with the same values of the index %s: %s", t->name,
-                      k->x->name, k->x->sql);
+        StrBuf key = {0};
+        DbError scratch = {0}, *was = ctx->err;
+        const Value *row = ctx->row;
+        ctx->err = &scratch;
+        ctx->row = vals;
+        for (int i = 0; i < k->n; i++) {
+            Value v;
+            if (i) sb_puts(&key, ", ");
+            if (eval_expr(ctx, k->exprs[i], &v)) value_to_json(&key, v);
+        }
+        ctx->err = was;
+        ctx->row = row;
+        db_error_hint(err, "table %s already has a row with the key %s of the index %s: %s", t->name, sb_cstr(&key), k->x->name, k->x->sql);
+        sb_free(&key);
         return false;
     }
     StrBuf cols = {0}, shown = {0};
@@ -264,7 +276,7 @@ bool xindex_create(Db *db, Table *t, const IndexDef *d, DbError *err) {
             bool in;
             ok = xkey_bytes(&ctx, &k, row->vals, row->rowid, &k.sb, &in, err);
             if (!ok || !in) continue;
-            if (hm_get(&k.map, k.sb.buf, k.sb.len, NULL)) ok = xkey_error(t, &k, row->vals, d->name_off, err);
+            if (hm_get(&k.map, k.sb.buf, k.sb.len, NULL)) ok = xkey_error(&ctx, t, &k, row->vals, d->name_off, err);
             else hm_put(&k.map, k.sb.buf, k.sb.len, NULL);
         }
         key_reset(&k);

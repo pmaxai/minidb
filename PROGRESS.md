@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-24 01:17 UTC
+Updated: 2026-12-24 01:31 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -27,7 +27,9 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   aggregate, window and table functions are suggested, too; 45 errors that
   only said "check the statement" say the way out now; a wrong number of
   values names the columns. tools/probe_typos.py: 8,195 misspelt names in the
-  tests' queries, 742 problems -> 0 (in the gate).
+  tests' queries, 742 problems -> 0 (in the gate). A wrong table name before a
+  column (u.id) says what the tables of FROM are called; SELECTs of another
+  number of columns are pointed to themselves, not to the line before.
 - 00:55 UTC (24 Dec) fix: distances of vectors of 32 or more dimensions with
   numbers beyond 1e18 were NULL or infinite, with ones below 1e-20 wrong (sums
   in 32 bits; distance.c computes those again in 64). tools/twist_shell.py:

@@ -84,6 +84,36 @@ static void source_columns_hint(DbError *err, const SourceList *sl, const char *
     name_hint_set(&h, err, "columns available here");
 }
 
+/* No table of FROM is called want: what they are called (and the columns
+ * of the one that is meant: its table's name is want, or the closest). */
+static void table_names_hint(DbError *err, const SourceList *sl, const char *want, const char *column) {
+    NameHint h;
+    name_hint_init(&h, want);
+    const Source *meant = NULL;
+    for (int k = 0; sl && k < sl->n; k++) {
+        const Source *s = &sl->src[k];
+        const char *name = s->flat ? s->flat->name : s->name;
+        if (s->part || s->from || !name || !*name) continue;
+        name_hint_add(&h, name);
+        if (!meant && !s->flat && same_name(s->t->name, want)) meant = s;
+    }
+    if (meant) {
+        db_error_hint(err, "table %s has the alias %s here: %s.%s", want, meant->name, meant->name, column);
+        return;
+    }
+    for (int k = 0; sl && k < sl->n && h.nbest; k++) {
+        const Source *s = &sl->src[k];
+        const char *name = s->flat ? s->flat->name : s->name;
+        if (!s->part && !s->from && name && same_name(name, h.best[0])) meant = s;
+    }
+    if (!meant && sl && sl->n == 1) meant = &sl->src[0];
+    DbError tables = {0}, columns = {0};
+    name_hint_set(&h, &tables, "tables in FROM");
+    if (meant) source_list_hint(&columns, meant, column);
+    else if (sl && sl->n) source_columns_hint(&columns, sl, column);
+    if (tables.hint[0] || columns.hint[0]) db_error_hint(err, "%.200s%s%.300s", tables.hint, tables.hint[0] && columns.hint[0] ? "; " : "", columns.hint);
+}
+
 /* A name that is not a column may name a result column alias (SQLite
  * allows this in WHERE, GROUP BY and HAVING): the node becomes a copy of
  * the aliased, already bound expression. */
@@ -280,7 +310,11 @@ static bool bind_column(Expr *e, const BindScope *sc, DbError *err) {
         e->depth = depth;
         return bind_outer(e, sc, k, c);
     }
-    if (e->table) return db_error(err, "no_such_column", e->off, "no such column: %s.%s", e->table, e->name);
+    if (e->table) {
+        db_error(err, "no_such_column", e->off, "no such column: %s.%s", e->table, e->name);
+        table_names_hint(err, sc->sl, e->table, e->name);
+        return false;
+    }
     db_error(err, "no_such_column", e->off, "no such column: %s", e->name);
     if (sc->sl && sc->sl->n == 1) source_list_hint(err, &sc->sl->src[0], e->name);
     else if (sc->sl && sc->sl->n > 1) source_columns_hint(err, sc->sl, e->name);

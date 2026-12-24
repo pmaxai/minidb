@@ -2,7 +2,7 @@
 {"ok": true, "changes": 10}
 {"ok": true, "columns": ["sum(x)", "sum(x) = 1.0", "avg(x)", "total(x)", "CAST(sum(x) AS TEXT)"], "rows": [[1.0, 1, 0.1, 1.0, "1.0"]]}
 {"ok": true, "columns": ["sum(x)"], "rows": [[1.0]]}
-{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 7, "column": 1, "hint": "see the message; error codes are listed in docs/USAGE.md"}}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 7, "column": 1, "hint": "the result does not fit in 64 bits: total(x) and x * 1.0 count in REAL numbers"}}
 {"ok": true, "columns": ["sum(x)", "total(x)", "avg(x)"], "rows": [[9.2233720368547758e+18, 9.2233720368547758e+18, 3.0744573456182584e+18]]}
 {"ok": true, "columns": ["sum(x)", "total(x)", "avg(x)"], "rows": [[9.2233720368547758e+18, 9.2233720368547758e+18, 3.0744573456182584e+18]]}
 {"ok": true, "columns": ["sum(x)", "total(x)", "avg(x)"], "rows": [[11.0, 11.0, 2.75]]}

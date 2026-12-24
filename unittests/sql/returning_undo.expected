@@ -9,9 +9,9 @@
 {"ok": true, "columns": ["a", "b"], "rows": [[1, 1]]}
 {"ok": false, "error": {"code": "no_such_function", "message": "no such function: nosuch", "line": 11, "column": 25, "hint": "no function with a similar name exists; check the name"}}
 {"ok": true, "columns": ["a", "b"], "rows": [[1, 1]]}
-{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 13, "column": 1, "hint": "see the message; error codes are listed in docs/USAGE.md"}}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 13, "column": 1, "hint": "the result does not fit in 64 bits: total(x) and x * 1.0 count in REAL numbers"}}
 {"ok": true, "columns": ["a", "b"], "rows": [[1, 1]]}
-{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 15, "column": 1, "hint": "see the message; error codes are listed in docs/USAGE.md"}}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 15, "column": 1, "hint": "the result does not fit in 64 bits: total(x) and x * 1.0 count in REAL numbers"}}
 {"ok": true, "columns": ["a", "b"], "rows": [[1, 1]]}
 {"ok": false, "error": {"code": "syntax_error", "message": "malformed JSON", "line": 17, "column": 25, "hint": "expected JSON text such as '{\"a\": 1}' or '[1, 2]'"}}
 {"ok": true, "columns": ["a", "b"], "rows": [[1, 1]]}

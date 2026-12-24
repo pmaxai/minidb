@@ -7,7 +7,7 @@
 {"ok": true, "changes": 1}
 {"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: t.b", "line": 8, "column": 1, "hint": "table t already has a row with t.b = \"X\" in the partial index ub"}}
 {"ok": true, "changes": 1}
-{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: index 'ue'", "line": 10, "column": 1, "hint": "table t already has a row with the same values of the index ue: CREATE UNIQUE INDEX ue on t(a + c)"}}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: index 'ue'", "line": 10, "column": 1, "hint": "table t already has a row with the key 2 of the index ue: CREATE UNIQUE INDEX ue on t(a + c)"}}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 1}
 {"ok": true, "columns": ["id", "a", "b", "c", "deleted"], "rows": [[2, 2, "X", 5, 1], [3, 0, "w", 2, 0]]}
@@ -24,7 +24,7 @@
 {"ok": false, "error": {"code": "misuse_of_aggregate", "message": "misuse of aggregate function max()", "line": 24, "column": 22, "hint": "aggregates are allowed in the SELECT list, HAVING and ORDER BY"}}
 {"ok": true, "changes": 0}
 {"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: t.b", "line": 26, "column": 21, "hint": "table t already has a row with t.b = \"n\" in the partial index ul"}}
-{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: index 'um'", "line": 27, "column": 21, "hint": "table t already has a row with the same values of the index um: CREATE UNIQUE INDEX um on t(lower(b))"}}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: index 'um'", "line": 27, "column": 21, "hint": "table t already has a row with the key \"n\" of the index um: CREATE UNIQUE INDEX um on t(lower(b))"}}
 {"ok": true, "changes": 1}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
@@ -39,10 +39,10 @@
 {"ok": false, "error": {"code": "syntax_error", "message": "error in index ue3 after drop column: no such column: c", "line": 39, "column": 28, "hint": "expected a column that no PRIMARY KEY, UNIQUE, index, CHECK on several columns, generated column or vector index uses, found 'c'"}}
 {"ok": true, "changes": 0}
 {"ok": true, "columns": ["name", "table_name", "sql"], "rows": [["t4", "t4", "CREATE TABLE t4 (id integer PRIMARY KEY, aa, b text COLLATE NOCASE, c, deleted int DEFAULT 0)"], ["ue3", "t4", "CREATE UNIQUE INDEX ue3 on \"t4\"(aa + c)"], ["lower", "t4", "CREATE INDEX \"lower\" on \"t4\"(\"aa\" + lower(b) collate nocase) where aa is not null and \"c\" > 0"]]}
-{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: index 'ue3'", "line": 42, "column": 1, "hint": "table t4 already has a row with the same values of the index ue3: CREATE UNIQUE INDEX ue3 on \"t4\"(aa + c)"}}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: index 'ue3'", "line": 42, "column": 1, "hint": "table t4 already has a row with the key 2 of the index ue3: CREATE UNIQUE INDEX ue3 on \"t4\"(aa + c)"}}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
-{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: index 'uz'", "line": 45, "column": 1, "hint": "table t4 already has a row with the same values of the index uz: CREATE UNIQUE INDEX uz on t4(aa * 2)"}}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: index 'uz'", "line": 45, "column": 1, "hint": "table t4 already has a row with the key 2 of the index uz: CREATE UNIQUE INDEX uz on t4(aa * 2)"}}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 1}
 {"ok": true, "columns": ["id", "aa", "b", "c", "deleted"], "rows": [[1, 1, "x", 1, 0], [2, 2, "y", 2, 0], [3, 1, "z", 7, 0]]}

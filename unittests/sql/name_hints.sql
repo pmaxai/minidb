@@ -1,12 +1,31 @@
--- Unknown names suggest the closest name (2 edits or fewer) and list the
--- valid ones (SPEC stage 9).
-CREATE TABLE users (id INTEGER, name TEXT);
-CREATE TABLE orders (id INTEGER, user_id INTEGER);
-SELECT nmae FROM users;
-SELECT * FROM user;
-SELECT uper(name) FROM users;
-SELECT nme FROM users u JOIN orders o ON o.user_id = u.id;
-SELECT cont(*) FROM users;
-INSERT INTO users (nam) VALUES (1);
-UPDATE users SET nme = 1;
-WITH recent AS (SELECT 1) SELECT * FROM recnt;
+-- what a wrong name is closest to, and what there is
+create table users(id integer primary key, name text, email text unique);
+create table orders(id integer primary key, user_id int, total real);
+create unique index low on users(lower(name)) where name is not null;
+insert into users values (1, 'Ann', 'a@x');
+insert into users values (2, 'ANN', 'b@x');
+create unique index two on orders(user_id, total * 2);
+insert into orders values (1, 5, 2.5);
+insert into orders values (2, 5, 2.5);
+select user.name from users;
+select usr.nme from users join orders on 1;
+select x.id from users u, orders o;
+select zzzzz.total from users u, orders o;
+select orders.id from (select 1 as a) q;
+select z.a from (select 1 as a);
+update users set name = o.name;
+select q.id from users where exists (select 1 from orders where user_id = q.id);
+select users.id from users u join orders o on o.user_id = u.id;
+with w as (select 1 as a) select v.a from w;
+select conut(*), smu(id) from users;
+select dtae('now');
+select highlihgt(users, 0, '', '') from users;
+select json_gorup_array(id) from users;
+select value from json_ecah('[1]');
+select value from users, jsn_each(users.name);
+select row_nubmer() over () from users;
+insert into users values (3, 'x');
+insert into users(id, name) values (3);
+insert into orders select 1;
+select 1 union select 1, 2;
+select sum(id + 9223372036854775806) from (select 1 as id union all select 1);

@@ -25,7 +25,7 @@
 {"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.q", "line": 25, "column": 13, "hint": "did you mean 'q'? tables: q, x, t, t2, y, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
 {"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.q", "line": 26, "column": 18, "hint": "did you mean 'q'? tables: q, x, t, t2, y, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
 {"ok": true, "columns": ["a"], "rows": [[1]]}
-{"ok": false, "error": {"code": "no_such_column", "message": "no such column: foo.q.a", "line": 28, "column": 8, "hint": "check the column name and the tables in FROM"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: foo.q.a", "line": 28, "column": 8, "hint": "tables in FROM: q; did you mean 'a'? columns of q: a"}}
 {"ok": false, "error": {"code": "no_such_table", "message": "no such table: foo.t", "line": 29, "column": 15, "hint": "tables: q, x, t, t2, y, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
 {"ok": false, "error": {"code": "syntax_error", "message": "unknown database foo", "line": 30, "column": 14, "hint": "the schemas are main and temp, or leave the name unqualified"}}
 {"ok": false, "error": {"code": "no_such_table", "message": "no such table: foo.t", "line": 31, "column": 12, "hint": "tables: q, x, t, t2, y, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
