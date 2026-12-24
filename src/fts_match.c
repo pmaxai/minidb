@@ -356,8 +356,8 @@ bool fts_bm25_stats(EvalCtx *ctx, FtsMatchCache *fc) {
     const Table *t = fts_match_table(fc);
     const FtsTable *f = t->fts;
     FtsIndex *ix = fts_index_get(t, ctx->arena);
-    /* (one from the file stays the same while rows are put into the stand-in) */
-    const uint64_t ver = ix && fts_index_is_cold(ix) ? UINT64_MAX : t->version;
+    /* (one from the file stays the same while rows are put into the stand-in; the next one is another) */
+    const uint64_t ver = ix && fts_index_is_cold(ix) ? UINT64_MAX - fts_index_serial(ix) : t->version;
     const size_t rows = ix && fts_index_is_cold(ix) ? 0 : t->rows.len;
     if (fc->st_q == fc->q && fc->st_ver == ver && fc->st_rows == rows) return true;
     stats_begin(ctx, fc);

@@ -237,7 +237,8 @@ bool cold_fill(Scan *sc, const Expr *where) {
 void cold_unfill(Scan *sc) {
     for (int k = 0; k < sc->sl->n; k++) {
         Table *to = sc->sl->src[k].t;
-        if (!to->origin || !to->cold_work || to->fts || to->stream) continue;
+        if (!to->origin || !to->cold_work || (to->fts && sc->sl->n > 1) || to->stream) continue; /* (in a join: all rows that match) */
+        if (to->fts) fts_cold_end(to);
         to->cold_work = 0;
         rows_free(to);
         table_touch(to);

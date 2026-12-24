@@ -45,6 +45,7 @@ bool fts_index_made(void);
 /* It finds the rows of a table that was not read (fts_cold.h): slots are
  * not positions, and most of its rows are not there. */
 bool fts_index_is_cold(const FtsIndex *ix);
+uint64_t fts_index_serial(const FtsIndex *ix); /* another one whenever its terms or rows changed */
 /* Rows of the table. */
 int64_t fts_index_nrows(const FtsIndex *ix);
 /* Tokens in all indexed columns of all rows (bm25's avgdl). */

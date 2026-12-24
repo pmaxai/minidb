@@ -551,6 +551,7 @@ bool fts_cold_fill(Scan *sc, int k, Table *t, Table *to, const Expr *where, bool
         return false;
     }
     if (sc->sl->n == 1 && m == where && exact) sc->exact = true;
+    if (rank) sc->rows_read = n; /* (the best of them) */
     plan_note(db, "SEARCH %s USING FTS5 POSTINGS (MATCH)", sc->sl->src[k].name);
     if (rank) {
         plan_note(db, "TOP %lld BY %s FROM THE POSTINGS", (long long)sc->topk_k, e->fts_fn == FTS_FN_RANK ? "rank" : "bm25()");
