@@ -58,7 +58,7 @@ def main():
         hit = asked = 0
         for q, true, want, exact, near in zip(after, *out):
             total += 1
-            if not all(x == y or (x and y and abs(x - y) <= 1e-6 * abs(x) + 1e-7 * ("cosine" in q)) for x, y in zip(true, want)):
+            if not all(x == y or (x is not None and y is not None and abs(x - y) <= 1e-6 * abs(x) + 1e-7 * ("cosine" in q)) for x, y in zip(true, want)):
                 print(f"seed {seed}: {q[:200]}\n  in 64 bits {true}\n  as usual {want}")
                 bad += 1
                 break

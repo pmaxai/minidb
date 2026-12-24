@@ -447,6 +447,8 @@ static void open_within(const Ivf *ix, const float *qn, double qq, double kth, c
 /* MINIDB_VTIME with MINIDB_IVF_GROUPS=ab: this thread's next search goes
  * without the groups (set by vindex.c, which times both kinds apart). */
 _Thread_local bool ivf_groups_skip;
+/* … with MINIDB_IVF_SAMPLE=ab: takes its spread as before 2026-12-23 (ivf_est.c). */
+_Thread_local bool ivf_sample_lists;
 
 bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims, size_t k, IvfKeep keep, void *ud,
                 Arena *a, uint32_t **pos, size_t *n, IvfStats *st, const struct VcQuery *vq, const IvfMode *mode) {

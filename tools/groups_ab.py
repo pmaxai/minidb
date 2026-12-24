@@ -10,11 +10,15 @@ comes first alternates.
 
     python3 tools/groups_ab.py [--bin ./minidb] [--rows 1000000] [--queries 400] [-n 3]
                                [--parts 0.95:,0.99:,1:,0.95:_f10,1:_f10,1:_f1]
-                               [--statements serial]
+                               [--statements serial] [--sample]
+
+--sample: not the groups but the estimate's sample both ways (MINIDB_IVF_SAMPLE=ab: the
+sample rows relative to their lists' means, against the rows and the lists' means as
+before; src/ivf_est.h IvfEst.rel), with the groups as they are by default.
 
 A part is TARGET:FILTER with the bench's filters (_f50 cat < 50, _f10 cat < 10, _f1
-cat = 7, _f01 sub = 7). Prints per part the microseconds per search with and without
-groups for each of the -n processes, the medians, and without / with.
+cat = 7, _f01 sub = 7). Prints per part the microseconds per search both ways for each
+of the -n processes, the medians, and the second over the first.
 Queries: 2000 from the bench's generator (its seed and stream, so the first 200 are the
 bench's own)."""
 import argparse, os, re, statistics, struct, subprocess, sys, tempfile
@@ -35,7 +39,9 @@ def main():
     ap.add_argument("-n", type=int, default=3)
     ap.add_argument("--parts", default="0.95:,0.99:,1:,0.95:_f10,1:_f10,1:_f1")
     ap.add_argument("--statements", default="serial")
+    ap.add_argument("--sample", action="store_true")
     a = ap.parse_args()
+    one, other = ("sample relative", "sample and lists") if a.sample else ("with groups", "without groups")
     base = bench.vectors_file("scale", 1000000, 21, 42)
     qfile = bench.vectors_file("scale_queries_ab", 2000, 22, 42)
     with open(qfile, "rb") as f:
@@ -57,25 +63,26 @@ def main():
                     o.write(line + line)
         res, order, extra = {}, [], {}
         for _ in range(a.n):
-            env = dict(os.environ, MINIDB_VTIME="1", MINIDB_IVF_GROUPS="ab", MINIDB_STATEMENTS=a.statements)
+            env = dict(os.environ, MINIDB_VTIME="1", MINIDB_STATEMENTS=a.statements)
+            env["MINIDB_IVF_SAMPLE" if a.sample else "MINIDB_IVF_GROUPS"] = "ab"
             p = subprocess.run([a.bin, "--json"], stdin=open(path), env=env, capture_output=True, text=True)
             for line in p.stderr.splitlines():
-                m = re.match(r"vtime (with|without) groups ([\d.]+) sel ([\d.]+): (\d+) searches, ([\d.]+) us each(.*)", line)
+                m = re.match(r"vtime (%s|%s) ([\d.]+) sel ([\d.]+): (\d+) searches, ([\d.]+) us each(.*)" % (one, other), line)
                 if not m:
                     continue
                 key = (m.group(2), m.group(3))
                 if key not in order:
                     order.append(key)
                 res.setdefault((key, m.group(1)), []).append(float(m.group(5)))
-                if m.group(1) == "with":
+                if m.group(1) == one:
                     extra[key] = re.sub(r", refined \d+, exact \d+", "", m.group(6)).lstrip(", ")
         if not order:
             print("no searches were timed: does the index have groups? (2000 lists at 1M rows; none for data without clusters)")
             sys.exit(1)
         for key in order:
-            w, wo = res.get((key, "with"), [0]), res.get((key, "without"), [0])
-            print("target %s, filter keeps %s: with groups %s us | without %s us | medians %.1f / %.1f, without / with x%.3f (%s)" % (
-                key[0], key[1], " ".join("%.0f" % x for x in w), " ".join("%.0f" % x for x in wo),
+            w, wo = res.get((key, one), [0]), res.get((key, other), [0])
+            print("target %s, filter keeps %s: %s %s us | %s %s us | medians %.1f / %.1f, x%.3f (%s)" % (
+                key[0], key[1], one, " ".join("%.0f" % x for x in w), other, " ".join("%.0f" % x for x in wo),
                 statistics.median(w), statistics.median(wo), statistics.median(wo) / max(statistics.median(w), 1e-9),
                 extra.get(key, "")))
 

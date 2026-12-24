@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-24 01:31 UTC
+Updated: 2026-12-24 01:55 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
-Proposals: none waiting (exp/vector_index-tree at 298ae46, -place at 6280b3f merged 20:51 UTC 23 Dec)
-Last run: unfinished: this run is still working (01:00 UTC 24 Dec); everything so far is pushed and passed the gate
+Proposals: none waiting (exp/vector_index-relsample at f162e25 merged 01:55 UTC 24 Dec; exp/vector_index-tables in progress)
+Last run: unfinished: this run is still working (01:55 UTC 24 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,9 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 01:55 UTC (24 Dec) proposal merged as default: exp/vector_index-relsample (the
+  estimate's sample relative to its lists' means: searches below recall 1
+  x1.03-1.09, 200,000 rows now by groups, too).
 - 01:17 UTC (24 Dec) errors: two swapped letters count as one edit and names as
   close are all suggested (conut() gave concat(), dtae() tan()); fts5, JSON
   aggregate, window and table functions are suggested, too; 45 errors that
