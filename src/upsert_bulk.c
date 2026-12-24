@@ -127,7 +127,7 @@ static Value *updated(Bulk *k, const Value *old, int64_t rowid, size_t r, bool k
 static bool work_out(Bulk *k, long long *changes, int64_t *last) {
     Table *t = k->t;
     const size_t n = k->b->rows.len;
-    int64_t top = t->rows.len || t->autoinc ? t->last_rowid : 0; /* the largest rowid so far */
+    int64_t top = table_top_rowid(t); /* the largest rowid so far */
     for (size_t r = 0; r < n; r++) {
         Value *raw = k->b->rows.items[r], *full = k->full[r];
         int64_t rowid = 0;

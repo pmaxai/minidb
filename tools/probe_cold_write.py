@@ -48,6 +48,10 @@ def setup(r):
                       "CREATE UNIQUE INDEX b_two ON b (k, lower(v)) WHERE x IS NOT NULL", "CREATE UNIQUE INDEX a_sum ON a (n + id, t) WHERE n > 20",
                       "CREATE INDEX b_some ON b (v) WHERE k = 7", "CREATE INDEX a_off ON a (abs(n - 500))", "CREATE INDEX d_low ON d (lower(t), n)"]
           if r.random() < 0.5]
+    s += [i for i in ["CREATE TRIGGER d_in BEFORE INSERT ON d WHEN new.n > 30 BEGIN UPDATE u SET n = n + 1 WHERE id = new.n; END",
+                      "CREATE TRIGGER a_out AFTER DELETE ON a WHEN old.id > 4000 BEGIN INSERT INTO b (k, v) VALUES (old.id, 'gone' || old.id); END",
+                      "CREATE TRIGGER w_up AFTER UPDATE OF n ON w BEGIN DELETE FROM b WHERE rowid = old.rowid; INSERT INTO a (n, t) VALUES (new.n, 'w' || new.rowid); END"]
+          if r.random() < 0.15]
     return s
 
 
@@ -67,6 +71,8 @@ def value(r, col):
     if col == "code":
         return r.choice([f"'code{r.randint(1, 8000)}'", f"'CODE{r.randint(1, 5000) * 7}'", f"'code{r.randint(1, 5000) * 7}'", f"'new{r.randint(1, 99999)}'"])
     if col == "v":
+        if r.random() < 0.15: # (OR REPLACE makes the default of NULL, which may be there)
+            return r.choice(["NULL", "NULL", "'dflt'"])
         return r.choice([f"'v{r.randint(1, 6000)}'", f"'V{r.randint(1, 6000)}'", f"'fresh{r.randint(1, 99999)}'"])
     if col == "name":
         return r.choice([f"'name-long-{r.randint(1, 6000)}'", f"'Name-Long-{r.randint(1, 6000)}'", f"'fresh{r.randint(1, 99999)}'"])
@@ -107,7 +113,7 @@ def where(r, t):
         lo = r.randint(-120, 7000)
         s = f"{key} BETWEEN {lo} AND {lo + r.choice([0, 3, 60, 900])}"
     elif k < 0.7:
-        s = f"{key} > {r.randint(4000, 7100)}"
+        s = r.choice([f"{key} > {r.randint(4000, 7100)}", f"{key} > {r.randint(6000, 30000)}", f"{key} >= (SELECT max(rowid) - {r.choice([0, 0, 3, 70])} FROM {t})"])
     elif k < 0.9:
         c = r.choice(cols[1:])
         s = f"{c} = {value(r, c)}"
@@ -192,6 +198,11 @@ def transaction(r):
             o = r.choice(list(TABLES))
             s.append(r.choice([f"CREATE INDEX IF NOT EXISTS late{r.randint(1, 3)} ON {o} ({r.choice([x for x in TABLES[o] if x != 'rowid'])})", f"DROP INDEX IF EXISTS late{r.randint(1, 3)}",
                                f"CREATE TEMP TABLE IF NOT EXISTS kept AS SELECT * FROM {o} WHERE rowid < 9", "PRAGMA integrity_check", f"WITH q AS (SELECT * FROM {o} WHERE rowid < 60) SELECT count(*) FROM q"]))
+        elif k < 0.25: # the last rows go, and the next one gets their number
+            t = r.choice(list(TABLES))
+            use = TABLES[t][1:]
+            s.append(f"DELETE FROM {t} WHERE rowid > {r.choice([4000, 5000, 6900, 4499])}" + ret(r, t))
+            s.append(f"INSERT INTO {t} ({', '.join(use)}) VALUES ({', '.join(value(r, c) for c in use)})" + ret(r, t))
         elif k < 0.8:
             q = write(r)
             while t and r.random() < 0.6 and f" {t} " not in q: # (often the same table)

@@ -40,8 +40,9 @@ Table *cold_write_source(Db *db, Table *t, DbError *err);
  * t is no stand-in. */
 uint64_t cold_delete_all(Table *t);
 /* The rows that new rows (values converted, rowid in slot rowid_col or
- * NULL for the next one) could collide with. */
-bool cold_insert_rows(Db *db, Table *t, Value *const *rows, size_t n, int rowid_col, DbError *err);
+ * NULL for the next one) could collide with; whole: every row (values of
+ * the new ones are not known yet). */
+bool cold_insert_rows(Db *db, Table *t, Value *const *rows, size_t n, int rowid_col, bool whole, DbError *err);
 /* cold_txn.c: … gets rows of the file as well; all of them (then t is a
  * table like any other); each kept one of the catalog does; after COMMIT
  * they are cold tables again. */
@@ -56,6 +57,9 @@ void cold_write_cool(Db *db);
 /* After the statement, before the commit; and after the commit (or
  * without one: ok = false). */
 void cold_write_settle(Db *db, Table *t);
+/* The rowids of the last rows of t's table in the file that t's changes do
+ * not name, at most want, the largest first; how many. */
+size_t cold_last_rows(Db *db, const Table *t, int64_t *out, size_t want);
 void cold_write_end(Db *db, Table *t, bool ok);
 
 #endif

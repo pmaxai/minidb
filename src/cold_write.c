@@ -264,12 +264,6 @@ uint64_t cold_delete_all(Table *t) {
 
 typedef VEC(int64_t) RowIds;
 
-static bool add_id(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
-    (void)data, (void)len;
-    vec_push((RowIds *)ud, rowid);
-    return true;
-}
-
 /* The first two items of unique index ix for a new row; false:
  * the row is not in it, or equal to none (a NULL); *ok = false: an item
  * cannot be computed. */
@@ -326,12 +320,12 @@ static bool equal_rows(Db *db, Arena *a, Table *t, const Index *ix, Value *const
     return true;
 }
 
-bool cold_insert_rows(Db *db, Table *t, Value *const *rows, size_t n, int rowid_col, DbError *err) {
+bool cold_insert_rows(Db *db, Table *t, Value *const *rows, size_t n, int rowid_col, bool whole, DbError *err) {
     if (!t->origin || filled(t)) return true;
     Arena *a = &db->stmt_arena;
     const Table *from = t->origin;
     RowIds ids = {0};
-    bool known = n < from->root_rows && from->cold, ok = true;
+    bool known = !whole && n < from->root_rows && from->cold, ok = true;
     for (size_t r = 0; r < n && known; r++) { /* rowids given that may be taken (larger ones are free) */
         Value v = rowid_col >= 0 ? rows[r][rowid_col] : v_null();
         if (v.type == VT_INT && v.u.i <= from->last_rowid) vec_push(&ids, v.u.i);
@@ -353,8 +347,9 @@ bool cold_insert_rows(Db *db, Table *t, Value *const *rows, size_t n, int rowid_
     if (known) {
         /* the last row there is after OR REPLACE deleted some: the next
          * rowid is one more */
-        uint64_t last = ids.len + 1 < from->root_rows ? ids.len + 1 : from->root_rows;
-        known = bt_slice(db->pager, from->root, from->root_rows - last, last, add_id, &ids);
+        int64_t *last = arena_alloc_raw(a, sizeof *last * (ids.len + 1));
+        const size_t nlast = cold_last_rows(db, t, last, ids.len + 1);
+        for (size_t i = 0; i < nlast; i++) vec_push(&ids, last[i]);
     }
     if (known && cold_charge(t->origin, ids.len * cold_descent(db, from))) {
         Need need = {.ids = ids.items, .nids = cold_unique_ids(ids.items, ids.len)};
@@ -367,45 +362,6 @@ bool cold_insert_rows(Db *db, Table *t, Value *const *rows, size_t n, int rowid_
     if (ok) return true;
     db->load_failed = true;
     return db_error(err, "internal_error", ERR_AT_STATEMENT, "statement failed");
-}
-
-typedef struct LastRow {
-    const Table *t;
-    int64_t last;
-    bool found;
-} LastRow;
-
-static bool logged(const Table *t, int64_t rowid) {
-    for (size_t i = 0; i < t->log.len; i++) {
-        if (t->log.items[i] == rowid) return true;
-    }
-    return false;
-}
-
-static bool last_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
-    (void)data, (void)len;
-    LastRow *l = ud;
-    if (!logged(l->t, rowid)) l->last = rowid, l->found = true; /* (rows come in ascending order) */
-    return true;
-}
-
-void cold_write_settle(Db *db, Table *t) {
-    if (!t->partial || !t->last_unsure) return;
-    /* the largest rowid left: of the rows here, or the last one in the
-     * file that this statement did not touch */
-    LastRow l = {t, 0, false};
-    uint64_t end = t->root_rows;
-    while (end && !l.found) {
-        uint64_t n = end < 64 ? end : 64;
-        if (!bt_slice(db->pager, t->root, end - n, n, last_row, &l)) break;
-        end -= n;
-    }
-    if (t->rows.len) {
-        int64_t m = t->rows.items[t->rows.len - 1]->rowid;
-        if (!l.found || m > l.last) l.last = m;
-    }
-    t->last_rowid = l.last;
-    t->last_unsure = false;
 }
 
 void cold_write_end(Db *db, Table *t, bool ok) {

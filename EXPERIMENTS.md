@@ -3622,6 +3622,14 @@ Found by the probe when it got foreign keys: a statement inside another (the loo
 parent row, a trigger) let go of the rows that the outer INSERT … SELECT had read from a
 table in the file, so their texts were stored damaged (since 21 Dec). Now it ends only
 what it took itself (cold_nest_end). unittests/file: tests of several processes on a file.
+Two more bugs that lost or damaged rows (22:10 UTC). In a transaction that deleted the
+last rows of such a table, the next INSERT got rowid 1 and took the place of the row that
+had it: the look at the file's last row did not pass over rows the transaction had
+deleted (in 14e5dd2 only, two hours). INSERT OR REPLACE of a NULL into a NOT NULL UNIQUE
+column with a DEFAULT kept the row that already had the default's value: the conflict
+was looked up with the NULL (since 21 Dec; found by the explorer's run of
+tools/probe_cold_write.py with seed 145202). The probe now makes both cases often, and
+has triggers.
 Still slow: ON DELETE CASCADE, ADD COLUMN with a DEFAULT (both under Ideas), WITHOUT
 ROWID tables.
 

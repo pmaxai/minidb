@@ -650,6 +650,17 @@ static OnConflict action_of(OnConflict stmt, int own) {
     return stmt != OC_NONE ? stmt : own != OC_NONE ? (OnConflict)own : OC_ABORT;
 }
 
+bool cons_nulls_default(const Cons *cs, Value *const *rows, size_t n, OnConflict stmt) {
+    const Table *t = cs->t;
+    for (int c = 0; c < t->ncols; c++) {
+        if (!t->cols[c].not_null || !cs->defaults[c] || action_of(stmt, t->cols[c].nn_conflict) != OC_REPLACE) continue;
+        for (size_t r = 0; r < n; r++) {
+            if (rows[r][c].type == VT_NULL) return true;
+        }
+    }
+    return false;
+}
+
 /* A NOT NULL column c that is NULL: 1 = it has its DEFAULT now (ON CONFLICT
  * REPLACE), -1: the row is ignored, 0: an error. */
 static int null_found(Cons *cs, Value *vals, int c, OnConflict stmt, uint32_t off, DbError *err) {
