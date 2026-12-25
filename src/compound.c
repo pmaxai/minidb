@@ -91,7 +91,7 @@ static int cmp_rows(const void *x, const void *y) {
 
 /* The key of a row for UNION/INTERSECT/EXCEPT: texts as their columns'
  * collations see them (NOCASE: 'A' = 'a'). */
-static void row_key(StrBuf *key, Arena *a, const Value *r, int ncols, const int *colls, bool any) {
+void compound_key(StrBuf *key, Arena *a, const Value *r, int ncols, const int *colls, bool any) {
     if (!any) {
         distinct_key(key, r, ncols);
         return;
@@ -125,7 +125,7 @@ static void combine(RowBuf *acc, RowBuf *rb, CompoundOp op, const int *colls) {
     hm_init(&seen, false);
     if (op != CO_UNION) {
         for (size_t i = 0; i < rb->rows.len; i++) {
-            row_key(&key, acc->a, rb->rows.items[i], acc->ncols, colls, any);
+            compound_key(&key, acc->a, rb->rows.items[i], acc->ncols, colls, any);
             hm_put(&right, key.buf, key.len, NULL);
         }
     }
@@ -135,7 +135,7 @@ static void combine(RowBuf *acc, RowBuf *rb, CompoundOp op, const int *colls) {
     size_t out = 0;
     for (size_t i = 0; i < acc->rows.len; i++) {
         Value *r = acc->rows.items[i];
-        row_key(&key, acc->a, r, acc->ncols, colls, any);
+        compound_key(&key, acc->a, r, acc->ncols, colls, any);
         if (hm_get(&seen, key.buf, key.len, NULL)) continue;
         if (op == CO_INTERSECT && !hm_get(&right, key.buf, key.len, NULL)) continue;
         if (op == CO_EXCEPT && hm_get(&right, key.buf, key.len, NULL)) continue;
@@ -148,7 +148,7 @@ static void combine(RowBuf *acc, RowBuf *rb, CompoundOp op, const int *colls) {
         hm_init(&taken, false);
         for (size_t i = 0; i < rb->rows.len; i++) {
             Value *r = rb->rows.items[i];
-            row_key(&key, acc->a, r, acc->ncols, colls, any);
+            compound_key(&key, acc->a, r, acc->ncols, colls, any);
             if (hm_get(&taken, key.buf, key.len, NULL)) continue;
             hm_put(&taken, key.buf, key.len, NULL);
             void *slot = NULL;
@@ -197,7 +197,8 @@ static int core_column(const Select *c, const Expr *e) {
         if (c->cols[i].alias && alike(c->cols[i].alias, e->name)) return k;
     }
     for (int i = 0; c->res && i < c->nres; i++) {
-        if (expr_alike(e, c->res[i])) return i;
+        const Expr *x = c->res[i]->kind == EX_COLLATE ? c->res[i]->a : c->res[i];
+        if (expr_alike(e, x)) return i;
     }
     return -1;
 }
@@ -205,27 +206,27 @@ static int core_column(const Select *c, const Expr *e) {
 /* ORDER BY terms of a compound name result columns: a number, a name of
  * the first core's result, or what a core (the leftmost that has it) calls
  * or computes it. */
-static bool resolve_terms(const Select *w, const RowBuf *acc, int *ref, DbError *err) {
+bool compound_terms(const Select *w, int ncols, const char *const *names, int *ref, DbError *err) {
     for (int i = 0; i < w->norder; i++) {
         const Expr *e = w->order[i].e;
         if (e->kind == EX_COLLATE) e = e->a; /* (ORDER BY 1 COLLATE NOCASE) */
         ref[i] = -1;
         int64_t num;
         if (term_number(e, &num)) {
-            if (num < 1 || num > acc->ncols) {
+            if (num < 1 || num > ncols) {
                 return db_error(err, "syntax_error", e->off,
                                 "%d%s ORDER BY term out of range - should be between 1 and %d", i + 1,
-                                i == 0 ? "st" : i == 1 ? "nd" : i == 2 ? "rd" : "th", acc->ncols);
+                                i == 0 ? "st" : i == 1 ? "nd" : i == 2 ? "rd" : "th", ncols);
             }
             ref[i] = (int)num - 1;
         } else if (e->kind == EX_COLUMN) {
-            for (int c = 0; c < acc->ncols && ref[i] < 0; c++) {
-                const char *n = acc->names[c];
+            for (int c = 0; c < ncols && ref[i] < 0; c++) {
+                const char *n = names[c];
                 if (!e->table && ascii_casecmp_n(n, strlen(n), e->name, strlen(e->name)) == 0) ref[i] = c;
             }
         }
         for (const Select *c = w->compound; c && ref[i] < 0; c = c->next) ref[i] = core_column(c, e);
-        if (ref[i] >= acc->ncols) ref[i] = -1;
+        if (ref[i] >= ncols) ref[i] = -1;
         if (ref[i] < 0) {
             return db_error(err, "syntax_error", e->off,
                             "%d%s ORDER BY term does not match any column in the result set", i + 1,
@@ -253,7 +254,7 @@ static int core_coll(const Select *c, int i) { return c->res && i < c->nres ? ex
 
 /* Per column the collation that UNION, EXCEPT and the order use: that of
  * the leftmost core whose column has one. */
-static int *column_colls(const Select *core, int ncols, Arena *a) {
+int *compound_colls(const Select *core, int ncols, Arena *a) {
     int *colls = arena_alloc(a, sizeof(int) * (size_t)(ncols > 0 ? ncols + 1 : 1));
     for (int i = 0; i < ncols; i++) {
         int k = -1;
@@ -306,8 +307,8 @@ static bool limit_cores(Db *db, Select *w, size_t need, bool typed, EvalCtx *out
     db->dry--;
     vec_free(&names.rows);
     int *ref = arena_alloc(a, sizeof(int) * (size_t)(w->norder + 1));
-    if (!ok || names.ncols <= 0 || !resolve_terms(w, &names, ref, &scratch)) return false; /* (the real run reports it) */
-    const int *colls = column_colls(w->compound, names.ncols, a);
+    if (!ok || names.ncols <= 0 || !compound_terms(w, names.ncols, names.names, ref, &scratch)) return false; /* (the real run reports it) */
+    const int *colls = compound_colls(w->compound, names.ncols, a);
     for (const Select *c = w->compound; c; c = c->next) {
         if (!c->res || c->nres != names.ncols) return false;
         for (int i = 0; i < names.ncols; i++) {
@@ -370,7 +371,7 @@ static bool finish(Db *db, Select *w, RowBuf *acc, const int *colls, RowSink *si
     for (size_t i = 0; i < n; i++) rows[i].vals = acc->rows.items[i];
     if (w->norder) {
         int *ref = arena_alloc(a, sizeof(int) * (size_t)(w->norder + 1));
-        if (!resolve_terms(w, acc, ref, err)) return false;
+        if (!compound_terms(w, acc->ncols, acc->names, ref, err)) return false;
         for (size_t i = 0; i < n; i++) {
             rows[i].keys = arena_alloc_raw(a, sizeof(Value) * (size_t)(w->norder + 1));
             for (int t = 0; t < w->norder; t++) rows[i].keys[t] = rows[i].vals[ref[t]];
@@ -399,9 +400,16 @@ static bool finish(Db *db, Select *w, RowBuf *acc, const int *colls, RowSink *si
     return true;
 }
 
+/* An expression's affinity; own: those of a recursion's columns, which it
+ * may show (OWN_COLUMN). */
+static int known_aff(const Expr *e, const int *own) {
+    const int aff = expr_affinity_of(e);
+    return aff >= OWN_COLUMN ? own[aff - OWN_COLUMN] : aff;
+}
+
 /* What kinds of values an expression gives, as SQLite's
  * sqlite3ExprDataType: 1 numbers, 2 text, 4 blobs. */
-static int data_kinds(const Expr *e) {
+static int data_kinds(const Expr *e, const int *own) {
     while (e) {
         switch (e->kind) {
         case EX_COLLATE: e = e->a; continue;
@@ -418,13 +426,13 @@ static int data_kinds(const Expr *e) {
         case EX_COLUMN:
         case EX_SUBQUERY:
         case EX_CAST: {
-            const int aff = expr_affinity_of(e);
+            const int aff = known_aff(e, own);
             return num_aff(aff) ? 5 : aff == AFF_TEXT ? 6 : 7;
         }
         case EX_CASE: {
             int r = 0;
-            for (int i = 1; i < e->nargs; i += 2) r |= data_kinds(e->args[i]);
-            return r | data_kinds(e->b);
+            for (int i = 1; i < e->nargs; i += 2) r |= data_kinds(e->args[i], own);
+            return r | data_kinds(e->b, own);
         }
         default: return 1;
         }
@@ -437,24 +445,28 @@ static int data_kinds(const Expr *e) {
  * the first core with one), BLOB when another core can give numbers to a
  * text column or text to a numeric one; the type the first core's column
  * was declared with when its affinity is that one, else a name for it.
- * affs: the affinities. */
+ * affs: the affinities. (In a recursion, cte.c, a core may show one of the
+ * compound's own columns: as far as it is known by then.) */
 static const char **compound_types(const Select *first, const char *const *decl0, int ncols, int *affs, Arena *a) {
     const char **types = arena_alloc(a, sizeof(char *) * (size_t)(ncols + 1));
     for (int i = 0; i < ncols; i++) {
+        for (int k = i; k < ncols; k++) affs[k] = -1;
         const Select *s = first;
         const Expr *e0 = s->res && i < s->nres ? s->res[i] : NULL;
-        int aff = e0 ? expr_affinity_of(e0) : -1, m = 0;
+        int aff = e0 ? known_aff(e0, affs) : -1, m = 0;
         while (aff < 0 && s->next && s->res && i < s->nres) {
-            m |= data_kinds(s->res[i]);
+            m |= data_kinds(s->res[i], affs);
             s = s->next;
-            aff = s->res && i < s->nres ? expr_affinity_of(s->res[i]) : -1;
+            aff = s->res && i < s->nres ? known_aff(s->res[i], affs) : -1;
         }
+        affs[i] = aff;
         bool flex = false;
         if ((aff == AFF_TEXT || num_aff(aff)) && (s->next || s != first)) {
-            for (const Select *r = s->next; r; r = r->next) m |= r->res && i < r->nres ? data_kinds(r->res[i]) : 7;
+            for (const Select *r = s->next; r; r = r->next) m |= r->res && i < r->nres ? data_kinds(r->res[i], affs) : 7;
             if (aff == AFF_TEXT && (m & 1)) aff = AFF_NONE;
             else if (num_aff(aff) && (m & 2)) aff = AFF_NONE;
             flex = num_aff(aff) && e0 && e0->kind == EX_CAST;
+            if (flex) aff = AFF_NUMERIC;
         }
         affs[i] = aff;
         const char *t = decl0 && decl0[i] && *decl0[i] ? decl0[i] : NULL;
@@ -466,6 +478,8 @@ static const char **compound_types(const Select *first, const char *const *decl0
     }
     return types;
 }
+
+void compound_affinities(const Select *first, int ncols, int *affs, Arena *a) { compound_types(first, NULL, ncols, affs, a); }
 
 static bool run_cores(Db *db, Select *w, size_t need, RowSink *sink, DbError *err, EvalCtx *outer);
 
@@ -523,7 +537,7 @@ static bool run_cores(Db *db, Select *w, size_t need, RowSink *sink, DbError *er
         outer_merge(w, right, a);
         vec_push(&bufs, rb);
     }
-    int *colls = column_colls(core, ok ? acc.ncols : 0, a);
+    int *colls = compound_colls(core, ok ? acc.ncols : 0, a);
     const char **types = NULL;
     int *own = arena_alloc(a, sizeof(int) * (size_t)(acc.ncols > 0 ? acc.ncols + 1 : 1)); /* the columns' collations outside: the first core's */
     if (ok && acc.ncols > 0) {

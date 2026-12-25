@@ -1770,6 +1770,21 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 12:10 UTC (25 Dec) two serious fixes that new seeds of the probes found: a search by a
+  vector of zeros (cosine) over 16384 rows or more of which some have no vector wrote past
+  its memory (crash or a wrong nearest row); a file with an index of more columns than its
+  table (CREATE INDEX i ON t (a, a), or after DROP COLUMN) could not be opened again.
+  Speed of random everyday queries (tools/speed_fuzz.py: three tables, 5-20 times
+  faster than sqlite3 in all): DISTINCT that changes nothing is dropped (alike.c), DISTINCT
+  and GROUP BY over joins with LIMIT read the first rows only, `a.b_id IN (SELECT …)` on a
+  join is tested on the copies of the column and reaches the other table (11 -> 0.5 ms),
+  count(DISTINCT x) in small groups 82 -> 24 ms, constants reach grouped subqueries
+  through either side of the join condition, one radix sort for row positions.
+- 10:06 UTC (25 Dec) a query in a process of its own that reads nothing but an index's first
+  two columns (and the rowid) gets its rows from the stored index alone: 24 -> 5 us a
+  lookup of 10 rows among 1M, joins that count partners x2.5. Fix: ORDER BY rowid DESC
+  LIMIT n OFFSET m over more than a quarter of a table forgot the OFFSET when the table
+  was read whole after earlier queries had passed through it (since 25 Dec 01:50).
 - 09:18 UTC (25 Dec) in a process of its own: EXISTS over many outer rows reads the inner
   table once in passing (68 -> 17 ms, sqlite3 11), keys looked up one after the other in a
   stored index begin where the last one was found (a self-join 41 -> 11 ms), lookups are

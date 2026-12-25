@@ -1,0 +1,10 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["k", "w", "k"], "rows": [[1, "x", null], [1, "x", null], [1, "x", 1], [1, "x", 3], [1, "x", 5], [2, "y", null], [2, "y", null], [2, "y", 1], [2, "y", 3], [2, "y", 5]]}
+{"ok": true, "columns": ["w", "k"], "rows": [["x", 3], ["x", 5], ["y", 3], ["y", 5]]}
+{"ok": true, "columns": ["w", "k"], "rows": [["x", 1], ["x", 3], ["x", 5], ["y", 1], ["y", 3], ["y", 5]]}
+{"ok": true, "columns": ["w", "v"], "rows": [["x", "a"], ["x", "b"], ["x", "c"], ["x", "d"], ["x", "e"], ["y", "a"], ["y", "b"], ["y", "c"], ["y", "d"], ["y", "e"]]}
+{"ok": true, "columns": ["group_concat(y.k)"], "rows": [["1,5,1,5"]]}
+{"ok": true, "columns": ["w", "k", "w"], "rows": [["x", null, "y"], ["x", null, "y"], ["x", 1, "y"], ["x", 3, "y"], ["x", 5, "y"], ["y", null, "x"], ["y", null, "x"], ["y", 1, "x"], ["y", 3, "x"], ["y", 5, "x"]]}

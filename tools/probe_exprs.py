@@ -94,6 +94,7 @@ zero = ZERO.search(" ".join(stmts))
 def known(s, new):
     if ("ESCAPE" in new or "overflow" in new) and re.search(r"AND|OR|IN|CASE|coalesce|if", s): return True  # (computed there though nobody needs it)
     if re.search(r"%[^%|]*\.0[eE]", s): return True  # (1500.0 as 1e+03 or 2e+03)
+    if "'inf'" in s and re.search(r"GLOB|LIKE", s): return True  # (… and 3.45 finds no BLOB like anything)
     if re.search(r"replace\(|AS BLOB", s) and ("999" in s or ("FROM t" in s and any("999" in x for x in rows))): return True  # ('inf' is a number in 3.55)
     return bool(zero and re.search("like|glob", s, re.I) and ("FROM t" in s or ZERO.search(s)))  # (LIKE goes on behind a zero byte here)
 

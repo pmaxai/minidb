@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-25 18:55 UTC
+Updated: 2026-12-25 21:06 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (18:55 UTC 25 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (21:06 UTC 25 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,17 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 21:05 UTC (25 Dec) `--tables` for both around probes (the public tests' tables with other types,
+  collations, constraints, keys), tools/probe_union_types.py and tools/around_errors.py (37,000
+  broken statements: does the error fit SQLite's?), new. Wrong answers fixed: WITH RECURSIVE's
+  columns took the affinity of the first select alone (a tree with a TEXT parent and an INTEGER id
+  ended after its root); integers in a REAL column of a compound; a condition on a compound is
+  tested as each select's own column compares, too; UPDATE OR REPLACE of a WITHOUT ROWID key;
+  a LIMIT comes out of a UNION ALL only with equal affinities. Joins read inner tables that
+  an index covers in its order. FROM WHERE …, t.* x and NATURAL without JOIN are syntax errors.
+  tools/probe_recursion.py, new (0 of 80,000 differ): recursion goes by its columns' collations
+  (duplicates, ORDER BY, the steps' joins); a graph walk written `edge e JOIN r` without an index
+  8.7 -> 0.014 s; two reads of the table, aggregates and windows in a step, EXCEPT behind it are errors.
 - 18:55 UTC (25 Dec) tools/around_changes.py, new: the public tests' tables with further
   indexes and triggers, and changes of all kinds between the tests' statements, vs sqlite3;
   over a million statements. Wrong answers fixed: on a table with a trigger, WITH in front of UPDATE,
@@ -75,21 +86,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   ORDER BY and LIMIT of a query over a view of UNION, INTERSECT or EXCEPT go into its
   halves (16 -> 1 ms), a constant that many rows of a table have is no way to look up its
   rows for each row of another one. ORDER BY terms that WHERE fixes are left out in joins.
-- 12:10 UTC (25 Dec) two serious fixes that new seeds of the probes found: a search by a
-  vector of zeros (cosine) over 16384 rows or more of which some have no vector wrote past
-  its memory (crash or a wrong nearest row); a file with an index of more columns than its
-  table (CREATE INDEX i ON t (a, a), or after DROP COLUMN) could not be opened again.
-  Speed of random everyday queries (tools/speed_fuzz.py: three tables, 5-20 times
-  faster than sqlite3 in all): DISTINCT that changes nothing is dropped (alike.c), DISTINCT
-  and GROUP BY over joins with LIMIT read the first rows only, `a.b_id IN (SELECT …)` on a
-  join is tested on the copies of the column and reaches the other table (11 -> 0.5 ms),
-  count(DISTINCT x) in small groups 82 -> 24 ms, constants reach grouped subqueries
-  through either side of the join condition, one radix sort for row positions.
-- 10:06 UTC (25 Dec) a query in a process of its own that reads nothing but an index's first
-  two columns (and the rowid) gets its rows from the stored index alone: 24 -> 5 us a
-  lookup of 10 rows among 1M, joins that count partners x2.5. Fix: ORDER BY rowid DESC
-  LIMIT n OFFSET m over more than a quarter of a table forgot the OFFSET when the table
-  was read whole after earlier queries had passed through it (since 25 Dec 01:50).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

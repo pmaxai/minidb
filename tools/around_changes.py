@@ -14,7 +14,7 @@ order (an OR over several indexes, a LIKE '%…' with a partial index), which
 shows in the rowids and in what OR REPLACE leaves.
 
 usage: tools/around_changes.py [--bin ./minidb] [--seed 1] [--rounds 1]
-                [--stages 1,2,4,5,8,13] [--file] [--plain] [--keep DIR]"""
+                [--stages 1,2,4,5,8,13] [--file] [--plain] [--tables] [--keep DIR]"""
 import argparse
 import glob
 import json
@@ -27,7 +27,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from around import FUNCS, ask, literal, old_answers, run, same_rows  # noqa: E402
+from around import FUNCS, ask, literal, old_answers, other_table, run, same_rows  # noqa: E402
 from mutdiff import REPO, mutate, testrun  # noqa: E402
 from twist_shell import KEYWORDS  # noqa: E402
 
@@ -185,6 +185,12 @@ def script(blocks, args, r, rnd, fts):
             break
         if re.search(r"sqlite_(schema|master)|\bEXPLAIN\b", sql, re.I):
             continue
+        if args.tables and re.match(r"\s*CREATE", sql, re.I):
+            other = other_table(sql, r)
+            if ask(db, "SAVEPOINT zz_try", steps)[0]:
+                sql = other if ask(db, other, steps)[0] else sql
+                ask(db, "ROLLBACK TO zz_try", steps)
+                ask(db, "RELEASE zz_try", steps)
         was = db.in_transaction
         before = {t for t, _, _ in tb.all()}
         ok, rows, n, err = do(sql)
@@ -230,6 +236,7 @@ def main():
     ap.add_argument("--stages", default="1,2,4,5,8,13")
     ap.add_argument("--file", action="store_true")
     ap.add_argument("--plain", action="store_true", help="no further indexes and triggers")
+    ap.add_argument("--tables", action="store_true", help="the tables of the files get other types, collations, constraints, keys")
     ap.add_argument("--keep", metavar="DIR", help="writes a script for each difference there")
     ap.add_argument("--show", type=int, default=30)
     args = ap.parse_args()
@@ -260,8 +267,10 @@ def main():
                 if bool(m.get("ok")) != ok:
                     said = (m.get("error") or {}).get("message", "")
                     same = not ok and "unable to use function" in err or \
-                        "no such column" in said and ('"' in st or "json_" in st) or "malformed vector" in said or "MATCH" in st and "LIMIT 0" in st
-                    # (SQLite: "x" is a text then; json_each's own columns in its arguments; no vectors; it does not look at the MATCH)
+                        "no such column" in said and ('"' in st or "json_" in st) or "malformed vector" in said or "MATCH" in st and "LIMIT 0" in st or \
+                        "cannot store" in said and re.search("IGNORE|NOTHING", st)
+                    # (SQLite: "x" is a text then; json_each's own columns in its arguments; no vectors; it does not look at the MATCH; a row whose rowid
+                    # is there already is left out before its types are looked at)
                 else:
                     same = not ok or (ref == [] if got is None else same_rows(st, ref, got)) or bool(TWICE.search(st))
                 if same:

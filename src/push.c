@@ -32,6 +32,7 @@ typedef struct Push {
     int nnames;
     const Select *head; /* a core of a compound: the first one, whose names count (NULL: no compound) */
     bool sets;          /* … with UNION, INTERSECT or EXCEPT, which keep one of the rows that are equal */
+    bool filled;        /* the conditions now told stand behind an outer join that gives the item rows of NULLs */
     bool all;           /* … every condition has gone in, on a stored column that all cores keep alike */
 } Push;
 
@@ -204,7 +205,7 @@ static bool partitioned_by(const Select *q, const Expr *x, const Expr *e) {
 /* A condition on e keeps or drops whole groups and partitions. */
 static bool moves_in(const Push *p, const Expr *e) {
     const Select *q = p->sub;
-    if (q->limit || q->offset || q->compound || q->values || !q->nfrom) return false;
+    if (q->limit || q->offset || q->compound || q->values || (!q->nfrom && !p->head)) return false;
     bool aggs = q->having != NULL;
     for (int i = 0; i < q->ncols; i++) aggs = aggs || agg_find(q->cols[i].e);
     if ((q->ngroup || aggs) && !grouped_by(p, e)) return false;
@@ -336,6 +337,20 @@ static bool kept_alike(const Push *p, const Expr *e, bool *stored) {
     return true;
 }
 
+/* Do all cores' columns compare as bytes? Else SQLite tells the cores of a
+ * UNION, INTERSECT or EXCEPT no conditions. */
+static bool binary(const Push *p) {
+    for (const Select *c = p->head; c; c = c->next) {
+        const char *name;
+        const Expr *x;
+        for (int i = 0; !c->values && (x = column_at(p, c, i, &name)); i++) {
+            const Column *k = stored_column(p, c, x);
+            if (k ? k->coll != 0 : x->kind == EX_COLLATE) return false;
+        }
+    }
+    return true;
+}
+
 /* e reads columns of item `of` alone (or none). */
 static bool reads_only(const Push *p, const Expr *e, const FromItem *of) {
     if (!e) return true;
@@ -428,11 +443,60 @@ static Expr *partners(const Push *p, const Expr *e, const Expr *col) {
     return s->cols[0].e && in->a ? in : NULL;
 }
 
+static int collation(const Push *p, const Select *core, int at) {
+    const char *name;
+    const Expr *x = core->values ? NULL : column_at(p, core, at, &name);
+    const Column *k = x ? stored_column(p, core, x) : NULL;
+    return k ? k->coll : x && x->kind == EX_COLLATE ? x->coll : 0;
+}
+
+/* The columns of the compound that x names become p->sub's own expressions,
+ * under the collation of the first core's; *other: one compares otherwise
+ * there than as a column of the compound. False: not all of x can go in. */
+static bool to_core(const Push *p, Expr *x, bool *other) {
+    if (!x) return true;
+    if (x->kind == EX_COLUMN) {
+        const Expr *e = column_named(p, x);
+        bool plain;
+        Expr *own = e && moves_in(p, e) && !e->win ? fold_copy(p->db, p->a, e, true) : NULL;
+        if (!own) return false;
+        *other = *other || !kept_alike(p, x, &plain);
+        const int at = place_of(p, x->name), coll = collation(p, p->head, at);
+        const uint32_t off = x->off, end = x->end;
+        if (coll == collation(p, p->sub, at)) *x = *own;
+        else *x = (Expr){.kind = EX_COLLATE, .a = own, .coll = coll};
+        x->off = off;
+        x->end = end;
+        return true;
+    }
+    if (!to_core(p, x->a, other) || !to_core(p, x->b, other) || !to_core(p, x->c, other)) return false;
+    for (int i = 0; i < x->nargs; i++) {
+        if (!to_core(p, x->args[i], other)) return false;
+    }
+    return true;
+}
+
+/* A condition on columns that compare otherwise in some core: each core tests
+ * it as its own column compares, and the query as the whole compound's does;
+ * in SQLite, too, a row has to pass both. */
+static bool tested_twice(Push *p, const Expr *t) {
+    if (p->filled || (p->sets && !binary(p))) return false;
+    Expr *c = fold_copy(p->db, p->a, t, true);
+    bool other = false;
+    if (!c || !to_core(p, c, &other) || !other) return false;
+    add(p, c);
+    return true;
+}
+
 /* One term of the reading query's conditions. */
 static void term(Push *p, const Expr *t) {
     if (t->kind == EX_BINARY && t->op == OP_AND) {
         term(p, t->a);
         term(p, t->b);
+        return;
+    }
+    if (p->head && tested_twice(p, t)) {
+        p->all = false;
         return;
     }
     Expr *const *at = one_column(t);
@@ -540,9 +604,13 @@ static void limit_too(Push *p, bool ordered) {
 
 static void conditions(Push *p) {
     const Select *s = p->by;
+    bool filled = p->it->join == JOIN_LEFT;
+    for (int k = 0; k < s->nfrom; k++) filled = filled || s->from[k].join == JOIN_RIGHT || s->from[k].join == JOIN_FULL;
+    p->filled = filled;
     if (s->where) term(p, s->where);
     for (int k = 0; k < s->nfrom; k++) {
         const FromItem *o = &s->from[k];
+        p->filled = filled && o != p->it; /* (its own ON is tested before) */
         if (o->on && (o->join == JOIN_INNER || o->join == JOIN_CROSS || (o == p->it && o->join == JOIN_LEFT))) term(p, o->on);
     }
 }

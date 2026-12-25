@@ -231,10 +231,13 @@ bool scan_walk_for(Scan *sc, int k, const Expr *e, bool desc, int64_t keep) {
     return true;
 }
 
-/* The columns of the one table that e reads (a subquery in it: all). */
+/* The columns of the one table that e reads (a subquery in it that is not
+ * bound, or reads too much to list it: all). */
 static void mark_columns(const Expr *e, bool *used, int ncols) {
     if (!e) return;
-    if (e->sub) memset(used, true, (size_t)ncols);
+    const bool known = e->sub && e->sub->ran && !e->sub->no_memo;
+    if (e->sub && !known) memset(used, true, (size_t)ncols);
+    for (int i = 0; known && i < e->sub->nouter; i++) mark_columns(e->sub->outer[i], used, ncols);
     if (e->kind == EX_COLUMN && !e->depth && e->col < ncols) used[e->col] = true;
     mark_columns(e->a, used, ncols);
     mark_columns(e->b, used, ncols);
@@ -248,7 +251,13 @@ void change_order(EvalCtx *ctx, const SourceList *sl, const Expr *where, Expr *c
     Source src = sl->src[0];
     src.used = arena_alloc(ctx->arena, (size_t)t->ncols + 1);
     mark_columns(where, src.used, t->ncols);
-    for (int i = 0; i < nset; i++) mark_columns(set[i], src.used, t->ncols);
+    DbError *err = ctx->err, scratch = {0}; /* (the UPDATE finds it, too) */
+    ctx->err = &scratch;
+    for (int i = 0; i < nset; i++) {
+        check_unrun(ctx, set[i]);
+        mark_columns(set[i], src.used, t->ncols);
+    }
+    ctx->err = err;
     const SourceList one = {&src, 1, sl->width};
     static const FromItem none;
     Scan sc;

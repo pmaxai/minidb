@@ -63,7 +63,7 @@ static void add_handle(const Plan *p, Term *t, Handle *h, const Expr *e, int how
     const int c = jc_column(sl, s, e);
     const bool rowid = c == sl->src[s].t->ncols;
     *h = (Handle){.src = s, .col = c, .how = how, .need = need, .index = rowid || !conv, .coll = t->w->kind == EX_BETWEEN ? t->w->coll_lo : t->w->coll,
-                   .autos = how == H_EQ && !rowid && !conv && !t->derived && !leads(sl->src[s].t, c)};
+                   .autos = how == H_EQ && !rowid && !conv && !t->derived && !sl->src[s].t->of_step && !leads(sl->src[s].t, c)};
 }
 
 /* x IS NULL, x IS NOT NULL. */

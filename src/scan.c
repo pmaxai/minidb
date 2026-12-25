@@ -39,12 +39,25 @@ bool table_sink_begin(RowSink *k, int ncols, const char *const *names) {
         if (k->aff && k->aff[i] < 0) ts->t->cols[i].no_aff = true;
         else if (k->aff) ts->t->cols[i].aff = (Affinity)k->aff[i];
         if (k->colls && k->colls[i] > 0) ts->t->cols[i].coll = k->colls[i];
+        ts->reals |= k->aff && k->aff[i] == AFF_REAL;
     }
     return true;
 }
 
+const Value *as_reals(const Table *t, const Value *vals, Value **buf, Arena *a) {
+    Value *v = NULL;
+    for (int c = 0; c < t->ncols; c++) {
+        if (t->cols[c].aff != AFF_REAL || t->cols[c].no_aff || vals[c].type != VT_INT) continue;
+        if (!*buf) *buf = arena_alloc_raw(a, sizeof *v * (size_t)t->ncols);
+        if (!v) v = memcpy(*buf, vals, sizeof *v * (size_t)t->ncols);
+        v[c] = v_real((double)vals[c].u.i);
+    }
+    return v ? v : vals;
+}
+
 bool table_sink_row(RowSink *k, const Value *vals) {
     TableSink *ts = k->ud;
+    if (ts->reals) vals = as_reals(ts->t, vals, &ts->as_reals, &ts->db->stmt_arena);
     table_insert(ts->t, vals);
     return true;
 }
@@ -75,7 +88,7 @@ static Table *cte_table(Db *db, Cte *c, const FromItem *it, EvalCtx *ctx, bool l
             push_into(ctx, it, w, c->cols, c->cols ? c->ncols : 0);
             fold_idle_order(ctx->sel, w);
         }
-        TableSink ts = {db, NULL, c, false};
+        TableSink ts = {.db = db, .cte = c};
         RowSink sink = {.begin = table_sink_begin, .row = table_sink_row, .ud = &ts, .err = ctx->err, .typed = true};
         t = run_select(db, w, &sink, ctx->err, (EvalCtx *)c->outer) ? ts.t : NULL;
         if (t) t->expected = w->expected;
@@ -118,7 +131,7 @@ static bool streams_alone(const Select *s, const FromItem *it) {
 }
 
 bool view_run(Db *db, Select *s, Table **out, DbError *err) {
-    TableSink ts = {db, NULL, NULL, false};
+    TableSink ts = {.db = db};
     RowSink sink = {.begin = table_sink_begin, .row = table_sink_row, .ud = &ts, .err = err, .typed = true};
     CtesHidden hidden = ctes_hide(db, 0); /* (a view sees no enclosing query and none of its WITH tables) */
     const bool ok = run_select(db, s, &sink, err, NULL);
@@ -133,7 +146,7 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
     if (it->sub) {
         push_into(ctx, it, it->sub, it->names ? it->names->cols : NULL, it->names ? it->names->ncols : 0);
         fold_idle_order(ctx->sel, it->sub);
-        TableSink ts = {db, NULL, it->names, it->sub->nested};
+        TableSink ts = {.db = db, .cte = it->names, .same_names = it->sub->nested};
         RowSink sink = {.begin = table_sink_begin, .row = table_sink_row, .ud = &ts, .err = ctx->err, .typed = true};
         /* a FROM subquery sees the enclosing queries, not its siblings */
         const bool ok = run_select(db, it->sub, &sink, ctx->err, ctx->parent);

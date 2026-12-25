@@ -23,12 +23,15 @@ bool expr_reads_table(const Expr *e, const char *name) {
 bool select_reads_table(const Select *s, const char *name) {
     for (; s; s = s->next) {
         if (s->compound && select_reads_table(s->compound, name)) return true;
+        bool hidden = false; /* (a WITH of its own has the name) */
+        for (int i = 0; i < s->nctes; i++) hidden = hidden || name_is(s->ctes[i].name, name);
+        if (hidden) continue;
         for (int i = 0; i < s->nctes; i++) {
             if (select_reads_table(s->ctes[i].sel, name)) return true;
         }
         for (int i = 0; i < s->nfrom; i++) {
             const FromItem *it = &s->from[i];
-            if (it->sub ? select_reads_table(it->sub, name) : !it->is_func && it->name && name_is(it->name, name)) {
+            if (it->sub ? select_reads_table(it->sub, name) : !it->is_func && !it->schema && it->name && name_is(it->name, name)) {
                 return true;
             }
             for (int k = 0; k < it->nargs; k++) {

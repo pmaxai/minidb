@@ -354,7 +354,7 @@ void access_plan_join(Scan *sc, const Expr *where) {
         if (p->kind == LP_SCAN && !p->by && (p->range = range_level_find(sc, k, where)) != NULL) p->kind = LP_RANGE;
         const bool many = p->kind == LP_SCAN || (p->kind == LP_RANGE && range_level_one_side(p->range));
         if (many && !sl->src[k].t->gen && !sl->src[k].t->stream) p->mask = early_own(sc, k);
-        any = any || p->kind != LP_SCAN || p->by || p->mask;
+        any = any || p->kind != LP_SCAN || p->by || p->mask || (sc->by_key && sc->by_key[k]); /* (in the order of an index that holds all it reads) */
     }
     sc->paths = any ? paths : NULL;
     for (int k = 0; k < sl->n; k++) {

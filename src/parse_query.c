@@ -16,11 +16,25 @@ static bool is_reserved_after_expr(const Token *t) {
     return false;
 }
 
+/* Is the keyword at p->tok meant as a table's name, rather than what follows
+ * one that is missing (SELECT * FROM WHERE id = 1)? */
+static bool meant_as_name(const Parser *p) {
+    static const char *const likely[] = {"ORDER", "GROUP", "INDEX", "TABLE", "TRANSACTION", "CHECK", "DEFAULT", "REFERENCES", "UNIQUE", "PRIMARY", "CASE", "COMMIT", NULL};
+    int at = 0;
+    while (likely[at] && !tok_is_kw(&p->tok, likely[at])) at++;
+    if (at > 1) return likely[at] != NULL;
+    DbError scratch = {0};
+    Parser next = *p;
+    next.err = &scratch;
+    advance(&next);
+    return !tok_is_kw(&next.tok, "BY");
+}
+
 /* A table or column name (bare or quoted). */
 /* read: the name is only looked up, so a keyword is taken, too: "no such
  * table: order" with the tables there are says more than "near order". */
 static bool parse_any_name(Parser *p, const char **name, uint32_t *off, const char *what, bool read) {
-    if (!is_name(&p->tok) && p->tok.kind != TK_STRING && !(read && p->tok.kind == TK_IDENT)) return name_error(p, what);
+    if (!is_name(&p->tok) && p->tok.kind != TK_STRING && !(read && p->tok.kind == TK_IDENT && meant_as_name(p))) return name_error(p, what);
     *off = p->tok.off;
     *name = p->tok.kind == TK_STRING ? string_literal(p, &p->tok).u.s : tok_name(p, &p->tok);
     advance(p);
@@ -288,6 +302,7 @@ bool parse_from(Parser *p, Select *s) {
                     break;
                 }
             } else if (!accept_kw(p, "JOIN")) {
+                if (it.natural) syntax_error(p, "JOIN");
                 break;
             }
         }
@@ -360,6 +375,10 @@ bool parse_result_cols(Parser *p, ResultCol **out, int *nout) {
         } else {
             rc.e = parse_expr(p, 0);
             if (!rc.e) break;
+            if (rc.e->kind == EX_STAR && ((p->tok.kind == TK_IDENT && !is_reserved_after_expr(&p->tok)) || p->tok.kind == TK_QIDENT || p->tok.kind == TK_STRING)) { /* (t.*) */
+                syntax_error(p, "FROM");
+                break;
+            }
         }
         uint32_t end = p->tok.off; /* (a comment behind it belongs to the name, as in SQLite) */
         while (end > start && strchr(" \t\n\r\f\v", p->lx.src[end - 1])) end--;
@@ -548,13 +567,12 @@ static Select *parse_query_after(Parser *p, bool values) {
 
 /* The CTE list after WITH; false (error set) on a syntax error. */
 bool parse_with_list(Parser *p, Cte **out, int *nout) {
-    bool recursive = accept_kw(p, "RECURSIVE");
+    accept_kw(p, "RECURSIVE"); /* (allowed; any of them may be recursive) */
     VEC(Cte) ctes = {0};
     for (;;) {
         Cte c = {0};
         uint32_t off = 0;
         if (!parse_name(p, &c.name, &off, "a table name")) break;
-        c.recursive = recursive;
         if (accept_op(p, "(")) {
             VEC(const char *) names = {0};
             for (;;) {

@@ -12,6 +12,7 @@ usage: tools/around.py [--bin ./minidb] [--seed 1] [--rounds 1] [--each 3]
                        [--stages 1,2,4,5,6,8,13] [--file] [--ties]
 --each N: so many queries around each one; --keep DIR: a script for each difference; --file: the statements are run on
 a database file, a new process for every ten;
+--tables: the tables of the files get other types, collations, constraints, keys;
 --ties: mostly queries with equal rows in their ORDER BY (of these 1 in 2,000 come
 in another order than SQLite has them)."""
 import argparse
@@ -46,6 +47,55 @@ def literal(v):
     if isinstance(v, float) and (v != v or v in (float("inf"), float("-inf"))):
         return "9e999"
     return repr(v)
+
+
+def other_table(sql, r):
+    """CREATE TABLE with other types, collations, constraints, or WITHOUT ROWID"""
+    m = re.match(r"(\s*CREATE\s+(?:TEMP\w*\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[^\s(]+\s*\()(.*)\)\s*;?\s*$", sql, re.I | re.S)
+    if not m or "--" in sql:
+        return sql
+    parts, depth, quote, at = [], 0, "", 0
+    body = m.group(2)
+    for i, c in enumerate(body):
+        if quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"`[":
+            quote = "]" if c == "[" else c
+        elif c in "()":
+            depth += 1 if c == "(" else -1
+        elif c == "," and not depth:
+            parts.append(body[at:i].strip())
+            at = i + 1
+    parts.append(body[at:].strip())
+    for i, p in enumerate(parts):
+        c = re.match(r'("[^"]+"|\w+)\s*(.*)$', p, re.S)
+        if not c or c.group(1).upper() in ("PRIMARY", "UNIQUE", "CHECK", "FOREIGN", "CONSTRAINT") or r.random() < 0.5:
+            continue
+        name, rest = c.groups()
+        if re.search(r"VECTOR|REFERENCES|AS\s*\(", rest, re.I):
+            continue
+        k = r.randrange(9)
+        if k < 3 and not re.search(r"PRIMARY", rest, re.I):  # (another type)
+            rest = re.sub(r"^(INTEGER|INT|TEXT|REAL|NUMERIC|BLOB|VARCHAR\(\d+\))\b", "", rest, flags=re.I).strip()
+            rest = r.choice(["INTEGER", "TEXT", "REAL", "NUMERIC", "BLOB", "", "VARCHAR(10)", "DATETIME", "BOOLEAN"]) + " " + rest
+        elif k == 3 and "COLLATE" not in rest.upper():
+            rest += r.choice([" COLLATE NOCASE", " COLLATE RTRIM"])
+        elif k == 4 and "UNIQUE" not in rest.upper() and "PRIMARY" not in rest.upper():
+            rest += r.choice([" UNIQUE", " UNIQUE ON CONFLICT REPLACE", " UNIQUE ON CONFLICT IGNORE"])
+        elif k == 5 and "DEFAULT" not in rest.upper():
+            rest += r.choice([" DEFAULT 5", " DEFAULT 'none'", " NOT NULL DEFAULT 1", " NOT NULL ON CONFLICT REPLACE DEFAULT 0"])
+        elif k == 6 and "CHECK" not in rest.upper():
+            rest += r.choice([" CHECK (%s IS NOT 3)", " CHECK (typeof(%s) <> 'blob')", " CHECK (length(%s) < 20)"]) % name
+        elif k == 7:
+            rest = re.sub(r"\s*(NOT\s+NULL|UNIQUE|DEFAULT\s+('[^']*'|[-\w.]+))", "", rest, flags=re.I)
+        elif k == 8 and "PRIMARY" not in sql.upper():
+            rest += r.choice([" PRIMARY KEY", " PRIMARY KEY", " PRIMARY KEY DESC"])
+        parts[i] = name + " " + rest.strip()
+    made = m.group(1) + ", ".join(parts)
+    if r.random() < 0.15:
+        made += ", UNIQUE (%s)" % ", ".join(re.match(r'"[^"]+"|\w+', p).group() for p in r.sample(parts, min(2, len(parts))) if re.match(r'"[^"]+"|\w+', p))
+    keyed = "PRIMARY KEY" in made.upper() and "AUTOINCREMENT" not in made.upper()
+    return made + ")" + (" WITHOUT ROWID" if keyed and r.random() < 0.3 else " STRICT" if r.random() < 0.05 else "")
 
 
 def around(q, n, rows, r, leave=(), ties=False):
@@ -168,11 +218,16 @@ def old_answers(stmts):
     return json.loads(p.stdout) if not p.returncode else [None] * len(stmts)
 
 
+def kinds(rows):
+    """which numbers are integers, which reals (rows_equal takes 7 and 7.0 for the same)"""
+    return [[type(v) is float if isinstance(v, (int, float)) else None for v in row] for row in rows]
+
+
 def same_rows(st, ref, got):
     if not re.search(r"ORDER BY(?!.*\bOVER\b)[^()]*$", st, re.I | re.S):
         ref = sorted(ref, key=testrun.sort_key)
         got = sorted(got, key=testrun.sort_key)
-    return rows_equal(ref, got) or rows_equal(digits(ref), digits(got))
+    return (rows_equal(ref, got) or rows_equal(digits(ref), digits(got))) and kinds(ref) == kinds(got)
 
 
 def main():
@@ -184,6 +239,7 @@ def main():
     ap.add_argument("--stages", default="1,2,4,5,6,8,13")
     ap.add_argument("--file", action="store_true")
     ap.add_argument("--ties", action="store_true")
+    ap.add_argument("--tables", action="store_true")
     ap.add_argument("--keep", metavar="DIR", help="writes a script for each difference there")
     ap.add_argument("--show", type=int, default=30)
     args = ap.parse_args()
@@ -208,6 +264,13 @@ def main():
                 sql = mutate(b.sql, r, 0.1, 0.03).replace("9223372036854775807", "100007" if "fts" in path else "9223372036854775807") if rnd else b.sql  # (else: rowids at random after it)
                 if args.file and re.match(r"\s*(BEGIN|SAVEPOINT|PRAGMA|CREATE\s+TEMP)", sql, re.I):
                     break
+                if args.tables and re.match(r"\s*CREATE", sql, re.I):
+                    other = other_table(sql, r)
+                    ok, rows, n, err = ask(db, other, steps)
+                    if ok:
+                        stmts.append(other)
+                        refs.append((ok, rows, err))
+                        continue
                 ok, rows, n, err = ask(db, sql, steps)
                 if "no such function" in err or "minidb_" in sql or "no such module" in err or "interrupted" in err:
                     break  # (SQLite lacks it here)

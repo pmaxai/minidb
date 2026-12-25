@@ -534,7 +534,13 @@ typedef struct TableSink {
     Table *t;
     const Cte *cte;   /* column names from the CTE, if it lists them */
     bool same_names;  /* columns of one name keep it (a bracketed join) */
+    bool reals;       /* it has columns of affinity REAL */
+    Value *as_reals;
 } TableSink;
+/* A row for t, whose integers in columns of affinity REAL are reals: SQLite
+ * reads them so from a subquery (that a compound has given some). vals
+ * itself, or a copy in *buf (NULL: allocated in a). */
+const Value *as_reals(const Table *t, const Value *vals, Value **buf, Arena *a);
 /* The name of t's next column: want, with ":1", ":2" … if t has it. */
 const char *unique_column_name(const Table *t, const char *want, Arena *a);
 bool table_sink_begin(RowSink *k, int ncols, const char *const *names);
@@ -1095,6 +1101,18 @@ void having_split(const EvalCtx *ctx, Select *s, Expr **keys, Expr **rest);
 /* ---- compound.c ---- */
 /* UNION [ALL] / INTERSECT / EXCEPT: w->compound is the first core. */
 bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer);
+/* The affinities (-1: none) of the columns of a recursion whose cores are
+ * bound: first and those after it. While they bound, its own columns had
+ * the affinities OWN_COLUMN + their numbers. */
+enum { OWN_COLUMN = 64 };
+void compound_affinities(const Select *first, int ncols, int *affs, Arena *a);
+/* For a compound or recursion whose cores are bound: per column the
+ * collation that its duplicates and its order go by; the columns that w's
+ * ORDER BY terms name (ref: one per term); a row's key for finding
+ * duplicates (any: some collation is not BINARY). */
+int *compound_colls(const Select *core, int ncols, Arena *a);
+bool compound_terms(const Select *w, int ncols, const char *const *names, int *ref, DbError *err);
+void compound_key(StrBuf *key, Arena *a, const Value *r, int ncols, const int *colls, bool any);
 
 /* A top-level context over sl that can run subqueries. */
 void eval_ctx_for(EvalCtx *ctx, Db *db, const SourceList *sl, DbError *err);

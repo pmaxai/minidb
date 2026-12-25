@@ -1,0 +1,20 @@
+-- a missing table name is told where it is missing; ORDER, GROUP, INDEX … are taken for the name of a table that is not there
+CREATE TABLE "order"(a);
+CREATE TABLE t(a, b);
+SELECT * FROM WHERE a = 1;
+DELETE FROM WHERE a = 1;
+UPDATE SET a = 1;
+SELECT * FROM t JOIN ON a = 1;
+INSERT INTO VALUES (1);
+SELECT * FROM ORDER BY a;
+SELECT 1 FROM GROUP BY a;
+SELECT * FROM order;
+SELECT * FROM order o ORDER BY a;
+SELECT * FROM group;
+SELECT * FROM index;
+SELECT * FROM t WHERE a IN (SELECT a FROM);
+SELECT t.* x FROM t;
+SELECT t.* AS x FROM t;
+SELECT t.*, a FROM t;
+SELECT 1 FROM t NATURAL;
+SELECT 1 FROM t NATURAL JOIN t u;

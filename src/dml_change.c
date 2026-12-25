@@ -278,19 +278,22 @@ static Expr **copy_exprs(Arena *a, Expr *const *e, int n) {
 /* UPDATE OR REPLACE t SET rowid = rowid + 1: as SQLite, the rows found are
  * taken by their rowids one after another. A row moved onto the rowid of a
  * later one (which REPLACE deletes) is there when that rowid's turn comes,
- * and is changed again. set: the SET expressions as parsed. */
-static bool update_by_rowid(Db *db, const Update *u, Expr *const *set, const int64_t *rowids, size_t n, uint32_t off,
+ * and is changed again. WITHOUT ROWID the same by the PRIMARY KEY: keys has
+ * those of the rows. set: the SET expressions as parsed. */
+static bool update_by_rowid(Db *db, const Update *u, Expr *const *set, const int64_t *rowids, Value *const *keys, size_t n, uint32_t off,
                             Output *out, DbError *err) {
     Arena *a = &db->stmt_arena;
     long long changes = 0;
     bool ok = true;
     txn_stmt_begin(db);
     for (size_t j = 0; j < n && ok; j++) {
+        const Row *row = keys ? labels_row(db_table_in(db, u->table, u->schema), keys[j]) : NULL;
+        if (keys && !row) continue;
         Update one = *u;
         one.exprs = copy_exprs(a, set, u->n);
         Expr *rid = arena_alloc(a, sizeof *rid), *key = arena_alloc(a, sizeof *key), *eq = arena_alloc(a, sizeof *eq);
         *rid = (Expr){.kind = EX_COLUMN, .name = OWN_ROWID, .off = off};
-        *key = (Expr){.kind = EX_LITERAL, .lit = v_int(rowids[j]), .off = off};
+        *key = (Expr){.kind = EX_LITERAL, .lit = v_int(row ? row->rowid : rowids[j]), .off = off};
         *eq = (Expr){.kind = EX_BINARY, .op = OP_EQ, .a = rid, .b = key, .off = off};
         one.where = eq;
         Output scratch;
@@ -411,8 +414,14 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
             return generated_write_error(t, target[i], u->col_offs[i], err);
         }
     }
-    /* (the rowid's REPLACE: the SET expressions as parsed, for update_by_rowid) */
-    Expr **raw = rowid_set && !u->from && (u->conflict == OC_NONE ? t->ipk_conflict : u->conflict) == OC_REPLACE
+    /* (the rowid's or its key's REPLACE: the SET expressions as parsed, for update_by_rowid) */
+    const TableKey *own_key = t->norowid ? labels_key(t) : NULL;
+    bool key_set = false;
+    for (int i = 0; own_key && i < u->n; i++) {
+        for (int j = 0; j < own_key->n; j++) key_set |= own_key->cols[j] == target[i];
+    }
+    const int own_conflict = own_key ? own_key->conflict : t->ipk_conflict;
+    Expr **raw = (rowid_set || key_set) && !u->from && (u->conflict == OC_NONE ? own_conflict : u->conflict) == OC_REPLACE
                      ? copy_exprs(a, u->exprs, u->n) : NULL;
     const bool exprs = !u->from && !u->at; /* (else each row's values are there already) */
     for (int i = 0; i < u->n && exprs; i++) {
@@ -469,7 +478,10 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         for (size_t x = 0; x < n; x++) sel[order[x]] = true;
     } else {
         bool by_expr = false;
-        const bool in_order = db->ret || u->conflict == OC_IGNORE || u->conflict == OC_FAIL;
+        bool in_order = db->ret || u->conflict == OC_IGNORE || u->conflict == OC_FAIL;
+        /* (which rows a subquery in SET sees changed, and whether two meet in a unique column) */
+        for (int i = 0; i < u->n && t->rows.len < LARGE_TABLE_ROWS && !in_order; i++) in_order = expr_has_subquery(u->exprs[i]);
+        in_order = in_order || (t->rows.len < LARGE_TABLE_ROWS && sets_unique(db, t, target, u->n));
         if (!match_rows(&ctx, &sl, u->where, in_order, sel, &n, &order, &key, &nkey, &by_expr) || !check_unrun(&ctx, u->where)) return false;
         if (in_order && !by_expr) change_order(&ctx, &sl, u->where, u->exprs, u->n, order, n, &key, &nkey);
     }
@@ -477,16 +489,12 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
      * rowids first (and then goes in rowid order) when the scan's index
      * holds a changed column, WHERE has a subquery, the rowid changes or
      * OR REPLACE may delete rows */
-    bool two_pass = rowid_set || u->conflict == OC_REPLACE || (!u->from && expr_has_subquery(u->where));
+    bool two_pass = rowid_set || key_set || u->conflict == OC_REPLACE || (!u->from && expr_has_subquery(u->where));
     for (size_t k = 0; t->conflicts && u->conflict == OC_NONE && k < t->keys.len; k++) {
         const TableKey *own = &t->keys.items[k]; /* (UNIQUE … ON CONFLICT REPLACE) */
         for (int i = 0; own->conflict == OC_REPLACE && i < u->n; i++) {
             for (int j = 0; j < own->n; j++) two_pass |= own->cols[j] == target[i];
         }
-    }
-    const TableKey *own_key = t->norowid ? labels_key(t) : NULL;
-    for (int i = 0; own_key && i < u->n; i++) {
-        for (int j = 0; j < own_key->n; j++) two_pass |= own_key->cols[j] == target[i];
     }
     for (int k = 0; k < nkey && !two_pass; k++) {
         for (int i = 0; i < u->n; i++) two_pass |= key[k] == target[i];
@@ -627,10 +635,17 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         db->partial = true;
     }
     if (cs.taken && raw) {
-        for (j = 0; j < n; j++) rowids[j] = t->rows.items[order[j]]->rowid;
+        Value **keys = own_key ? arena_alloc(a, sizeof *keys * (n + 1)) : NULL;
+        for (j = 0; j < n; j++) {
+            const Row *row = t->rows.items[order[j]];
+            rowids[j] = row->rowid;
+            if (!own_key) continue;
+            keys[j] = arena_alloc(a, sizeof(Value) * (size_t)(t->ncols + 1));
+            for (int c = 0; c < own_key->n; c++) keys[j][own_key->cols[c]] = value_copy(a, row->vals[own_key->cols[c]]);
+        }
         flags_unset(gone, order, n);
         unflag(db, sel, order, n, gone, &cs);
-        return update_by_rowid(db, u, raw, rowids, n, stmt_off, out, err);
+        return update_by_rowid(db, u, raw, rowids, keys, n, stmt_off, out, err);
     }
     bool late;
     if (!db->partial && !fk_rows_ok(db, t, vals, rowids, skip, n, changed, &late, err)) return false;

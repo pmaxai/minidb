@@ -167,7 +167,10 @@ SELECT name FROM emp WHERE dept IS DISTINCT FROM 'dev';
   `WITH RECURSIVE` runs as SQLite's queue: one row at a time leaves it
   (first in first out, or by the recursive select's `ORDER BY`), its
   `LIMIT` and `OFFSET` count added rows, several initial and recursive
-  `SELECT`s may be joined by `UNION [ALL]`, and a simple `SELECT … FROM
+  `SELECT`s may be joined by `UNION [ALL]` (duplicates and the order go by
+  the columns' collations; a recursive `SELECT` reads the table once, in its
+  `FROM`, without aggregates and windows, or it is an error; the word
+  `RECURSIVE` may be left out), and a simple `SELECT … FROM
   cte … LIMIT n` takes rows as it needs them (so an outer `LIMIT` ends a
   recursion that would not end by itself; a materialized recursive table
   stops at 10,000,000 rows or 1 GB with `too_complex`). A name inside an `ORDER BY`

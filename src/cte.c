@@ -44,6 +44,8 @@ typedef struct CteGen {
     int norder;
     const OrderTerm *ot;
     int *ref;
+    int *colls;             /* per column: how duplicates and the order see its texts */
+    bool any_coll;
     /* the loop's state (kept between calls when rows come on demand) */
     EvalCtx *parent;
     EvalCtx *reader;        /* the query that asks for the rows */
@@ -53,6 +55,8 @@ typedef struct CteGen {
     bool done;
     bool stepped, plain; /* the recursive selects ran (are bound); they are plain_step */
     size_t steps, bytes;
+    bool reals;          /* it has columns of affinity REAL */
+    Value *as_reals;
     bool batch;          /* the recursive select runs for many rows at once (batch_step) */
     RowBulk bulk;        /* (the rows of a long recursion lie together) */
     uint32_t step_off; /* where the recursive select that runs begins */
@@ -103,7 +107,7 @@ void cte_reader_correlated(const Cte *c, const EvalCtx *reader) {
 static bool refs_cte(const Select *core, const char *name) {
     for (int i = 0; i < core->nfrom; i++) {
         const FromItem *it = &core->from[i];
-        if (!it->sub && !it->is_func && it->name &&
+        if (!it->sub && !it->is_func && it->name && !it->schema &&
             ascii_casecmp_n(it->name, strlen(it->name), name, strlen(name)) == 0) {
             return true;
         }
@@ -124,7 +128,8 @@ static int qcmp(const Rec *rc, const QRow *a, const QRow *b) {
             c = x.type == VT_NULL ? (first ? -1 : 1) : (first ? 1 : -1);
             return c;
         }
-        c = value_compare(x, y);
+        const int coll = t->e->kind == EX_COLLATE ? t->e->coll : rc->colls[rc->ref[i]];
+        c = coll ? value_compare_coll(x, y, coll) : value_compare(x, y);
         if (t->desc) c = -c;
         if (c) return c;
     }
@@ -162,8 +167,9 @@ static bool too_long(Rec *rc, size_t n, const char *what) {
 }
 
 static bool enqueue(Rec *rc, const Value *vals) {
+    if (rc->reals) vals = as_reals(rc->result, vals, &rc->as_reals, &rc->db->stmt_arena);
     if (rc->distinct) {
-        distinct_key(&rc->key, vals, rc->ncols);
+        compound_key(&rc->key, &rc->db->stmt_arena, vals, rc->ncols, rc->colls, rc->any_coll);
         if (hm_get(&rc->seen, rc->key.buf, rc->key.len, NULL)) return true;
         hm_put(&rc->seen, rc->key.buf, rc->key.len, NULL);
     }
@@ -224,7 +230,9 @@ static bool anchor_begin(RowSink *k, int ncols, const char *const *names) {
     as->ncols = ncols;
     RowSink inner = *k;
     inner.ud = &as->ts;
-    return table_sink_begin(&inner, ncols, names);
+    const bool ok = table_sink_begin(&inner, ncols, names);
+    as->ts.reals = false; /* (all selects decide: give_types) */
+    return ok;
 }
 
 static bool anchor_row(RowSink *k, const Value *vals) {
@@ -232,38 +240,6 @@ static bool anchor_row(RowSink *k, const Value *vals) {
     RowSink inner = *k;
     inner.ud = &as->ts;
     return table_sink_row(&inner, vals);
-}
-
-/* ORDER BY of the recursive select: result columns by number or by a
- * name of the first core's result (as for any compound). */
-static bool resolve_order(Rec *rc, const Select *w, const char *const *names) {
-    rc->ref = arena_alloc(&rc->db->stmt_arena, sizeof(int) * (size_t)(w->norder + 1));
-    for (int i = 0; i < w->norder; i++) {
-        const Expr *e = w->order[i].e;
-        rc->ref[i] = -1;
-        int64_t num;
-        if (term_number(e, &num)) {
-            if (num < 1 || num > rc->ncols) {
-                return db_error(rc->err, "syntax_error", e->off,
-                                "%d%s ORDER BY term out of range - should be between 1 and %d", i + 1, nth(i),
-                                rc->ncols);
-            }
-            rc->ref[i] = (int)num - 1;
-        } else if (e->kind == EX_COLUMN && !e->table) {
-            for (int c = 0; c < rc->ncols && rc->ref[i] < 0; c++) {
-                if (names && names[c] && ascii_casecmp_n(names[c], strlen(names[c]), e->name, strlen(e->name)) == 0) {
-                    rc->ref[i] = c;
-                }
-            }
-        }
-        if (rc->ref[i] < 0) {
-            return db_error(rc->err, "syntax_error", e->off,
-                            "%d%s ORDER BY term does not match any column in the result set", i + 1, nth(i));
-        }
-    }
-    rc->norder = w->norder;
-    rc->ot = w->order;
-    return true;
 }
 
 /* Runs the initial select: the cores before `first_step` (a compound of
@@ -285,10 +261,16 @@ static bool run_anchor(Db *db, const Cte *c, Select *first_step, RowSink *sink, 
 
 bool cte_is_recursive(const Cte *c) {
     const Select *w = c->sel;
-    if (!c->recursive || !w->compound || !w->compound->next) return false;
+    if (!w->compound || !w->compound->next) return false; /* (the word RECURSIVE is not needed, as in SQLite) */
     for (const Select *s = w->compound; s->next; s = s->next) {
-        if (refs_cte(s->next, c->name)) return s->next_op == CO_UNION || s->next_op == CO_UNION_ALL;
         if (refs_cte(s, c->name)) return false;
+        if (!refs_cte(s->next, c->name)) continue;
+        /* from here on all selects are recursive, by the same operator */
+        const CompoundOp op = s->next_op;
+        for (; s->next; s = s->next) {
+            if (s->next_op != op || !refs_cte(s->next, c->name)) return false;
+        }
+        return op == CO_UNION || op == CO_UNION_ALL;
     }
     return false;
 }
@@ -383,6 +365,89 @@ static bool batch_step(const Rec *rc, Select *s) {
     return true;
 }
 
+/* What SQLite does not let recursive selects do: read the table twice (each
+ * step has only the rows of the step before), aggregates and windows. */
+static bool steps_allowed(const Cte *c, const Select *s, DbError *err) {
+    for (; s; s = s->next) {
+        int refs = 0;
+        bool deeper = expr_reads_table(s->where, c->name) || expr_reads_table(s->having, c->name);
+        bool grouped = s->ngroup || s->having, windows = false;
+        for (int i = 0; i < s->nfrom; i++) {
+            const FromItem *it = &s->from[i];
+            refs += !it->sub && !it->is_func && !it->schema && it->name && ascii_casecmp_n(it->name, strlen(it->name) + 1, c->name, strlen(c->name) + 1) == 0;
+            deeper = deeper || (it->sub && select_reads_table(it->sub, c->name)) || expr_reads_table(it->on, c->name);
+            for (int k = 0; k < it->nargs; k++) deeper = deeper || expr_reads_table(it->args[k], c->name);
+        }
+        for (int i = 0; i < s->ncols; i++) {
+            deeper = deeper || expr_reads_table(s->cols[i].e, c->name);
+            grouped = grouped || has_aggregate(s->cols[i].e);
+            windows = windows || has_window(s->cols[i].e);
+        }
+        if (refs > 1) return db_error(err, "syntax_error", s->off, "multiple references to recursive table: %s", c->name);
+        if (deeper) return db_error(err, "syntax_error", s->off, "multiple recursive references: %s", c->name);
+        if (windows) return db_error(err, "syntax_error", s->off, "cannot use window functions in recursive queries");
+        if (grouped) return db_error(err, "syntax_error", s->off, "recursive aggregate queries not supported");
+    }
+    return true;
+}
+
+/* The recursive select(s) with the rows of rc->work as the table. */
+static bool run_steps(Rec *rc, RowSink *sink) {
+    Cte *c = rc->c;
+    bool ok = true;
+    c->working = rc->work;
+    CtesHidden hidden = ctes_hide(rc->db, c->scope); /* (also when the rows are made on demand) */
+    for (Select *s = rc->first_step; s && ok; s = s->next) {
+        rc->step_off = s->off;
+        ok = run_select(rc->db, s, sink, rc->err, rc->parent);
+        if (s->correlated) cte_reader_correlated(c, rc->reader);
+    }
+    c->working = NULL;
+    ctes_show(rc->db, hidden);
+    return ok || !rc->err->set;
+}
+
+/* The columns' affinities, as SQLite's: all selects decide them together, so
+ * the recursive ones bind first, without rows (id of `SELECT 2 UNION ALL
+ * SELECT t.id FROM t JOIN r …` is t.id's, but for a TEXT one). */
+static bool give_types(Rec *rc) {
+    Cte *c = rc->c;
+    Table *of[2] = {rc->work, rc->result};
+    if (!c->affs) {
+        Db *db = rc->db;
+        __typeof__(db->plan) plan = db->plan;
+        for (int i = 0; i < rc->ncols; i++) rc->work->cols[i].aff = (Affinity)(OWN_COLUMN + i);
+        RowSink sink = {.begin = step_begin, .row = step_row, .ud = rc, .err = rc->err};
+        db->plan = NULL;
+        db->dry++;
+        const bool ok = run_steps(rc, &sink);
+        db->dry--;
+        db->plan = plan;
+        if (!ok) return false;
+        c->affs = arena_alloc(&db->stmt_arena, sizeof(int) * (size_t)(rc->ncols + 1));
+        compound_affinities(c->sel->compound, rc->ncols, c->affs, &db->stmt_arena);
+    }
+    for (int i = 0; i < rc->ncols; i++) {
+        for (int k = 0; k < 2; k++) {
+            rc->reals |= c->affs[i] == AFF_REAL;
+            of[k]->cols[i].no_aff = c->affs[i] < 0;
+            of[k]->cols[i].aff = c->affs[i] < 0 ? AFF_NONE : (Affinity)c->affs[i];
+        }
+    }
+    return true;
+}
+
+/* What the queue goes by, now that all selects are bound: ORDER BY's
+ * columns and the collations. */
+static bool order_of(Rec *rc, const Select *w, const char *const *names) {
+    Arena *a = &rc->db->stmt_arena;
+    rc->colls = compound_colls(w->compound, rc->ncols, a);
+    for (int i = 0; i < rc->ncols; i++) rc->any_coll |= rc->colls[i] != 0;
+    rc->ref = arena_alloc(a, sizeof(int) * (size_t)(w->norder + 1));
+    if (!compound_terms(w, rc->ncols, names, rc->ref, rc->err)) return false;
+    return true;
+}
+
 /* One row out of the queue, or many: added (or skipped for OFFSET) and
  * given to the recursive select(s). False on an error. rc->done when no
  * row can come any more. */
@@ -415,18 +480,8 @@ static bool gen_more(Rec *rc) {
         return true;
     }
     if (rc->steps++ >= CTE_MAX_STEPS) return too_long(rc, CTE_MAX_STEPS, "steps");
-    /* the recursive select(s) with these rows alone as the table */
     RowSink step_sink = {.begin = step_begin, .row = step_row, .ud = rc, .err = rc->err};
-    bool ok = true;
-    c->working = work;
-    CtesHidden hidden = ctes_hide(rc->db, c->scope); /* (also when the rows are made on demand) */
-    for (Select *s = rc->first_step; s && ok; s = s->next) {
-        rc->step_off = s->off;
-        ok = run_select(rc->db, s, &step_sink, rc->err, rc->parent);
-        if (s->correlated) cte_reader_correlated(c, rc->reader);
-    }
-    c->working = NULL;
-    ctes_show(rc->db, hidden);
+    const bool ok = run_steps(rc, &step_sink);
     if (ok && !rc->stepped) {
         rc->stepped = rc->plain = true;
         for (const Select *s = rc->first_step; s; s = s->next) rc->plain = rc->plain && plain_step(c, s);
@@ -456,6 +511,7 @@ Table *cte_recursive(Db *db, Cte *c, EvalCtx *ctx, bool lazy) {
     Select *w = c->sel;
     Select *before = w->compound;
     while (!refs_cte(before->next, c->name)) before = before->next;
+    if (!steps_allowed(c, before->next, ctx->err)) return NULL;
     Rec *rc = xcalloc(1, sizeof *rc);
     rc->db = db;
     rc->c = c;
@@ -464,20 +520,31 @@ Table *cte_recursive(Db *db, Cte *c, EvalCtx *ctx, bool lazy) {
     rc->reader = ctx;
     rc->first_step = before->next;
     rc->distinct = before->next_op == CO_UNION;
+    rc->norder = w->norder;
+    rc->ot = w->order;
     rc->limit = -1;
     sb_init(&rc->key);
     hm_init(&rc->seen, false);
     bool ok = (!w->limit || eval_limit(ctx, w->limit, &rc->limit)) &&
               (!w->offset || eval_limit(ctx, w->offset, &rc->offset));
     if (rc->offset < 0) rc->offset = 0;
-    AnchorSink as = {{db, NULL, c, false}, NULL, 0};
+    AnchorSink as = {.ts = {.db = db, .cte = c}};
     RowSink sink = {.begin = anchor_begin, .row = anchor_row, .ud = &as, .err = ctx->err, .typed = true};
     if (ok) ok = run_anchor(db, c, rc->first_step, &sink, ctx);
     Table *result = as.ts.t;
     if (ok) {
         rc->result = result;
         rc->ncols = result->ncols;
-        if (w->norder) ok = resolve_order(rc, w, as.names);
+    }
+    if (ok) {
+        rc->work = table_new(result->name);
+        rc->work->of_step = true;
+        vec_push(&db->temps, rc->work);
+        for (int i = 0; i < result->ncols; i++) {
+            table_add_column(rc->work, result->cols[i].name, "");
+            rc->work->cols[i].coll = result->cols[i].coll;
+        }
+        ok = give_types(rc) && order_of(rc, w, as.names);
     }
     if (ok) {
         /* the initial rows move to the queue; the table becomes the result */
@@ -486,9 +553,6 @@ Table *cte_recursive(Db *db, Cte *c, EvalCtx *ctx, bool lazy) {
         result->rows.len = 0;
         result->last_rowid = 0;
         table_touch(result);
-        rc->work = table_new(result->name);
-        vec_push(&db->temps, rc->work);
-        for (int i = 0; i < result->ncols; i++) table_add_column(rc->work, result->cols[i].name, "");
     }
     if (ok && lazy) { /* rows come as the scan asks for them (cte_gen_more) */
         result->gen = rc;

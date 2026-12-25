@@ -257,6 +257,7 @@ typedef struct Table {
     short expected;     /* … 1000 + 10 * log2 of the rows SQLite expects in it (Select.expected; 0: not known) */
     bool auto_index;    /* statement temp table (CTE / FROM subquery result): joins may add
                            plain indexes on their own (access.c), lookups from 16 rows */
+    bool of_step;       /* the rows that a step of WITH RECURSIVE reads: SQLite makes no automatic index on them */
     struct FtsTable *fts; /* fts5 virtual table (owned, fts.h), NULL = ordinary */
     char *view_sql;     /* a view (view.c): its CREATE VIEW text (owned); no rows; columns
                            = the names given in CREATE VIEW v(a, b), else none */

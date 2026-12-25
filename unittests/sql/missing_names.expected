@@ -1,0 +1,19 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'WHERE': syntax error", "line": 4, "column": 15, "hint": "expected a table name, found the keyword 'WHERE'; as a name it needs quotes: \"WHERE\""}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'WHERE': syntax error", "line": 5, "column": 13, "hint": "expected a table name, found the keyword 'WHERE'; as a name it needs quotes: \"WHERE\""}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'SET': syntax error", "line": 6, "column": 8, "hint": "expected a table name, found the keyword 'SET'; as a name it needs quotes: \"SET\""}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'ON': syntax error", "line": 7, "column": 22, "hint": "expected a table name, found the keyword 'ON'; as a name it needs quotes: \"ON\""}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'VALUES': syntax error", "line": 8, "column": 13, "hint": "expected a table name, found the keyword 'VALUES'; as a name it needs quotes: \"VALUES\""}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'ORDER': syntax error", "line": 9, "column": 15, "hint": "expected a table name, found the keyword 'ORDER'; as a name it needs quotes: \"ORDER\""}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'GROUP': syntax error", "line": 10, "column": 15, "hint": "expected a table name, found the keyword 'GROUP'; as a name it needs quotes: \"GROUP\""}}
+{"ok": true, "columns": ["a"], "rows": []}
+{"ok": true, "columns": ["a"], "rows": []}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: group", "line": 13, "column": 15, "hint": "tables: order, t, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: index", "line": 14, "column": 15, "hint": "tables: order, t, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near ')': syntax error", "line": 15, "column": 42, "hint": "expected a table name, found ')'"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'x': syntax error", "line": 16, "column": 12, "hint": "expected FROM, found 'x'"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'AS': syntax error", "line": 17, "column": 12, "hint": "expected FROM, found 'AS'"}}
+{"ok": true, "columns": ["a", "b", "a"], "rows": []}
+{"ok": false, "error": {"code": "syntax_error", "message": "near ';': syntax error", "line": 19, "column": 24, "hint": "expected JOIN, found ';'"}}
+{"ok": true, "columns": ["1"], "rows": []}

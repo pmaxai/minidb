@@ -1,0 +1,43 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["name", "depth"], "rows": [["a1", 1], ["a1x", 2]]}
+{"ok": true, "columns": ["typeof(id)", "id", "depth"], "rows": [["integer", 2, 0], ["text", "4", 1], ["text", "5", 2]]}
+{"ok": true, "columns": ["name", "depth"], "rows": [["a1", 1], ["a1x", 2]]}
+{"ok": true, "columns": ["name", "depth"], "rows": [["a1", 1], ["a1x", 2]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["x"], "rows": [[1.5], [2.0], [7.0]]}
+{"ok": true, "columns": ["x"], "rows": [[7.0], [1.5], [2.0]]}
+{"ok": true, "columns": ["x"], "rows": [[1.5], [2.0], [7.0]]}
+{"ok": true, "columns": ["max(x)"], "rows": [[7.0]]}
+{"ok": true, "columns": ["x", "typeof(x)"], "rows": [[1.5, "real"], [2.0, "real"], [7.0, "real"]]}
+{"ok": true, "columns": ["x", "typeof(x)"], "rows": [[1.5, "real"], [2.0, "real"], [7.0, "real"]]}
+{"ok": true, "columns": ["x"], "rows": [[1.5], [2.0], [7.0]]}
+{"ok": true, "columns": ["x"], "rows": [[1.5], [2.0], [7.0]]}
+{"ok": true, "columns": ["x + 0", "x || ''"], "rows": [[1.5, "1.5"], [2.0, "2.0"], [7.0, "7.0"]]}
+{"ok": true, "columns": ["x"], "rows": [[1.5], [2.0], [7.0]]}
+{"ok": true, "columns": ["group_concat(x)"], "rows": [["1.5,2.0,7.0"]]}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["x", "typeof(x)"], "rows": [[1.5, "real"], [2.0, "real"], [7.0, "real"]]}
+{"ok": true, "columns": ["x", "typeof(x)"], "rows": [[1.5, "real"], [2.0, "real"], [5.0, "real"], [5.0, "real"]]}
+{"ok": true, "columns": ["x", "typeof(x)"], "rows": [[1.5, "real"], [2.0, "real"], [2.5, "real"], [3.0, "real"]]}
+{"ok": true, "columns": ["x", "x || 'a'"], "rows": [[1.5, "1.5a"], [2.0, "2.0a"], [2.0, "2.0a"], [3.0, "3.0a"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)"], "rows": [[2]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[2]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[1]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[1]]}
+{"ok": true, "columns": ["a"], "rows": [[1]]}
+{"ok": true, "columns": ["a"], "rows": [["1"]]}
+{"ok": true, "columns": ["a"], "rows": [["1"], ["1"]]}
+{"ok": true, "columns": ["a"], "rows": []}
+{"ok": true, "columns": ["a"], "rows": []}
+{"ok": true, "columns": ["count(*)"], "rows": [[2]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["c", "typeof(c)"], "rows": [[1, "integer"], [5, "integer"], ["1", "text"], ["5", "text"]]}
+{"ok": true, "columns": ["c", "typeof(c)"], "rows": [[1, "integer"], [5, "integer"]]}
+{"ok": true, "columns": ["c", "typeof(c)"], "rows": [[3, "integer"], ["1", "text"]]}

@@ -1,0 +1,75 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["a", "k"], "rows": [["a", 0], ["B", 0], ["C", 0]]}
+{"ok": true, "columns": ["a", "k"], "rows": [["x", 0], ["y", 0], ["X", 0], ["z", 0], ["Y", 0], ["a", 0], ["B", 0], ["b", 0], ["A", 0], ["C", 0]]}
+{"ok": true, "columns": ["a", "k"], "rows": [["A", 0], ["B", 0], ["C", 0]]}
+{"ok": true, "columns": ["a", "k"], "rows": [["A", 0], ["B", 0], ["C", 0]]}
+{"ok": true, "columns": ["a", "k"], "rows": [["X", 0], ["Y", 0], ["Z", 0], ["x", 0], ["y", 0], ["z", 0]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: id", "line": 9, "column": 61, "hint": "did you mean 'a' or 'k'? columns of r: a, k"}}
+{"ok": true, "columns": ["a", "k"], "rows": [["a", 1], ["A", 4], ["a", 11], ["A", 14], ["B", 2], ["b", 3], ["B", 12], ["b", 13], ["C", 5], ["C", 15]]}
+{"ok": true, "columns": ["a", "k"], "rows": [["a", 1], ["A", 4], ["a", 11], ["A", 14], ["B", 2], ["b", 3], ["B", 12], ["b", 13], ["C", 5], ["C", 15]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "circular reference: r", "line": 12, "column": 1, "hint": "a query cannot read itself: WITH RECURSIVE name AS (first rows UNION ALL SELECT … FROM name) can"}}
+{"ok": true, "columns": ["a", "k"], "rows": [["z", 4], ["y", 2], ["x", 1], ["a", 11], ["Y", 5], ["X", 3], ["b", 13], ["C", 15], ["B", 12], ["A", 14]]}
+{"ok": true, "columns": ["a", "k"], "rows": [["Z", 4], ["Y", 2], ["Y", 5], ["X", 1], ["X", 3], ["C", 15], ["B", 12], ["b", 13], ["a", 11], ["A", 14]]}
+{"ok": true, "columns": ["a", "k"], "rows": [["A", 4], ["A", 14], ["B", 2], ["B", 12], ["C", 5], ["C", 15], ["a", 1], ["a", 11], ["b", 3], ["b", 13]]}
+{"ok": true, "columns": ["a", "k"], "rows": [["z", 4], ["y", 2], ["Y", 5], ["x", 1], ["X", 3], ["C", 15], ["B", 12], ["b", 13], ["a", 11], ["A", 14]]}
+{"ok": true, "columns": ["a", "k"], "rows": [["x", 1], ["y", 2], ["X", 3], ["z", 4], ["Y", 5], ["y", 1], ["z", 1]]}
+{"ok": true, "columns": ["a", "k"], "rows": [["z", 1]]}
+{"ok": true, "columns": ["a", "k"], "rows": []}
+{"ok": false, "error": {"code": "syntax_error", "message": "circular reference: r", "line": 20, "column": 1, "hint": "a query cannot read itself: WITH RECURSIVE name AS (first rows UNION ALL SELECT … FROM name) can"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "circular reference: r", "line": 21, "column": 1, "hint": "a query cannot read itself: WITH RECURSIVE name AS (first rows UNION ALL SELECT … FROM name) can"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "circular reference: r", "line": 22, "column": 1, "hint": "a query cannot read itself: WITH RECURSIVE name AS (first rows UNION ALL SELECT … FROM name) can"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "circular reference: r", "line": 23, "column": 1, "hint": "a query cannot read itself: WITH RECURSIVE name AS (first rows UNION ALL SELECT … FROM name) can"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "circular reference: r", "line": 24, "column": 1, "hint": "a query cannot read itself: WITH RECURSIVE name AS (first rows UNION ALL SELECT … FROM name) can"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "circular reference: r", "line": 25, "column": 1, "hint": "a query cannot read itself: WITH RECURSIVE name AS (first rows UNION ALL SELECT … FROM name) can"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "circular reference: r", "line": 26, "column": 1, "hint": "a query cannot read itself: WITH RECURSIVE name AS (first rows UNION ALL SELECT … FROM name) can"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "circular reference: r", "line": 27, "column": 1, "hint": "a query cannot read itself: WITH RECURSIVE name AS (first rows UNION ALL SELECT … FROM name) can"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": false, "error": {"code": "syntax_error", "message": "recursive aggregate queries not supported", "line": 30, "column": 44, "hint": "a recursive select reads the table once, in FROM, and sees the rows of the step before; count and rank in the query that reads the result"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "recursive aggregate queries not supported", "line": 31, "column": 44, "hint": "a recursive select reads the table once, in FROM, and sees the rows of the step before; count and rank in the query that reads the result"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "recursive aggregate queries not supported", "line": 32, "column": 44, "hint": "a recursive select reads the table once, in FROM, and sees the rows of the step before; count and rank in the query that reads the result"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "cannot use window functions in recursive queries", "line": 33, "column": 44, "hint": "a recursive select reads the table once, in FROM, and sees the rows of the step before; count and rank in the query that reads the result"}}
+{"ok": true, "columns": ["k"], "rows": [[1], [2], [3], [4], [5]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "multiple references to recursive table: r", "line": 35, "column": 44, "hint": "a recursive select reads the table once, in FROM, and sees the rows of the step before; count and rank in the query that reads the result"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "multiple recursive references: r", "line": 36, "column": 44, "hint": "a recursive select reads the table once, in FROM, and sees the rows of the step before; count and rank in the query that reads the result"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "multiple recursive references: r", "line": 37, "column": 44, "hint": "a recursive select reads the table once, in FROM, and sees the rows of the step before; count and rank in the query that reads the result"}}
+{"ok": true, "columns": ["k"], "rows": [[1], [2], [3], [4]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "circular reference: r", "line": 39, "column": 1, "hint": "a query cannot read itself: WITH RECURSIVE name AS (first rows UNION ALL SELECT … FROM name) can"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "circular reference: r", "line": 40, "column": 1, "hint": "a query cannot read itself: WITH RECURSIVE name AS (first rows UNION ALL SELECT … FROM name) can"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "circular reference: r", "line": 41, "column": 1, "hint": "a query cannot read itself: WITH RECURSIVE name AS (first rows UNION ALL SELECT … FROM name) can"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "circular reference: r", "line": 42, "column": 1, "hint": "a query cannot read itself: WITH RECURSIVE name AS (first rows UNION ALL SELECT … FROM name) can"}}
+{"ok": true, "columns": ["k"], "rows": [[1], [3], [null]]}
+{"ok": true, "columns": ["j"], "rows": [[1], [2], [4], [8]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "circular reference: s", "line": 45, "column": 1, "hint": "a query cannot read itself: WITH RECURSIVE name AS (first rows UNION ALL SELECT … FROM name) can"}}
+{"ok": true, "columns": ["k"], "rows": [[1], [2], [3], [4], [5]]}
+{"ok": true, "columns": ["k"], "rows": [[1], [2], [3], [4], [5]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "table r has 1 values for 2 columns", "line": 48, "column": 1, "hint": "expected one value for every column named, in their order"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "table r has 2 values for 1 columns", "line": 49, "column": 1, "hint": "expected one value for every column named, in their order"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "SELECTs to the left and right of UNION do not have the same number of result columns", "line": 50, "column": 44, "hint": "expected as many columns in every SELECT of UNION, INTERSECT and EXCEPT: add NULL AS name where one is missing"}}
+{"ok": true, "columns": ["k"], "rows": [[1], [2], [3], [4], [5]]}
+{"ok": true, "columns": ["k"], "rows": [[4], [14], [24], [34], [3], [13]]}
+{"ok": true, "columns": ["k"], "rows": [[4], [14], [24], [34], [3], [13]]}
+{"ok": true, "columns": ["k"], "rows": [[4], [14], [24], [34], [3], [13]]}
+{"ok": true, "columns": ["k"], "rows": [[2], [3], [4]]}
+{"ok": true, "columns": ["k"], "rows": [[1], [2], [3], [4], [5]]}
+{"ok": true, "columns": ["k"], "rows": [[1], [2], [2], [2], [2], [3], [3], [3], [3], [3], [3], [3], [3], [3], [3], [3], [3], [3], [3], [3], [3]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [null]]}
+{"ok": true, "columns": ["id"], "rows": [[4], [2], [1], [null]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["k"], "rows": [[3], [4], [5]]}
+{"ok": true, "columns": ["id", "(WITH RECURSIVE r(k) AS (SELECT t.id UNION ALL SELECT k + 1 FROM r WHERE k < 5) SELECT group_concat(k) FROM r)"], "rows": [[1, "1,2,3,4,5"], [2, "2,3,4,5"], [3, "3,4,5"], [4, "4,5"]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'x': syntax error", "line": 63, "column": 79, "hint": "expected ')', found 'x'"}}
+{"ok": true, "columns": ["id", "(WITH RECURSIVE r(k) AS (SELECT 1 UNION ALL SELECT r.k + 1 FROM r WHERE r.k < t.id) SELECT group_concat(k) FROM r)"], "rows": [[1, "1"], [2, "1,2"], [3, "1,2,3"], [4, "1,2,3,4"]]}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["id", "up"], "rows": [[1, null], [2, 1], [3, 1], [4, 2]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 10}
+{"ok": true, "columns": ["k", "p", "n"], "rows": [[0, "b ", 0], [0, "B", 0], [0, "C ", 0], [0, "b", 0], [0, "é", 0]]}
+{"ok": true, "columns": ["k", "p", "n"], "rows": [[0, "b ", 0], [0, "B", 0], [0, "C ", 0], [0, "b", 0], [0, "é", 0]]}
+{"ok": true, "columns": ["k", "p", "n"], "rows": [[0, "b ", 0], [0, "B", 0], [0, "C ", 0], [0, "b", 0], [0, "é", 0], [0, null, 0]]}
+{"ok": true, "columns": ["k", "p", "n"], "rows": [[0, "b ", 0], ["1", "B", 0], ["1", "C ", 0], ["2", "b", 0], ["2.5", "é", 0], ["3", "b", 0]]}
+{"ok": true, "columns": ["k", "p", "n"], "rows": [[0, "b ", 0], ["1", "B", 0], ["1", "C ", 0], ["2", "b", 0], ["2.5", "é", 0], ["3", "b", 0]]}
+{"ok": true, "columns": ["k", "p", "n"], "rows": [[0, "b ", 0], ["1", "B", 0], ["1", "C ", 0], ["2", "b", 0], ["2.5", "é", 0], ["3", "b", 0]]}
+{"ok": true, "columns": ["k", "p", "n"], "rows": [[0, "b ", 0], ["1", "B", 0], ["1", "C ", 0], ["2", "b", 0], ["2.5", "é", 0], ["3", "b", 0]]}

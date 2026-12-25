@@ -270,7 +270,6 @@ typedef struct Cte {
     const char **cols;     /* NULL = the select's result names */
     int ncols;
     struct Select *sel;
-    bool recursive;        /* WITH RECURSIVE */
     bool stored;           /* AS MATERIALIZED: not folded into the query (fold.c) */
     int reads;             /* how often the statement has its name in a FROM, at most (0: not counted) */
     /* set while running (ctes_push) */
@@ -278,6 +277,7 @@ typedef struct Cte {
     size_t scope;          /* and the WITH tables in sight there (Db.ctes) */
     struct Table *table;   /* materialized result */
     struct Table *working; /* recursive step: rows of the last round */
+    int *affs;             /* a recursive one: its columns' affinities (-1: none), once known */
     bool busy;             /* being materialized */
 } Cte;
 

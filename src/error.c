@@ -90,6 +90,7 @@ void db_error_default_hint(DbError *e) {
         {"all VALUES must have", "expected as many values in every row (…) of VALUES as in the first"},
         {"values for", "expected one value for every column named, in their order"},
         {"circular reference", "a query cannot read itself: WITH RECURSIVE name AS (first rows UNION ALL SELECT … FROM name) can"},
+        {"recursive", "a recursive select reads the table once, in FROM, and sees the rows of the step before; count and rank in the query that reads the result"},
         {"no such index", "expected the name of an index of the table after INDEXED BY; SELECT * FROM minidb_schema lists them"},
         {"columns assigned", "expected as many values as columns: SET (a, b) = (1, 2) or = (SELECT x, y …)"},
         {"sub-select returns", "expected a subquery with that many columns; as a value it has one: name the column wanted instead of *"},
