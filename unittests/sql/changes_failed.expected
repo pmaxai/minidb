@@ -1,0 +1,51 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": false, "error": {"code": "syntax_error", "message": "JSON cannot hold BLOB values", "line": 4, "column": 18, "hint": "convert the blob first, e.g. hex(x)"}}
+{"ok": true, "columns": ["changes()", "total_changes()"], "rows": [[0, 3]]}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["changes()", "total_changes()"], "rows": [[3, 6]]}
+{"ok": false, "error": {"code": "check_violation", "message": "CHECK constraint failed: c <> 9", "line": 8, "column": 1, "hint": "table t, constraint CHECK (c <> 9); values: c = 9"}}
+{"ok": true, "columns": ["changes()", "total_changes()"], "rows": [[0, 6]]}
+{"ok": true, "changes": 3}
+{"ok": false, "error": {"code": "primary_key_violation", "message": "UNIQUE constraint failed: t.a", "line": 11, "column": 1, "hint": "table t already has a row with t.a = 1"}}
+{"ok": true, "columns": ["changes()", "total_changes()"], "rows": [[0, 9]]}
+{"ok": true, "changes": 3}
+{"ok": false, "error": {"code": "syntax_error", "message": "JSON cannot hold BLOB values", "line": 14, "column": 25, "hint": "convert the blob first, e.g. hex(x)"}}
+{"ok": true, "columns": ["changes()", "total_changes()"], "rows": [[0, 12]]}
+{"ok": true, "changes": 3}
+{"ok": false, "error": {"code": "syntax_error", "message": "JSON cannot hold BLOB values", "line": 17, "column": 21, "hint": "convert the blob first, e.g. hex(x)"}}
+{"ok": true, "columns": ["changes()", "total_changes()"], "rows": [[0, 15]]}
+{"ok": true, "changes": 3}
+{"ok": false, "error": {"code": "syntax_error", "message": "JSON cannot hold BLOB values", "line": 20, "column": 8, "hint": "convert the blob first, e.g. hex(x)"}}
+{"ok": true, "columns": ["changes()", "total_changes()"], "rows": [[3, 18]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nix", "line": 22, "column": 14, "hint": "columns of t: a, b, c"}}
+{"ok": true, "columns": ["changes()", "total_changes()"], "rows": [[3, 18]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "JSON cannot hold BLOB values", "line": 24, "column": 18, "hint": "convert the blob first, e.g. hex(x)"}}
+{"ok": true, "columns": ["changes()", "total_changes()"], "rows": [[0, 18]]}
+{"ok": true, "changes": 3}
+{"ok": false, "error": {"code": "syntax_error", "message": "JSON cannot hold BLOB values", "line": 27, "column": 18, "hint": "convert the blob first, e.g. hex(x)"}}
+{"ok": true, "columns": ["changes()", "total_changes()"], "rows": [[0, 21]]}
+{"ok": true, "changes": 3}
+{"ok": false, "error": {"code": "syntax_error", "message": "JSON cannot hold BLOB values", "line": 30, "column": 21, "hint": "convert the blob first, e.g. hex(x)"}}
+{"ok": true, "columns": ["changes()", "total_changes()"], "rows": [[0, 24]]}
+{"ok": true, "changes": 3}
+{"ok": false, "error": {"code": "syntax_error", "message": "JSON cannot hold BLOB values", "line": 33, "column": 25, "hint": "convert the blob first, e.g. hex(x)"}}
+{"ok": true, "columns": ["changes()", "total_changes()"], "rows": [[0, 27]]}
+{"ok": true, "changes": 3}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 36, "column": 1, "hint": "the result does not fit in 64 bits: total(x) and x * 1.0 count in REAL numbers"}}
+{"ok": true, "columns": ["changes()", "total_changes()"], "rows": [[0, 30]]}
+{"ok": true, "changes": 3}
+{"ok": false, "error": {"code": "syntax_error", "message": "malformed JSON", "line": 39, "column": 26, "hint": "expected JSON text such as '{\"a\": 1}' or '[1, 2]'"}}
+{"ok": true, "columns": ["changes()", "total_changes()"], "rows": [[0, 33]]}
+{"ok": true, "changes": 3}
+{"ok": false, "error": {"code": "check_violation", "message": "CHECK constraint failed: c <> 9", "line": 42, "column": 1, "hint": "table t, constraint CHECK (c <> 9); values: c = 9"}}
+{"ok": true, "columns": ["changes()", "total_changes()"], "rows": [[2, 38]]}
+{"ok": true, "changes": 3}
+{"ok": false, "error": {"code": "syntax_error", "message": "JSON cannot hold BLOB values", "line": 45, "column": 22, "hint": "convert the blob first, e.g. hex(x)"}}
+{"ok": true, "columns": ["changes()", "total_changes()"], "rows": [[0, 41]]}
+{"ok": true, "changes": 3}
+{"ok": false, "error": {"code": "syntax_error", "message": "JSON cannot hold BLOB values", "line": 48, "column": 27, "hint": "convert the blob first, e.g. hex(x)"}}
+{"ok": true, "columns": ["changes()", "total_changes()"], "rows": [[3, 44]]}
+{"ok": true, "changes": 3}
+{"ok": false, "error": {"code": "syntax_error", "message": "JSON cannot hold BLOB values", "line": 51, "column": 60, "hint": "convert the blob first, e.g. hex(x)"}}
+{"ok": true, "columns": ["changes()", "total_changes()"], "rows": [[0, 47]]}

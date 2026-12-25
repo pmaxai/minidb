@@ -227,6 +227,16 @@ static Value negate_if(Value v, bool neg) {
     return v_int(!value_truth(v));
 }
 
+/* Where the set of a subquery's values vals is kept, and in which arena. */
+static struct InCache *in_cache(EvalCtx *ctx, const Expr *e, const Value *vals, Arena **a) {
+    struct Once *o = e->sub->once;
+    const bool all = o && o->done && o->vals == vals; /* (for the statement's other rows, too) */
+    Arena *was = eval_keeping(ctx);
+    *a = all ? o->a : ctx->arena;
+    ctx->arena = was;
+    return all ? &o->in : e->in;
+}
+
 /* x [NOT] IN (SELECT …): compared with the subquery column's affinity. */
 static bool eval_in_select(EvalCtx *ctx, const Expr *e, Value a, Value *out) {
     const Value *vals;
@@ -246,10 +256,12 @@ static bool eval_in_select(EvalCtx *ctx, const Expr *e, Value a, Value *out) {
     /* the first result column as run (through SELECT * and compounds) */
     const Expr *col = e->sub->res0 ? e->sub->res0 : &no_affinity_expr; /* (VALUES: none) */
     const int coll = in_select_coll(e);
-    struct InCache *c = e->in;
+    Arena *keep;
+    struct InCache *c = in_cache(ctx, e, vals, &keep);
     if (c && n >= 8) {
         if (!c->built && c->src == vals && c->n == n) {
-            Arena *was = eval_keeping(ctx);
+            Arena *was = ctx->arena;
+            ctx->arena = keep;
             in_set_build(ctx, c, e->a, col, vals, n, coll);
             ctx->arena = was;
         }
@@ -503,11 +515,13 @@ static bool eval_in_row(EvalCtx *ctx, const Expr *e, Value *out) {
         s.coll[i] = compare_collation(lx[i], s.rx[i]);
     }
     int is = -1;
-    struct InCache *c = e->in;
+    Arena *keep;
+    struct InCache *c = in_cache(ctx, e, vals, &keep);
     const bool again = c && c->src == vals && c->n == n;
     if (again && n >= 8) {
         if (!c->built) {
-            Arena *was = eval_keeping(ctx);
+            Arena *was = ctx->arena;
+            ctx->arena = keep;
             row_set_build(ctx, c, &s);
             ctx->arena = was;
         }

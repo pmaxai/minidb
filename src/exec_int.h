@@ -1069,7 +1069,7 @@ bool run_select(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer);
  * reported even when no row ever needed it. ctx: the query e belongs to. */
 bool check_unrun(EvalCtx *ctx, Expr *e);
 /* aggouter.c: an aggregate call just bound: whose is it (Expr.agg_out)? */
-void agg_place(Expr *call, const BindScope *sc);
+bool agg_place(Expr *call, const BindScope *sc, DbError *err);
 /* memo.c: q, a correlated subquery, reads column e of the enclosing query
  * depth levels out (noted when it binds), or what a query inside it reads.
  * memo_find: its result for these columns' current values, if kept; else,

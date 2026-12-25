@@ -64,6 +64,15 @@ struct InCache {
     size_t *odd, nodd; /* rows (a, b): those with a NULL, which are in no slot */
 };
 
+/* A subquery's values for all rows of a statement (byrow.h). */
+struct Once {
+    struct Arena *a;
+    bool done;
+    const Value *vals;
+    size_t n;          /* as subquery_hook gives them */
+    struct InCache in; /* x IN: the set of them (eval.c) */
+};
+
 typedef struct Expr Expr;
 
 enum PureUse { PURE_CHECK = 1, PURE_GENERATED, PURE_INDEX };
@@ -322,6 +331,7 @@ typedef struct Select {
     int nouter;
     bool no_memo;          /* its result depends on more: random(), a WITH table that is correlated, too many columns */
     struct Memo *memo;
+    bool agg_barred;       /* where its subqueries bind now (WHERE, ON), no aggregate of this query may stand */
     bool outer_aggs;       /* its subqueries hold aggregates of this query (aggouter.c) … */
     signed char sub_aggs;  /* … or may: 1 (0: not looked yet, -1: no) */
     bool subs;             /* its expressions have subqueries in them (set when they bind) */
@@ -348,7 +358,8 @@ typedef struct Select {
     signed char xstate;
     bool xmany;            /* … too many lookups in an index: the values are to be hashed */
     size_t xlooked;        /* … lookups so far */
-    const int *order_ref;  /* per ORDER BY term the result column it names (-1: an expression of its own); once known */
+    const int *order_ref;  /* per ORDER BY term the result column it names (-1: an expression of its own); once known, */
+    const OrderTerm *ref_order; /* … for these terms (a copy of the query may have others) */
     bool no_join_groups;   /* joingroups.c: tried, and its states could not be added */
     bool any_order;     /* its rows are a set to whoever runs it */
     int64_t xspent;        /* … nanoseconds spent on running it per row before that is decided */
@@ -356,8 +367,16 @@ typedef struct Select {
     const struct Expr *xouter, *xinner; /* (xouter: a column one level up) */
     int xcoll;
     struct SubGroups *per_key; /* a scalar subquery: its results for all keys at once (subgroups.c) */
+    struct Once *once;         /* a statement's rows run one by one, each a copy of this: its values are kept there (byrow.h) */
     struct ReadySelect *ready; /* a correlated one: bound, for its next runs (select.c run_again); NULL: not */
 } Select;
+
+/* What term i of q's ORDER BY sorts by: the result column that it names, if
+ * that is known by now, else its own expression. */
+static inline const Expr *order_term(const Select *q, int i) {
+    const int c = q->order_ref && q->ref_order == q->order ? q->order_ref[i] : -1;
+    return c >= 0 && q->res && c < q->nres ? q->res[c] : q->order[i].e;
+}
 
 typedef struct ColumnDef {
     const char *name;

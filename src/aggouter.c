@@ -1,7 +1,7 @@
 /* Aggregates of an enclosing query inside its subqueries: in SELECT cust,
- * (SELECT name FROM c WHERE c.id = max(o.cust)) FROM o GROUP BY …, max()
- * reads only columns of o, so (as in SQLite) it is one of the outer
- * query's aggregates. Binding tells it (Expr.agg_out, levels out); the
+ * (SELECT name || max(o.cust) FROM c) FROM o GROUP BY …, max() reads only
+ * columns of o, so (as in SQLite) it is one of the outer query's
+ * aggregates (WHERE and ON may have it only if the subquery groups, too). Binding tells it (Expr.agg_out, levels out); the
  * outer query binds its subqueries first, collects a copy of the call as
  * its own, and the subquery takes the finished value from it (eval.c). */
 #include "select_int.h"
@@ -27,16 +27,23 @@ static int level(const Expr *e) {
     return d;
 }
 
-void agg_place(Expr *call, const BindScope *sc) {
-    const int d = level(call);
+bool agg_place(Expr *call, const BindScope *sc, DbError *err) {
+    const int d = level(call), was = call->agg_out;
     call->agg_out = d > 0 ? d : 0;
-    if (d <= 0) return;
+    if (d <= 0) return true;
     if (sc->sel) sc->sel->no_memo = true;
     const EvalCtx *o = sc->outer;
     for (int i = 1; i < d; i++, o = o->parent) {
         if (o->sel) o->sel->no_memo = true;
     }
+    if (o->sel && o->sel->agg_barred && was != d) { /* (else it bound before) */
+        call->agg_out = 0;
+        db_error(err, "misuse_of_aggregate", call->off, "misuse of aggregate: %s()", call->name);
+        db_error_hint(err, "all columns in it are those of a query further out, so it is an aggregate of that one, whose WHERE and ON are tested before there are groups");
+        return false;
+    }
     if (o->sel) o->sel->outer_aggs = true;
+    return true;
 }
 
 /* ---- walks over the subqueries of a query ---- */

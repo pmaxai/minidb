@@ -110,7 +110,7 @@ bool expr_clock_ok(const Expr *e, DbError *err) {
  * in the statement; NULL if something is wrong with it. */
 static Expr *bound_text(Db *db, const SourceList *sl, const char *text, uint32_t at, const char *what, int refuse, DbError *err) {
     Expr *e = parse_expression(&db->stmt_arena, text, strlen(text), err);
-    if (e && bind_expr(e, sl, err) && agg_check_where(e, err) && expr_restricted_ok(e, what, refuse, err)) return e;
+    if (e && bind_expr(e, sl, err) && agg_check_where(NULL, e, err) && expr_restricted_ok(e, what, refuse, err)) return e;
     err->off += at;
     return NULL;
 }

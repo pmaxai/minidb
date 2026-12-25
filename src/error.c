@@ -9,6 +9,7 @@
 bool db_error(DbError *e, const char *code, uint32_t off, const char *fmt, ...) {
     if (e->set) return false;
     e->set = true;
+    e->ran = false;
     e->code = code;
     e->off = off;
     e->hint[0] = 0;

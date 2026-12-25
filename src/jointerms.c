@@ -48,15 +48,21 @@ static bool leads(const Table *t, int c) {
     return false;
 }
 
+static const Expr *bare(const Expr *e) { /* (w has the collation) */
+    while (e->kind == EX_COLLATE) e = e->a;
+    return e;
+}
+
 /* e, a side of w, as the column looked up by the other side(s), which read need. */
 static void add_handle(const Plan *p, Term *t, Handle *h, const Expr *e, int how, uint32_t need, bool conv) {
     const SourceList *sl = p->sc->sl;
+    e = bare(e);
     if (e->kind != EX_COLUMN || e->depth) return;
     const int s = access_src_of_col(sl, e->col);
     if (s < 0 || (need >> s & 1) || (p->sc->fills[s] ? t->outer != s : t->outer)) return;
     const int c = jc_column(sl, s, e);
     const bool rowid = c == sl->src[s].t->ncols;
-    *h = (Handle){.src = s, .col = c, .how = how, .need = need, .index = rowid || !conv, .coll = t->w->coll,
+    *h = (Handle){.src = s, .col = c, .how = how, .need = need, .index = rowid || !conv, .coll = t->w->kind == EX_BETWEEN ? t->w->coll_lo : t->w->coll,
                    .autos = how == H_EQ && !rowid && !conv && !t->derived && !leads(sl->src[s].t, c)};
 }
 
@@ -81,6 +87,16 @@ static bool other_affinity(const Expr *col, const Expr *value) {
     return aff >= 0 && aff != access_expr_aff(col);
 }
 
+/* Is w a LIKE or GLOB that finds texts between two in an index with its own
+ * collation: a pattern whose start stands for itself, and could not be a
+ * number (a column of texts has none)? */
+static bool starts_alike(const Expr *w) {
+    if (w->kind != EX_LIKE || w->negated || w->c || w->b->kind != EX_LITERAL || w->b->lit.type != VT_TEXT || !w->b->lit.n) return false;
+    const char c = w->b->lit.u.s[0];
+    if (w->glob ? c == '*' || c == '?' || c == '[' : c == '%' || c == '_') return false;
+    return access_expr_aff(bare(w->a)) == AFF_TEXT || !((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.');
+}
+
 static void find_handles(const Plan *p, Term *t) {
     const SourceList *sl = p->sc->sl;
     const Expr *w = t->w;
@@ -89,8 +105,8 @@ static void find_handles(const Plan *p, Term *t) {
         if (has_sub(w->a) || has_sub(w->b)) return;
         const uint32_t ra = reads(sl, w->a), rb = reads(sl, w->b);
         const bool less = w->op == OP_LT || w->op == OP_LE;
-        add_handle(p, t, &t->h[0], w->a, eq ? H_EQ : less ? H_BELOW : H_ABOVE, rb, w->a->kind == EX_COLUMN && access_conv_col(w->a->aff, w->b));
-        add_handle(p, t, &t->h[1], w->b, eq ? H_EQ : less ? H_ABOVE : H_BELOW, ra, w->b->kind == EX_COLUMN && access_conv_col(w->b->aff, w->a));
+        add_handle(p, t, &t->h[0], w->a, eq ? H_EQ : less ? H_BELOW : H_ABOVE, rb, bare(w->a)->kind == EX_COLUMN && access_conv_col(bare(w->a)->aff, w->b));
+        add_handle(p, t, &t->h[1], w->b, eq ? H_EQ : less ? H_ABOVE : H_BELOW, ra, bare(w->b)->kind == EX_COLUMN && access_conv_col(bare(w->b)->aff, w->a));
         t->h[0].other = other_affinity(w->a, w->b);
         t->h[1].other = other_affinity(w->b, w->a);
         t->h[0].is = t->h[1].is = eq && w->op == OP_IS;
@@ -104,6 +120,9 @@ static void find_handles(const Plan *p, Term *t) {
         if (null && w->a->kind == EX_COLUMN) t->h[0].coll = expr_collation(w->a), t->h[0].index = true;
     } else if (w->kind == EX_BETWEEN && !w->negated && !w->rown && w->coll_lo == w->coll_hi && !has_sub(w)) {
         add_handle(p, t, &t->h[0], w->a, H_BETWEEN, reads(sl, w->b) | reads(sl, w->c), false);
+    } else if (starts_alike(w)) {
+        add_handle(p, t, &t->h[0], w->a, H_BETWEEN, 0, false);
+        t->h[0].coll = w->glob ? COLL_BINARY : COLL_NOCASE;
     } else if (w->kind == EX_IN && !w->negated && !w->rown && !(w->sub && w->sub->correlated)) {
         for (int i = 0; i < w->nargs; i++) {
             if (!w->args[i]->konst) return;

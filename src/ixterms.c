@@ -309,6 +309,29 @@ uint32_t ix_bounds(const Table *t, const Terms *ts, const Index *ix, int j, bool
     return set;
 }
 
+/* Is e NULL in every row where x is? */
+static bool null_with(const Expr *e, const Expr *x) {
+    if (!e || e->rown) return false;
+    if (xpath_same(e, x, 0)) return true;
+    switch (e->kind) {
+    case EX_BINARY:
+        if (e->op == OP_AND || e->op == OP_OR || e->op == OP_IS || e->op == OP_ISNOT || e->op == OP_PTR || e->op == OP_PTR2) return false;
+        return null_with(e->a, x) || null_with(e->b, x);
+    case EX_UNARY: return e->op != OP_PLAIN && null_with(e->a, x);
+    case EX_COLLATE: return null_with(e->a, x);
+    case EX_IN: return !e->sub && e->nargs && null_with(e->a, x);
+    default: return false;
+    }
+}
+
+/* Is w, a term of WHERE, true in no row where x is NULL? */
+static bool needs(const Expr *w, const Expr *x) {
+    if (w->kind == EX_BETWEEN && !w->negated && !w->rown) return null_with(w->a, x) || null_with(w->b, x) || null_with(w->c, x);
+    if (w->kind == EX_IN && w->sub && !w->negated && !w->rown) return null_with(w->a, x);
+    if (w->kind == EX_BINARY && w->op == OP_IS && w->b->truefalse) return null_with(w->a->a, x); /* (x IS TRUE is (x AND 1) IS 1) */
+    return null_with(w, x);
+}
+
 /* Does WHERE, with the terms ts, imply p (a partial index's condition, as
  * SQLite sees it)? The terms that are parts of p go into *holds. */
 static bool implied(const Terms *ts, const Expr *p, uint32_t *holds) {
@@ -329,6 +352,7 @@ static bool implied(const Terms *ts, const Expr *p, uint32_t *holds) {
         for (int i = 0; i < ts->n; i++) { /* (x = 5 is not true for a NULL) */
             const Term *x = &ts->t[i];
             if (x->e && !(x->how == T_EQ && x->w->op == OP_IS) && xpath_same(x->e, bare(p->a), 0)) return true;
+            if (needs(x->w, bare(p->a))) return true;
         }
     }
     return false;
@@ -629,7 +653,7 @@ int ix_picks(const Table *t, const XPath *xp, int nxp, const Terms *ts, Pick *ou
     Index ix;
     for (size_t i = 0; n < PICKS - 2 && ix_at(t, xp, nxp, i, &ix); i++) {
         const Pick p = ix_pick(t, ts, ix);
-        if (p.used && (p.n || !ix.automatic)) out[n++] = p; /* (bounds alone: no automatic index, as SQLite) */
+        if ((p.used || p.whole) && (p.n || !ix.automatic)) out[n++] = p; /* (bounds alone: no automatic index, as SQLite) */
     }
     bool list, both;
     ix = (Index){.n = 1};

@@ -18,7 +18,7 @@
 {"ok": true, "columns": ["(SELECT sum(o.qty) FROM o x WHERE x.id = 1)"], "rows": [[15]]}
 {"ok": true, "columns": ["(SELECT sum(x.qty) FROM o x WHERE x.cust = o.cust)"], "rows": [[12], [12], [1], [null]]}
 {"ok": true, "columns": ["(SELECT sum(x.qty + o.id) FROM o x WHERE x.cust = o.cust)"], "rows": [[14], [16], [4], [null]]}
-{"ok": false, "error": {"code": "misuse_of_aggregate", "message": "misuse of aggregate: max()", "line": 22, "column": 38, "hint": "aggregates are allowed in the SELECT list, HAVING and ORDER BY"}}
+{"ok": false, "error": {"code": "misuse_of_aggregate", "message": "misuse of aggregate: max()", "line": 22, "column": 38, "hint": "all columns in it are those of a query further out, so it is an aggregate of that one, whose WHERE and ON are tested before there are groups"}}
 {"ok": true, "columns": ["count(*)", "(SELECT count(*) FROM c)"], "rows": [[4, 3]]}
 {"ok": true, "columns": ["(SELECT count(*) FROM c)"], "rows": [[3], [3], [3], [3]]}
 {"ok": true, "columns": ["cust", "(SELECT max(o.qty) FROM c UNION SELECT 1 ORDER BY 1 LIMIT 1)"], "rows": [[null, 1], [1, 1], [2, 1]]}

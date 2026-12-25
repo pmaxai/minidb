@@ -12,6 +12,7 @@
 
 typedef struct DbError {
     bool set;
+    bool ran;              /* a function did not take a row's values: the statement had begun */
     const char *code;      /* static string, e.g. "syntax_error" */
     uint32_t off;          /* offset in statement text */
     char message[512];

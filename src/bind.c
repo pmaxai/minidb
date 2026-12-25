@@ -722,7 +722,7 @@ bool bind_scoped(Expr *e, const BindScope *sc, DbError *err) {
     for (int i = 0; i < e->nagg_order; i++) {
         if (!bind_scoped(e->agg_order[i].e, sc, err)) return false;
     }
-    if (akind != AGG_NONE) agg_place(e, sc);
+    if (akind != AGG_NONE && !agg_place(e, sc, err)) return false;
     /* Constant subtrees: literals, operators and casts over constants, and
      * calls of (all deterministic) scalar functions with constant
      * arguments, e.g. vector('[…]') or embed('text') in a search. */

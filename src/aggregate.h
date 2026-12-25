@@ -48,7 +48,7 @@ bool agg_check_args(const Expr *call, AggKind kind, DbError *err);
 const Expr *agg_find(const Expr *e);
 /* misuse_of_aggregate for an aggregate in WHERE (as SQLite at prepare,
  * even when no row is read); true if there is none. */
-bool agg_check_where(const Expr *where, DbError *err);
+bool agg_check_where(const Select *s, const Expr *where, DbError *err);
 bool agg_step(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx);
 /* agg_step with the argument's value given (v = what call->args[0]
  * evaluates to for the row; not for count(*)). */

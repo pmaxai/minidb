@@ -172,6 +172,17 @@ Update *ast_copy_update(Arena *a, const Update *u) { return update(&(Copy){a, NU
 
 Insert *ast_copy_insert(Arena *a, const Insert *s) { return insert(&(Copy){a, NULL, NULL}, s); }
 
+Cte *ast_copy_with(Arena *a, Cte *const *w, int n) {
+    Cte *o = arena_alloc(a, sizeof *o * (size_t)(n + 1));
+    for (int i = 0; i < n; i++) {
+        o[i] = *w[i];
+        o[i].sel = sel(&(Copy){a, NULL, NULL}, w[i]->sel);
+        o[i].table = o[i].working = NULL;
+        o[i].busy = false;
+    }
+    return o;
+}
+
 Stmt *ast_copy(Arena *a, const Stmt *st, const TrigRow *nw, const TrigRow *old) {
     const Copy c = {a, nw, old};
     Stmt *o = copy_of(&c, st, sizeof *o);

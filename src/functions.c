@@ -176,9 +176,8 @@ static bool fn_substr(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Val
     if (!blob) x = value_to_nul(value_to_text(ctx->arena, x));
     int64_t len = blob ? (int64_t)x.n : (int64_t)utf8_length(x.u.s, x.n);
     int64_t p1 = value_as_int_arg(argv[1]);
-    /* without a length: SQLite's length limit (1e9), not "infinite", so a
-     * hugely negative start still gives '' */
-    int64_t p2 = argc == 3 ? value_as_int_arg(argv[2]) : 1000000000;
+    const bool to_end = argc < 3;
+    int64_t p2 = to_end ? len : value_as_int_arg(argv[2]);
     /* SQLite's steps in 64 bits that wrap around (substr(x, -2^63, 1e20)
      * gives all but the last character there) */
     bool neg2 = false;
@@ -189,13 +188,13 @@ static bool fn_substr(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Val
     if (p1 < 0) {
         p1 = wrap_add(p1, len);
         if (p1 < 0) {
-            p2 = wrap_add(p2, p1);
+            if (!to_end) p2 = wrap_add(p2, p1);
             if (p2 < 0) p2 = 0;
             p1 = 0;
         }
     } else if (p1 > 0) {
         p1--;
-    } else if (p2 > 0) {
+    } else if (p2 > 0 && !to_end) {
         p2--;
     }
     if (neg2) {
@@ -743,7 +742,9 @@ static bool call(EvalCtx *ctx, const FuncDef *f, const Expr *e, Value *out) {
     for (int i = 0; i < e->nargs; i++) {
         if (!eval_expr(ctx, e->args[i], &argv[i])) return false;
     }
-    return f->fn(ctx, e, e->nargs, argv, out);
+    const bool ok = f->fn(ctx, e, e->nargs, argv, out);
+    if (!ok && ctx->err) ctx->err->ran = true;
+    return ok;
 }
 
 bool call_function(EvalCtx *ctx, const Expr *e, Value *out) {

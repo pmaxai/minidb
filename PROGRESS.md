@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-25 17:48 UTC
+Updated: 2026-12-25 18:55 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (17:48 UTC 25 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (18:55 UTC 25 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,17 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 18:55 UTC (25 Dec) tools/around_changes.py, new: the public tests' tables with further
+  indexes and triggers, and changes of all kinds between the tests' statements, vs sqlite3;
+  over a million statements. Wrong answers fixed: on a table with a trigger, WITH in front of UPDATE,
+  DELETE and upserts was not found in their WHERE and SET ("no such table"), and a subquery in SET ran for every row
+  instead of once (UPDATE t SET n = (SELECT max(n) + 1 FROM t) numbered the rows; 6.7 ->
+  0.055 s for 2000 rows and 100,000 read); ORDER BY name with SELECT *, f(name) AS name
+  takes the column of *; a WITH table named like the table to change; changes() is 0 after
+  a function failed in a change; an aggregate of the outer query in WHERE or ON is an error; UPDATE … FROM
+  works on views. Partial indexes WHERE x IS NOT NULL serve `x <> 5`, `x + 1 > y` … (1.08
+  -> 0.14 s); rows that ranges of expression indexes, COLLATE or LIKE find, and ORDER BY 1 with *,
+  come in SQLite's order (92 -> 99% of such queries).
 - 18:20 UTC (25 Dec) SELECT … FROM (SELECT … LIMIT n) ORDER BY x (or a window that sorts):
   SQLite merges the two, so that the LIMIT counts the sorted rows of all; minidb does the
   same now, under SQLite's conditions (src/fold.c limit_comes_out), through views, WITH and
@@ -79,13 +90,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   lookup of 10 rows among 1M, joins that count partners x2.5. Fix: ORDER BY rowid DESC
   LIMIT n OFFSET m over more than a quarter of a table forgot the OFFSET when the table
   was read whole after earlier queries had passed through it (since 25 Dec 01:50).
-- 09:18 UTC (25 Dec) in a process of its own: EXISTS over many outer rows reads the inner
-  table once in passing (68 -> 17 ms, sqlite3 11), keys looked up one after the other in a
-  stored index begin where the last one was found (a self-join 41 -> 11 ms), lookups are
-  charged what they cost now. Fixes: min and max over moving frames keep the last of
-  equal values, a REAL that passed through a frame leaves its sum REAL, a CREATE TRIGGER
-  after a form feed was cut at its first ';', a byte order mark is a blank.
-  tools/probe_mixed.py: 3 million rows of random SELECTs over odd values, 0 differ.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

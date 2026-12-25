@@ -1,0 +1,77 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["b", "b"], "rows": [[3, 3]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["p", "q"], "rows": [[1, 2]]}
+{"ok": true, "columns": ["p", "q"], "rows": [[3, 3], [4, 1]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["p", "q"], "rows": [[3, 3], [4, 1], [4, 7]]}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["p", "q"], "rows": [[3, 4], [4, 4], [4, 4]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "trigger g22 already exists", "line": 22, "column": 16, "hint": "choose another name, or DROP TRIGGER \"g22\" first"}}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["b", "b"], "rows": [[7, 7]]}
+{"ok": true, "columns": ["b", "b"], "rows": [[3, 3], [3, 3], [3, 3]]}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["a", "b"], "rows": [[3, 4], [3, 4]]}
+{"ok": true, "columns": ["x"], "rows": [[3], [6], [1], [4], [6]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["a", "b"], "rows": [[1, 4], [3, 4], [4, 4]]}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["a", "b"], "rows": [[1, 5], [3, 5], [4, 5]]}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["a", "b"], "rows": [[9, 6], [9, 6], [9, 6]]}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["a", "b"], "rows": [[9, 9], [9, 9], [9, 9]]}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["a", "b"], "rows": [[9, 36], [9, 27], [9, 18]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["a", "b"], "rows": [[1, 4], [3, 4], [4, 4]]}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["a", "b"], "rows": [[1, 9], [3, 9], [4, 4]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["a", "b"], "rows": [[1, 10], [3, 10], [4, 10]]}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["a", "b"], "rows": [[1, 21], [3, 21], [4, 21]]}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["a", "b"], "rows": [[1, 100], [3, 101], [4, 101]]}
+{"ok": false, "error": {"code": "primary_key_violation", "message": "UNIQUE constraint failed: t4.a", "line": 63, "column": 1, "hint": "table t4 already has a row with t4.a = 4"}}
+{"ok": true, "columns": ["a", "b"], "rows": [[1, 100], [3, 101], [4, 101]]}
+{"ok": true, "columns": ["b", "(SELECT max(b) FROM t4)"], "rows": [[102, 102], [102, 102], [102, 102]]}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["a", "b"], "rows": [[2, 103], [4, 103]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 300}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 7}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 7}
+{"ok": true, "columns": ["a", "b"], "rows": [[1, "1:1:300:0"], [2, "1:1:300:0"], [30, "1:1:300:0"], [45, "1:1:300:0"], [49, "1:1:300:0"], [60, "0:0:300:0"], [null, null]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[270]]}
+{"ok": true, "changes": 7}
+{"ok": true, "columns": ["a", "b"], "rows": [[1, 0], [2, 0], [30, 162], [45, 246], [49, 264], [60, 264], [null, 0]]}

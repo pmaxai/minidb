@@ -84,7 +84,7 @@ static bool index_there(Db *db, const char *name, uint32_t off, DbError *err) {
  * updates rows in its plan's order; in_order: that shows, or decides what
  * happens). */
 static bool match_rows(EvalCtx *ctx, const SourceList *sl, Expr *where, bool in_order, bool *sel, size_t *n, size_t **order,
-                       const int **key, int *nkey) {
+                       const int **key, int *nkey, bool *by_expr) {
     size_t cap = 16;
     *n = 0;
     *order = arena_alloc_raw(ctx->arena, sizeof **order * cap);
@@ -95,6 +95,7 @@ static bool match_rows(EvalCtx *ctx, const SourceList *sl, Expr *where, bool in_
     if (key) { /* (the columns the index used is made of) */
         *key = !sc.ix ? NULL : sc.xp ? sc.xp->reads : sc.ix_key;
         *nkey = !sc.ix ? 0 : sc.xp ? sc.xp->nreads : sc.ix_nkey;
+        *by_expr = sc.ix && sc.xp && sc.xp->x;
     }
     Db *db = ctx->db;
     const bool memo = db->memo;
@@ -151,7 +152,7 @@ bool delete_rows(Db *db, Delete *d, Output *out, DbError *err) {
     eval_ctx_for(&ctx, db, &sl, err);
     const Expr *asked = cold_write_asked(db, t, d->where);
     d->where = costly_last(ctx.arena, d->where);
-    if (!bind_expr(d->where, &sl, err) || !agg_check_where(d->where, err)) return false;
+    if (!bind_expr(d->where, &sl, err) || !agg_check_where(NULL, d->where, err)) return false;
     uint64_t all = !d->where && !db->ret && !fk_matters(db, t) ? cold_delete_all(t) : 0;
     if (all) {
         out_changes(out, (long long)all);
@@ -163,7 +164,7 @@ bool delete_rows(Db *db, Delete *d, Output *out, DbError *err) {
     bool *del = flags_take(&db->flags, old_len + 1);
     size_t n, *pos;
     if (d->at) n = d->nat, pos = d->at;
-    else if (!match_rows(&ctx, &sl, d->where, db->ret != NULL, del, &n, &pos, NULL, NULL) || !check_unrun(&ctx, d->where)) return false;
+    else if (!match_rows(&ctx, &sl, d->where, db->ret != NULL, del, &n, &pos, NULL, NULL, NULL) || !check_unrun(&ctx, d->where)) return false;
     if (!d->at) flags_unset(del, pos, n);
     flags_give(&db->flags, del);
     if (n) {
@@ -254,6 +255,7 @@ static bool update_from_values(Db *db, Update *u, Table *t, HashMap *map, Value 
     q->from[0].name = t->name;
     q->from[0].off = u->table_off;
     q->from[0].alias = u->alias;
+    q->from[0].real = true;
     memcpy(q->from + 1, f->from, sizeof(FromItem) * (size_t)f->nfrom);
     if (f->nfrom && !q->from[1].on && q->from[1].join == JOIN_INNER && !q->from[1].natural) {
         q->from[1].join = JOIN_CROSS; /* (the first item: as after a comma) */
@@ -418,7 +420,7 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     }
     const Expr *asked = exprs ? cold_write_asked(db, t, u->where) : NULL;
     if (exprs) u->where = costly_last(&db->stmt_arena, u->where);
-    if (exprs && (!bind_expr(u->where, &sl, err) || !agg_check_where(u->where, err))) return false;
+    if (exprs && (!bind_expr(u->where, &sl, err) || !agg_check_where(NULL, u->where, err))) return false;
     /* UPDATE … FROM: the new values of the rows the join reaches, first */
     HashMap from_vals;
     Value **from_pre = NULL; /* (rows in rowid order: values by position) */
@@ -466,9 +468,10 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         order = u->at;
         for (size_t x = 0; x < n; x++) sel[order[x]] = true;
     } else {
+        bool by_expr = false;
         const bool in_order = db->ret || u->conflict == OC_IGNORE || u->conflict == OC_FAIL;
-        if (!match_rows(&ctx, &sl, u->where, in_order, sel, &n, &order, &key, &nkey) || !check_unrun(&ctx, u->where)) return false;
-        if (in_order) change_order(&ctx, &sl, u->where, u->exprs, u->n, order, n, &key, &nkey);
+        if (!match_rows(&ctx, &sl, u->where, in_order, sel, &n, &order, &key, &nkey, &by_expr) || !check_unrun(&ctx, u->where)) return false;
+        if (in_order && !by_expr) change_order(&ctx, &sl, u->where, u->exprs, u->n, order, n, &key, &nkey);
     }
     /* SQLite updates in its scan's order in one pass, but collects the
      * rowids first (and then goes in rowid order) when the scan's index

@@ -1770,6 +1770,13 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 09:18 UTC (25 Dec) in a process of its own: EXISTS over many outer rows reads the inner
+  table once in passing (68 -> 17 ms, sqlite3 11), keys looked up one after the other in a
+  stored index begin where the last one was found (a self-join 41 -> 11 ms), lookups are
+  charged what they cost now. Fixes: min and max over moving frames keep the last of
+  equal values, a REAL that passed through a frame leaves its sum REAL, a CREATE TRIGGER
+  after a form feed was cut at its first ';', a byte order mark is a blank.
+  tools/probe_mixed.py: 3 million rows of random SELECTs over odd values, 0 differ.
 - 08:17 UTC (25 Dec) functions on odd values, against what SQLite 3.45 and 3.55 agree on
   (tools/two_sqlites.py; probe_exprs, probe_printf, probe_json: 2 million answers): min,
   max and nullif compare with the first collation among their arguments; quote, substr,

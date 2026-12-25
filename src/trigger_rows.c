@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "astwalk.h"
+#include "byrow.h"
 #include "cold_write.h"
 #include "fkey.h"
 #include "labels.h"
@@ -188,8 +189,14 @@ bool trig_insert(Db *db, InsertBuf *b, const TrigSet *s, Output *out, DbError *e
     long long changes = 0;
     bool ok = true;
     /* (each row binds ON CONFLICT's clauses to the table as it is then) */
-    Insert head = *ins;
-    head.rows = NULL, head.lits = NULL, head.select = NULL;
+    Insert plain = *ins;
+    plain.rows = NULL, plain.lits = NULL, plain.select = NULL;
+    const Insert *head = ast_copy_insert(b->a, &plain);
+    ByRow *by = b->by;
+    for (int k = 0; by && k < head->nups; k++) {
+        for (int i = 0; i < head->ups[k].n; i++) by_row_reads(db, by, head->ups[k].exprs[i]);
+        by_row_reads(db, by, head->ups[k].where);
+    }
     const bool replaces = ins->conflict == OC_REPLACE || (ins->conflict == OC_NONE && b->t->conflicts);
     const bool whole = ins->nups && !upsert_stays_cold(db, b->t, ins);
     trig_start(db);
@@ -200,7 +207,8 @@ bool trig_insert(Db *db, InsertBuf *b, const TrigSet *s, Output *out, DbError *e
         Arena *a = &db->stmt_arena;
         InsertBuf one = *b;
         one.a = a;
-        Insert *own = ast_copy_insert(a, &head);
+        Insert *own = ast_copy_insert(a, head);
+        if (by) by_row_sees(db, by);
         one.ins = own;
         one.t = whole ? writable(db, name, err) : catalog_find(&db->catalog, name);
         ok = one.t != NULL;
@@ -294,9 +302,10 @@ static int by_id(const void *a, const void *b) {
 
 /* The rowids of the rows WHERE keeps, ascending (as SQLite goes through
  * them when a table has triggers). */
-static bool find_rows(Db *db, const char *table, const char *alias, char schema, uint32_t off, const Expr *where, Found *f, DbError *err) {
+static bool find_rows(Db *db, const char *table, const char *alias, char schema, uint32_t off, const Expr *where, const ByRow *by, Found *f, DbError *err) {
     Nest n;
     nest_begin(db, &n, false);
+    by_row_sees(db, by);
     Arena *a = &db->stmt_arena;
     const Table *t = catalog_find(&db->catalog, table);
     f->a = &n.arena; /* (the outer statement's) */
@@ -305,7 +314,7 @@ static bool find_rows(Db *db, const char *table, const char *alias, char schema,
     ResultCol *cols = arena_alloc(a, sizeof *cols * (size_t)(f->ncols + 2));
     cols[0] = (ResultCol){rowid_of(a, NULL, off), NULL, "rowid"};
     const int ncols = 1 + key_columns(db, table, NULL, off, cols + 1);
-    FromItem from = {.name = table, .alias = alias, .off = off, .schema = schema};
+    FromItem from = {.name = table, .alias = alias, .off = off, .schema = schema, .real = true};
     Select q = {.off = off, .cols = cols, .ncols = ncols, .from = &from, .nfrom = 1, .where = ast_copy_expr(a, where, NULL, NULL)};
     RowSink sink = {.begin = found_begin, .row = found_row, .ud = f, .err = err};
     const bool ok = run_select(db, &q, &sink, err, NULL);
@@ -454,7 +463,7 @@ static bool from_rows(Db *db, const Update *u, FromRows *f, DbError *err) {
     Update *c = ast_copy_update(a, u);
     Select *q = c->from;
     FromItem *from = arena_alloc(a, sizeof *from * (size_t)(q->nfrom + 2));
-    from[0] = (FromItem){.name = u->table, .alias = u->alias, .off = u->table_off, .schema = u->schema};
+    from[0] = (FromItem){.name = u->table, .alias = u->alias, .off = u->table_off, .schema = u->schema, .real = true};
     memcpy(from + 1, q->from, sizeof *from * (size_t)q->nfrom);
     if (q->nfrom && !from[1].on && from[1].join == JOIN_INNER && !from[1].natural) from[1].join = JOIN_CROSS, from[1].comma = true;
     q->from = from;
@@ -509,21 +518,33 @@ bool trig_update(Db *db, Update *u, const TrigSet *s, uint32_t off, Output *out,
         return trig_finish(db, done, changes, out, err);
     }
     Found f = {0};
-    bool ok = find_rows(db, name, u->alias, u->schema, u->table_off, u->where, &f, err);
+    ByRow by;
+    by_row_begin(&by);
+    bool in_set = false, reads = expr_has_subquery(u->where);
+    for (int i = 0; i < u->n; i++) in_set |= expr_has_subquery(u->exprs[i]);
+    reads |= in_set;
+    if (reads) by_row_with(db, &by);
+    bool ok = find_rows(db, name, u->alias, u->schema, u->table_off, u->where, &by, &f, err);
     if (ok && !f.rows.len) { /* (changes nothing, but looks at the names) */
         Own o;
-        bool reads = whole || expr_has_subquery(u->where);
-        for (int i = 0; i < u->n; i++) reads |= expr_has_subquery(u->exprs[i]);
-        ok = own_open(db, name, reads, &o, err);
+        ok = own_open(db, name, whole || reads, &o, err);
         if (ok) ok = update_rows(db, u, off, out, err), own_close(db, &o, ok);
     }
     if (!whole) own_many(db, name, f.rows.len);
+    const Update *each = u;
+    if (in_set && ok) {
+        Update *c = ast_copy_update(&db->stmt_arena, u);
+        for (int i = 0; i < c->n; i++) by_row_reads(db, &by, c->exprs[i]);
+        each = c;
+    }
     for (size_t i = 0; i < f.rows.len && ok; i++) {
         Nest n;
         nest_begin(db, &n, true);
-        ok = update_one(db, u, name, s, whole, &f.rows.items[i], off, &changes, err);
+        if (in_set) by_row_sees(db, &by);
+        ok = update_one(db, each, name, s, whole, &f.rows.items[i], off, &changes, err);
         nest_end(db, &n);
     }
+    by_row_end(&by);
     vec_free(&f.rows);
     return trig_finish(db, ok, changes, out, err);
 }
@@ -533,7 +554,11 @@ bool trig_delete(Db *db, Delete *d, const TrigSet *s, Output *out, DbError *err)
     const char *name = d->table;
     Found f = {0};
     trig_start(db);
-    bool ok = find_rows(db, name, d->alias, d->schema, d->table_off, d->where, &f, err);
+    ByRow by;
+    by_row_begin(&by);
+    if (expr_has_subquery(d->where)) by_row_with(db, &by);
+    bool ok = find_rows(db, name, d->alias, d->schema, d->table_off, d->where, &by, &f, err);
+    by_row_end(&by);
     own_many(db, name, f.rows.len);
     for (size_t i = 0; i < f.rows.len && ok; i++) {
         Nest n;

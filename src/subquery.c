@@ -1,5 +1,6 @@
 /* Subqueries in expressions: running them for the evaluator, EXISTS by a
  * set of the values it looks for, and binding those that never ran. */
+#include "byrow.h"
 #include "cold.h"
 #include "cold_cover.h"
 #include "colindex.h"
@@ -225,7 +226,7 @@ static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off, bool *later) {
  * table t whose index answers it, NULL: not so. */
 static Table *in_index_table(EvalCtx *ctx, const Expr *e) {
     Select *sub = e->sub;
-    if (sub->xstate < 0 || sub->cached || e->rown || sub->where || ((Db *)ctx->db)->dry) return NULL;
+    if (sub->xstate < 0 || sub->cached || sub->once || e->rown || sub->where || ((Db *)ctx->db)->dry) return NULL;
     if (sub->compound || sub->next || sub->ngroup || sub->having || sub->nwin || sub->limit || sub->offset || sub->nctes || sub->ncols != 1) return NULL;
     Table *t = only_table(ctx, sub);
     if (!sub->xstate) {
@@ -350,6 +351,19 @@ static void run_end(EvalCtx *ctx, SubRun *r, Value *v, size_t n) {
     arena_release(r->a, r->m);
 }
 
+/* e->sub is bound without being run: no rows, nothing cached (Db.dry). */
+static bool bind_dry(EvalCtx *ctx, const Expr *e) {
+    Db *db = ctx->db;
+    const int want = e->kind == EX_EXISTS ? 0 : e->rown;
+    ListSink ls = {.max = 1, .one_col = e->kind != EX_EXISTS && want == 0, .want = want, .setrow = e->setrow, .off = e->off};
+    RowSink sink = {.begin = list_begin, .row = list_row, .ud = &ls, .err = ctx->err};
+    db->dry++;
+    const bool ok = run_select(db, e->sub, &sink, ctx->err, ctx);
+    db->dry--;
+    vec_free(&ls.vals);
+    return ok || !ctx->err->set;
+}
+
 /* e->sub with ctx as the enclosing query. Uncorrelated results are
  * computed once per statement. */
 static bool subquery_values(EvalCtx *ctx, const Expr *e, size_t max, const Value **vals, size_t *n) {
@@ -362,6 +376,12 @@ static bool subquery_values(EvalCtx *ctx, const Expr *e, size_t max, const Value
     if (sub->cached) {
         *vals = sub->cache;
         *n = sub->ncache;
+        return true;
+    }
+    if (sub->once && sub->once->done && !((Db *)ctx->db)->dry) { /* (another row's copy ran) */
+        if (!sub->ran && !bind_dry(ctx, e)) return false;
+        *vals = sub->once->vals;
+        *n = sub->once->n;
         return true;
     }
     if (e->kind == EX_SUBQUERY && sub->ran && sub_groups_find(ctx, e, vals, n)) return true;
@@ -395,6 +415,7 @@ static bool subquery_values(EvalCtx *ctx, const Expr *e, size_t max, const Value
         sub->cached = true;
         sub->cache = copy;
         sub->ncache = *n;
+        if (sub->once) once_keep(sub->once, copy, *n, want > 1 ? (size_t)want : 1);
     }
     memo_keep(ctx, sub, copy, *n);
     return true;
@@ -432,17 +453,7 @@ bool check_unrun(EvalCtx *ctx, Expr *e) {
     /* SQLite's parser folds `x AND 0` (integer 0 or FALSE) to 0 before
      * binding, so names below it are never checked */
     if (e->kind == EX_BINARY && e->op == OP_AND && !e->joined && (is_false_literal(e->a) || is_false_literal(e->b))) return true;
-    if (e->sub && !e->sub->ran) {
-        Db *db = ctx->db;
-        const int want = e->kind == EX_EXISTS ? 0 : e->rown;
-        ListSink ls = {.max = 1, .one_col = e->kind != EX_EXISTS && want == 0, .want = want, .setrow = e->setrow, .off = e->off};
-        RowSink sink = {.begin = list_begin, .row = list_row, .ud = &ls, .err = ctx->err};
-        db->dry++;
-        bool ok = run_select(db, e->sub, &sink, ctx->err, ctx);
-        db->dry--;
-        vec_free(&ls.vals);
-        if (!ok && ctx->err->set) return false;
-    }
+    if (e->sub && !e->sub->ran && !bind_dry(ctx, e)) return false;
     if (!check_unrun(ctx, e->a) || !check_unrun(ctx, e->b) || !check_unrun(ctx, e->c)) return false;
     for (int i = 0; i < e->nargs; i++) {
         if (!check_unrun(ctx, e->args[i])) return false;
@@ -467,17 +478,19 @@ bool check_unrun_select(EvalCtx *ctx, Select *s) {
     for (int i = 0; i < s->ncols; i++) {
         if (s->cols[i].e->kind != EX_STAR && !check_unrun(ctx, s->cols[i].e)) return false;
     }
-    if (!check_unrun(ctx, s->where) || !check_unrun(ctx, s->having)) return false;
-    for (int i = 0; i < s->ngroup; i++) {
-        if (!check_unrun(ctx, s->group[i])) return false;
-    }
-    for (int i = 0; i < s->norder; i++) {
-        if (!check_unrun(ctx, s->order[i].e)) return false;
-    }
-    for (int i = 0; i < s->nfrom; i++) {
-        if (!check_unrun(ctx, s->from[i].on)) return false;
-    }
-    return true;
+    if (!check_unrun(ctx, s->having)) return false;
+    const bool was = s->agg_barred;
+    bool groups = s->ngroup || s->having || s->outer_aggs;
+    for (int i = 0; i < s->ncols && !groups; i++) groups = has_aggregate(s->cols[i].e);
+    s->agg_barred = was || !groups; /* (ORDER BY alone does not make it an aggregate query) */
+    bool ok = true;
+    for (int i = 0; i < s->norder && ok; i++) ok = check_unrun(ctx, s->order[i].e);
+    s->agg_barred = true;
+    ok = ok && check_unrun(ctx, s->where);
+    for (int i = 0; i < s->ngroup && ok; i++) ok = check_unrun(ctx, s->group[i]);
+    for (int i = 0; i < s->nfrom && ok; i++) ok = check_unrun(ctx, s->from[i].on);
+    s->agg_barred = was;
+    return ok;
 }
 
 bool bind_unrun(EvalCtx *ctx) { return !ctx->sel || check_unrun_select(ctx, ctx->sel); }

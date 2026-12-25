@@ -257,7 +257,7 @@ static void find_wanted(Plan *p) {
         if (agg_find(q->cols[i].e)) return; /* one row */
     }
     if (q->norder) {
-        for (int i = 0; i < q->norder; i++) want(p, q->order[i].e, q->order[i].desc, q);
+        for (int i = 0; i < q->norder; i++) want(p, order_term(q, i), q->order[i].desc, q);
     } else if (q->distinct && !never_alike(p, q)) {
         w->any = true;
         for (int i = 0; i < q->ncols; i++) {

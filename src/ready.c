@@ -104,7 +104,7 @@ static ResultCol star_column(Arena *a, const SourceList *sl, int k, int c, bool 
     x.e->star_src = k;
     x.e->name = src->t->cols[c].name;
     x.e->table = merged && src->using_k && src->using_k[c] ? NULL : src->name;
-    x.text = src->t->cols[c].name;
+    x.text = x.alias = src->t->cols[c].name; /* (ORDER BY finds it like an AS name, as in SQLite) */
     return x;
 }
 
@@ -114,7 +114,7 @@ static void expand_source(Arena *a, const SourceList *sl, int k, const char *tab
     VEC(ResultCol) *cols = vcols;
     const Source *src = &sl->src[k];
     for (int c = 0; src->flat && c < src->flat->ncols; c++) {
-        const ResultCol x = {.e = flat_column(src->flat, c, NULL, off, off, 0), .text = src->flat->names[c]};
+        const ResultCol x = {.e = flat_column(src->flat, c, NULL, off, off, 0), .alias = src->flat->names[c], .text = src->flat->names[c]};
         vec_push(cols, x);
     }
     if (src->flat || src->part) return;
@@ -277,7 +277,7 @@ bool ready_bind(Select *s, EvalCtx *ctx, ReadySelect *r) {
     const bool again = s->costly_last;
     if (!again) s->where = costly_last(a, s->where);
     s->costly_last = true;
-    if (!bind_scoped(s->where, &where_scope, err) || !agg_check_where(s->where, err)) return false;
+    if (!bind_scoped(s->where, &where_scope, err) || !agg_check_where(s, s->where, err)) return false;
     bool flat = false; /* (columns of a folded subquery show what they cost now) */
     for (int k = 0; k < sl->n; k++) flat = flat || sl->src[k].flat;
     if (flat && !again) s->where = costly_last(a, s->where);
@@ -322,7 +322,9 @@ static void drop_fixed(Select *s, const ReadySelect *r) {
 bool ready_kind(Select *s, EvalCtx *ctx, ReadySelect *r) {
     /* as SQLite: GROUP BY, HAVING or an aggregate in the result makes the
      * query aggregate; an aggregate in ORDER BY alone is a misuse */
+    s->agg_barred = false;
     if (agg_in_subs(s) && !bind_unrun(ctx)) return false;
+    s->agg_barred = true; /* (the subqueries that bind from here on are those of WHERE and ON) */
     r->grouped = s->ngroup > 0 || s->having || s->outer_aggs;
     for (int i = 0; i < r->ncols && !r->grouped; i++) r->grouped = has_aggregate(r->rcs[i].e);
     for (int i = 0; i < s->norder && !r->grouped; i++) {
@@ -355,6 +357,7 @@ bool ready_kind(Select *s, EvalCtx *ctx, ReadySelect *r) {
     }
     if (!s->norder && !r->wins.len && !r->grouped && !s->distinct) r->ref = NULL;
     s->order_ref = r->ref;
+    s->ref_order = s->order;
     if (ok && s->distinct && rows_differ(s, r)) {
         s->distinct = false; /* (as parsed again in the next run: prep.h) */
         if (!s->norder && !r->wins.len) r->ref = NULL;

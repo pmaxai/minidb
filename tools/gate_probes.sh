@@ -129,6 +129,9 @@ tools/param_shell.py probe_norowid.py --rounds 8
 ./minidb-check probe_using.py --rounds 3
 ./minidb around.py --each 8
 ./minidb-check around.py --each 2
+./minidb around_changes.py --rounds 2
+./minidb around_changes.py --file --seed 2
+./minidb-check around_changes.py --stages 1,2,5,13 --often 0.4
 ./minidb around_vec.py --stages 3,7,8 --each 6
 ./minidb-check around_vec.py --stages 3,8 --each 2
 LIST

@@ -1,5 +1,7 @@
 /* INSERT, also from a SELECT, OR …, and with ON CONFLICT clauses (upserts). */
 #include "insert_int.h"
+#include "astwalk.h"
+#include "byrow.h"
 #include "cold_write.h"
 #include "colindex.h"
 #include "fts_index.h"
@@ -586,6 +588,12 @@ bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
         }
     }
     InsertBuf b = {.a = a, .t = t, .ins = ins, .target = target, .again = again, .ntarget = ntarget, .off = st->off, .as_given = shows_given(t, ins)};
+    ByRow by;
+    for (int k = 0; k < ins->nups && by_row && !b.by; k++) {
+        bool subs = expr_has_subquery(ins->ups[k].where);
+        for (int i = 0; i < ins->ups[k].n; i++) subs |= expr_has_subquery(ins->ups[k].exprs[i]);
+        if (subs) by_row_begin(b.by = &by), by_row_with(db, &by);
+    }
     bool ok;
     if (ins->select) {
         b.off = ins->select_off;
@@ -614,6 +622,7 @@ bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
         if (t->fts && !db->hub && !out->more && !t->partial) vectors = fts_pairs_wanted(t, b.rows.len); /* (… or words) */
         if (vectors && !db->loaded) db->loaded = xstrndup(t->name, strlen(t->name)), db->loaded_rows = b.rows.len;
     }
+    if (b.by) by_row_end(b.by);
     vec_free(&b.rows);
     vec_free(&b.given);
     return ok;

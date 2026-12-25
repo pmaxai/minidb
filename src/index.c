@@ -100,14 +100,7 @@ static bool rows_unique(Db *db, Table *t, const TableKey *k, uint32_t off, DbErr
 
 bool exec_create_index(Db *db, IndexDef *d, Output *out, DbError *err) {
     if (!name_allowed(d->name, d->name_off, err)) return false;
-    if (index_name_used(db, d->name)) {
-        if (d->if_not_exists) {
-            out_changes(out, 0);
-            return true;
-        }
-        return db_error(err, "index_exists", d->name_off, "index %s already exists", d->name);
-    }
-    Table *t = db_table_in(db, d->table, d->schema);
+    Table *t = table_def_in(db, d->table, d->schema);
     if (!t) return no_table(db, d->schema, d->table, d->table_off, "indexed", err);
     if (t->view_sql) {
         db_error(err, "syntax_error", d->table_off, "views may not be indexed");
@@ -115,6 +108,15 @@ bool exec_create_index(Db *db, IndexDef *d, Output *out, DbError *err) {
         return false;
     }
     if (t->fts) return fts_refuse(t, "indexed", d->table_off, err);
+    if (index_name_used(db, d->name)) {
+        if (d->if_not_exists) {
+            out_changes(out, 0);
+            return true;
+        }
+        return db_error(err, "index_exists", d->name_off, "index %s already exists", d->name);
+    }
+    t = db_table_in(db, d->table, d->schema); /* (its rows, too) */
+    if (!t) return no_table(db, d->schema, d->table, d->table_off, "indexed", err);
     Table *t0 = t;
     uint64_t v0 = t->version;
     t = table_for_write(db, t);

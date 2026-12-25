@@ -92,12 +92,11 @@ static bool automatic(Table *t, const Terms *ts, Pick *p) {
     return false;
 }
 
-/* The column of the first ORDER BY term (by its name: only a hint), -1 if
- * it is none. */
+/* The column of the first ORDER BY term (only a hint), -1 if it is none. */
 static int order_col(const Scan *sc, const Table *t) {
     const Select *q = sc->ctx->sel;
     if (!q || q->from != sc->items || !q->norder) return -1;
-    const Expr *e = q->order[0].e;
+    const Expr *e = order_term(q, 0);
     return e->kind == EX_COLUMN && e->name ? table_find_column(t, e->name) : -1;
 }
 
@@ -161,7 +160,7 @@ bool scan_pick(Scan *sc, Table *t, const Expr *where) {
         if (best >= 0 && f.n <= 4096 && asks_subquery(&ts, &p[at])) continue; /* (which may cost more than all these rows) */
         if (sc->in_order && p[at].ix.k) colidx_make(t, p[at].ix.k);
         if (!ix_find(sc, t, &ts, &p[at], &g)) continue;
-        if (p[at].whole && g.n > t->rows.len / 8) continue; /* (rows all over memory: a scan is as fast) */
+        if (p[at].whole && g.n > t->rows.len / 8 && t->rows.len >= LARGE_TABLE_ROWS) continue; /* (rows all over memory: a scan is as fast) */
         const bool ids = best >= 0 && !p[best].ix.k && !p[best].ix.xp; /* (rows one after the other) */
         if (best >= 0 && g.n >= (wide && !p[best].range && !p[best].whole ? f.n / 8 : wide && ids ? f.n / 4 : f.n)) continue;
         best = at;
@@ -232,7 +231,7 @@ bool scan_order_index(Scan *sc, const Expr *where, const Expr *const *by, int nb
     for (size_t i = 0; ix_at(t, xp, nxp, i, &ix); i++) {
         if (!sc->narrowed && ix.automatic) continue; /* (automatic ones are for lookups) */
         const Pick p = ix_pick(t, &ts, ix);
-        if (ix.xp && ix.xp->where && !p.used) continue;
+        if (ix.xp && ix.xp->where && !p.used && !p.whole) continue;
         if (!p.used && (sc->narrowed || sc->only_used)) continue;
         if (!sorts(t, &ix, p.in >= 0 ? p.in : p.n, o, n)) continue;
         if (!have || p.est < best.est) best = p, have = true;

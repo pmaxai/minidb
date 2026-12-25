@@ -498,7 +498,7 @@ bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
         if (s->from[k].nusing && !apply_using(a, sl, s->from, k, ctx->err)) return false;
         if (s->from[k].nusing) continue; /* ON built from USING is bound */
         const BindScope scope = {sl, NULL, 0, ctx->parent, s};
-        if (!bind_scoped(s->from[k].on, &scope, ctx->err)) return false;
+        if (!bind_scoped(s->from[k].on, &scope, ctx->err) || !agg_check_where(s, s->from[k].on, ctx->err)) return false;
         const JoinKind j = s->from[k].join;
         if ((j == JOIN_LEFT || j == JOIN_RIGHT || j == JOIN_FULL) && k < 31 && s->from[k].on && !s->from[k].on->sub) {
             const uint32_t r = access_reads(sl, s->from[k].on);

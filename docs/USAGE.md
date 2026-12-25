@@ -415,7 +415,8 @@ subqueries, aggregates or non-deterministic functions; kept as written in
 `minidb_schema`, rewritten by `ALTER TABLE … RENAME`). They find rows for
 conditions that name the same expression (`WHERE lower(email) = ?`), a
 partial one when `WHERE` also holds its condition (`… AND deleted = 0`, as a
-term of the `AND` chain; `x IS NOT NULL` follows from `x = 5`). A `UNIQUE`
+term of the `AND` chain; `x IS NOT NULL` follows from every condition that
+holds for no NULL: `x = 5`, `x <> 5`, `x + 1 > y`, `x IS TRUE`). A `UNIQUE`
 one is enforced for the rows its `WHERE` keeps, also
 with `OR IGNORE`, `OR REPLACE` and `ON CONFLICT DO NOTHING` (the rows'
 keys are kept through appends and `UPDATE`s; after a `DELETE` the next
@@ -771,7 +772,12 @@ UPDATE stock SET qty = qty - 4;
 - A trigger does not start itself again (SQLite's default,
   `recursive_triggers` off); others may start each other 1000 levels deep.
   Rows that `OR REPLACE` deletes start no `DELETE` triggers (same default).
-- `INSTEAD OF` triggers make a view accept `INSERT`, `UPDATE` and `DELETE`.
+- `INSTEAD OF` triggers make a view accept `INSERT`, `UPDATE` (also
+  `UPDATE … FROM`) and `DELETE`.
+- As in SQLite a subquery in `SET` that does not depend on the row runs once
+  for the statement: `UPDATE t SET n = (SELECT max(n) + 1 FROM t)` gives all
+  rows the same number, with triggers and without. One that does depend on it
+  sees what the rows before and their triggers have changed.
 - `minidb_schema` lists them (`type` = `trigger`), `--describe` under their
   table; `DROP TRIGGER [IF EXISTS] name`, or with the table.
 - A table with triggers for a statement is changed row by row (about 2 µs a

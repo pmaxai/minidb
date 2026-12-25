@@ -20,6 +20,7 @@ typedef struct InsertBuf {
     VEC(Value *) given; /* per row and target (insert_excluded) */
     bool filled;       /* the rows are complete (insert_fill) */
     long long stored;  /* rows insert_upsert stored as new ones (not updates) */
+    struct ByRow *by;  /* rows one by one: what DO UPDATE's subqueries keep (byrow.h); NULL: it has none */
 } InsertBuf;
 
 /* Defaults and generated columns of every row of b. */

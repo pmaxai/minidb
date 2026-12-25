@@ -37,20 +37,23 @@ static bool view_row(RowSink *k, const Value *vals) {
     return true;
 }
 
-/* SELECT v.*, more … FROM v WHERE where [LIMIT 0] */
-static bool view_rows(Db *db, const char *view, const char *alias, uint32_t off, Expr *const *more, int nmore, Expr *where, bool none, ViewRows *v, DbError *err) {
+/* SELECT v.*, more … FROM v [, those of others] WHERE where [LIMIT 0] */
+static bool view_rows(Db *db, const char *view, const char *alias, uint32_t off, Expr *const *more, int nmore, const Select *others, Expr *where, bool none, ViewRows *v, DbError *err) {
     Arena *a = &db->stmt_arena;
     *v = (ViewRows){.a = a};
     Expr *star = arena_alloc(a, sizeof *star), *zero = arena_alloc(a, sizeof *zero);
-    *star = (Expr){.kind = EX_STAR, .off = off};
+    *star = (Expr){.kind = EX_STAR, .off = off, .table = others ? alias ? alias : view : NULL};
     *zero = (Expr){.kind = EX_LITERAL, .lit = v_int(0), .off = off};
     ResultCol *cols = arena_alloc(a, sizeof *cols * (size_t)(nmore + 2));
     cols[0] = (ResultCol){star, NULL, "*"};
     for (int i = 0; i < nmore; i++) cols[1 + i] = (ResultCol){more[i], NULL, "value"};
-    FromItem *from = arena_alloc(a, sizeof *from);
-    *from = (FromItem){.name = view, .alias = alias, .off = off};
+    const int n = others ? others->nfrom : 0;
+    FromItem *from = arena_alloc(a, sizeof *from * (size_t)(n + 1));
+    *from = (FromItem){.name = view, .alias = alias, .off = off, .real = true};
+    if (n) memcpy(from + 1, others->from, sizeof *from * (size_t)n);
+    if (n && !from[1].on && from[1].join == JOIN_INNER && !from[1].natural) from[1].join = JOIN_CROSS, from[1].comma = true;
     Select *q = arena_alloc(a, sizeof *q);
-    *q = (Select){.off = off, .cols = cols, .ncols = 1 + nmore, .from = from, .nfrom = 1, .where = where, .limit = none ? zero : NULL};
+    *q = (Select){.off = off, .cols = cols, .ncols = 1 + nmore, .from = from, .nfrom = 1 + n, .where = where, .limit = none ? zero : NULL};
     RowSink sink = {.begin = view_begin, .row = view_row, .ud = v, .err = err};
     return run_select(db, q, &sink, err, NULL);
 }
@@ -106,7 +109,7 @@ bool trig_no_row(Db *db, const Table *t, TrigRow *r, DbError *err) {
         return true;
     }
     ViewRows v;
-    if (!view_rows(db, t->name, NULL, 0, NULL, 0, NULL, true, &v, err)) return false;
+    if (!view_rows(db, t->name, NULL, 0, NULL, 0, NULL, NULL, true, &v, err)) return false;
     *r = (TrigRow){v.n, v.names, arena_alloc(a, sizeof(Value) * (size_t)(v.n + 1)), v.colls, false, v_null(), -1};
     return true;
 }
@@ -114,7 +117,7 @@ bool trig_no_row(Db *db, const Table *t, TrigRow *r, DbError *err) {
 bool trig_view_insert(Db *db, const Insert *ins, const TrigSet *s, uint32_t off, Output *out, DbError *err) {
     Arena *a = &db->stmt_arena;
     ViewRows v;
-    if (!view_rows(db, ins->table, NULL, ins->table_off, NULL, 0, NULL, true, &v, err)) return false;
+    if (!view_rows(db, ins->table, NULL, ins->table_off, NULL, 0, NULL, NULL, true, &v, err)) return false;
     vec_free(&v.rows);
     int *target = arena_alloc(a, sizeof *target * (size_t)(ins->ncols + v.n + 1));
     for (int i = 0; i < ins->ncols; i++) {
@@ -150,9 +153,8 @@ bool trig_view_insert(Db *db, const Insert *ins, const TrigSet *s, uint32_t off,
 bool trig_view_update(Db *db, Update *u, const TrigSet *s, uint32_t off, Output *out, DbError *err) {
     (void)off;
     Arena *a = &db->stmt_arena;
-    if (u->from) return db_error(err, "syntax_error", u->table_off, "UPDATE … FROM on a view is not supported");
     ViewRows v;
-    if (!view_rows(db, u->table, u->alias, u->table_off, u->exprs, u->n, u->where, false, &v, err)) return false;
+    if (!view_rows(db, u->table, u->alias, u->table_off, u->exprs, u->n, u->from, u->where, false, &v, err)) return false;
     const int n = v.n - u->n;
     int *target = arena_alloc(a, sizeof *target * (size_t)(u->n + 1));
     bool ok = true;
@@ -176,7 +178,7 @@ bool trig_view_update(Db *db, Update *u, const TrigSet *s, uint32_t off, Output 
 
 bool trig_view_delete(Db *db, Delete *d, const TrigSet *s, Output *out, DbError *err) {
     ViewRows v;
-    if (!view_rows(db, d->table, d->alias, d->table_off, NULL, 0, d->where, false, &v, err)) return false;
+    if (!view_rows(db, d->table, d->alias, d->table_off, NULL, 0, NULL, d->where, false, &v, err)) return false;
     bool ok = true;
     trig_start(db);
     for (size_t k = 0; k < v.rows.len && ok; k++) {

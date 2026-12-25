@@ -448,9 +448,10 @@ void db_prepare_check(Db *db, const char *text, size_t len, Output *out) {
 
 /* Was it a row's value that failed, not the statement's text? */
 static bool while_running(const DbError *err) {
-    static const char *const others[] = {"datatype mismatch", "integer overflow", "malformed JSON", "string or blob too big"};
+    static const char *const others[] = {"datatype mismatch", "integer overflow", "malformed JSON", "string or blob too big", "JSON cannot hold BLOB values",
+                                         "ESCAPE expression must be a single character"};
     static const char *const before[] = {"no_such_table", "no_such_column", "syntax_error"}; /* (what a trigger names is not there …) */
-    if (is_constraint_error(err) || strcmp(err->code, "vector_dimension_mismatch") == 0) return true;
+    if (err->ran || is_constraint_error(err) || strcmp(err->code, "vector_dimension_mismatch") == 0) return true;
     for (size_t i = 0; i < sizeof others / sizeof others[0]; i++) {
         if (strcmp(err->message, others[i]) == 0) return true;
     }
