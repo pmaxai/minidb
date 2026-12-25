@@ -380,11 +380,12 @@ bool vindex_measure(const Table *t, int col, Ivf *ix, bool (*stop)(void *), void
     const char *method = method_find("vector_index", default_method("vector_index"));
     if (!method || strncmp(method, "ivf", 3) != 0) return true;
     const VecIndex vi = {.col = col, .method = method}; /* (as exec_create_vector_index, below) */
+    ivf_stop_set(stop, ud);
     search_mode(&vi, ix, t, 10, 1, NULL);
-    if (strcmp(method, "ivf_rank") != 0) return true;
-    if (stop && stop(ud)) return false;
-    rank_prepare(&vi, ix, t);
-    return true;
+    if (strcmp(method, "ivf_rank") == 0 && !ivf_stop_asked()) rank_prepare(&vi, ix, t);
+    const bool stopped = ivf_stop_asked();
+    ivf_stop_set(NULL, NULL);
+    return !stopped;
 }
 
 bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err) {

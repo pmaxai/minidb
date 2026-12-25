@@ -105,10 +105,13 @@ void vectors_loaded(Db *db) {
 }
 
 void vectors_idle(Db *db, bool (*stop)(void *), void *ud) {
-    Table *t = db->behind ? catalog_find(&db->catalog, db->behind) : NULL;
-    free(db->behind);
+    char *behind = db->behind;
+    Table *t = behind ? catalog_find(&db->catalog, behind) : NULL;
     db->behind = NULL;
-    if (!t || t->rows.len < MIN_ROWS || t->partial || t->origin) return;
+    if (!t || t->rows.len < MIN_ROWS || t->partial || t->origin) {
+        free(behind);
+        return;
+    }
     CacheSet *cs = cache_peek(t);
     for (int c = 0; cs && c < t->ncols; c++) {
         if (t->cols[c].vec_dims <= 0) continue;
@@ -123,8 +126,13 @@ void vectors_idle(Db *db, bool (*stop)(void *), void *ud) {
                              !vindex_find(db, t, c, false, &name, &method);
         const bool went_on = !measure || vindex_measure(t, c, ix, stop, ud);
         cache_build_unlock(cs);
-        if (!went_on) break;
+        if (!went_on) { /* (input came: again when there is time) */
+            db->behind = behind;
+            behind = NULL;
+            break;
+        }
     }
+    free(behind);
     cache_end();
 }
 

@@ -4,6 +4,7 @@
 #include "ivf_est.h"
 
 #include <math.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -23,6 +24,28 @@ enum {
     BLOCK = 64,        /* rows multiplied at a time */
     MEAN_ROWS = 32     /* rows of a list that give its mean */
 };
+static bool (*stop_fn)(void *);
+static void *stop_ud;
+static int stop_hit;
+static pthread_mutex_t stop_mu = PTHREAD_MUTEX_INITIALIZER; /* one thread asks at a time */
+
+void ivf_stop_set(bool (*stop)(void *), void *ud) {
+    stop_ud = ud;
+    __atomic_store_n(&stop_hit, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&stop_fn, stop, __ATOMIC_RELEASE);
+}
+
+bool ivf_stop_asked(void) {
+    bool (*fn)(void *) = __atomic_load_n(&stop_fn, __ATOMIC_ACQUIRE);
+    if (!fn) return false;
+    if (__atomic_load_n(&stop_hit, __ATOMIC_RELAXED)) return true;
+    if (pthread_mutex_trylock(&stop_mu) != 0) return false;
+    const bool hit = fn(stop_ud);
+    pthread_mutex_unlock(&stop_mu);
+    if (hit) __atomic_store_n(&stop_hit, 1, __ATOMIC_RELAXED);
+    return hit;
+}
+
 void ivf_est_free(IvfEst *e) {
     if (!e) return;
     free(e->mean);
@@ -72,6 +95,7 @@ static void *means_run(void *arg) {
     const uint32_t d = ix->dims;
     float *x = xmalloc(sizeof(float) * (d + 1));
     for (int c = j->from; c < j->to; c++) {
+        if (!(c & 7) && ivf_stop_asked()) break;
         const IvfList *L = &ix->lists[c];
         float *m = j->e->mean + (size_t)c * d;
         const float *cent = ix->cent + (size_t)c * d;
@@ -110,6 +134,7 @@ static void make_means(const Ivf *ix, IvfEst *e, int col) {
     MeanJob jobs[8];
     for (int k = 0; k < nt; k++) jobs[k] = (MeanJob){ix, e, col, ix->nlist * k / nt, ix->nlist * (k + 1) / nt};
     threads_run(jobs, sizeof *jobs, nt, means_run);
+    if (ivf_stop_asked()) return; /* (some means were not made: the caller throws all away) */
     e->mean8 = ivf_bytes_make(e->mean, ix->nlist, ix->dims, false);
 }
 
@@ -217,6 +242,7 @@ static void products(const TailJob *j, const float *x, int T, float *out) {
 static void *lists_run(void *arg) {
     TailJob *j = arg;
     for (int c = j->from; c < j->to; c += BLOCK) {
+        if (ivf_stop_asked()) break;
         int T = j->to - c < BLOCK ? j->to - c : BLOCK;
         products(j, j->e->mean + (size_t)c * j->ix->dims, T, j->qc + (size_t)c * (size_t)j->nq);
     }
@@ -250,6 +276,7 @@ static void *tail_run(void *arg) {
     float *x = xmalloc(sizeof(float) * BLOCK * dims + 1), *d = xmalloc(sizeof(float) * BLOCK * (size_t)j->nq);
     uint32_t list[BLOCK];
     for (size_t i = j->lo; i < j->hi;) {
+        if (ivf_stop_asked()) break;
         int T = 0;
         for (; T < BLOCK && i < j->hi; i++) {
             const IvfEntry *en = &ix->ent[ivf_some_slot(ix, i * some / j->rows)];
@@ -437,6 +464,7 @@ static void measure_errors(const Ivf *ix, IvfEst *e, int col) {
     Arena a;
     arena_init(&a, 16 * 1024);
     for (size_t i = 0; i < QUERIES; i++) {
+        if (ivf_stop_asked()) break;
         const uint32_t at = ivf_some_slot(ix, (i * 2 + 1) * ivf_some(ix) / (2 * QUERIES)), l = ix->ent[at].list;
         if (l == UINT32_MAX || !ivf_row_vec(ix->ent[at].row, col, dims, ix->l2, q)) continue;
         const IvfList *L = &ix->lists[l];
@@ -487,6 +515,11 @@ void ivf_est_make(Ivf *ix, int col) {
     e->apart = xcalloc(w, sizeof(float));
     e->stat = xcalloc(NSTAT * w, sizeof(float));
     make_means(ix, e, col);
+    if (ivf_stop_asked()) {
+        ivf_est_free(e);
+        ix->est_rows = 0; /* (not tried) */
+        return;
+    }
     e->vec = xcalloc((size_t)SPREAD_ROWS * dims + 1, sizeof(float));
     e->norm2 = xcalloc(SPREAD_ROWS, sizeof(float));
     e->list = xcalloc(SPREAD_ROWS, sizeof(uint32_t));
@@ -513,7 +546,12 @@ void ivf_est_make(Ivf *ix, int col) {
     count_tail(ix, e, col);
     e->off = e->off2 = 1;
     if (ix->stride) measure_errors(ix, e, col);
-    ivf_est_groups(ix);
+    if (!ivf_stop_asked()) ivf_est_groups(ix);
+    if (ivf_stop_asked()) { /* (numbers of a part of the rows: none) */
+        ivf_est_free(ix->est);
+        ix->est = NULL;
+        ix->est_rows = 0;
+    }
 }
 
 void ivf_est_ready(Ivf *ix, int col) {

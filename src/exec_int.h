@@ -1268,8 +1268,9 @@ void vectors_idle(Db *db, bool (*stop)(void *), void *ud);
  * its lists before the first search (the estimate's numbers, ivf_rank's
  * slacks, ivf_probe's curve) is measured for lists that a bulk load has
  * made, when no input has come for a moment after it (vectors_idle): the
- * index then only takes them over. stop (may be NULL) is asked between the
- * two measurements; false: it said true before the second. */
+ * index then only takes them over. stop (may be NULL) is asked now and
+ * then while it measures (ivf_int.h ivf_stop_set); false: it said true, and
+ * nothing of the measurement under way was kept. */
 bool vindex_numbers_idle(void);
 bool vindex_measure(const Table *t, int col, struct Ivf *ix, bool (*stop)(void *), void *ud);
 bool vclusters_there(const Table *t, int col, bool l2);

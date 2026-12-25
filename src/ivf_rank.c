@@ -39,6 +39,7 @@ static size_t samples_make(Ivf *ix, const Table *t, int col, size_t k, Arena *a,
      * (without it a row as query costs ~3 ms on 1M rows, with it ~0.5) */
     VCache *vc = vcache_peek((Table *)t, col, ix->l2);
     for (size_t s = 0; s < want; s++) {
+        if (ivf_stop_asked()) break;
         uint32_t qpos = ivf_some_slot(ix, (s * n + n / 3) / want);
         const IvfEntry *qe = &ix->ent[qpos];
         if (!qe->row || qe->list == UINT32_MAX) continue;
@@ -65,6 +66,7 @@ static double recall_at(Ivf *ix, const Table *t, int col, size_t k, int rank, do
     arena_init(&a, 1 << 20);
     double sum = 0;
     for (size_t s = 0; s < ns; s++) {
+        if (ivf_stop_asked()) break;
         arena_reset(&a);
         IvfMode m = {.miss = miss, .share = 1, .rank = rank, .slack = LADDER[l]};
         uint32_t *got;
@@ -116,6 +118,7 @@ void ivf_rank_calibrate(Ivf *ix, const Table *t, int col, size_t k, const double
             if (recall_at(ix, t, col, k, ranks[j], misses[j], sm, ns, mid) >= goal) hi = mid;
             else lo = mid + 1;
         }
+        if (ivf_stop_asked()) break; /* (measured on a part of the samples: nothing is kept) */
         if (ix->nrank_cal == IVF_RANK_CALS) ix->nrank_cal = 0; /* (a few targets at a time) */
         ix->rank_cal[ix->nrank_cal++] = (IvfRankCal){targets[j], k, rows, ns ? LADDER[lo] : 1, !ivf_by_tables(ix)};
     }

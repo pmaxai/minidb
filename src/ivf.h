@@ -123,4 +123,13 @@ void ivf_rank_calibrate(Ivf *ix, const Table *t, int col, size_t k, const double
  * for about as many rows as ix has now. Until then they are exact. */
 void ivf_est_ready(Ivf *ix, int col);
 
+/* Measuring ahead (vindex_measure, when no input comes) can be ended: while
+ * a stop is set, the loops that make the estimate's numbers and ivf_rank's
+ * slacks ask it now and then; once it has said true they end, and what
+ * they made is thrown away (the next call measures again). Set and taken
+ * back by the one thread that measures ahead; with none set nothing is
+ * asked. */
+void ivf_stop_set(bool (*stop)(void *), void *ud);
+bool ivf_stop_asked(void);
+
 #endif
