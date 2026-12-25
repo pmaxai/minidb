@@ -344,6 +344,11 @@ int8 copy up to date, which it does not use.
 memmove, positions instead of slots because scans read it in order.
 
 ## Ideas
+- storage: **where every 16th cell of a leaf begins** (2026-12-25): cells of a
+  leaf are found one after the other (0.3-0.7 us a row of the ~2 us that a row
+  costs when an index names it in a table still in the file; sqlite3 ~0.3 us).
+  Their offsets could stand in the bytes a full leaf leaves free, with a flag
+  that older pages do not have: old files stay readable, old programs ignore them.
 - storage: **ADD COLUMN … DEFAULT without writing rows** (2026-12-24): 200 ms at
   200,000 rows (sqlite3 1.3). The catalog record would keep the value for rows
   that end before the column, and every reader of stored rows (9 places) use it;

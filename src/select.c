@@ -192,6 +192,7 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
         sc.topk_k = limit + offset;
     }
     sc.topk_exact = keep;
+    sc.can_cover = !keep;
     sc.can_stream = !keep && !r->embeds; /* (rows of embed() wait in batches) */
     if (sl->n == 1 && any_desc(s) && ties_by_index(s, rcs, ref, sl->src[0].t)) sc.can_stream = false;
     sc.sorts = sl->n > 1 && !keep && !r->embeds && !s->distinct && !s->correlated && limit < INT64_MAX - offset;
@@ -472,6 +473,7 @@ static bool select_plain(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t 
     scan_init(&sc, r->sl, s->from, ctx);
     if (limit >= 0 && limit < INT64_MAX - offset) sc.first_rows = limit + offset;
     if (r->sl->n == 1 && !s->where) sc.skip_rows = offset;
+    sc.can_cover = true;
     sc.can_stream = !r->embeds; /* (rows of embed() wait in batches) */
     sc.any_order = s->any_order && limit < 0 && !offset;
     sc.sorts = r->sl->n > 1 && !r->embeds && !s->correlated && limit < 0;

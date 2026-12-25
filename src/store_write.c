@@ -326,7 +326,7 @@ static bool as_it_was(void *ud, uint64_t rows, int64_t max) {
 static bool old_data(const IndexJob *j, size_t i, const DirEntry *e) {
     const DirEntry *t = &j->nc->e[i];
     const BtTree tree = {t->root, t->root_gen, t->rows};
-    const uint64_t worth = bt_worth(j->c->pager, t->root, t->rows);
+    const uint64_t worth = bt_worth(bt_descent(j->c->pager, t->root), t->rows);
     size_t left = (worth < store_index_age(t->rows) ? (size_t)worth : store_index_age(t->rows)) / 2;
     const BtDelta cb = {.row = one_more, .keep = as_it_was, .ud = &left};
     return !bt_delta(j->c->pager, &tree, e->src_gen, &cb) && !left;

@@ -518,7 +518,7 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     for (int i = 0; i < s->ngroup; i++) any_coll |= (gcoll[i] = expr_collation(s->group[i])) != 0;
     Scan sc;
     scan_init(&sc, sl, s->from, ctx);
-    sc.can_stream = !wins->len;
+    sc.can_stream = sc.can_cover = !wins->len;
     sc.end_rows = !wins->len && !s->ngroup && sl->n == 1 && rowid_ends(calls.items, kinds, nagg, sl->src[0].t->ipk);
     const int64_t most = limit > INT64_MAX - offset ? INT64_MAX : limit + offset;
     bool near_all = false;

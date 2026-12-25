@@ -138,7 +138,9 @@ that side and its joins with tables already there), by one or two columns (`cold
 `ORDER BY … LIMIT` by a column of one table begins with the first rows of that table in this order
 (`lead.c`), looks up the others for them, and takes eight times as many while too few come
 through; so does `GROUP BY` its rowid with `ORDER BY … LIMIT` by its columns. Rows changed since the index was stored only count if they do not lie behind the part of the
-index that was read. count(*) of the rows an index names exactly needs no row (`cold_counted`).
+index that was read. count(*) of the rows an index names exactly needs no row (`cold_counted`), and
+if no row changed since and the query reads nothing but the index's first two
+columns and the rowid, the rows are made of its entries (`cold_from_entries`).
 An OR of terms names rows, too, if each of them needs
 a row of a joined table, as `kw.id IS NOT NULL OR mv.id IS NOT NULL` with
 `LEFT JOIN kw ON kw.id = t.id`: the union of what each names, which is how

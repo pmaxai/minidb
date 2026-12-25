@@ -105,54 +105,68 @@ bool colidx_file_open(ColIdxFile *f, Pager *p, PageNo root, uint64_t len, int co
     return len == HEAD + (f->flags & CF_TWO ? 24 : 16) * f->n;
 }
 
-/* The entries lo to lo + n - 1 (at most NEAR, one read) of the prefixes that
- * start at byte at: *pos the first of them past pfx, or lo + n. */
-enum { NEAR = 256 };
-static bool rank_near(const ColIdxFile *f, uint64_t at, uint64_t pfx, bool upto, uint64_t lo, size_t n, uint64_t *pos) {
-    uint64_t p[NEAR];
-    if (n && !blob_read(f->p, f->root, at + 8 * lo, 8 * n, p)) return false;
-    size_t a = 0, b = n;
-    while (a < b) {
-        const size_t mid = (a + b) / 2;
-        if (p[mid] < pfx || (upto && p[mid] == pfx)) a = mid + 1;
-        else b = mid;
-    }
-    *pos = lo + a;
+/* The prefixes that begin at byte `at` of the blob, as far as one of its
+ * pieces has them: a … b - 1. */
+typedef struct Part {
+    const uint8_t *p; /* prefix a */
+    uint64_t a, b;
+} Part;
+
+static bool part_of(const ColIdxFile *f, uint64_t at, uint64_t i, Part *part) {
+    const uint64_t no = (at + 8 * i) / BLOB_PIECE, start = no * BLOB_PIECE;
+    uint32_t len;
+    const uint8_t *p = blob_piece(f->p, f->root, no, &len);
+    if (!p || (at & 7) || at + 8 * i + 8 > start + len) return false;
+    part->a = start > at ? (start - at) / 8 : 0;
+    part->p = p + (at + 8 * part->a - start);
+    part->b = part->a + (start + len - at - 8 * part->a) / 8;
     return true;
 }
 
-static bool rank(const ColIdxFile *f, uint64_t at, uint64_t pfx, bool upto, uint64_t lo, uint64_t hi, uint64_t *pos) {
+static inline uint64_t prefix_at(const Part *x, uint64_t i) {
+    uint64_t p;
+    memcpy(&p, x->p + 8 * (i - x->a), 8);
+    return p;
+}
+
+/* Is an entry with the prefix p before the place that is looked for? */
+static inline bool before(uint64_t p, uint64_t pfx, bool upto) { return p < pfx || (upto && p == pfx); }
+
+/* The first of the entries [lo, hi) that is not before it, hi if all are.
+ * near: likely close behind lo. */
+static bool rank(const ColIdxFile *f, uint64_t at, uint64_t pfx, bool upto, bool near, uint64_t lo, uint64_t hi, uint64_t *pos) {
+    uint64_t step = near ? 1 : 0; /* (grows while it is not found) */
     while (lo < hi) {
-        if (hi - lo <= NEAR) return rank_near(f, at, pfx, upto, lo, (size_t)(hi - lo), pos);
-        const uint64_t mid = lo + (hi - lo) / 2;
-        uint64_t p;
-        if (!blob_read(f->p, f->root, at + 8 * mid, 8, &p)) return false;
-        if (p < pfx || (upto && p == pfx)) lo = mid + 1;
-        else hi = mid;
+        Part x;
+        const uint64_t mid = step && step < hi - lo ? lo + step - 1 : lo + (hi - lo) / 2;
+        if (!part_of(f, at, mid, &x)) return false;
+        uint64_t a = x.a > lo ? x.a : lo, b = x.b < hi ? x.b : hi;
+        if (!before(prefix_at(&x, a), pfx, upto)) {
+            if (a == lo) break;
+            hi = a, step = 0;
+        } else if (before(prefix_at(&x, b - 1), pfx, upto)) {
+            lo = b;
+            if (step) step = step < BLOB_PIECE / 8 ? BLOB_PIECE / 8 : step * 4;
+        } else {
+            while (a < b) {
+                const uint64_t m = (a + b) / 2;
+                if (before(prefix_at(&x, m), pfx, upto)) a = m + 1;
+                else b = m;
+            }
+            lo = a;
+            break;
+        }
     }
     *pos = lo;
     return true;
 }
 
 bool colidx_file_rank(const ColIdxFile *f, uint64_t pfx, bool upto, uint64_t after, uint64_t *pos) {
-    uint64_t lo = after;
-    if (after) { /* (the end of a few equal entries) */
-        const size_t n = f->n - lo < 64 ? (size_t)(f->n - lo) : 64;
-        if (!rank_near(f, f->head, pfx, upto, lo, n, pos)) return false;
-        if (*pos < lo + n || lo + n == f->n) return true;
-        lo += n;
-        for (uint64_t step = NEAR; f->n - lo > step; step *= 4) { /* (not much further on, as a rule) */
-            uint64_t p;
-            if (!blob_read(f->p, f->root, f->head + 8 * (lo + step), 8, &p)) return false;
-            if (p > pfx || (!upto && p == pfx)) return rank(f, f->head, pfx, upto, lo, lo + step, pos);
-            lo += step + 1;
-        }
-    }
-    return rank(f, f->head, pfx, upto, lo, f->n, pos);
+    return rank(f, f->head, pfx, upto, after != 0, after, f->n, pos);
 }
 
 bool colidx_file_rank2(const ColIdxFile *f, uint64_t from, uint64_t to, uint64_t pfx, bool upto, uint64_t *pos) {
-    return rank(f, f->head + 8 * f->n, pfx, upto, from, to, pos);
+    return rank(f, f->head + 8 * f->n, pfx, upto, false, from, to, pos);
 }
 
 bool colidx_file_read(const ColIdxFile *f, uint64_t from, size_t n, uint64_t *pfx, uint64_t *second, int64_t *rowids) {

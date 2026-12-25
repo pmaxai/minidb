@@ -34,9 +34,17 @@ bool cold_charge(Table *t, uint64_t rows) {
     return sum <= t->root_rows + 1024 || preparing(t);
 }
 
-uint64_t cold_descent(Db *db, const Table *t) { return bt_descent(db->pager, t->root); }
+uint64_t cold_descent(Db *db, const Table *t) {
+    uint64_t *kept = &((Table *)t)->descent;
+    const uint64_t was = __atomic_load_n(kept, __ATOMIC_RELAXED);
+    if (was >> 32 == t->root) return was & UINT32_MAX;
+    const uint64_t now = bt_descent(db->pager, t->root);
+    __atomic_store_n(kept, (uint64_t)t->root << 32 | now, __ATOMIC_RELAXED);
+    return now;
+}
 
 uint64_t cold_cost(Db *db, const Table *t, const Need *need) {
+    if (need->in) return 1 + (uint64_t)need->nids / 8;
     const uint64_t one = cold_descent(db, t);
     return need->ids ? ((uint64_t)(need->nids - need->near) + need->looked + 4) * one + (uint64_t)need->near * 2 : need->n + 4 * one;
 }
@@ -99,11 +107,27 @@ bool cold_fill_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
     return d.ok;
 }
 
+/* The rows need->ids with the columns that the index's entries tell. */
+static bool rows_of_entries(Fill *f, const Need *need) {
+    const EntryCols *in = need->in;
+    char text[2][8];
+    for (int i = 0; i < need->nids; i++) {
+        for (int k = 0; k < 2; k++) {
+            if (in->col[k] >= 0) f->vals[in->col[k]] = colidx_unprefix(in->p[k][i], in->aff[k], text[k]);
+        }
+        if (f->to->ipk >= 0) f->vals[f->to->ipk] = v_int(need->ids[i]);
+        rows_push(f->to, row_new_bulk(&f->bulk, f->to, f->vals, need->ids[i]));
+    }
+    return true;
+}
+
 bool cold_read(Db *db, const Table *t, Table *to, const Need *need) {
     Fill f;
     cold_fill_begin(&f, to);
     bool ok = true;
-    if (need->ids) {
+    if (need->in) {
+        ok = rows_of_entries(&f, need);
+    } else if (need->ids) {
         ok = bt_get_each(db->pager, t->root, need->ids, (size_t)need->nids, cold_fill_row, &f);
     } else if (need->ends) {
         ok = bt_slice(db->pager, t->root, 0, 1, cold_fill_row, &f) &&
@@ -195,6 +219,7 @@ bool cold_give_way(Scan *sc, int k) {
     if (!store_ready(sc->ctx->db, t)) return cold_unreadable(sc);
     to->replaced = true;
     sc->sl->src[k].t = t;
+    sc->skipped = 0; /* (cold_find_need: all its rows come now) */
     return true;
 }
 

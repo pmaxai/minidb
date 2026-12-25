@@ -8,6 +8,13 @@
 #include "ixpick_int.h"
 #include "rowmem.h"
 
+/* The first two columns of an index (-1: none) as its entries tell them:
+ * their prefixes, whole values. */
+typedef struct EntryCols {
+    int col[2], aff[2];
+    uint64_t *p[2];
+} EntryCols;
+
 /* The rows a query needs, as positions [from, from + n) in t's tree
  * or as rowids. */
 typedef struct Need {
@@ -18,6 +25,7 @@ typedef struct Need {
     bool part; /* only the first ones in an order (cold_index_first) */
     uint64_t looked; /* rows read to find that out */
     bool ends; /* the first and the last row */
+    const EntryCols *in; /* not NULL: these are all the columns read of the rows ids, and nothing changed since */
     Index make; /* an index that could tell, but is not in the file (k, xp NULL: none) */
 } Need;
 
@@ -37,6 +45,12 @@ typedef struct Fill {
 void cold_fill_begin(Fill *f, Table *to);
 bool cold_fill_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len);
 void cold_fill_end(Fill *f);
+/* Which columns the query of sc (ctx->sel) reads of its tables, side by side
+ * (use[c] != 0), ncols in all. */
+void cold_columns_used(const Scan *sc, uint8_t *use, int ncols);
+/* Can the n prefixes of a column of affinity aff be read back (ints: it holds
+ * no numbers but integers that prefixes tell)? */
+bool cold_prefixes_readable(const uint64_t *p, size_t n, int aff, bool ints);
 /* The needed rows of t into the stand-in to. */
 bool cold_read(Db *db, const Table *t, Table *to, const Need *need);
 /* Which rows of the one source's table t can matter, given WHERE (bound)
@@ -99,6 +113,10 @@ bool cold_index_old(const ColdIndex *c);
 bool cold_index_count(ColdIndex *c, Arena *a, const KeyPair *p, int n, uint64_t most, uint64_t *total);
 /* Their rows (perhaps a few others), as rowids in a: need->ids. */
 bool cold_index_ids(const ColdIndex *c, Arena *a, Need *need);
+/* The same with need->in: these entries have all that the query reads of its
+ * source k, whose table t is: as many as they are, no row is looked up. (Not
+ * once a row changed since the index was stored.) */
+bool cold_from_entries(Scan *sc, int k, const Table *t, const ColdIndex *c, Need *need);
 /* The first (back: last) k rows of the entries [from, to), which are in the
  * order of item i (a column, 0 or 1; -1: of their rowids), with all that have the last one's value
  * there, and every row changed since the index was stored that does not lie behind that one (and

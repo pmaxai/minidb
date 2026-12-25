@@ -49,7 +49,7 @@ bool cold_index_old(const ColdIndex *c) {
     return e && store_index_old(c->db, c->t, e);
 }
 
-uint64_t cold_index_most(Db *db, const Table *t) { return bt_worth(db->pager, t->root, t->root_rows); }
+uint64_t cold_index_most(Db *db, const Table *t) { return bt_worth(cold_descent(db, t), t->root_rows); }
 
 bool cold_index_count(ColdIndex *c, Arena *a, const KeyPair *p, int n, uint64_t most, uint64_t *total) {
     c->run = arena_alloc_raw(a, sizeof *c->run * 2 * ((size_t)n + 1));
@@ -411,6 +411,67 @@ static void not_null_terms(Terms *ts, const Table *t, bool exprs) {
     }
 }
 
+typedef struct EntryAt {
+    int64_t id;
+    size_t at;
+} EntryAt;
+
+static int cmp_entry(const void *a, const void *b) {
+    const int64_t x = ((const EntryAt *)a)->id, y = ((const EntryAt *)b)->id;
+    return (x > y) - (x < y);
+}
+
+/* The entries in the order of their rowids, as a table's rows come. */
+static void by_rowid(Arena *a, int64_t *ids, EntryCols *in, size_t m) {
+    EntryAt *e = arena_alloc_raw(a, sizeof *e * m);
+    for (size_t i = 0; i < m; i++) e[i] = (EntryAt){ids[i], i};
+    qsort(e, m, sizeof *e, cmp_entry);
+    for (size_t i = 0; i < m; i++) ids[i] = e[i].id;
+    for (int k = 0; k < 2; k++) {
+        if (!in->p[k]) continue;
+        uint64_t *p = arena_alloc_raw(a, sizeof *p * m);
+        for (size_t i = 0; i < m; i++) p[i] = in->p[k][e[i].at];
+        in->p[k] = p;
+    }
+}
+
+bool cold_from_entries(Scan *sc, int src, const Table *t, const ColdIndex *c, Need *need) {
+    enum { MOST = 1 << 16 };
+    if (!sc->can_cover || !c->k || c->made < t->root_gen || c->f.n != t->root_rows || c->total > MOST || !sc->ctx->sel) return false;
+    Arena *a = sc->ctx->arena;
+    EntryCols *in = arena_alloc(a, sizeof *in);
+    const int width = sc->sl->n == 1 ? t->ncols : sc->sl->width;
+    uint8_t *use = arena_alloc(a, (size_t)width + 1);
+    cold_columns_used(sc, use, width);
+    use += sc->sl->src[src].base;
+    if (t->ipk >= 0) use[t->ipk] = 0;
+    for (int k = 0; k < 2; k++) {
+        in->col[k] = k < c->k->n && (!k || c->f.flags & CF_TWO) && use[c->k->cols[k]] ? c->k->cols[k] : -1;
+        if (in->col[k] < 0) continue;
+        if (key_coll(t, c->k, k)) return false; /* (as they are compared, not as they are) */
+        in->aff[k] = (int)t->cols[in->col[k]].aff;
+        in->p[k] = arena_alloc_raw(a, sizeof *in->p[k] * ((size_t)c->total + 1));
+        use[in->col[k]] = 0;
+    }
+    for (int i = 0; i < t->ncols; i++) {
+        if (use[i]) return false;
+    }
+    int64_t *ids = arena_alloc_raw(a, sizeof *ids * ((size_t)c->total + 1));
+    size_t m = 0;
+    for (int i = 0; i < c->n; i++) {
+        const size_t more = (size_t)(c->run[2 * i + 1] - c->run[2 * i]);
+        if (!colidx_file_read(&c->f, c->run[2 * i], more, in->p[0] ? in->p[0] + m : NULL, in->p[1] ? in->p[1] + m : NULL, ids + m)) return false;
+        m += more;
+    }
+    if ((in->p[0] && !cold_prefixes_readable(in->p[0], m, in->aff[0], c->f.flags & CF_INTS)) ||
+        (in->p[1] && !cold_prefixes_readable(in->p[1], m, in->aff[1], c->f.flags & CF_INTS2))) return false;
+    bool sorted = true;
+    for (size_t i = 1; i < m && sorted; i++) sorted = ids[i] > ids[i - 1];
+    if (!sorted) by_rowid(a, ids, in, m);
+    *need = (Need){.ids = ids, .nids = (int)m, .looked = c->looked, .in = in};
+    return true;
+}
+
 bool cold_by_index(Scan *sc, const Table *t, const Expr *where, Need *need) {
     Db *db = sc->ctx->db;
     Table *to = sc->sl->src[0].t;
@@ -454,6 +515,7 @@ bool cold_by_index(Scan *sc, const Table *t, const Expr *where, Need *need) {
         have = at;
     }
     if ((have < 0 || best.total / 16 > (uint64_t)sc->first_rows + 16) && passing_by_order(sc, t, where, &ts, p, n, need)) return true;
+    if (have >= 0 && cold_from_entries(sc, 0, t, &best, need)) return true;
     if (have >= 0 && cold_index_ids(&best, a, need)) {
         if ((uint64_t)(need->nids - need->near) <= most) return true;
         *need = (Need){.make = need->make}; /* (not worth it) */

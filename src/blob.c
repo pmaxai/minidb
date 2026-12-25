@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { PIECE = 4064 }; /* (the most a leaf holds in one cell is 4066) */
+enum { PIECE = BLOB_PIECE }; /* (the most a leaf holds in one cell is 4066) */
 
 enum { BATCH = 2048 };  /* pieces handed to the tree at a time */
 
@@ -95,4 +95,22 @@ bool blob_read(Pager *p, PageNo root, uint64_t off, size_t len, void *out) {
     uint64_t first = off / PIECE, last = (off + len - 1) / PIECE;
     Take t = {out, (size_t)(off % PIECE), len};
     return bt_slice(p, root, first, last - first + 1, take_piece, &t) && !t.left;
+}
+
+typedef struct Here {
+    const uint8_t *data;
+    uint32_t len;
+} Here;
+
+static bool here(void *ud, int64_t no, const uint8_t *data, uint32_t len) {
+    (void)no;
+    *(Here *)ud = (Here){data, len};
+    return true;
+}
+
+const uint8_t *blob_piece(Pager *p, PageNo root, uint64_t no, uint32_t *len) {
+    Here h = {0};
+    if (!bt_get(p, root, (int64_t)no, here, &h)) return NULL;
+    *len = h.len;
+    return h.data;
 }

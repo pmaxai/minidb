@@ -91,7 +91,7 @@ static inline uint64_t bt_descent(Pager *p, PageNo root) {
     return 1 + 800 / (100 + bytes * 7 / 10);
 }
 /* As many of a tree's rows are worth looking up one by one. */
-static inline uint64_t bt_worth(Pager *p, PageNo root, uint64_t rows) { return rows / 3 / bt_descent(p, root) + 100; }
+static inline uint64_t bt_worth(uint64_t descent, uint64_t rows) { return rows / 3 / descent + 100; }
 
 /* What changed since generation `since`, when the tree was the same
  * tree's earlier state: in rowid order, keep(rows, max) for a run of rows

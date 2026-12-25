@@ -87,6 +87,16 @@ static void mark_use(const Expr *e, uint8_t *use, int ncols, bool keep) {
     for (int i = 0; i < e->nagg_order; i++) mark_use(e->agg_order[i].e, use, ncols, true);
 }
 
+void cold_columns_used(const Scan *sc, uint8_t *use, int ncols) {
+    const Select *s = sc->ctx->sel;
+    for (int i = 0; i < s->ncols; i++) mark_use(s->cols[i].e, use, ncols, true);
+    for (int i = 0; i < s->norder; i++) mark_use(s->order[i].e, use, ncols, true);
+    for (int i = 0; i < s->ngroup; i++) mark_use(s->group[i], use, ncols, true);
+    mark_use(s->having, use, ncols, true);
+    mark_use(s->where, use, ncols, false);
+    for (int i = 1; i < sc->sl->n; i++) mark_use(sc->items[i].on, use, ncols, false);
+}
+
 static void *pay_alloc(struct ColdStream *st, size_t n) {
     n = (n + 15) & ~(size_t)15;
     if (!st->pay || st->at + n > st->pay->n) {
@@ -273,11 +283,7 @@ bool cold_stream_start(Scan *sc, Table *t, Table *to, uint64_t from, uint64_t n)
     st->next = from;
     st->end = from + n;
     st->use = xcalloc((size_t)to->ncols + 1, 1);
-    for (int i = 0; i < s->ncols; i++) mark_use(s->cols[i].e, st->use, to->ncols, true);
-    for (int i = 0; i < s->norder; i++) mark_use(s->order[i].e, st->use, to->ncols, true);
-    for (int i = 0; i < s->ngroup; i++) mark_use(s->group[i], st->use, to->ncols, true);
-    mark_use(s->having, st->use, to->ncols, true);
-    mark_use(s->where, st->use, to->ncols, false);
+    cold_columns_used(sc, st->use, to->ncols);
     simple_terms(st, sc, s->where, to);
     st->row_size = (sizeof(Row) + sizeof(Value) * (size_t)to->ncols + 15) & ~(size_t)15;
     st->rows = xcalloc(BLOCK, st->row_size);

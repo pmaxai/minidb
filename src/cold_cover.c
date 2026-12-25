@@ -131,8 +131,7 @@ static bool merge(Merge *m, Entries *was) {
 
 /* ---- */
 
-/* Can the prefixes p[0 … n) of a column of affinity aff be read back? */
-static bool readable(const uint64_t *p, size_t n, int aff, bool ints) {
+bool cold_prefixes_readable(const uint64_t *p, size_t n, int aff, bool ints) {
     uint64_t bad = 0, number = 0;
     for (size_t i = 0; i < n; i++) {
         const uint64_t kind = p[i] >> 61;
@@ -150,8 +149,8 @@ static bool fill(Db *db, ColdCover *c, const Table *t, ColdIndex *ci, bool two, 
     entries_make(&was, n, two);
     was.n = n;
     bool ok = colidx_file_read(&ci->f, 0, n, second ? NULL : was.p[0], second ? was.p[0] : was.p[1], was.id) &&
-              readable(was.p[0], n, c->aff[0], ci->f.flags & (second ? CF_INTS2 : CF_INTS)) &&
-              (!two || readable(was.p[1], n, c->aff[1], ci->f.flags & CF_INTS2));
+              cold_prefixes_readable(was.p[0], n, c->aff[0], ci->f.flags & (second ? CF_INTS2 : CF_INTS)) &&
+              (!two || cold_prefixes_readable(was.p[1], n, c->aff[1], ci->f.flags & CF_INTS2));
     if (ok && ci->made >= t->root_gen && n == t->root_rows) {
         c->e = was;
         c->sorted = !second && (!two || ci->f.flags & CF_WHOLE);

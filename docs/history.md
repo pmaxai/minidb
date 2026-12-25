@@ -1749,6 +1749,8 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 02:20 UTC (25 Dec) exp/first_use-ahead merged as default (column copies made in idle
+  time: group_by 0.078 -> 0.038 s, range 0.028 -> 0.022).
 - 01:50 UTC (25 Dec) three races in the server, one of them a crash (a search reads
   vector lists that a session frees after a large INSERT: cache_retire), found by the
   thread checker with more seeds; tools/small_limits.sh keeps reports and takes random

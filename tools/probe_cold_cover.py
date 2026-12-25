@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Queries that read no more than the first two columns of an index stored
 in the file (cold_cover.c), each in a process of its own: groups, counts,
-sums, sets of EXISTS and IN; columns with every kind of value (large
+sums, sets of EXISTS and IN, keys looked up; columns with every kind of value (large
 integers, reals, long texts, NULL, blobs), of every affinity; some rows
 changed, deleted or added since the index was stored. Also pages by
 (a, b) < (x, y) and its forms with OR (ix_or_bounds). Against sqlite3.
@@ -127,6 +127,12 @@ for rnd in range(args.rounds):
             aggs = r.sample(["count(*)", f"count({x})", f"count({y})", f"count(DISTINCT {y})", f"min({y})", f"max({y})", f"sum({y})", f"avg({y})",
                              f"total({y})", "min(id)", "sum(id)"], r.randint(1, 3))
             w = r.choice(["", "", f" WHERE {x} > 5", f" WHERE {y} IS NOT NULL", f" WHERE {x} = {y}", " WHERE id % 3 = 1"])
+            v, v2 = value("abc".index(x)), value("abc".index(y))
+            find = r.choice([f"{x} = {v}", f"{x} = {v}", f"{x} IS {v}", f"{x} IN ({v}, {v2}, 3)", f"{x} BETWEEN {v} AND {v2}", f"{x} = {v} AND {y} = {v2}", f"{x} = {v} AND {y} > {v2}", f"{x} > {v} AND id < 900"])
+            for sel in r.sample(["id", x, f"id, {x}", f"{y}, {x}", f"typeof({x}), {x}", "count(*)", f"max({y})", f"group_concat({x}, '|' ORDER BY id)", f"rowid, {x}, {y}"], 2):
+                both(db, f"SELECT {sel} FROM t WHERE {find}{'' if '(' in sel and 'typeof' not in sel else r.choice(['', ' ORDER BY id DESC', ' ORDER BY id LIMIT 3'])}", "ORDER" in sel)
+            if r.random() < 0.5:
+                both(db, f"SELECT u.id, {r.choice(['count(*)', 'count(t.id)', f'max(t.{x})', f'min(t.{y})'])} FROM u {r.choice(['', 'LEFT '])}JOIN t ON t.{x} = u.k WHERE u.id {r.choice([f'= {r.randint(1, 400)}', '< 9', f'IN ({r.randint(1, 400)}, {r.randint(1, 400)})'])} GROUP BY u.id ORDER BY u.id")
             k = r.random()
             if k < 0.4:
                 both(db, f"SELECT {g}, {', '.join(aggs)} FROM t{w} GROUP BY {g} ORDER BY {g}{r.choice(['', ' LIMIT 4', ' LIMIT 2 OFFSET 3'])}")

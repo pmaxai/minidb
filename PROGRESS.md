@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-25 09:18 UTC
+Updated: 2026-12-25 10:06 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (09:18 UTC 25 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (10:06 UTC 25 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,11 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 10:06 UTC (25 Dec) a query in a process of its own that reads nothing but an index's first
+  two columns (and the rowid) gets its rows from the stored index alone: 24 -> 5 us a
+  lookup of 10 rows among 1M, joins that count partners x2.5. Fix: ORDER BY rowid DESC
+  LIMIT n OFFSET m over more than a quarter of a table forgot the OFFSET when the table
+  was read whole after earlier queries had passed through it (since 25 Dec 01:50).
 - 09:18 UTC (25 Dec) in a process of its own: EXISTS over many outer rows reads the inner
   table once in passing (68 -> 17 ms, sqlite3 11), keys looked up one after the other in a
   stored index begin where the last one was found (a self-join 41 -> 11 ms), lookups are
@@ -59,8 +64,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   each sensor (a subquery as the key in ON) 47 -> 4 ms, with LIMIT 0.6; the order of
   WITHOUT ROWID rows is used by groups and joins. Fix: a DELETE whose foreign keys'
   actions touch a table with a missing parent is an error as in SQLite, also with no row.
-- 02:20 UTC (25 Dec) exp/first_use-ahead merged as default (column copies made in idle
-  time: group_by 0.078 -> 0.038 s, range 0.028 -> 0.022).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

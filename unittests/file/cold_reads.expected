@@ -38,3 +38,8 @@
 {"ok": true, "columns": ["code", "ts", "v"], "rows": [["S0067", 1140, 11.6], ["S0144", 1140, 22.8], ["S0221", 1140, 34.0]]}
 {"ok": true, "columns": ["code", "ts"], "rows": [["S9997", null], ["S9978", null], ["S9968", null], ["S9949", null]]}
 {"ok": true, "columns": ["count(*)", "sum(r.v)"], "rows": [[500, 24875.0]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6000}
+{"ok": true, "columns": ["count(*)"], "rows": [[600]]}
+{"ok": true, "columns": ["k", "v"], "rows": [[45, "v5995"]]}
+{"ok": true, "columns": ["min(r)", "max(r)", "count(*)"], "rows": [[11, 5010, 5000]]}

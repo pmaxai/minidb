@@ -326,7 +326,7 @@ static bool by_index(const JoinFill *f, const Index *ix, const JoinKey *x, const
     }
     uint64_t total;
     if (!cold_index_count(&c, ctx->arena, p, ix_pairs_sort(p, (int)m), cold_index_most(ctx->db, f->t), &total)) return false;
-    if (cold_index_ids(&c, ctx->arena, need)) return true;
+    if (cold_from_entries(sc, f->k, f->t, &c, need) || cold_index_ids(&c, ctx->arena, need)) return true;
     if (cold_index_old(&c)) f->make[f->k] = *ix;
     return false;
 }

@@ -658,6 +658,7 @@ typedef struct Scan {
                          * (cold_cover.h) then comes as that has them: */
     int run_cols[2];    /* … sorted by these columns, */
     int nrun;           /* … so many (0: not known to be) */
+    bool can_cover;     /* only the columns that ctx->sel names are read of the tables' rows */
     bool can_stream;    /* … a row and its values are not used after the next scan_next (only
                          * values computed from them: cold.c) */
     bool failed;        /* ctx->err is set: a table could not be read */

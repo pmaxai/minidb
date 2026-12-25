@@ -26,5 +26,9 @@ bool blob_end(BlobOut *o, BtTree *out, uint64_t *len);
 /* len bytes from off on into out; false when the tree is damaged or has
  * fewer. */
 bool blob_read(Pager *p, PageNo root, uint64_t off, size_t len, void *out);
+/* The piece that begins at byte no * BLOB_PIECE where it lies in the mapped
+ * file (not aligned), *len bytes; NULL: there is none. */
+enum { BLOB_PIECE = 4064 };
+const uint8_t *blob_piece(Pager *p, PageNo root, uint64_t no, uint32_t *len);
 
 #endif

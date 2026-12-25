@@ -46,3 +46,10 @@ SELECT sensor, count(*) FROM r GROUP BY sensor LIMIT 2 OFFSET 497;
 SELECT s.code, r.ts, r.v FROM s JOIN r ON r.sensor = s.code AND r.ts = (SELECT max(ts) FROM r x WHERE x.sensor = s.code) WHERE s.kind = 1 ORDER BY s.code LIMIT 3;
 SELECT s.code, r.ts FROM s LEFT JOIN r ON r.sensor = s.code AND r.ts = (SELECT min(ts) FROM r x WHERE x.sensor = s.code AND x.v > 90) ORDER BY s.code DESC LIMIT 4;
 SELECT count(*), sum(r.v) FROM s JOIN r ON r.sensor = s.code AND r.ts = (SELECT max(ts) FROM r x WHERE x.sensor = s.code);
+-- process: OFFSET from the end, after another query passed through the whole table (that is then read into memory)
+CREATE TABLE off5(k INTEGER, v TEXT);
+WITH RECURSIVE s(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM s WHERE x < 6000) INSERT INTO off5 SELECT x % 50, 'v' || x FROM s;
+-- process: … here
+SELECT count(*) FROM off5 WHERE v LIKE '%7';
+SELECT k, v FROM off5 WHERE k >= 0 ORDER BY rowid DESC LIMIT 1 OFFSET 5;
+SELECT min(r), max(r), count(*) FROM (SELECT rowid AS r FROM off5 ORDER BY rowid DESC LIMIT 5000 OFFSET 990);

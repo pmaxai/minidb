@@ -597,7 +597,7 @@ static bool any_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) 
 }
 
 bool store_index_old(Db *db, const Table *t, const DirEntry *e) {
-    const uint64_t worth = bt_worth(db->pager, t->root, t->root_rows);
+    const uint64_t worth = bt_worth(bt_descent(db->pager, t->root), t->root_rows);
     const size_t age = store_index_age(t->root_rows), most = worth < age ? (size_t)worth : age;
     size_t n = 0;
     return !store_changed_rows(db, t, e->src_gen, most, any_row, &n) && n == most;

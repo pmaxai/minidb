@@ -68,8 +68,11 @@ def expr(d, cols):
 
 
 rows = []
+flat = sorted({v for kind in LITS for v in kind if v != "x''"})  # (in the table: what both versions write alike, so that no sum or count over its rows is the same by chance)
+alike = {v for v, (new, old) in zip(flat, two_sqlites.both(["SELECT CAST(%s AS TEXT)" % v for v in flat])) if new == old}
+kept = [[v for v in kind if v in alike] for kind in LITS]
 for i in range(12):
-    vals = [r.choice(r.choice(LITS)) for _ in COLS]
+    vals = [r.choice(r.choice(kept)) for _ in COLS]
     rows.append("(%s)" % ", ".join(vals))
 stmts = ["CREATE TABLE t(a INTEGER, b TEXT, c REAL, d, e NUMERIC, f TEXT COLLATE NOCASE)"] + ["INSERT INTO t VALUES " + v for v in rows]
 first = len(stmts)
