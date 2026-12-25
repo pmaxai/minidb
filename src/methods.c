@@ -27,6 +27,8 @@ static const MethodInfo methods[] = {
     {"filter_scan", "rows", "WHERE terms read each row's values (row blocks)"},
     {"vector_text", "digits", "a vector's numbers as text by integer arithmetic: the digits of a 32-bit float from 128-bit integers, the same bytes as printf writes (\"%.9g\" in a row, the fewest digits that read back in a text); numbers below 1.1e-22 as printf"},
     {"vector_text", "printf", "a vector's numbers written by the C library: one snprintf per number in a row, up to nine snprintf and strtod per number in a text"},
+    {"index_numbers", "idle", "what CREATE VECTOR INDEX of the default method measures on the lists of a bulk load (the estimate's numbers, ivf_rank's slacks) is measured when no input has come for 100 ms after the load; the index, or the first search below recall 1, takes them over"},
+    {"index_numbers", "create", "CREATE VECTOR INDEX measures them, or the first search that needs them"},
     {"distance", "scalar_f64", "reference loop in 64-bit floats"},
     {"distance", "avx2_f64", "AVX2 + FMA, 4 doubles per register"},
     {"distance", "avx512_f32b", "avx2_f32b with 16 lanes (AVX-512F), blocks of 64; when the processor has AVX-512"},

@@ -1262,7 +1262,16 @@ void ivf_grow(struct CacheSet *cs, struct Ivf **slot, const Table *t, int col, b
  * free again: what searches want to have (int8 copies, clusters). */
 void vectors_loaded(Db *db);
 /* When no statement comes: the rows that wait since then are placed. */
-void vectors_idle(Db *db);
+void vectors_idle(Db *db, bool (*stop)(void *), void *ud);
+/* Area `index_numbers`, method `idle` (the default; MINIDB_INDEX_NUMBERS=create:
+ * not): what CREATE VECTOR INDEX of the default method (cosine) measures on
+ * its lists before the first search (the estimate's numbers, ivf_rank's
+ * slacks, ivf_probe's curve) is measured for lists that a bulk load has
+ * made, when no input has come for a moment after it (vectors_idle): the
+ * index then only takes them over. stop (may be NULL) is asked between the
+ * two measurements; false: it said true before the second. */
+bool vindex_numbers_idle(void);
+bool vindex_measure(const Table *t, int col, struct Ivf *ix, bool (*stop)(void *), void *ud);
 bool vclusters_there(const Table *t, int col, bool l2);
 struct Ivf *vclusters_get(const Table *t, int col, bool l2);
 struct Ivf *vclusters_take(struct CacheSet *cs, int col, bool l2);

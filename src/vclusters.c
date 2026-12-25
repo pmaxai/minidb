@@ -104,7 +104,7 @@ void vectors_loaded(Db *db) {
     cache_end();
 }
 
-void vectors_idle(Db *db) {
+void vectors_idle(Db *db, bool (*stop)(void *), void *ud) {
     Table *t = db->behind ? catalog_find(&db->catalog, db->behind) : NULL;
     free(db->behind);
     db->behind = NULL;
@@ -116,7 +116,14 @@ void vectors_idle(Db *db) {
         vindex_sync(db, cs, t, c);
         struct Ivf *ix = *cache_ivf(cs, place(c));
         if (ix) ivf_sync(ix, t, c);
+        /* (lists of a load that no index has taken yet: what an index of the
+         * default method would measure first, while nobody waits for it) */
+        const char *name, *method;
+        const bool measure = ix && vindex_numbers_idle() && !db->hub && !db->in_txn && !(stop && stop(ud)) &&
+                             !vindex_find(db, t, c, false, &name, &method);
+        const bool went_on = !measure || vindex_measure(t, c, ix, stop, ud);
         cache_build_unlock(cs);
+        if (!went_on) break;
     }
     cache_end();
 }

@@ -366,6 +366,27 @@ void indexes_prepare(Db *db, Table *t) {
     }
 }
 
+bool vindex_numbers_idle(void) {
+    static int on = -1;
+    int v = __atomic_load_n(&on, __ATOMIC_RELAXED);
+    if (v < 0) {
+        v = strcmp(default_method("index_numbers"), "create") != 0;
+        __atomic_store_n(&on, v, __ATOMIC_RELAXED);
+    }
+    return v;
+}
+
+bool vindex_measure(const Table *t, int col, Ivf *ix, bool (*stop)(void *), void *ud) {
+    const char *method = method_find("vector_index", default_method("vector_index"));
+    if (!method || strncmp(method, "ivf", 3) != 0) return true;
+    const VecIndex vi = {.col = col, .method = method}; /* (as exec_create_vector_index, below) */
+    search_mode(&vi, ix, t, 10, 1, NULL);
+    if (strcmp(method, "ivf_rank") != 0) return true;
+    if (stop && stop(ud)) return false;
+    rank_prepare(&vi, ix, t);
+    return true;
+}
+
 bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err) {
     if (!name_allowed(d->name, d->name_off, err)) return false;
     if (index_name_used(db, d->name)) {
