@@ -20,4 +20,4 @@
 {"ok": false, "error": {"code": "no_such_table", "message": "no such table: order", "line": 21, "column": 15, "hint": "tables: t, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
 {"ok": true, "columns": ["end", "key"], "rows": [[2, 1]]}
 {"ok": true, "changes": 0}
-{"ok": true, "columns": ["name", "type"], "rows": [["left", "int"], ["right", "text"], ["key", ""], ["value", ""], ["date", ""], ["index", ""], ["a", "GENERATED"], ["b", ""]]}
+{"ok": true, "columns": ["name", "type"], "rows": [["left", "INT"], ["right", "TEXT"], ["key", ""], ["value", ""], ["date", ""], ["index", ""], ["a", "GENERATED"], ["b", ""]]}
