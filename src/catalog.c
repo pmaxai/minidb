@@ -449,6 +449,12 @@ void table_insert_bulk(RowBulk *b, Table *t, const Value *vals, int64_t rowid) {
     uint64_t v0 = t->version;
     bool last = !t->rows.len || t->rows.items[t->rows.len - 1]->rowid < rowid;
     if (!last) table_mark_unsorted(t, t->rows.len);
+    /* (no rows are in rowid order: table_touch_ordered carries that through
+     * the appends, and a lookup by rowid need not read them all to see it) */
+    if (first && first_use_ahead()) {
+        t->ord = true;
+        t->ord_version = t->version;
+    }
     rows_push(t, row_new_bulk(b, t, vals, rowid));
     table_log(t, rowid);
     if (last) table_touch_grown(t, 1);

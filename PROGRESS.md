@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-25 01:50 UTC
+Updated: 2026-12-25 02:20 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
-Proposals: none waiting (exp/vector_text-digits and exp/embed_queries-together merged as defaults, 24-25 Dec)
-Last run: unfinished: this run is still working (01:50 UTC 25 Dec); everything so far is pushed and passed the gate
+Proposals: none waiting (exp/first_use-ahead merged as default 02:20 UTC 25 Dec; exp/index_numbers-idle in progress)
+Last run: unfinished: this run is still working (02:20 UTC 25 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,8 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 02:20 UTC (25 Dec) exp/first_use-ahead merged as default (column copies made in idle
+  time: group_by 0.078 -> 0.038 s, range 0.028 -> 0.022).
 - 01:50 UTC (25 Dec) three races in the server, one of them a crash (a search reads
   vector lists that a session frees after a large INSERT: cache_retire), found by the
   thread checker with more seeds; tools/small_limits.sh keeps reports and takes random

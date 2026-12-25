@@ -342,6 +342,10 @@ static inline int col_cmp_aff(const Table *t, int c) {
 }
 /* Every change of t->rows (added, removed, replaced or reordered rows, or
  * changed columns) must call this: it invalidates the column indexes. */
+/* Area `first_use`, method `ahead` (the default; MINIDB_FIRST_USE=lazy:
+ * not): what a table's first statements would make is made before them
+ * (the order of appended rows here, column copies in colcache.h). */
+bool first_use_ahead(void);
 static inline void table_touch(Table *t) {
     t->version++;
 }

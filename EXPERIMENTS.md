@@ -33,6 +33,7 @@
 | commits | wide (commits.c, 2026-12-24): as grouped, and a group that holds back fewer than 32 answers lasts up to 100 ms, of statements of up to 20 ms and 1 MB of text each | default | medians of 9 in turn, twice: vec_index_insert 0.056 -> 0.041 and 0.046 -> 0.039 s, embed_docs_potion 0.051 -> 0.041 and 0.053 -> 0.046, single_inserts the same | exp/commits-wide (a8ad38e) |
 | vector_text | digits (vecfmt.c, 2026-12-24): the digits of a 32-bit float from 128-bit integers instead of printf and strtod, the same bytes | default (before: printf, kept) | `SELECT v` of 5,000 x 384 0.336 -> 0.101 s, `vec_to_json(v)` 2.76 -> 0.16, 200 searches that return vectors 0.327 -> 0.230; embed_query_potion 0.102 -> 0.077 ms, minilm the same | exp/vector_text-digits (0b661c1) |
 | embed_queries | together (embed_ahead.c, 2026-12-25): the texts of embed() calls in SELECTs that wait side by side are made in one batch by the first that asks, the other threads help | default (before: single, kept) | embed_query_minilm, median of 21: 0.51 -> 0.32 ms a query; 2,000 queries in a process 0.72 -> 0.45 s; 200 searches by a new text 0.127 -> 0.095 s | exp/embed_queries-together (4764de2) |
+| first_use | ahead (colcopy.c, exec.c, 2026-12-25): the column copies of large tables are made when no input has come for 100 ms after rows changed; rows appended in rowid order are known to be in order from the first one | default (before: lazy, kept) | group_by 0.078 -> 0.038 s, range 0.028 -> 0.022, load_rows and lookups the same; the first lookup by rowid after a load 9.6 -> 0.5 ms (explorer) | exp/first_use-ahead (33ef9c0) |
 | statements | prepared: the syntax tree is kept as an image and put back before each run (prep.c); requests of the usual shapes read without a JSON tree; `SELECT cols FROM t WHERE id = n` answered without planner or bound expressions (keyed.c); INSERT with `many` run as one multi-row INSERT; answers of instant statements written together | default (2026-12-21) | 300k lookups in 1M rows incl. ~0.17 s load: prepared 1.07 -> 0.31 s, as text 0.96 -> 0.52 s (2.4x per lookup); 100k rows by `many` 0.23 -> 0.045 s, 5000 vectors 0.35 -> 0.085 s; server 290k -> 490k lookups/s, 8 clients 650k -> 1.18M/s | main |
 | server | thread per connection, tables shared as immutable versions, commits grouped: one writer at a time builds on the newest (not yet synced) state, a flusher writes all waiting ones with one fdatasync; each waiter has its own condition variable and is woken only when its turn comes; 2026-12-21: while commits follow each other, the hub's thread writes and sends the answers, sessions do not wait | default | 8 clients: 512k-590k lookups/s (3.2x one client), 12.4k commits/s (2.4x one client's 5.1k; CPU-bound: ~70 us server + ~60 us client per commit on 2 cores); 2026-12-21: 15.9k → 18.4k commits/s (21k over 32,000 commits); broadcasts and shared condvars before: 10.7k commits/s, 92 us per commit | exp/storage-shared |
 | branch_pages | page owner + birth per page allocated in the session; a branch frees eagerly the pages it wrote after its last fork (pager_set_owner), the rest leaks until the sweep (dropped first try: keep all pages while 2+ branches exist, sweep at open, d06643d) | default | 2000 single-row UPDATEs on a branch of a 0.5 MB file: keep-all 0.52 → 25.1 MB, 0.50 s; default 0.52 → 1.01 MB, 0.27 s (2 cores Xeon @ 2.10GHz, 2026-12-19) | main |
@@ -3751,3 +3752,17 @@ the end of its report. With ten seeds:
 - Table.cold was read in some twenty places without an atomic load (table_cold()).
 After that 17 runs of 30 s (25,000 operations each) without a report. The script takes two
 random seeds more each time and keeps the whole report.
+
+## first_use: ahead (proposal exp/first_use-ahead at 33ef9c0, reviewed 2026-12-25 02:05 UTC, new default)
+Idea (the explorer's): the first GROUP BY or filter after a load makes the copies of its
+columns (50-70 ms at 1M rows, later ones 11), and the first lookup by rowid reads every
+row to see that they are in order (10 ms). Now the copies are made in idle time: after
+100 ms without input, two blocks of 4096 rows at a time with a look at the input between
+them (at most 8 columns a table, from 32,768 rows, not in a transaction, not in the
+server, not when memory is short); and a table's first row begins the answer about the
+order, which appends carry on.
+Main's numbers (merged with e4a0822; 2 cores Xeon @ 2.10 GHz, medians of 5 in turn):
+table above. The answers are the same bytes (tools/probe_first_use.py).
+Decision: new default: the work moves to where nobody waits, not into another statement
+(that was exp/vector_scan-prepared). Weakness: 20 bytes a row and column for copies that
+nobody may read (60 MB for the benchmark's table).
