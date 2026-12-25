@@ -186,6 +186,21 @@ keys, nothing that this branch touches):
   `LIMIT 50` search at 0.95 after a bulk INSERT and a DELETE, in 4 of 16 runs; with
   MINIDB_STATEMENTS=serial in 0 of 10). The tool therefore runs both processes with
   serial statements.
+- Two things measured on main b7e5bac while looking for more work that statements do
+  for the first time (each block of the vector groups sent three times with pauses;
+  nothing else found: second and third passes cost what the first costs):
+  - After a 1M load and a pause of 0.5 s or more, one of the first two blocks of 50
+    exact searches takes 26-48 ms instead of 6-8 (MINIDB_THREADS=1: 37-48 instead of
+    12-14, the second block in 5 of 5 runs): 27 ms of user time more, no page faults,
+    the same functions in the profile (`vcache_bound_copy`, `top_rows`). The memory is
+    slow once; it looks like the machine under the virtual one, not like work of the
+    engine. bench.py's first run with a seed shows it as vec1m_scan 13-36 ms
+    (stored true answers: 6-7).
+  - Blocks of ten INSERTs of 1,000 vectors into the indexed table of 200,000 rows take
+    9-10 ms, but the third takes 80-130 ms (with one thread the third, seventh and
+    tenth of twelve: 117, 118, 214 ms; `ivf_est_added` in the profile): numbers of the
+    index measured again inside an INSERT as the table grows. That could wait for an
+    idle moment like the measuring of this proposal; not built.
 
 ## Log (newest first)
 2026-12-25 04:15 UTC: ready at 6bdfbd7: main had moved to b7e5bac; merged, both gates and
