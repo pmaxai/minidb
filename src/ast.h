@@ -236,6 +236,7 @@ typedef struct FromItem {
     JoinKind join;         /* first item: JOIN_INNER */
     bool comma;            /* `, item` (JOIN_CROSS, but reorderable: only CROSS JOIN fixes the order) */
     struct Select *sub;    /* FROM (SELECT …) [AS alias] */
+    const struct Cte *names; /* … that stands for a view or WITH table which names its columns (fold.c): only name, cols, ncols */
     Expr *on;              /* ON condition or NULL */
     bool natural;          /* NATURAL JOIN: USING every common column */
     const char **using_cols; /* JOIN … USING (cols) */
@@ -311,6 +312,7 @@ typedef struct Select {
     /* set while running */
     bool correlated;       /* refers to columns of an enclosing query */
     short expected;        /* stored for a FROM item: Table.expected of its result (joincost.c) */
+    bool one_row;          /* a scalar subquery (or a row's): its first row is all that is read */
     bool fold_tried;       /* fold_from has seen it */
     short outermost;       /* 1 + the FROM item that was the outermost loop when it ran last */
     bool costly_last;      /* WHERE's terms with subqueries stand last (costly_last) */

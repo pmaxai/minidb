@@ -252,6 +252,8 @@ bool select_windowed(Select *s, const SourceList *sl, ResultCol *rcs, int ncols,
 enum { WK_ROW_NUMBER, WK_RANK, WK_DENSE_RANK, WK_PERCENT_RANK, WK_CUME_DIST, WK_NTILE, WK_LAG, WK_LEAD,
        WK_FIRST_VALUE, WK_LAST_VALUE, WK_NTH_VALUE, WK_AGG };
 int window_kind(const Expr *call);
+/* ready.c: the calls of window functions in e, each written once. */
+void window_calls(Expr *e, ExprList *out);
 /* The window that is done first: the last one that no function before it has.
  * seq, again (or NULL): the functions in the order they are done, and which
  * of them have the window of the one before. */

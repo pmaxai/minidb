@@ -71,17 +71,17 @@ static bool resolve_order(const Select *s, const BindScope *base, const ResultCo
 }
 
 /* The window functions of e (window.c), numbered. */
-static void collect_windows(Expr *e, ExprList *out) {
+void window_calls(Expr *e, ExprList *out) {
     if (!e) return;
     if (e->kind == EX_FUNC && e->win) {
         e->win_slot = (int)out->len + 1;
         vec_push(out, e);
         return;
     }
-    collect_windows(e->a, out);
-    collect_windows(e->b, out);
-    collect_windows(e->c, out);
-    for (int i = 0; i < e->nargs; i++) collect_windows(e->args[i], out);
+    window_calls(e->a, out);
+    window_calls(e->b, out);
+    window_calls(e->c, out);
+    for (int i = 0; i < e->nargs; i++) window_calls(e->args[i], out);
 }
 
 /* What kinds of functions the results and ORDER BY have in them. */
@@ -335,8 +335,8 @@ bool ready_kind(Select *s, EvalCtx *ctx, ReadySelect *r) {
         }
     }
     ExprList wins = {0};
-    for (int i = 0; i < r->ncols; i++) collect_windows(r->rcs[i].e, &wins);
-    for (int i = 0; i < s->norder; i++) collect_windows(s->order[i].e, &wins);
+    for (int i = 0; i < r->ncols; i++) window_calls(r->rcs[i].e, &wins);
+    for (int i = 0; i < s->norder; i++) window_calls(s->order[i].e, &wins);
     if (wins.len) {
         r->wins.items = arena_alloc(ctx->arena, sizeof *wins.items * wins.len);
         memcpy(r->wins.items, wins.items, sizeof *wins.items * wins.len);

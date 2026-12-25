@@ -2,6 +2,27 @@
 
 Older reflections from PROGRESS.md, newest first.
 
+## Reflection 49
+2026-12-25 07:45 UTC, reflection 49 (same run, 10 commits since the last).
+- Deep checks: full checking run 6388/6388, fuzzer 10 min (8,252 scripts, 0
+  problems), small_limits.sh, arm64, macOS, all methods: ok, but for one limit of
+  10 ms in a loaded machine. warnings.sh had three (a gcc 12 might have stopped at
+  them): fixed. It was not run after the last commits, and nothing said so.
+- Gains: changes in a process of their own (foreign keys, triggers, upserts, keys)
+  12-124 -> 0.2-2.8 ms, found by timing every kind of change once in a file.
+- Bugs were found where a probe did not look yet, again: rowids in upserts, WITHOUT
+  ROWID with triggers, `IN ((SELECT …))`, dates with zones in modifiers. 700
+  statements written by hand found as many kinds as 500,000 random ones: both are
+  needed (unittests/sql/all_*.sql, tools/compare.py).
+- Wasted: ~30 min making dates as SQLite 3.55 has them, though DEVELOPMENT.md ("Which
+  SQLite") says to ask 3.45, too; probe_dates.py now asks both and compares what they
+  agree on. Two gates at the same time garble their log.
+- Sources over 1,000 lines are split (parser, expressions, JSON paths, dates).
+- Next: 1. the other probes with random functions ask both SQLite versions; 2. what is
+  still slower than sqlite3 in a process of its own (EXISTS over many rows, a new
+  column with a DEFAULT, AVG over groups of a file); 3. full benchmark; 4. the server
+  under changes of the schema.
+
 ## Reflection 19
 2026-12-19 20:55 UTC, reflection 19 (15 commits after reflection 18;
 exploration session).
@@ -1749,6 +1770,11 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 08:17 UTC (25 Dec) functions on odd values, against what SQLite 3.45 and 3.55 agree on
+  (tools/two_sqlites.py; probe_exprs, probe_printf, probe_json: 2 million answers): min,
+  max and nullif compare with the first collation among their arguments; quote, substr,
+  unhex, trim's characters and replace stop at a zero byte; ceil('5.0') stays 5.0;
+  round() above 2^52; `x IN ()` does not compute x; ESCAPE is checked before NULLs.
 - 07:50 UTC (25 Dec) dates: a time zone in a modifier ('+01:00Z') is an error (NULL), what
   goes past the years 0-9999 stays NULL, '24:00' and '…-00:00' as in sqlite3
   (tools/probe_dates.py: 1.4 million answers in six time zones that SQLite 3.45 and

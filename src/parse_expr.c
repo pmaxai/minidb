@@ -198,6 +198,7 @@ static Expr *parse_primary(Parser *p) {
                 e = new_expr(p, EX_SUBQUERY, t.off);
                 e->sub = parse_query(p);
                 if (!e->sub || !expect_op(p, ")")) return NULL;
+                e->sub->one_row = true;
                 return e;
             }
             e = parse_expr(p, 0);
@@ -403,6 +404,7 @@ static Expr *parse_special(Parser *p, Expr *left, bool neg) {
         if (!failed(p)) expect_op(p, ")");
         if (!failed(p) && args.len == 1 && args.items[0]->kind == EX_SUBQUERY) { /* x IN ((SELECT …)) is x IN (SELECT …), as in SQLite */
             e->sub = args.items[0]->sub;
+            e->sub->one_row = false;
             vec_free(&args);
             e->negated = neg;
             e->end = p->prev.off + p->prev.n;

@@ -66,7 +66,7 @@ def around(q, n, rows, r, leave=(), ties=False):
                                "%s IN (%s, %s)" % (x, val(), val()), "%s NOT IN (%s, %s)" % (x, val(), val()), "%s BETWEEN %s AND %s" % (x, val(), val()),
                                "%s IS NOT NULL" % x, "%s LIKE '%%a%%'" % x, "NOT %s" % x, "%s" % x])
     everything = ", ".join(str(i) for i in range(1, len(c) + 1))
-    k = r.choice([19, 20, 21]) if ties and r.random() < 0.7 else r.randrange(19)
+    k = r.choice([20, 21, 22]) if ties and r.random() < 0.7 else r.randrange(20)
     if k == 16 and leave:
         k = 1
     if k == 0:
@@ -108,11 +108,20 @@ def around(q, n, rows, r, leave=(), ties=False):
                 "SELECT %s FROM zz_u WHERE %s" % (r.choice(FUNCS).replace("%s", a).replace("%%", "%"), cond(a)), "DELETE FROM zz_u WHERE %s" % cond(b), "SELECT count(*), max(%s) FROM zz_u" % a, "DROP TABLE zz_u"]
     if k == 17:
         return [w + "SELECT CASE WHEN %s THEN %s WHEN %s THEN 'b' ELSE %s END, count(*) FROM w GROUP BY 1" % (cond(a), b, cond(b), d)]
-    if k == 19:  # (equal ones in the order they have in SQLite)
+    if k == 19:  # (SQLite takes the LIMIT out to the query that sorts, sometimes)
+        if re.search(r"\b(LIMIT|ORDER\s+BY)\b", q, re.I) or leave:
+            return ["SELECT count(*) FROM (%s\n)" % q]
+        lim = "%s\nLIMIT %d" % (q, r.randint(1, 9))
+        w = "WITH w(%s) AS (%s) " % (names, lim)
+        order = "%s%s, %s" % (r.choice(c), r.choice(["", " DESC"]), everything)
+        return [r.choice(["SELECT * FROM (%s) ORDER BY %s" % (lim, everything), w + "SELECT * FROM w ORDER BY " + order, w + "SELECT * FROM w ORDER BY %s LIMIT 4" % order,
+                          w + "SELECT %s, row_number() OVER (ORDER BY %s) FROM w" % (star, ", ".join(c)), w + "SELECT %s FROM (SELECT * FROM w) ORDER BY %s" % (a, a),
+                          w + "SELECT count(*), max(%s) FROM w" % a, w + "SELECT DISTINCT %s FROM w ORDER BY 1" % a])]
+    if k == 20:  # (equal ones in the order they have in SQLite)
         return [w + "SELECT %s FROM w ORDER BY %s%s%s" % (star, r.choice(c), r.choice(["", " DESC"]), r.choice(["", " LIMIT %d" % r.randint(1, 9)]))]
-    if k == 20:
-        return [w + "SELECT x.%s, y.%s FROM w x JOIN w y ON x.%s = y.%s ORDER BY x.%s%s%s" % (a, b, a, d, r.choice(c), r.choice(["", " DESC"]), r.choice(["", " LIMIT %d" % r.randint(1, 9)]))]
     if k == 21:
+        return [w + "SELECT x.%s, y.%s FROM w x JOIN w y ON x.%s = y.%s ORDER BY x.%s%s%s" % (a, b, a, d, r.choice(c), r.choice(["", " DESC"]), r.choice(["", " LIMIT %d" % r.randint(1, 9)]))]
+    if k == 22:
         return [w + "SELECT %s, count(*) FROM w GROUP BY %s ORDER BY 2%s, 1 LIMIT %d" % (a, a, r.choice(["", " DESC"]), r.randint(1, 9)), w + "SELECT %s, %s FROM w GROUP BY %s ORDER BY 2%s" % (a, agg(r, b), a, r.choice(["", " DESC"]))]
     return [w + "SELECT json_group_array(%s), json_group_object(%s, %s) FROM w" % (a, "coalesce(%s, 'x')" % b, d)]
 

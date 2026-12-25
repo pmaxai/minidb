@@ -131,9 +131,9 @@ bool view_run(Db *db, Select *s, Table **out, DbError *err) {
 
 static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
     if (it->sub) {
-        push_into(ctx, it, it->sub, NULL, 0);
+        push_into(ctx, it, it->sub, it->names ? it->names->cols : NULL, it->names ? it->names->ncols : 0);
         fold_idle_order(ctx->sel, it->sub);
-        TableSink ts = {db, NULL, NULL, it->sub->nested};
+        TableSink ts = {db, NULL, it->names, it->sub->nested};
         RowSink sink = {.begin = table_sink_begin, .row = table_sink_row, .ud = &ts, .err = ctx->err, .typed = true};
         /* a FROM subquery sees the enclosing queries, not its siblings */
         const bool ok = run_select(db, it->sub, &sink, ctx->err, ctx->parent);

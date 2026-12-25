@@ -10,18 +10,22 @@ Last run: unfinished: this run is still working (17:48 UTC 25 Dec); everything s
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
 `./build.sh threads` (probe_server clean), tools/small_limits.sh and
 tools/arm64.sh ok; no gcc-12 here (tools/warnings.sh and tools/macos.sh instead: ok).
-Benchmarks (02:55 UTC 25 Dec, medians of 3, 2 cores, Intel Xeon @ 2.10GHz,
-AVX-512 + AMX), full size, all ok: vec1m_r95 0.006 s (recall 0.972) | r99
-0.006 (0.998) | exact 0.008 | vec_index_query 0.007 (0.979) | keyword 0.017 |
-hybrid 0.015 | embed_docs_minilm 2.85 | embed_docs_potion 0.045 | load_rows 0.43 |
-join3 0.007 | group_by 0.048 | server lookups 8 clients 1.0 million/s |
-server_commit_8 2.1-3.5x one client. README.md has the table.
+Benchmarks (17:50 UTC 25 Dec, medians of 3, 2 cores, Intel Xeon @ 2.10GHz,
+AVX-512 + AMX), full size, all ok: vec1m_r95 0.005 s (recall 0.972) | r99
+0.006 (0.998) | exact 0.008 | vec_index_query 0.007 (0.979) | keyword 0.018 |
+hybrid 0.014 | embed_docs_minilm 2.66 | embed_docs_potion 0.042 | load_rows 0.42 |
+join3 0.007 | group_by 0.044 | server lookups 8 clients 1.4 million/s |
+server_commit_8 2.8-3.2x one client. README.md has the table.
 
 ## Current task
 None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an expression or NOCASE column
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 18:20 UTC (25 Dec) SELECT … FROM (SELECT … LIMIT n) ORDER BY x (or a window that sorts):
+  SQLite merges the two, so that the LIMIT counts the sorted rows of all; minidb does the
+  same now, under SQLite's conditions (src/fold.c limit_comes_out), through views, WITH and
+  UNION ALL: tools/around.py puts a LIMIT into every query, 0 of 900,000 statements differ.
 - 17:48 UTC (25 Dec) tools/around_vec.py, new: the same around the public tests of vectors, text
   models and hybrid search (sqlite3 gets the vector functions in Python, embed() from
   minidb): 60,000 statements, 0 differ. The ORDER BY of a subquery that is sorted or joined
@@ -82,11 +86,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   equal values, a REAL that passed through a frame leaves its sum REAL, a CREATE TRIGGER
   after a form feed was cut at its first ';', a byte order mark is a blank.
   tools/probe_mixed.py: 3 million rows of random SELECTs over odd values, 0 differ.
-- 08:17 UTC (25 Dec) functions on odd values, against what SQLite 3.45 and 3.55 agree on
-  (tools/two_sqlites.py; probe_exprs, probe_printf, probe_json: 2 million answers): min,
-  max and nullif compare with the first collation among their arguments; quote, substr,
-  unhex, trim's characters and replace stop at a zero byte; ceil('5.0') stays 5.0;
-  round() above 2^52; `x IN ()` does not compute x; ESCAPE is checked before NULLs.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's
@@ -123,22 +122,21 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   follows real SQLite since 2026-12-19, digit for digit since 2026-12-24.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-25 07:45 UTC, reflection 49 (same run, 10 commits since the last).
-- Deep checks: full checking run 6388/6388, fuzzer 10 min (8,252 scripts, 0
-  problems), small_limits.sh, arm64, macOS, all methods: ok, but for one limit of
-  10 ms in a loaded machine. warnings.sh had three (a gcc 12 might have stopped at
-  them): fixed. It was not run after the last commits, and nothing said so.
-- Gains: changes in a process of their own (foreign keys, triggers, upserts, keys)
-  12-124 -> 0.2-2.8 ms, found by timing every kind of change once in a file.
-- Bugs were found where a probe did not look yet, again: rowids in upserts, WITHOUT
-  ROWID with triggers, `IN ((SELECT …))`, dates with zones in modifiers. 700
-  statements written by hand found as many kinds as 500,000 random ones: both are
-  needed (unittests/sql/all_*.sql, tools/compare.py).
-- Wasted: ~30 min making dates as SQLite 3.55 has them, though DEVELOPMENT.md ("Which
-  SQLite") says to ask 3.45, too; probe_dates.py now asks both and compares what they
-  agree on. Two gates at the same time garble their log.
-- Sources over 1,000 lines are split (parser, expressions, JSON paths, dates).
-- Next: 1. the other probes with random functions ask both SQLite versions; 2. what is
-  still slower than sqlite3 in a process of its own (EXISTS over many rows, a new
-  column with a DEFAULT, AVG over groups of a file); 3. full benchmark; 4. the server
-  under changes of the schema.
+2026-12-25 18:20 UTC, reflection 50 (same run, 13 commits since the last).
+- Deep checks: full checking run 6388/6388, fuzzer 10 min (7,890 scripts, 0 problems),
+  small_limits.sh (one limit of 10 ms missed on a loaded machine), every probe that is not
+  in the gate once in two builds: ok, but for what probes themselves had wrong.
+- Gains: queries put around the queries of the public tests (tools/around.py) found more
+  in four hours than 500,000 random ones: USING without the column's collation, equal rows
+  under windows over groups, JSON through subqueries, a LIMIT that SQLite takes out of a
+  subquery, joins by IS (30 -> 0.03 s). Random tables had been the same few shapes.
+- What keeps coming back: SQLite's merging of subqueries decides answers, not only speed
+  (which rows a LIMIT keeps, the order of equal rows, JSON or text). src/fold.c now follows
+  its rules for LIMIT, ORDER BY, USING; not for DISTINCT, groups and table functions.
+- Wasted: ~40 min in gates stopped by probes whose own allowances were too narrow
+  (probe_push, probe_join_shapes): a new probe first runs with 10 random seeds.
+- Speed: nothing slower than on 24 Dec (alternating runs; tools/bench_reps.py for the
+  searches of 3-5 ms); group_by 0.08 -> 0.044 s, embed_docs_minilm 2.9 -> 2.7.
+- Next: 1. the same idea for changes: statements of the public tests on tables with extra
+  indexes and triggers that do nothing; 2. top-k of groups when ORDER BY = GROUP BY; 3. the
+  server under changes of the schema; 4. ADD COLUMN … DEFAULT without writing rows.

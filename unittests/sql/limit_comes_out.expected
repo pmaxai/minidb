@@ -1,0 +1,73 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["v"], "rows": [["a"], ["x"]]}
+{"ok": true, "columns": ["v", "row_number() OVER (ORDER BY v)"], "rows": [["a", 1], ["x", 2]]}
+{"ok": true, "columns": ["v", "row_number() OVER ()"], "rows": [["x", 1], ["x", 2]]}
+{"ok": true, "columns": ["v", "count(*) OVER (ORDER BY v)"], "rows": [["a", 1], ["x", 2]]}
+{"ok": true, "columns": ["v", "row_number() OVER (ORDER BY v)"], "rows": [["x", 1], ["x", 2]]}
+{"ok": true, "columns": ["v", "row_number() OVER (ORDER BY v)"], "rows": [["x", 1], ["x", 2]]}
+{"ok": true, "columns": ["v", "row_number() OVER (ORDER BY v)"], "rows": [["a", 1], ["x", 2]]}
+{"ok": true, "columns": ["v", "row_number() OVER (PARTITION BY v)"], "rows": [["a", 1], ["x", 1]]}
+{"ok": true, "columns": ["v", "row_number() OVER (ORDER BY v)"], "rows": [["x", 1], ["x", 2]]}
+{"ok": true, "columns": ["v", "n"], "rows": [["a", 1], ["x", 2]]}
+{"ok": true, "columns": ["v", "sum(1) OVER (ORDER BY v DESC)"], "rows": [["x", 4], ["x", 4], ["x", 4], ["x", 4]]}
+{"ok": true, "columns": ["v", "row_number() OVER (ORDER BY v)"], "rows": [["x", 1], ["x", 2], ["x", 3]]}
+{"ok": true, "columns": ["v", "row_number() OVER (ORDER BY v)"], "rows": [["a", 1], ["a", 2], ["a", 3]]}
+{"ok": true, "columns": ["v", "row_number() OVER (ORDER BY v)"], "rows": [["x", 1]]}
+{"ok": true, "columns": ["v", "row_number() OVER (ORDER BY v)"], "rows": [["x", 1], ["x", 2], ["x", 3]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "a"], "rows": [[4, 1], [6, 2], [2, 3]]}
+{"ok": true, "columns": ["id", "a"], "rows": [[3, 9], [5, 7], [1, 5]]}
+{"ok": true, "columns": ["id", "z"], "rows": [[3, 9], [5, 7], [1, 5]]}
+{"ok": true, "columns": ["id", "a"], "rows": [[4, 1], [6, 2], [2, 3]]}
+{"ok": true, "columns": ["id", "a"], "rows": [[2, 3], [1, 5]]}
+{"ok": true, "columns": ["id", "a"], "rows": [[2, 3], [1, 5], [3, 9]]}
+{"ok": true, "columns": ["a"], "rows": [[3], [5], [9]]}
+{"ok": true, "columns": ["count(*)", "max(a)"], "rows": [[3, 9]]}
+{"ok": true, "columns": ["a", "count(*)"], "rows": [[3, 1], [5, 1], [9, 1]]}
+{"ok": true, "columns": ["id", "a"], "rows": [[4, 1], [6, 2], [2, 3]]}
+{"ok": true, "columns": ["k", "n"], "rows": [[6, 2], [2, 3], [1, 5]]}
+{"ok": true, "columns": ["id", "a"], "rows": [[3, 9], [1, 5]]}
+{"ok": true, "columns": ["id", "a"], "rows": [[4, 1], [6, 2], [2, 3]]}
+{"ok": true, "columns": ["k", "n"], "rows": [[4, 1], [6, 2], [2, 3]]}
+{"ok": true, "columns": ["id", "a"], "rows": [[2, 3], [1, 5], [3, 9]]}
+{"ok": true, "columns": ["id", "a"], "rows": [[2, 3], [2, 3], [1, 5], [1, 5], [3, 9], [3, 9]]}
+{"ok": true, "columns": ["id", "a", "one"], "rows": [[2, 3, 1], [1, 5, 1], [3, 9, 1]]}
+{"ok": true, "columns": ["id", "a"], "rows": [[2, 3], [1, 5], [3, 9]]}
+{"ok": true, "columns": ["id", "a"], "rows": [[4, 1], [2, 3], [3, 9]]}
+{"ok": true, "columns": ["id", "a"], "rows": [[2, 3], [1, 5], [3, 9]]}
+{"ok": true, "columns": ["b"], "rows": [["y"], ["x"]]}
+{"ok": true, "columns": ["b", "n"], "rows": [["y", 2], ["x", 3]]}
+{"ok": true, "columns": ["m"], "rows": [[9]]}
+{"ok": true, "columns": ["id", "a"], "rows": [[3, 1], [5, 2]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'LIMIT': syntax error", "line": 47, "column": 37, "hint": "VALUES takes no LIMIT here: write SELECT * FROM (VALUES …) LIMIT …"}}
+{"ok": true, "columns": ["v"], "rows": [[3]]}
+{"ok": true, "columns": ["group_concat(a)"], "rows": [["1,2,3"]]}
+{"ok": true, "columns": ["id", "a"], "rows": [[4, 1], [6, 2], [2, 3]]}
+{"ok": true, "columns": ["id", "a"], "rows": [[4, 1], [6, 2], [2, 3]]}
+{"ok": true, "columns": ["(SELECT a FROM (SELECT a FROM p LIMIT 3) ORDER BY a)"], "rows": [[3]]}
+{"ok": true, "columns": ["id", "a", "b"], "rows": [[2, 3, "y"], [4, 1, "z"], [6, 2, "x"]]}
+{"ok": true, "columns": ["EXISTS (SELECT a FROM (SELECT a FROM p LIMIT 0) ORDER BY a)"], "rows": [[0]]}
+{"ok": true, "columns": ["id", "row_number() OVER (ORDER BY a)"], "rows": [[4, 1], [6, 2], [2, 3]]}
+{"ok": true, "columns": ["k", "rank() OVER (ORDER BY n DESC)"], "rows": [[3, 1], [5, 2], [1, 3]]}
+{"ok": true, "columns": ["id", "r"], "rows": [[2, 3], [4, 1], [6, 2]]}
+{"ok": true, "columns": ["id", "r"], "rows": [[4, 1]]}
+{"ok": true, "columns": ["id", "row_number() OVER (ORDER BY a)", "rank() OVER (ORDER BY id DESC)"], "rows": [[4, 1, 3], [6, 2, 1], [5, 3, 2]]}
+{"ok": true, "columns": ["id", "row_number() OVER w"], "rows": [[4, 1], [6, 2], [2, 3]]}
+{"ok": true, "columns": ["id", "sum(a) OVER (PARTITION BY id > 2)"], "rows": [[1, 8], [2, 8], [3, 9]]}
+{"ok": true, "columns": ["id", "row_number() OVER (ORDER BY x.a)"], "rows": [[4, 1], [6, 2], [2, 3]]}
+{"ok": true, "columns": ["id", "row_number() OVER (ORDER BY a DESC)"], "rows": [[3, 1], [5, 2], [1, 3]]}
+{"ok": true, "columns": ["row_number() OVER (ORDER BY a) > 1"], "rows": [[0], [1]]}
+{"ok": true, "columns": ["q"], "rows": [[2], [3], [4]]}
+{"ok": true, "columns": ["a"], "rows": [[3], [1], [5]]}
+{"ok": true, "columns": ["a"], "rows": []}
+{"ok": true, "columns": ["a"], "rows": [[1], [2], [3], [5], [7], [9]]}
+{"ok": true, "columns": ["a"], "rows": [[1], [2]]}
+{"ok": true, "columns": ["a"], "rows": [[1], [2]]}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["id", "a"], "rows": [[4, 1], [6, 2], [2, 3]]}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["id", "a"], "rows": [[4, 1], [6, 2], [2, 3], [3, 9], [5, 7]]}

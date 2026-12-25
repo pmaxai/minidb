@@ -15,6 +15,8 @@
 #include "exec_int.h"
 #include "functions.h"
 #include "parser.h"
+#include "astwalk.h"
+#include "select_int.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -248,6 +250,8 @@ static bool find_named(Fold *f, const FromItem *it, size_t scope, Named *n) {
     if (it->is_func || it->join == JOIN_RIGHT || it->join == JOIN_FULL) return false;
     if (it->sub) {
         n->q = it->sub;
+        n->cols = it->names ? it->names->cols : NULL;
+        n->ncols = it->names ? it->names->ncols : 0;
         return true;
     }
     for (size_t i = it->schema || it->real ? 0 : scope; i-- > 0;) {
@@ -529,6 +533,142 @@ void fold_idle_order(const Select *q, Select *sub) {
     sub->order_idle = own;
 }
 
+/* ---- a LIMIT without an order ---- */
+
+static bool aggregates(const Select *q) {
+    for (int i = 0; i < q->ncols; i++) {
+        if (agg_find(q->cols[i].e)) return true;
+    }
+    for (int i = 0; i < q->norder; i++) {
+        if (agg_find(q->order[i].e)) return true;
+    }
+    return q->ngroup || q->having;
+}
+
+/* The names in q's FROM mean the same in s (q was found with `scope` WITH
+ * tables in sight). */
+static bool same_names(const Db *db, const Select *q, size_t scope) {
+    for (size_t i = scope; i < db->ctes.len; i++) {
+        if (select_reads_table(q, ((const Cte *)db->ctes.items[i])->name)) return false;
+    }
+    return true;
+}
+
+/* What was found as n, now with the query sub instead, as a FROM item. */
+static FromItem *read_as(Fold *f, const FromItem *it, const Named *n, Select *sub) {
+    FromItem *as = arena_alloc(f->a, sizeof *as);
+    *as = *it;
+    as->sub = sub;
+    if (!as->alias) as->alias = it->name;
+    if (n->cols) {
+        Cte *names = arena_alloc(f->a, sizeof *names);
+        *names = (Cte){.name = as->alias ? as->alias : "", .cols = n->cols, .ncols = n->ncols};
+        as->names = names;
+    }
+    return as;
+}
+
+/* Does q pass rows on one by one: no DISTINCT, groups, windows? */
+static bool one_by_one(const Select *q) {
+    if (q->distinct || q->values || q->nested || q->nwin || !q->nfrom || aggregates(q)) return false;
+    ExprList wins = {0};
+    for (int i = 0; i < q->ncols; i++) window_calls(q->cols[i].e, &wins);
+    const bool none = !wins.len;
+    vec_free(&wins);
+    return none;
+}
+
+/* q without the LIMIT that it, or the one thing it passes on as it is, has
+ * without an ORDER BY; NULL: there is none. (An ORDER BY above it decides
+ * nothing: fold_idle_order.) *several: it was one of a UNION ALL. */
+static Select *without_limit(Fold *f, const Select *q, size_t scope, int level, Expr **limit, bool *several) {
+    if (q->offset || (q->norder && q->limit) || level > LEVELS) return NULL;
+    if (q->compound && !q->limit) return NULL;
+    for (const Select *c = q->compound; c; c = c->next) {
+        if (!one_by_one(c) || (c->next && c->next_op != CO_UNION_ALL)) return NULL;
+        *several = true;
+    }
+    if (!q->compound && !one_by_one(q)) return NULL;
+    Select *all = arena_alloc(f->a, sizeof *all);
+    *all = *q;
+    all->norder = 0;
+    if (q->limit) {
+        *limit = q->limit;
+        all->limit = NULL;
+        return all;
+    }
+    Named n;
+    if (q->nfrom != 1 || q->where || !find_named(f, &q->from[0], scope, &n) || !n.q || (!q->from[0].sub && !same_names(f->db, n.q, n.scope))) return NULL;
+    Select *below = q->nctes ? NULL : without_limit(f, n.q, n.scope, level + 1, limit, several);
+    if (!below) return NULL;
+    all->from = read_as(f, &q->from[0], &n, below);
+    return all;
+}
+
+/* The one thing s reads is a query with a LIMIT, but no ORDER BY, and s sorts
+ * its rows (SELECT * FROM (SELECT v FROM t LIMIT 3) ORDER BY v): in SQLite,
+ * which merges the two, the LIMIT counts the sorted rows then: the three
+ * smallest of all. The same where a window function sorts them. *q becomes the
+ * query without its LIMIT, *limit that; false: not so. */
+static bool limit_comes_out(Fold *f, Select *s, Named *n, Expr **limit) {
+    const FromItem *it = &s->from[0];
+    if (s->nfrom != 1 || s->where || !find_named(f, it, f->db->ctes.len, n) || !n->q) return false;
+    const Select *q = n->q;
+    if (aggregates(s)) return false;
+    ExprList wins = {0};
+    for (int i = 0; i < s->ncols; i++) window_calls(s->cols[i].e, &wins);
+    for (int i = 0; i < s->norder; i++) window_calls(s->order[i].e, &wins);
+    bool ok = wins.len || (s->norder && !s->limit && !s->offset && !s->distinct && !s->one_row);
+    for (size_t i = 0; i < wins.len && ok; i++) {
+        const char *name = wins.items[i]->win->ref;
+        if (name) { /* OVER w: a call with what w is */
+            Expr *as = arena_alloc(f->a, sizeof *as);
+            *as = *wins.items[i];
+            for (int j = 0; j < s->nwin; j++) {
+                if (same(s->win_names[j], name)) as->win = s->win_specs[j];
+            }
+            wins.items[i] = as;
+        }
+        ok = !wins.items[i]->win->ref && !wins.items[i]->win->base;
+    }
+    const WindowSpec *w = ok && wins.len ? window_first(&wins, NULL, NULL) : NULL;
+    vec_free(&wins);
+    if (!ok || (w && !(w->npart + w->norder))) return false;
+    bool several = false;
+    Select *all = without_limit(f, q, n->scope, 0, limit, &several);
+    if (!all) return false;
+    const int terms = w ? w->npart + w->norder : s->norder;
+    const OrderTerm *by = w ? window_terms(w, f->a) : s->order;
+    for (int i = 0; i < terms && several; i++) { /* (SQLite: only columns, then) */
+        int64_t num;
+        const Expr *e = by[i].e;
+        while (e->kind == EX_COLLATE) e = e->a;
+        if (e->kind != EX_COLUMN && !(!w && term_number(e, &num))) return false;
+    }
+    n->q = all;
+    if (!w) return true;
+    /* its rows in the window's order, the first ones: a query of their own */
+    if (!it->sub && !same_names(f->db, q, n->scope)) return false;
+    Select *some = arena_alloc(f->a, sizeof *some);
+    some->off = q->off;
+    some->ncols = 1;
+    some->cols = arena_alloc(f->a, sizeof *some->cols);
+    some->cols[0].e = arena_alloc(f->a, sizeof(Expr));
+    some->cols[0].e->kind = EX_STAR;
+    some->nfrom = 1;
+    some->from = read_as(f, it, n, all);
+    some->order = arena_alloc(f->a, sizeof *some->order * (size_t)terms);
+    some->norder = terms;
+    for (int i = 0; i < terms; i++) {
+        some->order[i] = by[i];
+        if (!(some->order[i].e = fold_copy(f->db, f->a, by[i].e, true))) return false;
+        no_number(some->order[i].e);
+    }
+    some->limit = *limit;
+    n->q = some;
+    return true;
+}
+
 void fold_from(Db *db, Select *s, Arena *a) {
     if (s->fold_tried || name_probe) return; /* (that one collects places in one text) */
     s->fold_tried = true;
@@ -544,6 +684,19 @@ void fold_from(Db *db, Select *s, Arena *a) {
     FromItem *items = arena_alloc(a, sizeof *items * (size_t)(s->nfrom + ITEMS * s->nfrom));
     int n = 0;
     bool folded = false;
+    Named out;
+    Expr *limit = NULL;
+    if (limit_comes_out(&f, s, &out, &limit)) {
+        const bool window = out.q->limit; /* (it stays a query of its own) */
+        if (window) out.cols = NULL;
+        if (window || s->from[0].sub) {
+            s->from = read_as(&f, &s->from[0], &out, (Select *)out.q);
+            if (!window) s->limit = limit, limit = NULL;
+        }
+        if (window) return;
+    } else {
+        limit = NULL;
+    }
     for (int k = 0; k < s->nfrom; k++) {
         const FromItem *it = &s->from[k];
         Named named;
@@ -551,12 +704,19 @@ void fold_from(Db *db, Select *s, Arena *a) {
         f.nodes = 0;
         items[n] = *it;
         Expr *where = s->where;
-        if (!find_named(&f, it, db->ctes.len, &named) || !named.q || !fold_query(&f, &named, 1, &sub) ||
+        if (!find_named(&f, it, db->ctes.len, &named) || !named.q || (limit && !(named = out).q) || !fold_query(&f, &named, 1, &sub) ||
             (sub.norder && !order_goes(s, s->nfrom > 1)) || !splice(&f, it, &sub, n, it->on, &items[n], &where)) {
-            items[n++] = *it;
+            items[n] = *it;
+            if (limit && same_names(db, out.q, out.scope)) { /* (what cannot be merged is read without its LIMIT) */
+                items[n] = *read_as(&f, it, &out, (Select *)out.q);
+                s->limit = limit;
+                s->from = items;
+            }
+            n++;
             continue;
         }
         s->where = where;
+        if (limit) s->limit = limit;
         Flat *flat = arena_alloc(a, sizeof *flat);
         *flat = (Flat){.name = it->alias ? it->alias : it->sub ? "" : it->name, .names = sub.names, .cols = sub.cols, .ncols = sub.ncols, .a = a};
         items[n].flat = flat;
