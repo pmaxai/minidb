@@ -228,7 +228,10 @@ void db_idle(Db *db, int fd) {
     if (db->index_built && !db->in_txn && poll(&p, 1, 0) == 0) store_save_indexes(db, input_waits, &p);
     if (copies && !db->in_txn && poll(&p, 1, 0) == 0) {
         const int64_t at = db->total_changes;
-        if (copies_ahead(db, input_waits, &p)) db->copies_at = at;
+        const bool done = copies_ahead(db, input_waits, &p);
+        if (done) db->copies_at = at;
+        const char *trace = getenv("MINIDB_FIRST_USE_TRACE");
+        if (trace && *trace == '1') fprintf(stderr, "minidb: first_use ahead: column copies %s\n", done ? "made" : "left for later: input came");
     }
 }
 

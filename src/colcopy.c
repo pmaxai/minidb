@@ -525,7 +525,7 @@ void colcache_loaded(Table *t) {
 }
 
 bool colcache_ahead(Table *t, bool (*stop)(void *), void *ud) {
-    enum { MAXC = 8, STEP = 8 }; /* blocks between two looks at the input: 32,768 rows, a millisecond or two */
+    enum { MAXC = 8, STEP = 2 }; /* blocks between two looks at the input: 8,192 rows, well under a millisecond */
     if (!colcache_on() || t->rows.len >= CC_UNDECIDED) return true;
     int cols[MAXC], n = 0;
     for (int c = 0; c < t->ncols && n < MAXC; c++) {
