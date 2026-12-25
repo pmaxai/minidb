@@ -1,6 +1,6 @@
 # Proposal: index_numbers idle
-Status: in progress
-Checked at: - (f69e5cc was checked with main de14f83; main 57ebb27 is merged now and the checks run again)
+Status: ready
+Checked at: 6bdfbd7 (main b7e5bac merged)
 Switch: MINIDB_INDEX_NUMBERS=idle (new) | create (what main does); asks to become the default: yes
 
 ## Idea
@@ -8,7 +8,7 @@ The first item of "Ideas" in EXPERIMENTS.md, from the decision on
 exp/vector_scan-prepared: a bulk load of vectors makes the lists of an ivf index
 (vector_scan clusters) and CREATE VECTOR INDEX takes them over; what is left of the
 statement is measuring (the estimate's numbers, `ivf_est_ready`; ivf_rank's slacks for
-0.95 and 0.99, `ivf_rank_calibrate`): 27-60 ms, 98% of `vec_index_build` and
+0.95 and 0.99, `ivf_rank_calibrate`): 27-75 ms, 98% of `vec_index_build` and
 `vec1m_build`. Measured at the load it only moved (dropped for that). Here it is measured
 when no input has come for 100 ms after the load (`db_idle` -> `vectors_idle`, where
 rows that wait are placed already): nobody waits for it, and an index that is created
@@ -46,11 +46,12 @@ Approaches considered:
    lists would be read by a search and written by the measuring at once. Not built.
 
 ## Results
-All numbers from one run on the quiet machine (2 cores, gcc fast build), main de14f83
-against this branch at f69e5cc with `idle` and with `create`, in turn; seconds, median
-(tests/bench.py, 4 digits from its CSV).
+Two runs, each with main and this branch (`idle` and `create`) in turn on the same
+machine (2 cores, gcc fast build); seconds, medians (tests/bench.py, 4 digits from its
+CSV). Run A: main de14f83 against f69e5cc, the machine quiet. Run B: main 57ebb27 against
+4f5e211 (main merged), the machine busier.
 
-The gain needs a pause after the load: the 100 ms, plus 30 ms (200,000 rows) to 60 ms
+The gain needs a pause after the load: the 100 ms, plus 30 ms (200,000 rows) to 75 ms
 (1M) of measuring. bench.py has that pause in a first run with a seed, while the client
 computes the true answers between the load and the first timed block (1 s for
 `vec_exact`, 20 s for `vec1m_scan`); it stores them in /tmp/minidb-bench-data/truth_*.json,
@@ -59,69 +60,87 @@ milliseconds, and nothing is measured ahead. Both measured. For the first kind b
 ran with TMPDIR set to a directory of my own, whose truth files were removed before
 every run (the harness's own files were not touched):
 
-| first run with a seed | main | idle | create | n |
-|---|---|---|---|---|
-| vec_index_build | 0.0305 | 0.0005 | 0.0309 | 6 |
-| vec1m_build | 0.0911 | 0.0008 | 0.0722 | 3 |
-| vec_exact | 0.0014 | 0.0014 | 0.0016 | 6 |
-| vec_index_query | 0.0096 | 0.0072 | 0.0070 | 6 |
-| vec_filter50 | 0.0057 | 0.0037 | 0.0032 | 6 |
-| vec_filter1 | 0.0049 | 0.0047 | 0.0043 | 6 |
-| vec1m_scan | 0.0214 | 0.0203 | 0.0134 | 3 |
+| first run with a seed | A: main | idle | create | B: main | idle | create |
+|---|---|---|---|---|---|---|
+| vec_index_build (n 6) | 0.0305 | 0.0005 | 0.0309 | 0.0541 | 0.0011 | 0.0499 |
+| vec1m_build (n 3) | 0.0911 | 0.0008 | 0.0722 | 0.1046 | 0.0012 | 0.1128 |
+| vec_exact | 0.0014 | 0.0014 | 0.0016 | 0.0058 | 0.0043 | 0.0057 |
+| vec_index_query | 0.0096 | 0.0072 | 0.0070 | 0.0085 | 0.0166 | 0.0106 |
+| vec_filter50 | 0.0057 | 0.0037 | 0.0032 | 0.0043 | 0.0077 | 0.0063 |
+| vec_filter1 | 0.0049 | 0.0047 | 0.0043 | 0.0052 | 0.0069 | 0.0076 |
+| vec1m_scan (n 3) | 0.0214 | 0.0203 | 0.0134 | 0.0208 | 0.0360 | 0.0245 |
 
-(The blocks other than the two builds differ by the noise that the true answers'
-program leaves behind: main and `create` run the same code. Two earlier runs on the busy
-machine: vec_index_build 0.0434 / 0.0007 / 0.0449, n 5, and 0.0334 / 0.0007 / 0.0403, n 8.)
+The blocks other than the two builds scatter in such runs, whatever the method (main
+and `create` run the same code): the program that computes the true answers has just
+used a core for seconds. vec1m_scan again in run B, 6 rounds: idle 0.0173, create 0.0319
+(vec1m_build 0.0009 and 0.1085).
 
-| later runs (true answers stored) | main | idle | create | n |
-|---|---|---|---|---|
-| vec_index_build | 0.0278 | 0.0287 | 0.0282 | 6 |
-| vec1m_build | 0.0613 | 0.0628 | 0.0620 | 3 |
-| vec_exact | 0.0010 | 0.0011 | 0.0010 | 6 |
-| vec_index_query | 0.0048 | 0.0051 | 0.0049 | 6 |
-| vec_filter50 | 0.0023 | 0.0024 | 0.0023 | 6 |
-| vec_filter1 | 0.0029 | 0.0029 | 0.0029 | 6 |
-| vec1m_scan | 0.0057 | 0.0062 | 0.0058 | 3 |
+| later runs (true answers stored) | A: main | idle | create | B: main | idle | create |
+|---|---|---|---|---|---|---|
+| vec_index_build (n 6) | 0.0278 | 0.0287 | 0.0282 | 0.0375 | 0.0360 | 0.0372 |
+| vec1m_build (n 3) | 0.0613 | 0.0628 | 0.0620 | 0.0761 | 0.0776 | 0.0826 |
+| vec_exact | 0.0010 | 0.0011 | 0.0010 | 0.0016 | 0.0016 | 0.0014 |
+| vec_index_query | 0.0048 | 0.0051 | 0.0049 | 0.0077 | 0.0072 | 0.0066 |
+| vec_filter50 | 0.0023 | 0.0024 | 0.0023 | 0.0036 | 0.0031 | 0.0030 |
+| vec_filter1 | 0.0029 | 0.0029 | 0.0029 | 0.0043 | 0.0039 | 0.0042 |
+| vec1m_scan (n 3) | 0.0057 | 0.0062 | 0.0058 | 0.0074 | 0.0072 | 0.0104 |
 
 No gain there, and no loss: no idle moment comes, and the code that runs is main's.
 
-The same flow by hand with a pause of 0.5 s before every block (12 rounds, ms): exact
-1.25 / 1.50 / 1.26, build 29.35 / 0.46 / 29.72, 100 searches 5.49 / 4.97 / 5.05,
-filter50 2.84 / 2.77 / 2.89, filter1 3.65 / 3.61 / 3.64; the answers of all three the
-same in every round.
+The same flow by hand with a pause of 0.5 s before every block (12 rounds, ms; A, then
+B): exact 1.25 / 1.50 / 1.26 and 1.95 / 1.72 / 1.77, build 29.35 / 0.46 / 29.72 and
+37.84 / 0.65 / 38.77, 100 searches 5.49 / 4.97 / 5.05 and 7.51 / 6.60 / 7.92, filter50
+2.84 / 2.77 / 2.89 and 4.10 / 3.65 / 3.90, filter1 3.65 / 3.61 / 3.64 and 5.11 / 5.30 /
+4.92; the answers of all three the same in every round.
 
-CREATE VECTOR INDEX by the pause after the load (ms; `create`: 27.1-30.6 at 200,000 rows,
-61.8-63.4 at 1M):
+CREATE VECTOR INDEX by the pause after the load (ms, run B; `create`: 38.3-41.0 at
+200,000 rows, 74.1-78.4 at 1M):
 
 | pause | 200,000 rows | 1M rows |
 |---|---|---|
-| 0.105-0.11 s (input comes while it measures) | 27.9, 32.9 | 61.5 |
-| 0.12-0.13 s | 12.5, 0.2 | 30.4 |
-| 0.14-0.2 s | 0.2 | 0.5, 0.2 |
-| 0.5-1 s | 0.2 | 0.3 |
+| 0.105-0.11 s (input comes while it measures) | 33.1, 36.4 | 85.9 |
+| 0.12-0.13 s | 17.3, 8.5 | 72.1 |
+| 0.14-0.2 s | 0.3 | 19.2 (0.16 s), 0.4 |
+| 0.5-1 s | 0.3, 0.4 | 0.3 |
 
-The block of 10 exact searches that arrives while it measures: 1.0-1.7 ms at 200,000
-rows (1.0-1.1 without), 1.7 ms at 1M (1.8-2.8 without): the stop costs under a
-millisecond.
+(Run A: 0.2 ms from 0.13 s on at 200,000 rows, 0.5 ms from 0.16 s on at 1M.) The block
+of 10 exact searches that arrives while it measures took 1.2-3.2 ms at 200,000 rows
+(1.7-2.1 without) and 2.1-2.3 ms at 1M (1.9-3.8 without) in run B, 1.0-1.7 (1.0-1.1) and
+1.7 (1.8-2.8) in run A: the stop costs about a millisecond at most.
 
-With rows between the measuring and the index (100,000 + 20,000 in one statement, no
-pause after them): CREATE 25.6 ms as with `create` (24.8), the same answers at 0.95 and
-0.99 with and without filters; with a pause after them 0.7 ms (30.0), the same answers;
-with 3,000 single rows and a pause 28.5 ms (31.7), the same answers.
+With rows between the measuring and the index (run A; 100,000 + 20,000 in one
+statement, no pause after them): CREATE 25.6 ms as with `create` (24.8), the same answers
+at 0.95 and 0.99 with and without filters; with a pause after them 0.7 ms (30.0), the same
+answers; with 3,000 single rows and a pause 28.5 ms (31.7), the same answers.
 
 ## Tests
-At f69e5cc:
-- `tools/gate.sh`: ok with `idle` (the default on this branch) and with
-  MINIDB_INDEX_NUMBERS=create.
+- `tools/gate.sh` at 6bdfbd7 (main b7e5bac merged): ok with `idle` (the default on this
+  branch) and with MINIDB_INDEX_NUMBERS=create; `tools/index_numbers_same.py` there: 8
+  rounds, 3 rounds --file, 2 rounds with the checking build, 0 differ. The first run
+  with `create` stopped at `./minidb-check probe_procs.py --rounds 5 --seed 171026`
+  (several processes on one file, no vectors; the second run passed).
+
+At 4f5e211 (main 57ebb27 merged; b7e5bac after it changed joins, scans and foreign
+keys, nothing that this branch touches):
+- `tools/gate.sh`: ok with `idle` and with MINIDB_INDEX_NUMBERS=create. Two runs with
+  `idle` before the one that passed stopped
+  at probes that main 57ebb27 alone fails with the same seeds:
+  `./minidb probe_cold_write.py --rounds 12 --seed 166835` (seed 166845, batch 41: a
+  UNIQUE error whose hint names another row in the process that has not read the table:
+  `u.n, u.m = 74, 35` against `74, 0`) and `./minidb probe_json_skim.py --n 8000 --seed
+  169435` (`->` and `->>` with '$.a' on an object that has the key "a\0u0062": NULL,
+  sqlite3 gives that key's value).
 - `tools/index_numbers_same.py` (new; 3 rounds and 1 round --file with the checking
   build are in `tools/gate_probes.sh` now): the same bursts with the same pauses to
-  `idle` and to `create`, the outputs the same bytes. 12 rounds (2,607 statements), 24
-  more (5,203), 2 rounds with 120,000 rows, 6 rounds --file, 3 rounds `--method ivf_est`,
-  2 rounds `--method ivf_probe`, 3 rounds with the checking build, 2 rounds with the
-  threads build (no report), 2 rounds with the clang build: 0 differ. The bursts change
-  the table between the measuring and CREATE in most rounds (rows in one statement or
-  one by one, DELETE, UPDATE, a transaction rolled back, another recall target).
-- `tools/test_all_methods.sh`: 37 ok (with INDEX_NUMBERS=idle and =create).
+  `idle` and to `create`, the outputs the same bytes. 12 rounds (2,607 statements),
+  2 rounds with 120,000 rows, 6 rounds --file, 3 rounds `--method ivf_est`, 2 rounds
+  `--method ivf_probe`, 3 rounds with the checking build, 2 rounds with the threads
+  build (no report), 2 rounds with the clang build: 0 differ; at f69e5cc the same and
+  24 rounds more (5,203 statements). The bursts change the table between the measuring
+  and CREATE in most rounds (rows in one statement or one by one, DELETE, UPDATE, a
+  transaction rolled back, another recall target).
+- `tools/probe_first_use.py` (main's, with both idle works in `db_idle`): 0 differ.
+- `tools/test_all_methods.sh`: 39 ok (with INDEX_NUMBERS=idle and =create).
 - `tools/warnings.sh` on the changed files: none. `tools/macos.sh`: ok.
   `tools/arm64.sh`: 1820/1820. `CC=clang ./build.sh`: quick tests 1820/1820.
   gcc-12 is not installed here.
@@ -139,24 +158,32 @@ At f69e5cc:
 - `tools/index_numbers_same.py`, two lines in `tools/gate_probes.sh`.
 
 ## Risks and open points
-- The gain depends on a pause of 0.13 s (200,000 rows) to 0.16 s (1M) after the load.
+- The gain depends on a pause of 0.13-0.14 s (200,000 rows) to 0.16-0.2 s (1M) after
+  the load.
   A client that sends CREATE VECTOR INDEX right after the load, and every bench run
   after the first with a seed, gets nothing (and loses nothing).
-- A bulk load into a table with vectors that never gets an index costs 30-60 ms of
+- A bulk load into a table with vectors that never gets an index costs 30-75 ms of
   both cores once, in a moment without input.
 - Not measured ahead: in server mode (`db->hub`), inside a transaction, with another
   default method than ivf_rank, on lists with dead slots or with the numbers of an index
   that was dropped, after single-row inserts.
 - `ivf_stop_set` is one process-wide stop: fine while only the main thread measures
   ahead, with no statement running.
-- Seen on main, not from this branch: with the default `statements` method an
-  approximate search answers now and then with another row of the same recall from one
-  run to the next (main de14f83, the bursts of `tools/index_numbers_same.py --seed 113`
-  without MINIDB_STATEMENTS=serial: one `LIMIT 50` search at 0.95 after a bulk INSERT
-  and a DELETE, in 4 of 16 runs; with MINIDB_STATEMENTS=serial in 0 of 10). The tool
-  therefore runs both processes with serial statements.
+- `db_idle` runs this before main's saving of indexes and first_use's column copies;
+  each of the three looks at the input, and a later one does not start once input waits.
+- Seen on main, not from this branch (besides the probe seed under Tests): with the
+  default `statements` method an approximate search answers now and then with another
+  row of the same recall from one run to the next (main de14f83, the bursts of
+  `tools/index_numbers_same.py --seed 113` without MINIDB_STATEMENTS=serial: one
+  `LIMIT 50` search at 0.95 after a bulk INSERT and a DELETE, in 4 of 16 runs; with
+  MINIDB_STATEMENTS=serial in 0 of 10). The tool therefore runs both processes with
+  serial statements.
 
 ## Log (newest first)
+2026-12-25 04:15 UTC: ready at 6bdfbd7: main had moved to b7e5bac; merged, both gates and
+the tool again.
+2026-12-25 03:40 UTC: gates on and off, the tool on all builds and the numbers repeated
+at 4f5e211 with main 57ebb27 merged (run B).
 2026-12-25 02:45 UTC: main moved to 57ebb27 (first_use ahead merged) while the proposal
 was written; merged it (db_idle: the numbers first, then main's saving of indexes and
 column copies), status back to in progress until the gates and numbers are repeated.
