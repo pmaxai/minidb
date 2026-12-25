@@ -520,6 +520,15 @@ static bool order_goes(const Select *q, bool joined) {
     return joined || q->norder || (!agg && !q->distinct);
 }
 
+void fold_idle_order(const Select *q, Select *sub) {
+    const bool joined = q && q->nfrom > 1;
+    if (!sub->norder || sub->limit || sub->offset || !q || !(joined || (q->norder && !q->order_idle)) || !order_goes(q, joined)) return;
+    bool own = any_order(sub->having); /* (SQLite looks at the subquery's aggregates, too) */
+    for (int i = 0; i < sub->ncols && own; i++) own = any_order(sub->cols[i].e);
+    for (int i = 0; i < sub->norder && own; i++) own = any_order(sub->order[i].e);
+    sub->order_idle = own;
+}
+
 void fold_from(Db *db, Select *s, Arena *a) {
     if (s->fold_tried || name_probe) return; /* (that one collects places in one text) */
     s->fold_tried = true;

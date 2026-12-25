@@ -71,7 +71,10 @@ static Table *cte_table(Db *db, Cte *c, const FromItem *it, EvalCtx *ctx, bool l
     if (cte_is_recursive(c)) {
         t = cte_recursive(db, c, ctx, lazy && !db->dry && !db->plan);
     } else {
-        if (c->reads == 1 && !c->stored) push_into(ctx, it, w, c->cols, c->cols ? c->ncols : 0);
+        if (c->reads == 1 && !c->stored) {
+            push_into(ctx, it, w, c->cols, c->cols ? c->ncols : 0);
+            fold_idle_order(ctx->sel, w);
+        }
         TableSink ts = {db, NULL, c, false};
         RowSink sink = {.begin = table_sink_begin, .row = table_sink_row, .ud = &ts, .err = ctx->err, .typed = true};
         t = run_select(db, w, &sink, ctx->err, (EvalCtx *)c->outer) ? ts.t : NULL;
@@ -129,6 +132,7 @@ bool view_run(Db *db, Select *s, Table **out, DbError *err) {
 static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
     if (it->sub) {
         push_into(ctx, it, it->sub, NULL, 0);
+        fold_idle_order(ctx->sel, it->sub);
         TableSink ts = {db, NULL, NULL, it->sub->nested};
         RowSink sink = {.begin = table_sink_begin, .row = table_sink_row, .ud = &ts, .err = ctx->err, .typed = true};
         /* a FROM subquery sees the enclosing queries, not its siblings */

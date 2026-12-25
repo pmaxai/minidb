@@ -476,6 +476,8 @@ typedef struct Flat {
 } Flat;
 /* Folds what it can of s's FROM (once; before its tables open). */
 void fold_from(Db *db, struct Select *s, Arena *a);
+/* sub is what q reads, stored: does it need its order (Select.order_idle)? */
+void fold_idle_order(const struct Select *q, struct Select *sub);
 /* A copy of e, or NULL if something in it cannot be moved (a subquery, an
  * aggregate, a function that differs from call to call or costs much), or,
  * without `columns`, if it names a column. */

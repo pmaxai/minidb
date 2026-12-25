@@ -1749,6 +1749,10 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 07:50 UTC (25 Dec) dates: a time zone in a modifier ('+01:00Z') is an error (NULL), what
+  goes past the years 0-9999 stays NULL, '24:00' and '…-00:00' as in sqlite3
+  (tools/probe_dates.py: 1.4 million answers in six time zones that SQLite 3.45 and
+  3.55 agree on, 0 differ). parser.c, parse_expr.c, jsonv.c and func_date.c are split.
 - 06:40 UTC (25 Dec) 700 hand-written statements over the whole of SQL and every keyword as
   a name in 32 places against sqlite3 (names of columns too): `x IN ((SELECT …))` is the
   query's rows, not its first value; columns of subqueries and WITH tables are called as

@@ -283,6 +283,7 @@ typedef struct Select {
     bool distinct;
     OrderTerm *order;
     int norder;
+    bool order_idle;       /* a subquery whose ORDER BY decides nothing, as what reads it sorts its rows or joins them: dropped once its names are known */
     FromItem *from;        /* FROM list (joins in order), nfrom == 0: none */
     int nfrom;
     Expr *where;

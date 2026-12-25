@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-25 17:15 UTC
+Updated: 2026-12-25 17:48 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (17:15 UTC 25 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (17:48 UTC 25 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,10 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 17:48 UTC (25 Dec) tools/around_vec.py, new: the same around the public tests of vectors, text
+  models and hybrid search (sqlite3 gets the vector functions in Python, embed() from
+  minidb): 60,000 statements, 0 differ. The ORDER BY of a subquery that is sorted or joined
+  anyway is dropped, as in SQLite (its equal rows come as without it, and no sort).
 - 17:15 UTC (25 Dec) tools/around.py, new: thousands of queries around every query of the
   public tests (in WITH, FROM, views, with groups, windows, joins with itself …) vs sqlite3;
   a million statements, and what it led to (tools/probe_using.py, probe_window_ties.py).
@@ -83,10 +87,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   max and nullif compare with the first collation among their arguments; quote, substr,
   unhex, trim's characters and replace stop at a zero byte; ceil('5.0') stays 5.0;
   round() above 2^52; `x IN ()` does not compute x; ESCAPE is checked before NULLs.
-- 07:50 UTC (25 Dec) dates: a time zone in a modifier ('+01:00Z') is an error (NULL), what
-  goes past the years 0-9999 stays NULL, '24:00' and '…-00:00' as in sqlite3
-  (tools/probe_dates.py: 1.4 million answers in six time zones that SQLite 3.45 and
-  3.55 agree on, 0 differ). parser.c, parse_expr.c, jsonv.c and func_date.c are split.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

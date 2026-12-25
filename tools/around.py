@@ -9,9 +9,11 @@ the same way). Like hidden tests that use the same tables in other queries.
 Only what SQLite 3.45 and this Python's SQLite agree on counts.
 
 usage: tools/around.py [--bin ./minidb] [--seed 1] [--rounds 1] [--each 3]
-                       [--stages 1,2,4,5,6,8,13] [--file]
+                       [--stages 1,2,4,5,6,8,13] [--file] [--ties]
 --each N: so many queries around each one; --keep DIR: a script for each difference; --file: the statements are run on
-a database file, a new process for every ten."""
+a database file, a new process for every ten;
+--ties: mostly queries with equal rows in their ORDER BY (of these 1 in 2,000 come
+in another order than SQLite has them)."""
 import argparse
 import glob
 import json
@@ -46,11 +48,16 @@ def literal(v):
     return repr(v)
 
 
-def around(q, n, rows, r):
-    """statements around q, whose rows have n columns"""
+def around(q, n, rows, r, leave=(), ties=False):
+    """statements around q, whose rows have n columns, of which some (their numbers) are named nowhere"""
     q = q.strip().rstrip(";")
-    c = ["c%d" % i for i in range(1, n + 1)]
-    w = "WITH w(%s) AS (%s\n) " % (", ".join(c), q)
+    c = ["c%d" % i for i in range(1, n + 1) if i not in leave]
+    if not c:
+        return ["SELECT count(*) FROM (%s\n)" % q]
+    names = ", ".join("c%d" % i for i in range(1, n + 1))
+    star = ", ".join(c) if leave else "*"
+    w = "WITH w(%s) AS (%s\n) " % (names, q)
+    rows = [[v for i, v in enumerate(x, 1) if i not in leave] for x in rows]
     if r.random() < 0.3:
         w = w.replace(") AS (", ") AS %sMATERIALIZED (" % r.choice(["", "NOT "]), 1)
     a, b, d = r.choice(c), r.choice(c), r.choice(c)
@@ -58,14 +65,16 @@ def around(q, n, rows, r):
     cond = lambda x: r.choice(["%s = %s" % (x, val()), "%s <> %s" % (x, val()), "%s < %s" % (x, val()), "%s >= %s" % (x, val()), "%s IS %s" % (x, val()),
                                "%s IN (%s, %s)" % (x, val(), val()), "%s NOT IN (%s, %s)" % (x, val(), val()), "%s BETWEEN %s AND %s" % (x, val(), val()),
                                "%s IS NOT NULL" % x, "%s LIKE '%%a%%'" % x, "NOT %s" % x, "%s" % x])
-    everything = ", ".join(str(i) for i in range(1, n + 1))
-    k = r.randrange(19)
+    everything = ", ".join(str(i) for i in range(1, len(c) + 1))
+    k = r.choice([19, 20, 21]) if ties and r.random() < 0.7 else r.randrange(19)
+    if k == 16 and leave:
+        k = 1
     if k == 0:
         return ["SELECT count(*) FROM (%s\n)" % q]
     if k == 1:
-        return [w + "SELECT * FROM w WHERE " + cond(a)]
+        return [w + "SELECT " + star + " FROM w WHERE " + cond(a)]
     if k == 2:
-        return [w + "SELECT * FROM w WHERE %s %s %s" % (cond(a), r.choice(["AND", "OR"]), cond(b))]
+        return [w + "SELECT %s FROM w WHERE %s %s %s" % (star, cond(a), r.choice(["AND", "OR"]), cond(b))]
     if k == 3:
         return [w + "SELECT %s, count(*), %s, %s FROM w GROUP BY %s ORDER BY 1" % (a, agg(r, b), agg(r, d), a)]
     if k == 4:
@@ -75,18 +84,18 @@ def around(q, n, rows, r):
     if k == 6:
         return [w + "SELECT %s IN (SELECT %s FROM w), EXISTS (SELECT 1 FROM w WHERE %s), (SELECT max(%s) FROM w)" % (val(), a, cond(b), d)]
     if k == 7:
-        return [w + "SELECT * FROM w %s SELECT * FROM w WHERE %s ORDER BY %s" % (r.choice(["UNION", "UNION ALL", "EXCEPT", "INTERSECT"]), cond(a), everything)]
+        return [w + "SELECT %s FROM w %s SELECT %s FROM w WHERE %s ORDER BY %s" % (star, r.choice(["UNION", "UNION ALL", "EXCEPT", "INTERSECT"]), star, cond(a), everything)]
     if k == 8:
         return [w + "SELECT %s, %s OVER (%sORDER BY %s) FROM w ORDER BY %s" % (", ".join(c), r.choice(["row_number()", "rank()", "dense_rank()", "count(*)", "sum(%s)" % b, "lag(%s)" % b, "first_value(%s)" % b, "ntile(3)"]),
                                                                     r.choice(["", "PARTITION BY %s " % d]), ", ".join(c), everything)]
     if k == 9:
-        return ["CREATE TEMP TABLE zz_t AS %s" % q, "SELECT * FROM zz_t WHERE rowid <= 5", "SELECT count(*) FROM zz_t", "DROP TABLE zz_t"]
+        return ["CREATE TEMP TABLE zz_t AS %s" % q, "SELECT %s FROM zz_t WHERE rowid <= 5" % star if not leave else "SELECT count(*) FROM zz_t", "SELECT count(*) FROM zz_t", "DROP TABLE zz_t"]
     if k == 10:
-        return ["CREATE VIEW zz_v(%s) AS %s" % (", ".join(c), q), "SELECT %s, %s FROM zz_v WHERE %s" % (a, b, cond(d)), "SELECT %s FROM zz_v" % agg(r, a), "DROP VIEW zz_v"]
+        return ["CREATE VIEW zz_v(%s) AS %s" % (names, q), "SELECT %s, %s FROM zz_v WHERE %s" % (a, b, cond(d)), "SELECT %s FROM zz_v" % agg(r, a), "DROP VIEW zz_v"]
     if k == 11:
         return [w + "SELECT %s FROM w" % ", ".join(r.choice(FUNCS).replace("%s", r.choice(c)).replace("%%", "%") for _ in range(4))]
     if k == 12:
-        return [w + "SELECT * FROM w ORDER BY %s%s, %s LIMIT %d OFFSET %d" % (r.choice(c), r.choice(["", " DESC"]), everything, r.randint(1, 9), r.randint(0, 3))]
+        return [w + "SELECT %s FROM w ORDER BY %s%s, %s LIMIT %d OFFSET %d" % (star, r.choice(c), r.choice(["", " DESC"]), everything, r.randint(1, 9), r.randint(0, 3))]
     if k == 13:
         return [w + "SELECT %s, %s FROM w HAVING count(*) > 0" % (agg(r, a), agg(r, b)) if r.random() < 0.2 else w + "SELECT %s, %s, %s FROM w" % (agg(r, a), agg(r, b), agg(r, d))]
     if k == 14:
@@ -99,6 +108,12 @@ def around(q, n, rows, r):
                 "SELECT %s FROM zz_u WHERE %s" % (r.choice(FUNCS).replace("%s", a).replace("%%", "%"), cond(a)), "DELETE FROM zz_u WHERE %s" % cond(b), "SELECT count(*), max(%s) FROM zz_u" % a, "DROP TABLE zz_u"]
     if k == 17:
         return [w + "SELECT CASE WHEN %s THEN %s WHEN %s THEN 'b' ELSE %s END, count(*) FROM w GROUP BY 1" % (cond(a), b, cond(b), d)]
+    if k == 19:  # (equal ones in the order they have in SQLite)
+        return [w + "SELECT %s FROM w ORDER BY %s%s%s" % (star, r.choice(c), r.choice(["", " DESC"]), r.choice(["", " LIMIT %d" % r.randint(1, 9)]))]
+    if k == 20:
+        return [w + "SELECT x.%s, y.%s FROM w x JOIN w y ON x.%s = y.%s ORDER BY x.%s%s%s" % (a, b, a, d, r.choice(c), r.choice(["", " DESC"]), r.choice(["", " LIMIT %d" % r.randint(1, 9)]))]
+    if k == 21:
+        return [w + "SELECT %s, count(*) FROM w GROUP BY %s ORDER BY 2%s, 1 LIMIT %d" % (a, a, r.choice(["", " DESC"]), r.randint(1, 9)), w + "SELECT %s, %s FROM w GROUP BY %s ORDER BY 2%s" % (a, agg(r, b), a, r.choice(["", " DESC"]))]
     return [w + "SELECT json_group_array(%s), json_group_object(%s, %s) FROM w" % (a, "coalesce(%s, 'x')" % b, d)]
 
 
@@ -159,6 +174,7 @@ def main():
     ap.add_argument("--each", type=int, default=3)
     ap.add_argument("--stages", default="1,2,4,5,6,8,13")
     ap.add_argument("--file", action="store_true")
+    ap.add_argument("--ties", action="store_true")
     ap.add_argument("--keep", metavar="DIR", help="writes a script for each difference there")
     ap.add_argument("--show", type=int, default=30)
     args = ap.parse_args()
@@ -191,7 +207,7 @@ def main():
                 if not ok or not n or re.match(r"\s*(INSERT|UPDATE|DELETE|REPLACE|PRAGMA|EXPLAIN)", sql, re.I) or re.search(r"random|now|changes\(|current_|last_insert", sql, re.I):
                     continue
                 for _ in range(args.each):
-                    group = around(sql, n, rows, r)
+                    group = around(sql, n, rows, r, (), args.ties)
                     if (args.file and len(group) > 1) or any("\0" in st for st in group):  # (Python takes no such text)
                         continue
                     for st in group:

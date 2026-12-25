@@ -351,7 +351,9 @@ bool ready_kind(Select *s, EvalCtx *ctx, ReadySelect *r) {
     if (ok) {
         drop_repeated(s, r);
         drop_fixed(s, r);
+        if (s->order_idle && !r->wins.len) s->norder = 0;
     }
+    if (!s->norder && !r->wins.len && !r->grouped && !s->distinct) r->ref = NULL;
     s->order_ref = r->ref;
     if (ok && s->distinct && rows_differ(s, r)) {
         s->distinct = false; /* (as parsed again in the next run: prep.h) */
