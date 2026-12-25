@@ -14,8 +14,11 @@
  * in the table yet: labels[i]; those with need[i] false are left alone
  * (need NULL: all). same: a row with the key of one that is there gets its
  * label (it takes its place). The table may get new labels itself: its rows
- * stay where they are, and the values of rows then lie in a. */
-void labels_find(Table *t, Value **rows, const bool *need, size_t n, bool same, int64_t *labels, Arena *a);
+ * stay where they are, and the values of rows then lie in a. False: it would,
+ * but it is a stand-in with some of its rows (cold_write.h). */
+bool labels_find(Table *t, Value **rows, const bool *need, size_t n, bool same, int64_t *labels, Arena *a);
+/* The row with the PRIMARY KEY that row (all columns) has; NULL: none. */
+Row *labels_row(Table *t, const Value *row);
 /* The PRIMARY KEY of t; is column c of a WITHOUT ROWID table (no other) in it? */
 const TableKey *labels_key(const Table *t);
 bool labels_hold(const Table *t, int c);

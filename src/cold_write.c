@@ -7,6 +7,7 @@
 #include "colindex.h"
 #include "dml.h"
 #include "fkey.h"
+#include "labels.h"
 #include "rows.h"
 #include "store.h"
 #include "temp.h"
@@ -77,6 +78,13 @@ static bool replaces_rowids(const Table *t, const Update *u) {
     return false;
 }
 
+bool cold_write_moves(const Table *t, const Update *u) {
+    for (int i = 0; t->norowid && i < u->n; i++) {
+        if (labels_hold(t, table_find_column(t, u->cols[i]))) return true;
+    }
+    return false;
+}
+
 /* A change through a stand-in is a commit of its own; with others waiting,
  * a table in memory would take part in a group (commits.h). What a sync
  * takes, 60-100 us, in rows read while the whole table is; as much is
@@ -127,7 +135,7 @@ static Table *again(Db *db, const Stmt *st, Table *t) {
 static Table *may_stay(Db *db, const char *name) {
     Table *t = name && db->pager && !db->hub ? catalog_find(&db->catalog, name) : NULL;
     return t && table_cold(t) && t->root_rows >= LARGE_TABLE_ROWS && !t->view_sql && t->last_rowid != INT64_MAX && t->refs == 1 &&
-           (!table_changed(t) || t->part) && !t->conflicts && !t->norowid ? t : NULL;
+           (!table_changed(t) || t->part) && !t->conflicts ? t : NULL;
 }
 
 static Table *begin(Db *db, const Stmt *st, Table *t, bool inner) {
@@ -146,7 +154,7 @@ static Table *begin(Db *db, const Stmt *st, Table *t, bool inner) {
 Table *cold_write_begin(Db *db, const Stmt *st, bool inner) {
     Table *t = may_stay(db, db->pager && !db->hub ? target_table(db, st) : NULL);
     bool later;
-    if (!t || (st->kind == ST_UPDATE && replaces_rowids(t, st->update)) || !trig_none(db, t, st) || !fk_leaves_cold(db, t, st, &later)) return NULL;
+    if (!t || (st->kind == ST_UPDATE && (replaces_rowids(t, st->update) || cold_write_moves(t, st->update))) || !trig_none(db, t, st) || !fk_leaves_cold(db, t, st, &later)) return NULL;
     if (!later) return begin(db, st, t, inner);
     db->noted = st;
     return NULL;
@@ -404,6 +412,14 @@ static bool may_meet(Db *db, Table *t, Value *const *rows, size_t n, int rowid_c
     const XPath *xp = xpaths_of(db, t, &nxp);
     for (size_t k = 0; k < t->keys.len && known; k++) {
         const TableKey *key = &t->keys.items[k];
+        if (t->norowid && key->primary) { /* (in the order of the rows) */
+            if (!any_of(changed, key->cols, key->n)) continue;
+            int64_t *near = arena_alloc_raw(a, sizeof *near * 2 * (n + 1));
+            const size_t m = cold_neighbours(db, t, rows, n, near);
+            known = m != SIZE_MAX;
+            for (size_t i = 0; known && i < m; i++) vec_push(ids, near[i]);
+            continue;
+        }
         bool values = key->cols[0] == t->ipk || !any_of(changed, key->cols, key->n); /* (an order by prefixes is that of BINARY: other collations have their value index) */
         for (int x = 0; x < nxp && !values; x++) values = xp[x].seq == key->seq;
         if (!values) known = equal_rows(db, a, t, &(Index){.k = key, .unique = true, .n = key->n}, rows, n, ids, make);

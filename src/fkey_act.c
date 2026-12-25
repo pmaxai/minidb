@@ -8,6 +8,7 @@
 #include "colindex.h"
 #include "dml.h"
 #include "inset.h"
+#include "labels.h"
 #include "store.h"
 #include "temp.h"
 #include "trigger.h"
@@ -284,7 +285,11 @@ static bool act(Db *db, const FkMoves *m, Table *cold, DbError *err) {
 }
 
 static bool run_set(Db *db, const FkMoves *m, DbError *err) {
-    Table *cold = cold_write_action(db, m->child);
+    const Table *c = catalog_find(&db->catalog, m->child);
+    const ForeignKey *f = c && (size_t)m->fk < c->fkeys.len ? &c->fkeys.items[m->fk] : NULL;
+    const int action = f ? fk_action_of(db->fk, f, m->update) : FK_NO_ACTION;
+    const bool moves = f && labels_hold(c, f->cols[0]) && action != FK_RESTRICT && (m->update || action != FK_CASCADE); /* (rows WITHOUT ROWID get other places) */
+    Table *cold = moves ? NULL : cold_write_action(db, m->child);
     const bool ok = act(db, m, cold, err);
     if (cold) cold_write_done(db, cold, ok);
     return ok && fk_actions(db, true, err);

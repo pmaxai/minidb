@@ -274,15 +274,19 @@ static void note_stored(Db *db, const Table *t, int64_t rowid) {
 }
 
 /* Where the new rows of a WITHOUT ROWID table go (labels.h). */
-static void find_labels(InsertBuf *b, Cons *cs) {
+static bool find_labels(Db *db, InsertBuf *b, Cons *cs, DbError *err) {
     Table *t = b->t;
     const size_t n = b->rows.len;
     const TableKey *k = labels_key(t);
     int64_t *labels = arena_alloc(b->a, sizeof *labels * (n + 1));
     const int oc = b->ins->conflict == OC_NONE ? k->conflict : (int)b->ins->conflict;
-    labels_find(t, b->rows.items, NULL, n, oc == OC_REPLACE, labels, b->a);
+    if (!labels_find(t, b->rows.items, NULL, n, oc == OC_REPLACE, labels, b->a)) { /* (no number left between two) */
+        if (!cold_write_complete(db, t)) return db_error(err, "internal_error", ERR_AT_STATEMENT, "statement failed");
+        labels_find(t, b->rows.items, NULL, n, oc == OC_REPLACE, labels, b->a);
+    }
     for (size_t r = 0; r < n; r++) b->rows.items[r][t->ncols] = v_int(labels[r]);
     cs->rowid_given = true;
+    return true;
 }
 
 bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
@@ -294,11 +298,11 @@ bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     if (!cons_prepare(db, t, &sl, &cs, err)) return false;
     if (!b->filled && !insert_fill(b, &cs, err)) return false;
     for (int i = 0; i < b->ntarget; i++) cs.rowid_given |= b->target[i] == t->ncols;
-    if (t->norowid) find_labels(b, &cs);
     size_t n = b->rows.len;
     int rowid_col = t->ipk >= 0 ? t->ipk : cs.rowid_given ? t->ncols : -1;
     const bool nulls = t->origin && cons_nulls_default(&cs, b->rows.items, n, b->ins->conflict);
     if (!cold_insert_rows(db, t, b->rows.items, n, rowid_col, nulls, err)) return false;
+    if (t->norowid && !find_labels(db, b, &cs, err)) return false;
     int64_t *rowids = arena_alloc(b->a, sizeof(int64_t) * (n + 1));
     bool *skip = arena_alloc(b->a, n + 1);
     /* (only REPLACE deletes rows) */

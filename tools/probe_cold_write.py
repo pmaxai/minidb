@@ -4,7 +4,7 @@
 A database file with tables of 4500 to 7000 rows (rowids given or not,
 unique columns, indexes of several kinds with expressions, NOCASE and
 partial ones, a CHECK, a generated column; foreign keys with all actions, a
-tree, triggers that change other tables and their own, a keyword index that
+tree, a table WITHOUT ROWID, triggers that change other tables and their own, a keyword index that
 triggers keep).
 Random INSERT, UPDATE and DELETE statements run once each on their own
 in a fresh process, where only the rows they need are read (cold_write.c,
@@ -57,6 +57,9 @@ def setup(r):
           f"fid INT REFERENCES f (id) {r.choice(['ON DELETE CASCADE', 'ON DELETE CASCADE', 'ON DELETE SET NULL', 'ON UPDATE CASCADE'])}, n INT)",
           gen(5) + f"INSERT INTO e SELECT x, CASE WHEN x > 9 THEN {r.choice(['x / 3', 'x - 5', '1 + x % 9'])} END, CASE x % {r.choice([1, 7])} WHEN 0 THEN x * 3 % 4400 + 1 END, "
           "CASE x % 4 WHEN 1 THEN x * 5 % 4400 + 1 END, x % 50 FROM s"]
+    s += [f"CREATE TABLE g (did INT REFERENCES d (id) {r.choice(['', 'ON DELETE CASCADE', 'ON UPDATE CASCADE'])}, name TEXT, v {r.choice(['', 'UNIQUE'])}, n INT, PRIMARY KEY ({r.choice(['did, name', 'did DESC, name', 'name COLLATE NOCASE, did'])})) WITHOUT ROWID",
+          gen(5) + "INSERT INTO g SELECT x * 7 % 4000 + 1, 'g' || (x % 60), x, x % 40 FROM s"]
+    s += [i for i in ["CREATE INDEX g_n ON g (n)", "CREATE INDEX g_did ON g (did)"] if r.random() < 0.6]
     s += [i for i in ["CREATE INDEX e_up ON e (up)", "CREATE INDEX e_did ON e (did, n)", "CREATE INDEX e_fid ON e (fid)"] if r.random() < 0.7]
     s += [i for i in ["CREATE TRIGGER d_in BEFORE INSERT ON d WHEN new.n > 30 BEGIN UPDATE u SET n = n + 1 WHERE id = new.n; END",
                       "CREATE TRIGGER a_out AFTER DELETE ON a WHEN old.id > 4000 BEGIN INSERT INTO b (k, v) VALUES (old.id, 'gone' || old.id); END",
@@ -88,6 +91,9 @@ TRIGGERS = [
     "CREATE TRIGGER t11 AFTER INSERT ON w BEGIN INSERT OR REPLACE INTO u (id, code, n, m) VALUES (new.rowid, 'w' || new.name, 70, new.rowid); END",
     "CREATE TRIGGER t12 AFTER UPDATE ON e BEGIN INSERT INTO b (k, v) SELECT n, 'e' || id || ',' || new.n FROM e WHERE up = new.id AND id < 60; END",
     "CREATE TRIGGER t13 AFTER DELETE ON e BEGIN UPDATE f SET n = 0 WHERE id = old.fid; END",
+    "CREATE TRIGGER t15 AFTER UPDATE ON g BEGIN UPDATE a SET n = new.n WHERE id = new.did; INSERT OR IGNORE INTO g VALUES (new.did, new.name || '~', NULL, 0); END",
+    "CREATE TRIGGER t16 AFTER INSERT ON g WHEN new.n = 7 BEGIN DELETE FROM g WHERE did = new.did AND name = 'g1'; INSERT INTO b (k, v) VALUES (new.n, 'g' || new.did || new.name); END",
+    "CREATE TRIGGER t17 AFTER DELETE ON d BEGIN INSERT OR REPLACE INTO g VALUES (old.id, 'was', NULL, old.n); END",
     "CREATE TRIGGER t14 BEFORE INSERT ON e WHEN new.n > 40 BEGIN UPDATE e SET n = n + 1 WHERE id = new.up; END",
 ]
 
@@ -184,7 +190,28 @@ def upsert(r, t):
     return s
 
 
+def write_g(r):
+    """A change of the table WITHOUT ROWID."""
+    did, name = (lambda: str(r.choice([r.randint(1, 4000), r.randint(1, 4100), r.randint(-3, 5)]))), (lambda: f"'{r.choice(['g', 'g', 'G', 'h'])}{r.randint(0, 61)}'")
+    v = lambda: r.choice([str(r.randint(1, 7000)), str(r.randint(7000, 99999)), "NULL", "'x'"])
+    where = r.choice([f"did = {did()}", f"did = {did()} AND name = {name()}", f"name = {name()} AND did < 300", f"did BETWEEN {did()} AND {did()} AND n = 5", f"n = {r.randint(0, 45)}", f"v = {v()}",
+                      f"did IN ({did()}, {did()}, {did()})"])
+    how = r.choice(["", "", "", " OR IGNORE", " OR REPLACE", " OR ABORT", " OR FAIL"])
+    end = r.choice(["", "", "", " RETURNING *"])
+    k = r.random()
+    if k < 0.45:
+        rows = ", ".join(f"({did()}, {name()}, {v()}, {r.randint(0, 45)})" for _ in range(r.choice([1, 1, 2, 8])))
+        up = r.choice(["", "", " ON CONFLICT DO NOTHING", " ON CONFLICT (did, name) DO UPDATE SET n = excluded.n, v = g.v", " ON CONFLICT (did, name) DO UPDATE SET v = excluded.v"])
+        return f"INSERT{'' if up else how} INTO g VALUES {rows}{up}{end}"
+    if k < 0.75:
+        s = r.choice(["n = n + 1", f"v = {v()}", f"n = {r.randint(0, 45)}", f"name = name || 'z'", f"did = did + {r.choice([1, -1, 5000])}", f"did = {did()}"])
+        return f"UPDATE{how} g SET {s} WHERE {where}{end}"
+    return f"DELETE FROM g WHERE {where}{end}"
+
+
 def write(r):
+    if r.random() < 0.13:
+        return write_g(r)
     t = r.choice(list(TABLES))
     cols = TABLES[t]
     how = r.choice(["", "", "", " OR IGNORE", " OR REPLACE", " OR REPLACE", " OR ABORT", " OR FAIL", " OR ROLLBACK"])
@@ -235,7 +262,7 @@ def read(r):
 
 
 # (no stand-in for a statement that lists tables: they are read whole)
-WARM = [f"DELETE FROM {t} WHERE EXISTS (SELECT 1 FROM sqlite_master WHERE 0)" for t in TABLES]
+WARM = [f"DELETE FROM {t} WHERE EXISTS (SELECT 1 FROM sqlite_master WHERE 0)" for t in [*TABLES, "g"]]
 
 
 def transaction(r):
@@ -263,6 +290,9 @@ def transaction(r):
             q = write(r)
             while t and r.random() < 0.6 and f" {t} " not in q: # (often the same table)
                 q = write(r)
+            if " g " in q:
+                s.append(q)
+                continue
             t = q.split(" FROM ")[1].split()[0] if q.startswith("DELETE") else q.split(" INTO ")[1].split()[0] if " INTO " in q else q.split(" SET ")[0].split()[-1]
             if " OR ROLLBACK" in q:
                 q = q.replace(" OR ROLLBACK", "")
@@ -288,7 +318,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     a = ap.parse_args()
     total = errors = 0
-    dump = [f"SELECT rowid, * FROM {t} ORDER BY rowid" for t in TABLES] + ["SELECT * FROM sqlite_sequence"]
+    dump = [f"SELECT rowid, * FROM {t} ORDER BY rowid" for t in TABLES] + ["SELECT * FROM sqlite_sequence", "SELECT * FROM g ORDER BY did, name"]
     words = ["SELECT count(*), sum(rowid) FROM a_ft", "SELECT rowid FROM a_ft WHERE a_ft MATCH 't5* OR w7' ORDER BY rowid"]
     with tempfile.TemporaryDirectory() as tmp:
         for seed in range(a.seed, a.seed + a.rounds):

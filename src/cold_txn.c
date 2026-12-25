@@ -6,8 +6,10 @@
  * else reads it gets all others first (store_ready). After COMMIT it is a
  * cold table again, at its new place in the file. */
 #include "btree.h"
+#include "codec.h"
 #include "cold_int.h"
 #include "cold_write.h"
+#include "labels.h"
 #include "rows.h"
 #include "store.h"
 
@@ -61,6 +63,73 @@ size_t cold_last_rows(Db *db, const Table *t, int64_t *out, size_t want) {
     }
     free(ids);
     return got;
+}
+
+/* A row of the file against a new one, by the PRIMARY KEY. */
+typedef struct KeyAt {
+    const Table *t;
+    const TableKey *k;
+    const Value *row; /* (NULL: only its rowid is asked for) */
+    int upto;         /* the key's columns are all below this one */
+    Arena a;
+    Value *vals;
+    int cmp;
+    int64_t rowid;
+} KeyAt;
+
+static bool key_at(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
+    KeyAt *k = ud;
+    k->rowid = rowid;
+    if (!k->row) return true;
+    arena_reset(&k->a);
+    Dec d = {data, data + len, true};
+    for (int c = 0; c < k->upto; c++) k->vals[c] = d.p < d.end ? dec_value(&d, &k->a) : v_null();
+    k->cmp = labels_compare(k->t, k->k, k->vals, k->row);
+    return d.ok;
+}
+
+size_t cold_neighbours(Db *db, const Table *t, Value *const *rows, size_t n, int64_t *out) {
+    const uint64_t all = t->root_rows;
+    uint64_t steps = 3;
+    while (all >> steps) steps++;
+    if (!cold_charge(t->origin, n * steps * cold_descent(db, t->origin))) return SIZE_MAX;
+    KeyAt k = {.t = t, .k = labels_key(t)};
+    for (int j = 0; j < k.k->n; j++) {
+        if (k.k->cols[j] >= k.upto) k.upto = k.k->cols[j] + 1;
+    }
+    arena_init(&k.a, 1024);
+    k.vals = xcalloc((size_t)t->ncols + 1, sizeof *k.vals);
+    int nl;
+    int64_t *gone = logged(t, &nl);
+    size_t m = 0;
+    bool ok = true;
+    for (size_t r = 0; r < n && ok; r++) {
+        uint64_t lo = 0, hi = all;
+        k.row = rows[r];
+        while (lo < hi && ok) {
+            const uint64_t mid = lo + (hi - lo) / 2;
+            ok = bt_slice(db->pager, t->root, mid, 1, key_at, &k);
+            if (k.cmp < 0) lo = mid + 1;
+            else hi = mid;
+        }
+        k.row = NULL;
+        bool left = false;
+        for (uint64_t p = lo; p && ok && !left; p--) {
+            ok = bt_slice(db->pager, t->root, p - 1, 1, key_at, &k);
+            left = !among(gone, nl, k.rowid);
+            if (ok && left) out[m++] = k.rowid;
+        }
+        left = false;
+        for (uint64_t p = lo; p < all && ok && !left; p++) {
+            ok = bt_slice(db->pager, t->root, p, 1, key_at, &k);
+            left = !among(gone, nl, k.rowid);
+            if (ok && left) out[m++] = k.rowid;
+        }
+    }
+    free(gone);
+    free(k.vals);
+    arena_free(&k.a);
+    return ok ? m : SIZE_MAX;
 }
 
 void cold_write_settle(Db *db, Table *t) {

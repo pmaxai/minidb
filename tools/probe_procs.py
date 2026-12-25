@@ -179,7 +179,7 @@ def run_round(binary, seed, steps):
         elif op < 0.14:
             name = f"t{r.randint(0, 3)}"
             if st is not None and name in st:
-                if s.txn and name not in m.branches[s.branch]:
+                if s.txn and name not in m.branches.get(s.branch, {}):
                     continue  # (created and dropped: maybe nothing is left to commit)
                 write(s, f"DROP TABLE {name}", lambda x: [x.pop(name), None][1])
             elif not lost:

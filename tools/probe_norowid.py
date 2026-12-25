@@ -5,7 +5,7 @@ IGNORE), upserts, UPDATEs also of the key, DELETE, transactions, triggers;
 queries without ORDER BY too, whose rows come in key order (or the index's
 SQLite reads). After the changes: all rows as they come, integrity_check.
 
-usage: tools/probe_norowid.py [--bin B] [--seed S] [--rounds N] [--steps N] [--file] [--rows N]"""
+usage: tools/probe_norowid.py [--bin B] [--seed S] [--rounds N] [--steps N] [--file] [--rows N] [--plain]"""
 import argparse
 import json
 import os
@@ -99,6 +99,10 @@ def script(r, steps, rows):
     return s + ["SELECT * FROM t;", "SELECT * FROM t ORDER BY a, b;", "SELECT * FROM log;", "PRAGMA index_list(t);", "PRAGMA table_info(t);", "PRAGMA integrity_check;"]
 
 
+def loose(rows):
+    return sorted(repr([sorted(x.split(",")) if isinstance(x, str) else x for x in r]) for r in rows)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", default="./minidb")
@@ -108,10 +112,13 @@ def main():
     ap.add_argument("--rows", type=int, default=0, help="so many rows at the start")
     ap.add_argument("--file", action="store_true")
     ap.add_argument("--schema", action="store_true", help="print the table of a difference too")
+    ap.add_argument("--plain", action="store_true", help="for tools/procs_shell.py: without changes(), rows compared without their order (integrity_check looks at it after each change)")
     a = ap.parse_args()
     asked = failed = differ = order = 0
     for seed in range(a.seed, a.seed + a.rounds):
         s = script(random.Random(seed), a.steps, a.rows)
+        if a.plain: # (which rows a LIMIT without ORDER BY takes depends on the way they are read)
+            s = [x for q in s if not q.startswith("SELECT changes()") and "LIMIT" not in q for x in ([q] if q.startswith("SELECT") else [q, "PRAGMA integrity_check;"])]
         db = sqlite3.connect(":memory:", isolation_level=None)
         with tempfile.TemporaryDirectory() as d:
             run = subprocess.run([a.bin, "--json"] + ([os.path.join(d, "t.db")] if a.file else []), input="\n".join(s) + "\n", capture_output=True, text=True)
@@ -130,7 +137,7 @@ def main():
                 failed += 1
                 same = got["error"]["message"] == want or "constraint failed" in want
             else:
-                same = got["ok"] and got.get("rows", []) == want
+                same = got["ok"] and (got.get("rows", []) == want or (a.plain and loose(got.get("rows", [])) == loose(want)))
             if not same:
                 differ += 1
                 order += got["ok"] and not isinstance(want, str) and sorted(map(repr, got.get("rows", []))) == sorted(map(repr, want))

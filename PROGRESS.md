@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-25 05:30 UTC
+Updated: 2026-12-25 06:20 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (05:30 UTC 25 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (06:20 UTC 25 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,10 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 06:20 UTC (25 Dec) changes of WITHOUT ROWID tables in a process each read only the rows
+  around them (17-30 -> 0.2-0.6 ms at 200,000 rows). Fix: an UPDATE of the PRIMARY KEY of
+  such a table with a trigger stopped after about 20 rows. tools/small_limits.sh runs five
+  more probes with a process per statement against sqlite3.
 - 06:10 UTC (25 Dec) exp/index_numbers-idle merged as default (CREATE VECTOR INDEX after a
   bulk load and a pause: 43 -> 1.4 ms at 200,000 rows). Fix: escapes in the keys of JSON
   paths and of `->` as in sqlite3.
@@ -61,14 +65,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   exp/vector_text-digits merged as default (vectors in answers 3x, as text 16x faster,
   the same bytes). EXISTS over joins as a set (512 -> 134 ms on a file), ORDER BY
   created DESC, id LIMIT 20 of rows in time order 58 -> 38 ms.
-- 21:40 UTC (24 Dec) writes of a process per statement (cold_write.c, cold_txn.c,
-  table_for_def): with subqueries, FROM, SELECT, without an index and in transactions
-  they read what they need of a large table (30-70 -> 3-9 ms at 200,000 rows), RENAME,
-  DROP INDEX and ADD COLUMN no row (34-209 -> 3-7 ms). Two bad bugs on the way, both
-  from 21 Dec: UPDATE … FROM on a table that was not read yet changed nothing or
-  crashed; INSERT … SELECT from such a table stored damaged texts if a foreign key or
-  a trigger ran a statement between. tools/probe_cold_write.py has transactions,
-  foreign keys, FROM; unittests/file tests several processes on one file.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

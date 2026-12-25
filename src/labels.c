@@ -78,6 +78,13 @@ static size_t place_of(const Table *t, const TableKey *k, const Value *row, size
     return lo;
 }
 
+Row *labels_row(Table *t, const Value *row) {
+    const TableKey *k = labels_key(t);
+    if (t->unsorted) table_sort_rows(t);
+    const size_t p = place_of(t, k, row, 0);
+    return p < t->rows.len && labels_compare(t, k, t->rows.items[p]->vals, row) == 0 ? t->rows.items[p] : NULL;
+}
+
 /* Labels for the m rows order[0 … m) that all come before row p; false: there is no room. */
 static bool between(const Table *t, size_t p, const size_t *order, size_t m, int64_t *labels) {
     const int64_t n = (int64_t)m;
@@ -116,14 +123,14 @@ static void spread(Table *t, size_t n) {
     table_touch(t);
 }
 
-void labels_find(Table *t, Value **rows, const bool *need, size_t n, bool same, int64_t *labels, Arena *a) {
+bool labels_find(Table *t, Value **rows, const bool *need, size_t n, bool same, int64_t *labels, Arena *a) {
     const TableKey *k = labels_key(t);
     if (t->unsorted) table_sort_rows(t);
     size_t *order = arena_alloc_raw(a, sizeof *order * (n + 1)), m = 0;
     for (size_t i = 0; i < n; i++) {
         if (!need || need[i]) order[m++] = i;
     }
-    if (!k || !m) return;
+    if (!k || !m) return true;
     New w = {t, k, rows};
     if (m > 1) sort_with(order, m, sizeof *order, by_key, &w);
     size_t *place = arena_alloc_raw(a, sizeof *place * (m + 1));
@@ -140,10 +147,12 @@ void labels_find(Table *t, Value **rows, const bool *need, size_t n, bool same, 
             while (j < m && place[j] == p && !(same && p < t->rows.len && labels_compare(t, k, t->rows.items[p]->vals, rows[order[j]]) == 0)) j++;
             ok = between(t, p, order + i, j - i, labels);
         }
-        if (ok) return;
+        if (ok) return true;
+        if (t->partial) return false;
         for (size_t i = 0; i < n; i++) { /* (they may lie in the rows that go now) */
             for (int c = 0; c <= t->ncols; c++) rows[i][c] = value_copy(a, rows[i][c]);
         }
         spread(t, m);
     }
+    return true;
 }

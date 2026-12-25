@@ -171,7 +171,11 @@ the new root, still not read. `DELETE` without WHERE needs no rows at all.
 Subqueries, `UPDATE … FROM` (whose join runs first and names the rows) and
 `INSERT … SELECT` read the table as it was (`cold_write_source`), since they
 are done before the first row changes; a SET whose subquery reads the table
-that changes, OR FAIL / OR ROLLBACK and WITHOUT ROWID tables read it whole.
+that changes and OR FAIL / OR ROLLBACK read it whole. In a WITHOUT ROWID table
+the rows lie in the order of the key: a new one's place is found by a binary
+search in the tree, and the rows before and behind it tell its label
+(`cold_neighbours`); an UPDATE of the key, or no label left between two rows,
+reads the table.
 In a transaction the stand-in stays after its statement (`cold_txn.c`): the
 table is cold, but has the rows changed so far, whose rowids its change log
 names (`Table.part`). The next write at the same level of savepoints adds

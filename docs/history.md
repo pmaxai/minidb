@@ -1749,6 +1749,14 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 21:40 UTC (24 Dec) writes of a process per statement (cold_write.c, cold_txn.c,
+  table_for_def): with subqueries, FROM, SELECT, without an index and in transactions
+  they read what they need of a large table (30-70 -> 3-9 ms at 200,000 rows), RENAME,
+  DROP INDEX and ADD COLUMN no row (34-209 -> 3-7 ms). Two bad bugs on the way, both
+  from 21 Dec: UPDATE … FROM on a table that was not read yet changed nothing or
+  crashed; INSERT … SELECT from such a table stored damaged texts if a foreign key or
+  a trigger ran a statement between. tools/probe_cold_write.py has transactions,
+  foreign keys, FROM; unittests/file tests several processes on one file.
 - 18:20 UTC (24 Dec) joins and lookups of a process per query (cold_join.c, lead.c,
   cold_index.c): ORDER BY … LIMIT of a join, also with GROUP BY, begins with the
   first rows of the table it orders by (200,000 posts: 38-295 -> 0.1-3 ms), counts

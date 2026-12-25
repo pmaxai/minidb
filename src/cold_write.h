@@ -37,6 +37,9 @@ Table *cold_write_begin(Db *db, const Stmt *st, bool inner);
  * is ended by cold_write_done before the next begins. */
 Table *cold_write_noted(Db *db);
 Table *cold_write_action(Db *db, const char *table);
+/* Would u change the PRIMARY KEY of t, a WITHOUT ROWID table? Its rows may
+ * get other places then: it is read whole. */
+bool cold_write_moves(const Table *t, const Update *u);
 /* Is it likely that cold_write_action says yes for n rows, one by one? */
 bool cold_write_few(Db *db, const Table *t, size_t n);
 /* … t gets the row with this rowid; the rows whose column col is one of the keys. */
@@ -69,6 +72,11 @@ bool cold_update_rows(Db *db, Table *t, Value *const *rows, size_t n, const bool
  * they are cold tables again. */
 struct Need;
 bool cold_write_more(Db *db, Table *t, const struct Need *need);
+/* The rowids of the rows in t's file before and behind the places of new
+ * rows in a WITHOUT ROWID table, but for those that t's changes name (then
+ * the next ones), and of the rows with their keys: into out (2 * n);
+ * SIZE_MAX: not worth it. */
+size_t cold_neighbours(Db *db, const Table *t, Value *const *rows, size_t n, int64_t *out);
 /* A kept one that a snapshot has: its copy at this level of savepoints, in the catalog. */
 Table *cold_part_copy(Db *db, Table *t);
 bool cold_write_complete(Db *db, Table *t);

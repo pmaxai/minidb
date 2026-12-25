@@ -1,0 +1,50 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6000}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6000}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5000}
+{"ok": true, "changes": 9000}
+{"ok": true, "changes": 4}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["ns", "k", "v", "n"], "rows": [["a", "first", "before", 10003], ["n7", "key1", "between", 10001], ["n7", "key10", "between", 10002], ["z", "last", "behind", 10004]]}
+{"ok": true, "columns": ["sensor", "ts", "v"], "rows": [[7, 0, 1.5], [7, 7, 1.75], [7, 8, 2.5], [7, 27, 6.75]]}
+{"ok": true, "columns": ["sensor", "ts", "v"], "rows": [[20, 1, 0.5], [19, 19, 4.75]]}
+{"ok": false, "error": {"code": "primary_key_violation", "message": "UNIQUE constraint failed: kv.ns, kv.k", "line": 1, "column": 1, "hint": "table kv already has a row with kv.ns, kv.k = \"n7\", \"key57\""}}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: kv.n", "line": 2, "column": 1, "hint": "table kv already has a row with kv.n = 57"}}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: kv.n", "line": 7, "column": 1, "hint": "table kv already has a row with kv.n = 20004"}}
+{"ok": true, "changes": 22}
+{"ok": true, "changes": 245}
+{"ok": true, "columns": ["ns", "k", "v", "n"], "rows": [["n3", "key3", "set", 20004], ["n7", "key57", "replaced", 20002], ["n7", "key57x", "fresh", 20001], ["n8", "other", "replaces two", 58], ["n9", "key59", "upvalue 59", 59], ["n9", "key59y", "in", 20003]]}
+{"ok": true, "columns": ["count(*)", "sum(n)", "min(k)", "max(k)"], "rows": [[98, 327642, "key2004", "key954"]]}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "primary_key_violation", "message": "UNIQUE constraint failed: r.sensor, r.ts", "line": 2, "column": 1, "hint": "table r already has a row with r.sensor, r.ts = 5, 5"}}
+{"ok": true, "changes": 50}
+{"ok": true, "changes": 40}
+{"ok": true, "changes": 40}
+{"ok": true, "columns": ["count(*)", "min(ts)", "max(ts)"], "rows": [[330, -99, 5985]]}
+{"ok": true, "changes": 5}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["ts", "v"], "rows": [[-99, 0.0], [-98, 0.0], [-97, 0.0], [-96, 0.0], [-95, 0.0]]}
+{"ok": true, "columns": ["ts", "v"], "rows": [[100086, 21.5], [100066, 16.5], [100046, 11.5], [100026, 6.5], [100006, 1.5], [5986, 1496.5]]}
+{"ok": true, "columns": ["integrity_check"], "rows": [["ok"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "primary_key_violation", "message": "UNIQUE constraint failed: member.who, member.grp", "line": 4, "column": 1, "hint": "table member already has a row with member.who, member.grp = 7000, 0"}}
+{"ok": false, "error": {"code": "check_violation", "message": "FOREIGN KEY constraint failed", "line": 5, "column": 1, "hint": "a row of member would have who = 77, but person has no such row by its column id: insert that first, or delete or change the row of member"}}
+{"ok": true, "columns": ["who", "grp"], "rows": [[76, 0], [76, 1], [79, 0], [79, 1], [7000, 0], [7000, 1]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 300}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "min(what)", "max(what)"], "rows": [[300, "1009>-1009", "9>-9"]]}
+{"ok": true, "columns": ["count(*)", "min(ts)", "max(ts)", "sum(ts)"], "rows": [[300, -5989, -9, -899700]]}
+{"ok": true, "columns": ["k", "v"], "rows": [["key5707", "value 5707"], ["key5757", "value 5757"], ["key57a", "x"], ["key57a+", "by trigger"], ["key57x", "fresh"]]}
+{"ok": true, "columns": ["integrity_check"], "rows": [["ok"]]}

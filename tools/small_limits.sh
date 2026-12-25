@@ -28,6 +28,9 @@ for b in fast check; do
         echo "failures: $keep"
     }
     tail -n 2 "$tmp/run.log"
+    for p in "norowid --rows 60" "norowid --rows 300" "triggers" "fkeys" "fkeys --triggers" "upsert"; do # (each statement in a process of its own, against sqlite3)
+        MINIDB_BIN="$tmp/$b" python3 tools/probe_${p%% *}.py $(echo "$p " | cut -d" " -f2-) --bin "$PWD/tools/procs_shell.py" --file --plain --rounds "$secs" --seed "$RANDOM" | tail -n 3
+    done
     python3 tools/probe_procs.py --bin "$tmp/$b" --rounds "$rounds" --seed "$secs" | tail -n 3
     python3 tools/probe_server.py --bin "$tmp/$b" --clients 8 --seconds "$secs" | tail -n 3
     python3 tools/probe_vec_cold.py --bin "$tmp/$b" --rounds "$secs" --seed 77 | tail -n 3

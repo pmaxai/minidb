@@ -344,11 +344,6 @@ int8 copy up to date, which it does not use.
 memmove, positions instead of slots because scans read it in order.
 
 ## Ideas
-- vector_index: **an index's numbers measured again in idle time** (from
-  exp/index_numbers-idle, 2026-12-25): as a table grows by an eighth or so, one INSERT
-  of 1,000 vectors in thirty takes 90-105 ms instead of 5 (200,000 rows; `ivf_est_added`,
-  ivf_rank's calibration), unless a search came between. It could wait for a moment
-  without input.
 - storage: **ADD COLUMN … DEFAULT without writing rows** (2026-12-24): 200 ms at
   200,000 rows (sqlite3 1.3). The catalog record would keep the value for rows
   that end before the column, and every reader of stored rows (9 places) use it;
@@ -3791,6 +3786,9 @@ All answers the same. tests/bench.py shows it only in its first run with a seed,
 computes the true answers between load and index.
 Decision: new default: the work moves to where nobody waits. Weakness: a bulk load of
 vectors that never get an index costs 30-75 ms of both cores once, while nothing comes.
+(The proposal also names INSERTs of 1,000 vectors of which one in thirty takes 90-105 ms
+instead of 5: that is no measuring, the rows that waited until they were an eighth of the
+table are placed, 3 us each; in a moment without input that happens before.)
 
 ## storage: what one change starts, in a process of its own (2026-12-25, main)
 Statements with foreign keys' actions, triggers and upserts read their tables whole in
@@ -3819,8 +3817,14 @@ Found on the way: a multi-row upsert that names `rowid` in a table without INTEG
 PRIMARY KEY ignored the rowids given (upsert_bulk.c); the keys of deferred foreign keys
 noted by a statement that failed were looked at by COMMIT; `INSERT INTO ft(ft, …) SELECT
 'delete', …` was an unknown column.
-Still whole: WITHOUT ROWID tables (18-29 ms at 200,000 rows; sqlite3 1), ADD COLUMN with a
-DEFAULT.
+WITHOUT ROWID tables, too (25 Dec 06:15 UTC): a new row's place by a binary search in the
+tree, which is in the key's order, its label between those of its neighbours: 17-30 ->
+0.2-0.6 ms at 200,000 rows (1). Found by the wider probe, wrong since triggers on such
+tables exist (22 Dec): an UPDATE of the PRIMARY KEY of more than about 20 rows that lie
+together, with a trigger, changed only the first of them (all rows get new labels when no
+number is left between two, and the statement had noted the old ones; rows are followed
+by their key now, as SQLite does).
+Still whole: ADD COLUMN with a DEFAULT (150 ms; 1.4).
 
 ## Rows put together (2026-12-25): the table's rows as they were
 | Area | Method | Status | Key numbers | Branch or commit |

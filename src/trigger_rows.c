@@ -8,6 +8,7 @@
 #include "astwalk.h"
 #include "cold_write.h"
 #include "fkey.h"
+#include "labels.h"
 #include "store.h"
 
 static Table *writable(Db *db, const char *name, DbError *err) {
@@ -37,10 +38,20 @@ static void own_close(Db *db, Own *o, bool ok) {
     o->cold = NULL;
 }
 
-/* The row with this rowid; NULL: none, or *ok = false. */
-static Row *own_row(Db *db, Own *o, int64_t rowid, bool *ok, DbError *err) {
-    if (o->cold) *ok = cold_write_rowid(db, o->cold, rowid, err);
-    return *ok ? row_with_rowid(o->t, rowid) : NULL;
+/* A row that a statement has found. In a WITHOUT ROWID table its number is a
+ * label, which it may lose while others change (labels.h): its key counts. */
+typedef struct At {
+    int64_t rowid;
+    const Value *key; /* all columns, only those of the PRIMARY KEY are filled in; NULL: by rowid */
+} At;
+
+/* That row; NULL: it is not there any more, or *ok = false. */
+static Row *own_row(Db *db, Own *o, const At *at, bool *ok, DbError *err) {
+    if (o->cold) *ok = cold_write_rowid(db, o->cold, at->rowid, err); /* (labels stay in a table that is not read) */
+    if (!*ok) return NULL;
+    if (at->key && !o->cold) return labels_row(o->t, at->key);
+    Row *row = row_with_rowid(o->t, at->rowid);
+    return row && at->key && labels_compare(o->t, labels_key(o->t), row->vals, at->key) ? NULL : row;
 }
 
 /* A row that was just stored. */
@@ -238,8 +249,32 @@ bool trig_insert(Db *db, InsertBuf *b, const TrigSet *s, Output *out, DbError *e
 }
 
 typedef struct Found {
-    VEC(int64_t) ids;
+    VEC(At) rows;
+    Arena *a;          /* keys go there */
+    const TableKey *k; /* WITHOUT ROWID: the PRIMARY KEY, */
+    int ncols;         /* … and the table's columns */
 } Found;
+
+/* The key in vals, a row of the PRIMARY KEY's columns. */
+static const Value *key_of(Arena *a, const TableKey *k, int ncols, const Value *vals) {
+    Value *key = arena_alloc(a, sizeof *key * (size_t)(ncols + 1));
+    for (int j = 0; j < k->n; j++) key[k->cols[j]] = value_copy(a, vals[j]);
+    return key;
+}
+
+/* cols[at …] for the PRIMARY KEY of the table called name, if it is WITHOUT
+ * ROWID; how many columns. */
+static int key_columns(Db *db, const char *name, const char *alias, uint32_t off, ResultCol *cols) {
+    const Table *t = catalog_find(&db->catalog, name);
+    const TableKey *k = t && t->norowid ? labels_key(t) : NULL;
+    for (int j = 0; k && j < k->n; j++) {
+        Expr *e = arena_alloc(&db->stmt_arena, sizeof *e);
+        const char *c = t->cols[k->cols[j]].name;
+        *e = (Expr){.kind = EX_COLUMN, .name = arena_strndup(&db->stmt_arena, c, strlen(c)), .table = alias, .off = off};
+        cols[j] = (ResultCol){e, NULL, "key"};
+    }
+    return k ? k->n : 0;
+}
 
 static bool found_begin(RowSink *k, int ncols, const char *const *names) {
     (void)k, (void)ncols, (void)names;
@@ -248,12 +283,12 @@ static bool found_begin(RowSink *k, int ncols, const char *const *names) {
 
 static bool found_row(RowSink *k, const Value *vals) {
     Found *f = k->ud;
-    if (vals[0].type == VT_INT) vec_push(&f->ids, vals[0].u.i);
+    if (vals[0].type == VT_INT) vec_push(&f->rows, ((At){vals[0].u.i, f->k ? key_of(f->a, f->k, f->ncols, vals + 1) : NULL}));
     return true;
 }
 
 static int by_id(const void *a, const void *b) {
-    const int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
+    const int64_t x = ((const At *)a)->rowid, y = ((const At *)b)->rowid;
     return (x > y) - (x < y);
 }
 
@@ -263,13 +298,19 @@ static bool find_rows(Db *db, const char *table, const char *alias, char schema,
     Nest n;
     nest_begin(db, &n, false);
     Arena *a = &db->stmt_arena;
-    ResultCol col = {rowid_of(a, NULL, off), NULL, "rowid"};
+    const Table *t = catalog_find(&db->catalog, table);
+    f->a = &n.arena; /* (the outer statement's) */
+    f->k = t && t->norowid ? labels_key(t) : NULL;
+    f->ncols = t ? t->ncols : 0;
+    ResultCol *cols = arena_alloc(a, sizeof *cols * (size_t)(f->ncols + 2));
+    cols[0] = (ResultCol){rowid_of(a, NULL, off), NULL, "rowid"};
+    const int ncols = 1 + key_columns(db, table, NULL, off, cols + 1);
     FromItem from = {.name = table, .alias = alias, .off = off, .schema = schema};
-    Select q = {.off = off, .cols = &col, .ncols = 1, .from = &from, .nfrom = 1, .where = ast_copy_expr(a, where, NULL, NULL)};
+    Select q = {.off = off, .cols = cols, .ncols = ncols, .from = &from, .nfrom = 1, .where = ast_copy_expr(a, where, NULL, NULL)};
     RowSink sink = {.begin = found_begin, .row = found_row, .ud = f, .err = err};
     const bool ok = run_select(db, &q, &sink, err, NULL);
     nest_end(db, &n);
-    if (f->ids.len > 1) qsort(f->ids.items, f->ids.len, sizeof *f->ids.items, by_id);
+    if (f->rows.len > 1) qsort(f->rows.items, f->rows.len, sizeof *f->rows.items, by_id);
     return ok;
 }
 
@@ -337,16 +378,17 @@ static bool set_values(Db *db, Table *t, const Update *u, const Row *row, Update
 }
 
 /* UPDATE of one row: BEFORE triggers, the change, AFTER triggers. */
-static bool update_one(Db *db, const Update *u, const char *name, const TrigSet *s, bool whole, int64_t rowid, uint32_t off, long long *changes, DbError *err) {
+static bool update_one(Db *db, const Update *u, const char *name, const TrigSet *s, bool whole, const At *at, uint32_t off, long long *changes, DbError *err) {
     Own o;
     bool ok = true, skip = false;
     if (!own_open(db, name, whole, &o, err)) return false;
     const bool cold = o.cold != NULL;
-    Row *old = own_row(db, &o, rowid, &ok, err);
+    Row *old = own_row(db, &o, at, &ok, err);
     if (old) row_ref(old);
     own_close(db, &o, ok);
     if (!old) return ok; /* (a trigger deleted it) */
     Table *t = o.t;
+    const int64_t rowid = old->rowid;
     const TrigRow was = trig_row(db, t, old->vals, v_int(rowid));
     Update one;
     ok = set_values(db, t, u, old, &one, err);
@@ -356,7 +398,9 @@ static bool update_one(Db *db, const Update *u, const char *name, const TrigSet 
     }
     if (ok && !skip && (cold || s->n[TR_BEFORE])) {
         ok = own_open(db, name, whole, &o, err);
-        if (ok && !own_row(db, &o, rowid, &ok, err)) skip = true;
+        const Row *row = ok ? own_row(db, &o, at, &ok, err) : NULL;
+        if (ok && !row) skip = true;
+        if (row && row->rowid != rowid) one.where = is_rowid(&db->stmt_arena, row->rowid, u->table_off); /* (another label) */
         if (!ok || skip) own_close(db, &o, ok);
     }
     if (ok && !skip) {
@@ -415,12 +459,13 @@ static bool from_rows(Db *db, const Update *u, FromRows *f, DbError *err) {
     if (q->nfrom && !from[1].on && from[1].join == JOIN_INNER && !from[1].natural) from[1].join = JOIN_CROSS, from[1].comma = true;
     q->from = from;
     q->nfrom++;
-    q->cols = arena_alloc(a, sizeof *q->cols * (size_t)(u->n + 2));
+    const Table *t = catalog_find(&db->catalog, u->table);
+    q->cols = arena_alloc(a, sizeof *q->cols * (size_t)(u->n + (t ? t->ncols : 0) + 2));
     q->cols[0] = (ResultCol){rowid_of(a, u->alias ? u->alias : u->table, u->table_off), NULL, "rowid"};
     for (int i = 0; i < u->n; i++) q->cols[1 + i] = (ResultCol){c->exprs[i], NULL, u->cols[i]};
-    q->ncols = 1 + u->n;
+    q->ncols = 1 + u->n + key_columns(db, u->table, u->alias ? u->alias : u->table, u->table_off, q->cols + 1 + u->n);
     q->where = c->where;
-    *f = (FromRows){.a = a, .n = u->n};
+    *f = (FromRows){.a = a, .n = q->ncols - 1};
     RowSink sink = {.begin = found_begin, .row = from_row, .ud = f, .err = err};
     return run_select(db, q, &sink, err, NULL);
 }
@@ -444,7 +489,9 @@ static bool update_from(Db *db, Update *u, const char *name, const TrigSet *s, b
             one.exprs[i] = arena_alloc(&db->stmt_arena, sizeof(Expr));
             *one.exprs[i] = (Expr){.kind = EX_LITERAL, .lit = v[1 + i], .off = u->exprs[i]->off};
         }
-        ok = update_one(db, &one, name, s, whole, v[0].u.i, off, changes, err);
+        const Table *t = catalog_find(&db->catalog, name);
+        const At at = {v[0].u.i, f.n > u->n ? key_of(&db->stmt_arena, labels_key(t), t->ncols, v + 1 + u->n) : NULL};
+        ok = update_one(db, &one, name, s, whole, &at, off, changes, err);
         nest_end(db, &n);
     }
     vec_free(&f.rows);
@@ -454,7 +501,8 @@ static bool update_from(Db *db, Update *u, const char *name, const TrigSet *s, b
 bool trig_update(Db *db, Update *u, const TrigSet *s, uint32_t off, Output *out, DbError *err) {
     long long changes = 0;
     const char *name = u->table;
-    const bool whole = u->conflict == OC_REPLACE;
+    const Table *t = catalog_find(&db->catalog, name);
+    const bool whole = u->conflict == OC_REPLACE || (t && cold_write_moves(t, u));
     trig_start(db);
     if (u->from) {
         const bool done = update_from(db, u, name, s, whole, off, &changes, err);
@@ -462,21 +510,21 @@ bool trig_update(Db *db, Update *u, const TrigSet *s, uint32_t off, Output *out,
     }
     Found f = {0};
     bool ok = find_rows(db, name, u->alias, u->schema, u->table_off, u->where, &f, err);
-    if (ok && !f.ids.len) { /* (changes nothing, but looks at the names) */
+    if (ok && !f.rows.len) { /* (changes nothing, but looks at the names) */
         Own o;
         bool reads = whole || expr_has_subquery(u->where);
         for (int i = 0; i < u->n; i++) reads |= expr_has_subquery(u->exprs[i]);
         ok = own_open(db, name, reads, &o, err);
         if (ok) ok = update_rows(db, u, off, out, err), own_close(db, &o, ok);
     }
-    if (!whole) own_many(db, name, f.ids.len);
-    for (size_t i = 0; i < f.ids.len && ok; i++) {
+    if (!whole) own_many(db, name, f.rows.len);
+    for (size_t i = 0; i < f.rows.len && ok; i++) {
         Nest n;
         nest_begin(db, &n, true);
-        ok = update_one(db, u, name, s, whole, f.ids.items[i], off, &changes, err);
+        ok = update_one(db, u, name, s, whole, &f.rows.items[i], off, &changes, err);
         nest_end(db, &n);
     }
-    vec_free(&f.ids);
+    vec_free(&f.rows);
     return trig_finish(db, ok, changes, out, err);
 }
 
@@ -486,13 +534,13 @@ bool trig_delete(Db *db, Delete *d, const TrigSet *s, Output *out, DbError *err)
     Found f = {0};
     trig_start(db);
     bool ok = find_rows(db, name, d->alias, d->schema, d->table_off, d->where, &f, err);
-    own_many(db, name, f.ids.len);
-    for (size_t i = 0; i < f.ids.len && ok; i++) {
+    own_many(db, name, f.rows.len);
+    for (size_t i = 0; i < f.rows.len && ok; i++) {
         Nest n;
         nest_begin(db, &n, true);
         Own o;
         ok = own_open(db, name, false, &o, err);
-        Row *row = ok ? own_row(db, &o, f.ids.items[i], &ok, err) : NULL;
+        Row *row = ok ? own_row(db, &o, &f.rows.items[i], &ok, err) : NULL;
         if (row) row_ref(row);
         const Table *t = o.t;
         own_close(db, &o, ok);
@@ -502,11 +550,12 @@ bool trig_delete(Db *db, Delete *d, const TrigSet *s, Output *out, DbError *err)
             ok = trig_fire(db, s, TR_BEFORE, NULL, &was, OC_NONE, &skip, err);
             if (ok && !skip) ok = own_open(db, name, false, &o, err);
             if (ok && !skip) {
+                const Row *now = s->n[TR_BEFORE] ? own_row(db, &o, &f.rows.items[i], &ok, err) : row; /* (it may have another label) */
                 Delete one = *d;
-                one.where = is_rowid(&db->stmt_arena, row->rowid, d->table_off);
+                one.where = is_rowid(&db->stmt_arena, now ? now->rowid : row->rowid, d->table_off);
                 Output count;
                 out_init(&count, NULL, true);
-                ok = delete_rows(db, &one, &count, err);
+                ok = ok && (!now || delete_rows(db, &one, &count, err));
                 changes += count.changes;
                 const bool done = ok && count.changes > 0;
                 out_free(&count);
@@ -518,6 +567,6 @@ bool trig_delete(Db *db, Delete *d, const TrigSet *s, Output *out, DbError *err)
         }
         nest_end(db, &n);
     }
-    vec_free(&f.ids);
+    vec_free(&f.rows);
     return trig_finish(db, ok, changes, out, err);
 }

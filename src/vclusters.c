@@ -26,8 +26,8 @@ bool vector_scan_codes(void) {
 static bool on(void) { return strcmp(default_method("vector_scan"), "clusters") == 0; }
 
 /* Lists made by k-means over some rows fit until the table is four times
- * as large. Rows are placed when a 32nd of all waits for that, so that
- * no search has to place many. */
+ * as large. Rows are placed when an eighth of all waits for that (or no
+ * input comes: vectors_idle), so that no search has to place many. */
 void ivf_grow(CacheSet *cs, struct Ivf **slot, const Table *t, int col, bool l2, bool codes) {
     const size_t n = t->rows.len;
     if (*slot && n >= MIN_ROWS && ivf_made_rows(*slot) * 4 <= n) {
