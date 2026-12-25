@@ -20,6 +20,7 @@
 #include "strbuf.h"
 #include "util.h"
 
+#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -563,21 +564,34 @@ static bool fn_json_quote(EvalCtx *ctx, const Expr *call, int argc, Value *argv,
     return true;
 }
 
+/* The path that x -> t stands for: '$…' itself, '[2]' is '$[2]', a label
+ * '$.label' (letters and digits) or '$."label"'. */
+static Value arrow_path(Arena *a, Value t, bool *word) {
+    *word = false;
+    if (t.n == 0 || t.u.s[0] == '$') return t; /* ('': a bad path, as SQLite) */
+    size_t i = 0;
+    while (i < t.n && isalnum((unsigned char)t.u.s[i])) i++;
+    *word = i == t.n;
+    const bool index = t.n >= 3 && t.u.s[0] == '[' && t.u.s[t.n - 1] == ']';
+    const char *before = *word ? "$." : index ? "$" : "$.\"", *after = *word || index ? "" : "\"";
+    const size_t nb = strlen(before), na = strlen(after);
+    char *p = arena_alloc_raw(a, nb + t.n + na + 1);
+    memcpy(p, before, nb);
+    memcpy(p + nb, t.u.s, t.n);
+    memcpy(p + nb + t.n, after, na);
+    return v_text(p, (uint32_t)(nb + t.n + na));
+}
+
 bool json_arrow(EvalCtx *ctx, const Expr *e, Value left, Value right, bool sql, Value *out) {
     *out = v_null();
     bool isnull;
-    const Value given = right;
-    if (right.type == VT_TEXT && right.n >= 3 && right.u.s[0] == '[' && right.u.s[right.n - 1] == ']') { /* '[2]' is '$[2]' */
-        char *p = arena_alloc_raw(ctx->arena, (size_t)right.n + 1);
-        p[0] = '$';
-        memcpy(p + 1, right.u.s, right.n);
-        right = v_text(p, right.n + 1);
-    }
-    if (left.type == VT_TEXT && ((right.type == VT_INT && right.u.i >= 0) || (right.type == VT_TEXT && right.n))) {
+    bool word = false;
+    const Value given = right.type == VT_NULL || right.type == VT_INT ? right : value_to_text(ctx->arena, right);
+    const Value path = given.type == VT_TEXT ? arrow_path(ctx->arena, given, &word) : v_null();
+    if (left.type == VT_TEXT && ((right.type == VT_INT && right.u.i >= 0) || path.type == VT_TEXT)) {
         SkimStep step[SKIM_STEPS];
-        const bool path = right.type == VT_TEXT && right.u.s[0] == '$';
-        if (!path) step[0] = right.type == VT_INT ? (SkimStep){NULL, (size_t)right.u.i} : (SkimStep){right.u.s, right.n};
-        if (skimmed(ctx, NULL, left, step, path ? json_skim_path(right.u.s, right.n, step) : 1, !sql, out)) return true;
+        step[0] = right.type == VT_INT ? (SkimStep){NULL, (size_t)right.u.i} : (SkimStep){given.u.s, given.n};
+        if (skimmed(ctx, NULL, left, step, right.type == VT_INT || word ? 1 : json_skim_path(path.u.s, path.n, step), !sql, out)) return true;
     }
     Jv *j = arg_json(ctx, e, left, &isnull);
     if (isnull) return true;
@@ -590,14 +604,9 @@ bool json_arrow(EvalCtx *ctx, const Expr *e, Value left, Value right, bool sql, 
             if (ix >= 0 && ix < (int64_t)j->nk) v = j->kids[ix];
         }
     } else {
-        Value t = value_to_text(ctx->arena, right);
-        if (t.n == 0 || t.u.s[0] == '$') { /* ('': a bad path, as SQLite) */
-            const JvRc rc = jv_find(j, t.u.s, t.n, &v);
-            if (rc == JV_PATHERR) return bad_path(ctx, e, given.type == VT_TEXT ? given : t);
-            if (rc != JV_FOUND) v = NULL;
-        } else {
-            v = jv_get_key(j, t.u.s, t.n); /* a label */
-        }
+        const JvRc rc = jv_find(j, path.u.s, path.n, &v);
+        if (rc == JV_PATHERR) return bad_path(ctx, e, given);
+        if (rc != JV_FOUND) v = NULL;
     }
     if (!v) return true;
     *out = sql ? jv_to_sql(ctx->arena, v) : json_result(ctx, NULL, v);

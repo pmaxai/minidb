@@ -206,7 +206,9 @@ int json_skim_path(const char *path, size_t n, SkimStep *step) {
                 p = q + 1;
                 continue;
             }
-            while (q < end && *q != '.' && *q != '[') q++;
+            for (; q < end && *q != '.' && *q != '['; q++) {
+                if (*q == '\\') return -1;
+            }
             if (q == p) return -1;
             step[k++] = (SkimStep){p, (size_t)(q - p)};
             p = q;

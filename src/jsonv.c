@@ -689,35 +689,49 @@ Jv *jv_from_sql(Arena *a, Value v, bool is_json) {
 /* ---- paths (parsed step by step while walking, as SQLite does: a
  * malformed step is an error only when the walk reaches it) ---- */
 
-/* Does object key k (escaped content) equal key[0..klen)? */
-static bool key_eq(const Jv *k, const char *key, size_t klen) {
-    if (k->n == klen && memcmp(k->s, key, klen) == 0) return true;
-    if (!memchr(k->s, '\\', k->n)) return false;
+/* A key as a path names it. */
+typedef struct PathKey {
+    const char *s; /* as written; */
+    size_t n;
+    Jv *esc;       /* … between quotes and with a backslash: as in a JSON text, so this is the label (else NULL) */
+} PathKey;
+
+/* Does object label k (escaped content) name the same as key? Where one is
+ * written with escapes, a zero byte ends both, as in SQLite. */
+static bool key_eq(const Jv *k, const PathKey *key) {
+    if (!key->esc && k->n == key->n && memcmp(k->s, key->s, k->n) == 0 && !memchr(k->s, '\\', k->n)) return true;
+    if (!key->esc && !memchr(k->s, '\\', k->n)) return false;
     Arena tmp;
     arena_init(&tmp, 256);
-    Value u = jv_unescape(&tmp, k->s, k->n);
-    bool eq = u.n == klen && memcmp(u.u.s, key, klen) == 0;
+    const Value x = jv_unescape(&tmp, k->s, k->n), y = key->esc ? jv_unescape(&tmp, key->esc->s, key->esc->n) : v_text(key->s, (uint32_t)key->n);
+    const size_t nx = x.n ? strnlen(x.u.s, x.n) : 0, ny = y.n ? strnlen(y.u.s, y.n) : 0;
+    const bool eq = nx == ny && (!nx || memcmp(x.u.s, y.u.s, nx) == 0);
     arena_free(&tmp);
     return eq;
 }
 
-/* A '.' step at p: the key and where the step ends; false = path error. */
-static bool key_step(const char *p, const char *end, const char **key, size_t *klen, const char **next) {
+/* A '.' step at p: the key (made in a) and where the step ends; false = path error. */
+static bool key_step(Arena *a, const char *p, const char *end, PathKey *key, const char **next) {
     p++;
+    *key = (PathKey){0};
     if (p < end && *p == '"') {
         const char *q = p + 1;
-        while (q < end && *q != '"') q++;
+        bool esc = false;
+        for (; q < end && *q != '"'; q++) {
+            if (*q == '\\' && q + 1 < end) q++, esc = true;
+        }
         if (q >= end) return false;
-        *key = p + 1;
-        *klen = (size_t)(q - p - 1);
+        key->s = p + 1;
+        key->n = (size_t)(q - p - 1);
         *next = q + 1;
+        if (esc) key->esc = jv_parse(a, p, key->n + 2, NULL); /* (what is no JSON text is taken as it is) */
         return true;
     }
     const char *q = p;
     while (q < end && *q != '.' && *q != '[') q++;
     if (q == p) return false;
-    *key = p;
-    *klen = (size_t)(q - p);
+    key->s = p;
+    key->n = (size_t)(q - p);
     *next = q;
     return true;
 }
@@ -754,17 +768,16 @@ static bool index_step(const char *p, const char *end, uint32_t n, uint64_t *ix,
     return true;
 }
 
-static JvRc find_rec(Jv *v, const char *p, const char *end, Jv **out) {
+static JvRc find_rec(Arena *a, Jv *v, const char *p, const char *end, Jv **out) {
     while (p < end) {
         const char *next;
         if (*p == '.') {
-            const char *key;
-            size_t klen;
-            if (!key_step(p, end, &key, &klen, &next)) return JV_PATHERR;
+            PathKey key;
+            if (!key_step(a, p, end, &key, &next)) return JV_PATHERR;
             if (v->t != JV_OBJECT) return JV_NOTFOUND;
             Jv *f = NULL;
             for (uint32_t i = 0; i + 1 < v->nk; i += 2) {
-                if (key_eq(v->kids[i], key, klen)) {
+                if (key_eq(v->kids[i], &key)) {
                     f = v->kids[i + 1];
                     break;
                 }
@@ -789,21 +802,18 @@ static JvRc find_rec(Jv *v, const char *p, const char *end, Jv **out) {
 JvRc jv_find(Jv *root, const char *path, size_t n, Jv **out) {
     *out = NULL;
     if (!n || path[0] != '$') return JV_PATHERR;
-    return find_rec(root, path + 1, path + n, out);
+    Arena keys;
+    arena_init(&keys, 256);
+    const JvRc rc = find_rec(&keys, root, path + 1, path + n, out);
+    arena_free(&keys);
+    return rc;
 }
 
-Jv *jv_get_key(Jv *obj, const char *key, size_t klen) {
-    if (obj->t != JV_OBJECT) return NULL;
-    for (uint32_t i = 0; i + 1 < obj->nk; i += 2) {
-        if (key_eq(obj->kids[i], key, klen)) return obj->kids[i + 1];
-    }
-    return NULL;
-}
-
-static Jv *key_node(Arena *a, const char *key, size_t klen) {
+static Jv *key_node(Arena *a, const PathKey *key) {
+    if (key->esc) return key->esc;
     StrBuf sb;
     sb_init(&sb);
-    jv_escape(&sb, key, klen);
+    jv_escape(&sb, key->s, key->n);
     Jv *k = jv_new(a, JV_TEXT);
     k->s = arena_strndup(a, sb.buf ? sb.buf : "", sb.len);
     k->n = k->raw_n = (uint32_t)sb.len;
@@ -832,12 +842,11 @@ static JvRc create_rest(Arena *a, const char *p, const char *end, JvEdit how, Jv
 static JvRc edit_rec(Arena *a, Jv *v, const char *p, const char *end, JvEdit how, Jv *val) {
     const char *next;
     if (*p == '.') {
-        const char *key;
-        size_t klen;
-        if (!key_step(p, end, &key, &klen, &next)) return JV_PATHERR;
+        PathKey key;
+        if (!key_step(a, p, end, &key, &next)) return JV_PATHERR;
         if (v->t != JV_OBJECT) return JV_NOTFOUND;
         for (uint32_t i = 0; i + 1 < v->nk; i += 2) {
-            if (!key_eq(v->kids[i], key, klen)) continue;
+            if (!key_eq(v->kids[i], &key)) continue;
             if (next < end) return edit_rec(a, v->kids[i + 1], next, end, how, val);
             if (how == JV_EDIT_REMOVE) {
                 memmove(v->kids + i, v->kids + i + 2, sizeof(Jv *) * (v->nk - i - 2));
@@ -854,7 +863,7 @@ static JvRc edit_rec(Arena *a, Jv *v, const char *p, const char *end, JvEdit how
         Jv *nv = NULL;
         JvRc rc = create_rest(a, next, end, how, val, &nv);
         if (rc != JV_FOUND) return rc;
-        jv_push(a, v, key_node(a, key, klen));
+        jv_push(a, v, key_node(a, &key));
         jv_push(a, v, nv);
         return JV_FOUND;
     }
@@ -995,13 +1004,13 @@ void jv_each(Arena *a, const Jv *v, const char *path, size_t n, bool paths, JvRo
 /* SQLite's json_tree top row shows the path only up to the longest prefix
  * (cut before a '.' or '[') whose node has v as its first member, else "$",
  * and reads the key from the rest of the path text. */
-static size_t tree_top_path(Jv *root, const char *path, size_t n, const Jv *v) {
+static size_t tree_top_path(Arena *a, Jv *root, const char *path, size_t n, const Jv *v) {
     size_t k = n;
     while (k > 1) {
         k--;
         if (path[k] != '.' && path[k] != '[') continue;
         Jv *c;
-        if (find_rec(root, path + 1, path + k, &c) != JV_FOUND) continue;
+        if (find_rec(a, root, path + 1, path + k, &c) != JV_FOUND) continue;
         bool obj = c->t == JV_OBJECT;
         if ((obj || c->t == JV_ARRAY) && c->nk > (obj ? 1u : 0u) && c->kids[obj ? 1 : 0] == v) break;
     }
@@ -1035,13 +1044,12 @@ JvRc jv_walk(Arena *a, Jv *root, const char *path, size_t n, bool tree, JvRowFn 
         const char *next;
         uint64_t off = vid + hdr_size(payload_size(v));
         if (*p == '.') {
-            const char *k;
-            size_t klen;
-            if (!key_step(p, end, &k, &klen, &next)) return JV_PATHERR;
+            PathKey k;
+            if (!key_step(a, p, end, &k, &next)) return JV_PATHERR;
             if (v->t != JV_OBJECT) return JV_NOTFOUND;
             Jv *f = NULL;
             for (uint32_t i = 0; i + 1 < v->nk; i += 2) {
-                if (key_eq(v->kids[i], k, klen)) {
+                if (key_eq(v->kids[i], &k)) {
                     f = v->kids[i + 1];
                     id = off;
                     vid = off + node_size(v->kids[i]);
@@ -1070,7 +1078,7 @@ JvRc jv_walk(Arena *a, Jv *root, const char *path, size_t n, bool tree, JvRowFn 
     bool container = v->t == JV_ARRAY || v->t == JV_OBJECT;
     if (tree) {
         /* the top row: key and path as SQLite derives them from the path text (up to 3.54) */
-        size_t plen = tree_top_path(root, path, n, v);
+        size_t plen = tree_top_path(a, root, path, n, v);
         fn(ud, v, tree_top_key(a, path, n, plen), (int64_t)id, -1, path, n, path, plen);
         if (container) walk_kids_at(&w, v, vid, (int64_t)id);
     } else if (container) {

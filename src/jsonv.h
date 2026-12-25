@@ -58,8 +58,6 @@ typedef enum { JV_FOUND, JV_NOTFOUND, JV_PATHERR, JV_NOARRAY } JvRc; /* NOARRAY:
 /* The node at a path ("$", "$.a.b[2]", "$.\"x.y\"", "$[#-1]"), parsed
  * while walking: a malformed step is JV_PATHERR only when reached. */
 JvRc jv_find(Jv *root, const char *path, size_t n, Jv **out);
-/* The member `key` of an object, or NULL. */
-Jv *jv_get_key(Jv *obj, const char *key, size_t klen);
 
 /* JV_EDIT_ARRAY: before the element of an array (json_array_insert). */
 typedef enum { JV_EDIT_SET, JV_EDIT_INSERT, JV_EDIT_REPLACE, JV_EDIT_REMOVE, JV_EDIT_ARRAY } JvEdit;
