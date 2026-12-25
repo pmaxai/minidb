@@ -55,4 +55,4 @@
 {"ok": true, "columns": ["rowid", "a"], "rows": [[2, 4], [5, 1], [6, 2], [7, 3]]}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 1}
-{"ok": true, "columns": ["rowid", "id", "b"], "rows": [[9, 9, "q"]]}
+{"ok": true, "columns": ["id", "id", "b"], "rows": [[9, 9, "q"]]}

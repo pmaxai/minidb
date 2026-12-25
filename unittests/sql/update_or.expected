@@ -31,7 +31,7 @@
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 3}
 {"ok": true, "changes": 2}
-{"ok": true, "columns": ["rowid", "id", "b"], "rows": [[1, 1, "x"], [3, 3, "y"], [6, 6, "z"]]}
+{"ok": true, "columns": ["id", "id", "b"], "rows": [[1, 1, "x"], [3, 3, "y"], [6, 6, "z"]]}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 3}

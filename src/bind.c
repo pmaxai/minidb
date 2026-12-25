@@ -141,6 +141,7 @@ static void bind_to(Expr *e, const SourceList *sl, int k, int c) {
     if (c < 0) {
         e->col = sl->n == 1 ? -1 : s->base + s->t->ncols;
         e->aff = AFF_INTEGER;
+        if (*e->name != *OWN_ROWID) e->name = s->t->ipk >= 0 ? s->t->cols[s->t->ipk].name : "rowid"; /* (as SQLite names it) */
         return;
     }
     if (s->used && c != s->t->ipk) s->used[c] = true;

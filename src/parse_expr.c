@@ -1094,10 +1094,7 @@ static Expr *parse_special(Parser *p, Expr *left, bool neg) {
             s->cols[0].text = "*";
             s->nfrom = 1;
             s->from = arena_alloc(p->a, sizeof(FromItem));
-            s->from[0].off = p->tok.off;
-            s->from[0].name = tok_name(p, &p->tok);
-            parse_name_read(p, s->from[0].name);
-            advance(p);
+            if (!parse_in_source(p, &s->from[0])) return NULL;
             e->sub = s;
             e->negated = neg;
             e->end = p->prev.off + p->prev.n;
@@ -1123,6 +1120,14 @@ static Expr *parse_special(Parser *p, Expr *left, bool neg) {
             }
         }
         if (!failed(p)) expect_op(p, ")");
+        if (!failed(p) && args.len == 1 && args.items[0]->kind == EX_SUBQUERY) { /* x IN ((SELECT …)) is x IN (SELECT …), as in SQLite */
+            e->sub = args.items[0]->sub;
+            vec_free(&args);
+            e->negated = neg;
+            e->end = p->prev.off + p->prev.n;
+            if ((e->rown = row_width(left))) left->rown = e->rown;
+            return e;
+        }
         e->nargs = (int)args.len;
         e->args = arena_alloc(p->a, sizeof(Expr *) * (args.len + 1));
         if (args.len) memcpy(e->args, args.items, sizeof(Expr *) * args.len);

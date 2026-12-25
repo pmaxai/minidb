@@ -63,15 +63,18 @@ static IdxRef *table_refs(Db *db, Table *t, size_t *n) {
 
 static Value text(const char *s) { return s ? v_text(s, (uint32_t)strlen(s)) : v_null(); }
 
-/* index_list: newest first, as SQLite's list of a table's indexes. */
+/* index_list: newest first, but those with ON CONFLICT REPLACE at the end,
+ * as SQLite's list of a table's indexes. */
 static bool index_list_rows(Db *db, const char *name, void (*emit)(void *, const Value *), void *ud) {
     Table *t = name ? catalog_find(&db->catalog, name) : NULL;
     if (!t || t->view_sql) return true;
     size_t n;
     IdxRef *r = table_refs(db, t, &n);
-    for (size_t i = 0; i < n; i++) {
-        const IdxRef *x = &r[n - 1 - i];
-        Value row[5] = {v_int((int64_t)i), text(x->name), v_int(x->unique), text(x->origin), v_int(x->partial)};
+    int64_t seq = 0;
+    for (size_t i = 0; i < 2 * n; i++) {
+        const IdxRef *x = &r[n - 1 - i % n];
+        if ((x->k && x->k->conflict == OC_REPLACE) != (i >= n)) continue;
+        Value row[5] = {v_int(seq++), text(x->name), v_int(x->unique), text(x->origin), v_int(x->partial)};
         emit(ud, row);
     }
     free(r);

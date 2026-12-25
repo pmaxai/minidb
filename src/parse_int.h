@@ -106,6 +106,8 @@ Expr *row_implied_terms(Parser *p, Expr *w);
 Select *parse_select(Parser *p);
 /* SELECT …, VALUES … or WITH … SELECT, nothing consumed yet. */
 Select *parse_query(Parser *p);
+/* [schema.]table or function(args …), as in FROM without an alias. */
+bool parse_in_source(Parser *p, FromItem *it);
 /* Declared type text such as "VARCHAR(20)" or "" (in parse_expr.c). */
 const char *parse_type_name(Parser *p);
 

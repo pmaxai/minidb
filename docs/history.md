@@ -1749,6 +1749,15 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 22:50 UTC (24 Dec) four bugs in statements on tables that were not read yet (a
+  process of its own, > 4096 rows): a transaction that deleted the last rows and then
+  inserted replaced row 1 (since 21:40 UTC); INSERT OR REPLACE of a NULL that becomes
+  a UNIQUE column's DEFAULT doubled it, DELETE of all rows made AUTOINCREMENT begin
+  at 1 again (both since 21 Dec); a keyword search by rank with
+  further conditions missed rows (since 12:40 UTC; tools/probe_fts_cold.py).
+  exp/vector_text-digits merged as default (vectors in answers 3x, as text 16x faster,
+  the same bytes). EXISTS over joins as a set (512 -> 134 ms on a file), ORDER BY
+  created DESC, id LIMIT 20 of rows in time order 58 -> 38 ms.
 - 21:40 UTC (24 Dec) writes of a process per statement (cold_write.c, cold_txn.c,
   table_for_def): with subqueries, FROM, SELECT, without an index and in transactions
   they read what they need of a large table (30-70 -> 3-9 ms at 200,000 rows), RENAME,

@@ -92,7 +92,7 @@ static Expr *take_column(const Taking *t, const Expr *e, int height) {
     c->kind = EX_COLUMN;
     c->off = e->off;
     c->end = e->end;
-    c->name = col >= 0 ? hit->t->cols[col].name : e->name;
+    c->name = col >= 0 ? hit->t->cols[col].name : hit->t->ipk >= 0 ? hit->t->cols[hit->t->ipk].name : "rowid"; /* (as SQLite names it) */
     c->star = col >= 0 ? col + 1 : -1;
     c->star_src = hit->at;
     return c;

@@ -43,7 +43,7 @@ bool keyed_select(Db *db, const Stmt *st, Output *out) {
         return false;
     }
     const FromItem *f = &s->from[0];
-    if (!f->name || f->schema || f->is_func || f->sub || f->on || f->nusing) return false;
+    if (!f->name || f->schema || f->is_func || f->sub || f->on || f->nusing || f->indexed_by) return false;
     if (!w) return count_all(db, s, out);
     if (w->kind != EX_BINARY || w->op != OP_EQ) return false;
     const Expr *c = w->a, *k = w->b;

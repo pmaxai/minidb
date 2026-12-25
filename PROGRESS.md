@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-25 06:20 UTC
+Updated: 2026-12-25 06:40 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (06:20 UTC 25 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (06:40 UTC 25 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,11 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 06:40 UTC (25 Dec) 700 hand-written statements over the whole of SQL and every keyword as
+  a name in 32 places against sqlite3 (names of columns too): `x IN ((SELECT …))` is the
+  query's rows, not its first value; columns of subqueries and WITH tables are called as
+  written, rowid elsewhere as the INTEGER PRIMARY KEY; `IN main.t`, `IN function(…)`,
+  INDEXED BY a missing index with a lookup by key, order of PRAGMA index_list.
 - 06:20 UTC (25 Dec) changes of WITHOUT ROWID tables in a process each read only the rows
   around them (17-30 -> 0.2-0.6 ms at 200,000 rows). Fix: an UPDATE of the PRIMARY KEY of
   such a table with a trigger stopped after about 20 rows. tools/small_limits.sh runs five
@@ -56,15 +61,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   In a process per query a condition without an index finds its rows by a pass that
   keeps none (cold_join.c): 29-70 -> 1-17 ms (0.9-14). ORDER BY n DESC, n: a repeated
   term is dropped. tools/probe_cold_join.py --memory: 45,000 queries as sqlite3.
-- 22:50 UTC (24 Dec) four bugs in statements on tables that were not read yet (a
-  process of its own, > 4096 rows): a transaction that deleted the last rows and then
-  inserted replaced row 1 (since 21:40 UTC); INSERT OR REPLACE of a NULL that becomes
-  a UNIQUE column's DEFAULT doubled it, DELETE of all rows made AUTOINCREMENT begin
-  at 1 again (both since 21 Dec); a keyword search by rank with
-  further conditions missed rows (since 12:40 UTC; tools/probe_fts_cold.py).
-  exp/vector_text-digits merged as default (vectors in answers 3x, as text 16x faster,
-  the same bytes). EXISTS over joins as a set (512 -> 134 ms on a file), ORDER BY
-  created DESC, id LIMIT 20 of rows in time order 58 -> 38 ms.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

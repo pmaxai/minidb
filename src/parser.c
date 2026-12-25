@@ -183,12 +183,46 @@ static bool parse_changed_alias(Parser *p, const char **alias) {
 
 /* One FROM item: [schema.]name [(args)] [[AS] alias], (SELECT …) [[AS]
  * alias] or (item JOIN item …). */
+/* The columns of a query in FROM or WITH are called as they are written
+ * there (a table's or a view's as the table says: rowid is the INTEGER
+ * PRIMARY KEY's name), as in SQLite. */
+static void names_as_written(Select *s) {
+    for (Select *c = s->compound ? s->compound : s; c; c = s->compound ? c->next : NULL) {
+        for (int i = 0; i < c->ncols; i++) {
+            ResultCol *rc = &c->cols[i];
+            if (!rc->alias && rc->e && rc->e->kind == EX_COLUMN) rc->alias = rc->e->name;
+        }
+    }
+}
+
+bool parse_in_source(Parser *p, FromItem *it) {
+    if (!parse_from_name(p, it)) return false;
+    if (!accept_op(p, "(")) return true;
+    it->is_func = true;
+    VEC(Expr *) args = {0};
+    if (!tok_is_op(&p->tok, ")")) {
+        for (;;) {
+            Expr *e = parse_expr(p, 0);
+            if (!e) break;
+            vec_push(&args, e);
+            if (!accept_op(p, ",")) break;
+        }
+    }
+    if (!failed(p)) expect_op(p, ")");
+    it->nargs = (int)args.len;
+    it->args = arena_alloc(p->a, sizeof(Expr *) * (args.len + 1));
+    if (args.len) memcpy(it->args, args.items, sizeof(Expr *) * args.len);
+    vec_free(&args);
+    return !failed(p);
+}
+
 static bool parse_from_item(Parser *p, FromItem *it) {
     if (tok_is_op(&p->tok, "(")) {
         const uint32_t off = p->tok.off;
         advance(p);
         if (tok_is_kw(&p->tok, "SELECT") || tok_is_kw(&p->tok, "VALUES") || tok_is_kw(&p->tok, "WITH")) {
             it->sub = parse_query(p);
+            if (it->sub) names_as_written(it->sub);
             if (!it->sub || !expect_op(p, ")")) return false;
             it->name = "(subquery)";
         } else {
@@ -207,25 +241,8 @@ static bool parse_from_item(Parser *p, FromItem *it) {
             it->natural = how.natural;
         }
         it->off = off;
-    } else if (!parse_from_name(p, it)) {
+    } else if (!parse_in_source(p, it)) {
         return false;
-    } else if (accept_op(p, "(")) {
-        it->is_func = true;
-        VEC(Expr *) args = {0};
-        if (!tok_is_op(&p->tok, ")")) {
-            for (;;) {
-                Expr *e = parse_expr(p, 0);
-                if (!e) break;
-                vec_push(&args, e);
-                if (!accept_op(p, ",")) break;
-            }
-        }
-        if (!failed(p)) expect_op(p, ")");
-        it->nargs = (int)args.len;
-        it->args = arena_alloc(p->a, sizeof(Expr *) * (args.len + 1));
-        if (args.len) memcpy(it->args, args.items, sizeof(Expr *) * args.len);
-        vec_free(&args);
-        if (failed(p)) return false;
     }
     if (accept_kw(p, "AS")) {
         if (!is_name(&p->tok)) return name_error(p, "an alias");
@@ -350,7 +367,8 @@ static bool parse_result_cols(Parser *p, ResultCol **out, int *nout) {
             rc.e = parse_expr(p, 0);
             if (!rc.e) break;
         }
-        uint32_t end = p->prev.off + p->prev.n;
+        uint32_t end = p->tok.off; /* (a comment behind it belongs to the name, as in SQLite) */
+        while (end > start && strchr(" \t\n\r\f\v", p->lx.src[end - 1])) end--;
         rc.text = arena_strndup(p->a, p->lx.src + start, end - start);
         if (accept_kw(p, "AS")) {
             if (!is_name(&p->tok) && p->tok.kind != TK_STRING) {
@@ -570,6 +588,7 @@ static bool parse_with_list(Parser *p, Cte **out, int *nout) {
         c.stored = accept_kw(p, "MATERIALIZED") && !not;
         if (!expect_op(p, "(")) break;
         c.sel = parse_query(p);
+        if (c.sel) names_as_written(c.sel);
         if (!c.sel || !expect_op(p, ")")) break;
         vec_push(&ctes, c);
         if (!accept_op(p, ",")) break;
