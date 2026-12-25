@@ -10,11 +10,11 @@ Last run: unfinished: this run is still working (03:00 UTC 25 Dec); everything s
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
 `./build.sh threads` (probe_server clean), tools/small_limits.sh and
 tools/arm64.sh ok; no gcc-12 here (tools/warnings.sh and tools/macos.sh instead: ok).
-Benchmarks (19:00 UTC 24 Dec, medians of 3, 2 cores, Intel Xeon @ 2.10GHz,
-AVX-512 + AMX), full size, all ok: vec1m_r95 0.005 s (recall 0.972) | r99
-0.006 (0.998) | exact 0.008 | vec_index_query 0.007 (0.979) | keyword 0.016 |
-hybrid 0.016 | embed_docs_minilm 3.3 | embed_docs_potion 0.043 | load_rows 0.52 |
-join3 0.009 | group_by 0.110 | server lookups 8 clients 1.0 million/s |
+Benchmarks (02:55 UTC 25 Dec, medians of 3, 2 cores, Intel Xeon @ 2.10GHz,
+AVX-512 + AMX), full size, all ok: vec1m_r95 0.006 s (recall 0.972) | r99
+0.006 (0.998) | exact 0.008 | vec_index_query 0.007 (0.979) | keyword 0.017 |
+hybrid 0.015 | embed_docs_minilm 2.85 | embed_docs_potion 0.045 | load_rows 0.43 |
+join3 0.007 | group_by 0.048 | server lookups 8 clients 1.0 million/s |
 server_commit_8 2.1-3.5x one client. README.md has the table.
 
 ## Current task
