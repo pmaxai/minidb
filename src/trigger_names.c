@@ -63,7 +63,7 @@ static bool reads(const Probe *x, Expr **e, int n, const char *table, const char
 /* The table that a statement changes, and the columns it writes there (for
  * ALTER TABLE one that is not there is no error, as in SQLite). */
 static bool target(const Probe *x, const char *table, uint32_t off, const char **cols, const uint32_t *offs, int n, bool inserts) {
-    Table *t = db_table_in(x->db, table, x->temp ? 0 : 'm');
+    Table *t = table_def_in(x->db, table, x->temp ? 0 : 'm');
     if (!t) return table_not_there(x->db, x->temp ? 0 : 's', table, off, x->err);
     if (t == x->p->t && x->p->col < 0) vec_push(&x->p->places, off | PLACE_FROM);
     for (int i = 0; i < n && !t->view_sql; i++) {
@@ -79,7 +79,7 @@ static bool target(const Probe *x, const char *table, uint32_t off, const char *
 
 /* As many values as columns? */
 static bool counts(const Probe *x, const Insert *ins, int nvals) {
-    const Table *t = db_table(x->db, ins->table);
+    const Table *t = table_def_in(x->db, ins->table, 0);
     if (!x->strict || t->view_sql || t->fts || !nvals) return true;
     int want = ins->cols ? ins->ncols : 0;
     for (int c = 0; c < t->ncols && !ins->cols; c++) want += !t->cols[c].gen_sql;
@@ -100,7 +100,7 @@ static bool insert(const Probe *x, Insert *ins) {
         const Upsert *u = &ins->ups[i];
         if (!target(x, ins->table, ins->table_off, u->target, u->target_offs, u->ntarget, false) ||
             !target(x, ins->table, ins->table_off, u->cols, u->col_offs, u->do_update ? u->n : 0, false) ||
-            !upsert_names(x->db, db_table(x->db, ins->table), u, x->err)) {
+            !upsert_names(x->db, table_def_in(x->db, ins->table, 0), u, x->err)) {
             return false;
         }
     }
@@ -198,7 +198,7 @@ static Refs all_triggers(Db *db) {
         Table *t = e->value;
         for (size_t k = 0; k < t->triggers.len; k++) {
             const char *on = t->triggers.items[k].on;
-            const Table *x = on ? db_table(db, on) : t;
+            const Table *x = on ? table_def_in(db, on, 0) : t;
             if (x) vec_push(&v, ((Ref){t, k, x}));
         }
     }

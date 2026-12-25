@@ -16,6 +16,8 @@ bool exec_delete(Db *db, Delete *d, Output *out, DbError *err);
 /* The same without a look at triggers (trigger.h). */
 bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err);
 bool delete_rows(Db *db, Delete *d, Output *out, DbError *err);
+/* Does setting these columns change what a unique key compares? */
+bool sets_unique(Db *db, Table *t, const int *cols, int n);
 /* DROP TABLE's DELETE FROM a table that foreign keys mean: no triggers. */
 bool delete_quietly(Db *db, Delete *d, long long *changes, DbError *err);
 

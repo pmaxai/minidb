@@ -293,6 +293,7 @@ bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     if (!single_source(db, t->name, 0, b->off, &sl, &src, err)) return false;
     if (!cons_prepare(db, t, &sl, &cs, err)) return false;
     if (!b->filled && !insert_fill(b, &cs, err)) return false;
+    for (int i = 0; i < b->ntarget; i++) cs.rowid_given |= b->target[i] == t->ncols;
     if (t->norowid) find_labels(b, &cs);
     size_t n = b->rows.len;
     int rowid_col = t->ipk >= 0 ? t->ipk : cs.rowid_given ? t->ncols : -1;
@@ -394,13 +395,21 @@ bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
         if (!upsert_check(db, b->t, &ins->ups[k], err)) return false;
     }
     long long changes = 0;
-    if (!has_triggers(db, b->t) && !fk_matters(db, b->t) && upsert_bulk(db, b, &changes, err)) {
+    const bool cold = table_cold(b->t) && cold_write_few(db, b->t, b->rows.len); /* (exec_insert: upsert_stays_cold) */
+    if (table_cold(b->t) && !cold) {
+        if (!store_ready(db, b->t)) return no_table(db, 0, tname, b->off, "modified", err);
+        b->t = table_for_write(db, b->t);
+    }
+    if (!cold && !has_triggers(db, b->t) && !fk_matters(db, b->t) && upsert_bulk(db, b, &changes, err)) {
         if (!err->set) out_changes(out, changes);
         return !err->set;
     }
-    const bool undo = b->rows.len > 1;
+    const bool undo = b->rows.len > 1 || cold;
     if (undo) txn_stmt_begin(db);
     bool ok = true, stay = false; /* stay: FAIL keeps the rows before the failing one */
+    Table *in = cold ? upsert_stand_in(db, b, tname, &ok, err) : NULL;
+    TrigSet starts = {0};
+    if (in && has_triggers(db, in)) ok = ok && trig_set_upserts(db, in, ins, &starts, err);
     for (size_t r = 0; r < b->rows.len && ok; r++) {
         Table *t = table_for_write(db, db_table(db, tname));
         /* the row as it would be stored (defaults, generated columns) */
@@ -494,10 +503,16 @@ bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
         up.where = eq;
         Output scratch;
         out_init(&scratch, NULL, true);
+        if (in && trig_any(&starts)) { /* (trig_insert gives one row at a time) */
+            cold_write_done(db, in, true);
+            in = NULL;
+        }
         ok = exec_update(db, &up, b->off, &scratch, err);
         changes += scratch.changes;
         out_free(&scratch);
     }
+    if (in && table_sort_pending()) db_sort_tables(db);
+    if (in) cold_write_done(db, in, ok || stay);
     if (undo) txn_stmt_end(db, ok || stay);
     db->partial |= stay && changes > 0;
     if (ok) out_changes(out, changes);
@@ -508,7 +523,7 @@ bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
 bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
     Insert *ins = st->insert;
     Arena *a = &db->stmt_arena;
-    Table *t = db_table_in(db, ins->table, ins->schema);
+    Table *t = table_def_in(db, ins->table, ins->schema);
     if (!t) return no_table(db, ins->schema, ins->table, ins->table_off, "modified", err);
     TrigSet trig = {0};
     const bool triggers = has_triggers(db, t);
@@ -527,7 +542,11 @@ bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
     if (t->view_sql) return trig_any(&trig) ? trig_view_insert(db, ins, &trig, st->off, out, err) : view_write_error(db, t, ins->table_off, err);
     if (ins->batch && (t->conflicts || triggers || fk > FK_BEFORE || fk_reads_itself(db, t))) return db_error(err, "internal_error", st->off, "one row at a time");
     if (is_fts_command(t, ins)) return fts_command(db, t, ins, out, err);
-    t = table_for_write(db, t);
+    const bool stays = ins->nups && !by_row && upsert_stays_cold(db, t, ins);
+    if (!stays && (!by_row || !table_cold(t))) { /* (else as its rows ask for it: trigger_rows.c) */
+        if (!store_ready(db, t)) return no_table(db, ins->schema, ins->table, ins->table_off, "modified", err);
+        t = table_for_write(db, t);
+    }
     /* without a column list: every column except the generated ones */
     int ntarget = 0;
     if (ins->cols) ntarget = ins->ncols;
@@ -572,19 +591,19 @@ bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
     }
     if (ok) {
         b.off = st->off;
-        const bool noted = !by_row && !fk_noting(db) && (fk == FK_AFTER || (b.rows.len > 1 && (ins->nups || ins->conflict == OC_FAIL) && fk_matters(db, t)));
+        const bool noted = !by_row && !fk_noting(db) && (fk == FK_AFTER || ((stays || (b.rows.len > 1 && (ins->nups || ins->conflict == OC_FAIL))) && fk_matters(db, t))); /* (stays: in a savepoint, too) */
         if (noted) { /* (the table is copied: its rows as they were stay) */
             const char *name = arena_strndup(a, t->name, strlen(t->name));
             fk_open(db);
             txn_stmt_begin(db);
-            b.t = t = table_for_write(db, db_table(db, name));
+            b.t = t = stays ? table_def_in(db, name, 0) : table_for_write(db, db_table(db, name));
         }
         ok = by_row          ? trig_insert(db, &b, &trig, out, err)
              : ins->nups     ? insert_upsert(db, &b, out, err)
                              : insert_store(db, &b, out, err);
         if (noted) ok = fk_end(db, ok, err);
     }
-    if (ok && !ins->nups && b.rows.len && (!by_row || (t = db_table_in(db, ins->table, ins->schema)))) { /* (another version now) */
+    if (ok && !ins->nups && b.rows.len && (!by_row || (t = table_def_in(db, ins->table, ins->schema)))) { /* (another version now) */
         bool vectors = false;
         for (int c = 0; c < t->ncols; c++) vectors |= t->cols[c].vec_dims > 0;
         if (t->fts && !db->hub && !out->more && !t->partial) vectors = fts_pairs_wanted(t, b.rows.len); /* (… or words) */

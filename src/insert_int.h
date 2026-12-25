@@ -28,6 +28,9 @@ bool insert_fill(InsertBuf *b, Cons *cs, DbError *err);
 bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err);
 /* … of an INSERT with ON CONFLICT clauses. */
 bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err);
+/* The stand-in for the cold table called name with the rows that b's new
+ * ones may meet; NULL: read the table. */
+Table *upsert_stand_in(Db *db, const InsertBuf *b, const char *name, bool *ok, DbError *err);
 /* The rowid that new row full (raw as given) names, if any. */
 bool insert_rowid(const InsertBuf *b, const Value *raw, const Value *full, int64_t *rowid);
 /* What excluded.* is for new row r (its values: full; own: the rowid it has

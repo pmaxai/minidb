@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-25 03:00 UTC
+Updated: 2026-12-25 05:30 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
-Proposals: none waiting (exp/first_use-ahead merged as default 02:20 UTC 25 Dec; exp/index_numbers-idle in progress)
-Last run: unfinished: this run is still working (03:00 UTC 25 Dec); everything so far is pushed and passed the gate
+Proposals: exp/index_numbers-idle ready since 04:15 UTC 25 Dec (review next); first_use-ahead merged as default 02:20 UTC
+Last run: unfinished: this run is still working (05:30 UTC 25 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,10 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 05:30 UTC (25 Dec) what a change starts, in a process of its own: foreign keys'
+  actions, triggers, upserts, UPDATEs of unique columns and commands of keyword tables
+  no longer read their tables whole (12-124 -> 0.4-2.8 ms, sqlite3 0.3-4). Fixes: rowids given
+  in multi-row upserts, deferred keys of failed statements, `INSERT INTO ft(ft, …) SELECT`.
 - 03:00 UTC (25 Dec) a third schema (measurements WITHOUT ROWID, events, a tree,
   words; 47 queries) in a process each 353 -> 270 ms (sqlite3 467): the newest value of
   each sensor (a subquery as the key in ON) 47 -> 4 ms, with LIMIT 0.6; the order of
@@ -70,24 +74,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   LEFT JOIN p … WHERE p.x IS NULL, ORDER BY … LIMIT along an old index; JSON of
   1000 levels, Inf / QNaN / SNaN, json_error_position() as sqlite3.
   tools/probe_cold_join.py. exp/vector_scan-prepared dropped (a shift of work).
-- 16:30 UTC (24 Dec) exp/commits-wide merged as default (INSERTs of many rows or of
-  texts that wait share a sync: vec_index_insert 0.056 -> 0.041 s, embed_docs_potion
-  0.051 -> 0.041). Aggregates and GROUP BY keys that are computed (products, CASE,
-  FILTER) from the column copies (colexpr.c): 200,000 rows 15-26 -> 3-7 ms (sqlite3
-  12-170); IN over an indexed column of a large table by lookups, GLOB and instr()
-  as LIKE. Fix: min() over an index in a file counted NULLs as found (the explorer's
-  find, probe_cold_ends seed 122404).
-- 16:20 UTC (24 Dec) correlated subqueries and updates (a second set of
-  everyday queries next to sqlite3): runs after the first start from what that
-  one bound (select.c run_again) and give their memory back: an EXISTS with a
-  join over 200,000 rows no longer fails (too_complex), others 2-3x faster;
-  views and subqueries in FROM of a correlated subquery are stored once (2,000
-  rows: failed -> 12 ms); a subquery's value is a lookup key in WHERE and ON
-  (3.2 s -> 3 ms); json_each per run 99 -> 23 ms; UPDATE with a subquery on its
-  own table 180 s -> 0.24 s (dml_self.c); ORDER BY … LIMIT of joins by partial
-  and collated indexes 60 -> 0.06 ms; a load of documents 1552 -> 1009 ms.
-  Fixes: a window query's WHERE reading two levels out, EXISTS on the table an
-  UPDATE changes, max() among equal NOCASE texts. tools/probe_rerun.py.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

@@ -134,6 +134,7 @@ struct Db {
     uint64_t new_defs;            /* table_for_def */
     bool parts;                   /* the catalog has stand-ins that a transaction keeps, maybe (cold_txn.c) */
     Table *part_file;             /* … the table in the file, for one that is written to now */
+    const struct Stmt *noted;     /* its foreign keys are looked at at its end: its stand-in is made in its savepoint (cold_write_noted) */
     bool (*stop)(void *ud);       /* store_save_indexes: give up? */
     void *stop_ud;
     struct FtsFile *fts_file;     /* the same for keyword indexes (fts_cold.c) */
@@ -1151,6 +1152,8 @@ bool upsert_find(Db *db, Table *t, const struct Upsert *u, const Value *row, boo
                  Row **hit, DbError *err);
 /* What can be wrong with clause u whatever the rows are: its target, names. */
 bool upsert_check(Db *db, Table *t, const struct Upsert *u, DbError *err);
+/* May ins, an upsert, change t, a cold table, through a stand-in (cold_write.h)? */
+bool upsert_stays_cold(Db *db, Table *t, const struct Insert *ins);
 /* The key of t that u's target names, found by hash (NULL: the rowid); false with an error. */
 bool upsert_key(const Table *t, const struct Upsert *u, const TableKey **key, DbError *err);
 /* The row of t with row's key k (NULL: none), with this rowid. */

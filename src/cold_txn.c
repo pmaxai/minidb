@@ -77,6 +77,16 @@ void cold_write_settle(Db *db, Table *t) {
     t->last_unsure = false;
 }
 
+Table *cold_part_copy(Db *db, Table *t) {
+    Table *c = table_clone(t); /* (cold as t is) */
+    c->partial = c->part = true;
+    c->part_work = t->part_work;
+    c->last_unsure = t->last_unsure;
+    c->txn_level = txn_level(db);
+    catalog_put(&db->catalog, c);
+    return c;
+}
+
 typedef struct Adding {
     Fill f;
     const int64_t *ids; /* the changed rows, */

@@ -31,6 +31,8 @@ typedef struct TrigSet {
 bool trig_set(Db *db, const Table *t, StmtKind event, const Update *u, TrigSet *s, DbError *err);
 /* … of the DO UPDATEs of an INSERT (just whether there are any). */
 bool trig_set_upserts(Db *db, const Table *t, const Insert *ins, TrigSet *s, DbError *err);
+/* No trigger that st starts is on t. */
+bool trig_none(Db *db, const Table *t, const Stmt *st);
 static inline bool trig_any(const TrigSet *s) { return s->n[0] + s->n[1] + s->n[2] > 0; }
 
 /* INSERT, UPDATE and DELETE on a table with triggers for them. b: the rows

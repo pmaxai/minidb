@@ -1,5 +1,5 @@
-/* INSERT, UPDATE and DELETE on a large table that is still in the file,
- * outside a transaction, without reading it whole.
+/* INSERT, UPDATE and DELETE on a large table that is still in the file
+ * without reading it whole.
  *
  * The statement runs on a stand-in in the catalog's place of the table:
  * the same definition and identity (uid, tree), and only the rows that
@@ -13,18 +13,35 @@
  * What subqueries, UPDATE … FROM and INSERT … SELECT read of the table is
  * the table as it was (cold_write_source): they are done before the first
  * row changes. Not for a SET whose subquery reads the table (SQLite shows it
- * the rows that have changed), ON CONFLICT clauses and OR FAIL / OR
- * ROLLBACK, nor in the server (its tables are shared).
+ * the rows that have changed) and OR FAIL / OR ROLLBACK, nor in the server
+ * (its tables are shared). An UPDATE of a unique column gets the rows that
+ * its new values may meet when it knows them (cold_update_rows).
  *
- * In a transaction the stand-in stays after its statement: cold_txn.c. */
+ * In a transaction the stand-in stays after its statement: cold_txn.c. So
+ * a statement that is several inside runs in a savepoint of its own and has
+ * one stand-in after the other: what foreign keys want done (fkey_act.c),
+ * each row of a table with triggers and each statement of theirs
+ * (trigger_rows.c), upserts (upsert.c), commands of keyword tables. While
+ * one of them is open nothing else changes its table. */
 #ifndef MINIDB_COLD_WRITE_H
 #define MINIDB_COLD_WRITE_H
 
 #include "exec_int.h"
 
 /* Before the statement: puts a stand-in into the catalog if it is one for
- * this; NULL if not. */
-Table *cold_write_begin(Db *db, const Stmt *st);
+ * this; NULL if not. inner: a statement of a trigger. */
+Table *cold_write_begin(Db *db, const Stmt *st, bool inner);
+/* … in the savepoint of a statement whose foreign keys are looked at at
+ * its end (Db.noted), for its table; for the table of an action of theirs,
+ * or a row that a statement with triggers changes (NULL: read it). Each
+ * is ended by cold_write_done before the next begins. */
+Table *cold_write_noted(Db *db);
+Table *cold_write_action(Db *db, const char *table);
+/* Is it likely that cold_write_action says yes for n rows, one by one? */
+bool cold_write_few(Db *db, const Table *t, size_t n);
+/* … t gets the row with this rowid; the rows whose column col is one of the keys. */
+bool cold_write_rowid(Db *db, Table *t, int64_t rowid, DbError *err);
+bool cold_write_keys(Db *db, Table *t, int col, const Value *keys, size_t n, DbError *err);
 /* t (from the catalog; nothing is done if it is no stand-in) gets the
  * rows WHERE can keep, all rows with whole. asked: WHERE as it was before
  * it was bound (cold_write_asked), for a scan of the file if no index
@@ -43,11 +60,17 @@ uint64_t cold_delete_all(Table *t);
  * NULL for the next one) could collide with; whole: every row (values of
  * the new ones are not known yet). */
 bool cold_insert_rows(Db *db, Table *t, Value *const *rows, size_t n, int rowid_col, bool whole, DbError *err);
+/* … that n rows of t could collide with once they have these new values
+ * (rows; changed: which columns, the last one the rowid): what t has of the
+ * file so far may not suffice. whole: some values are not known yet. */
+bool cold_update_rows(Db *db, Table *t, Value *const *rows, size_t n, const bool *changed, bool whole, DbError *err);
 /* cold_txn.c: … gets rows of the file as well; all of them (then t is a
  * table like any other); each kept one of the catalog does; after COMMIT
  * they are cold tables again. */
 struct Need;
 bool cold_write_more(Db *db, Table *t, const struct Need *need);
+/* A kept one that a snapshot has: its copy at this level of savepoints, in the catalog. */
+Table *cold_part_copy(Db *db, Table *t);
 bool cold_write_complete(Db *db, Table *t);
 bool cold_write_complete_all(Db *db);
 /* A stand-in for reading t, one that is kept: need's rows of the file that
@@ -61,5 +84,7 @@ void cold_write_settle(Db *db, Table *t);
  * not name, at most want, the largest first; how many. */
 size_t cold_last_rows(Db *db, const Table *t, int64_t *out, size_t want);
 void cold_write_end(Db *db, Table *t, bool ok);
+/* … both, within a transaction. */
+void cold_write_done(Db *db, Table *t, bool ok);
 
 #endif

@@ -20,6 +20,7 @@ static struct FkState *state(Db *db) {
         db->fk = xcalloc(1, sizeof *db->fk);
         hm_init(&db->fk->now, false);
         hm_init(&db->fk->later, false);
+        hm_init(&db->fk->soon, false);
     }
     return db->fk;
 }
@@ -50,6 +51,19 @@ static void keys_clear(HashMap *m) {
     hm_init(m, false);
 }
 
+/* The statement is over, ok or not: what it put off counts, or does not. */
+static void soon_over(struct FkState *s, bool ok) {
+    if (!s->soon.len) return;
+    size_t it = 0;
+    const HmEntry *e;
+    while (ok && hm_next(&s->soon, &it, &e)) {
+        FkKey *k = hm_put(&s->later, e->key, e->keylen, e->value); /* (one that was there goes) */
+        if (k) free(k->child), free(k);
+    }
+    if (ok) hm_free(&s->soon), hm_init(&s->soon, false);
+    else keys_clear(&s->soon);
+}
+
 /* A statement is over. */
 static void forget(struct FkState *s) {
     for (size_t i = 0; i < s->moves.len; i++) fk_moves_free(&s->moves.items[i]);
@@ -74,6 +88,8 @@ void fk_free(Db *db) {
     vec_free(&s->refs);
     hm_free(&s->now);
     hm_free(&s->later);
+    keys_clear(&s->soon);
+    hm_free(&s->soon);
     free(s->key);
     free(s);
     db->fk = NULL;
@@ -280,12 +296,20 @@ bool fk_plan(Db *db, const Table *t, StmtKind kind, const Update *u, const Expr 
     return true;
 }
 
-bool fk_leaves_cold(Db *db, const Table *t, const Stmt *st) {
+bool fk_leaves_cold(Db *db, const Table *t, const Stmt *st, bool *later) {
+    *later = false;
     if (!fk_on(db)) return true;
     FkPlan plan;
     DbError err = {0};
     const OnConflict oc = st->kind == ST_INSERT ? st->insert->conflict : st->kind == ST_UPDATE ? (OnConflict)st->update->conflict : OC_NONE;
-    return !fk_reads_itself(db, t) && fk_plan(db, t, st->kind, st->kind == ST_UPDATE ? st->update : NULL, NULL, oc, 0, &plan, &err) && plan <= FK_BEFORE;
+    const Expr *where = st->kind == ST_UPDATE ? st->update->where : st->kind == ST_DELETE ? st->del->where : NULL;
+    if (!fk_plan(db, t, st->kind, st->kind == ST_UPDATE ? st->update : NULL, where, oc, 0, &plan, &err)) return false;
+    *later = plan > FK_BEFORE;
+    return plan <= FK_BEFORE || (plan <= FK_SETS && st->kind != ST_INSERT);
+}
+
+void fk_tables_changed(Db *db) {
+    if (db->fk) fk_refs_clear(db->fk);
 }
 
 /* ---- notes ---- */
@@ -337,7 +361,7 @@ void fk_row(Db *db, const Table *t, Row *old, Row *now, const bool *changed) {
         const ForeignKey *f = &t->fkeys.items[i];
         Value *v = room(s, f->n);
         if (!concerns(t, f, changed, touched) || !fk_key_from(t, now->vals, now->rowid, f->cols, f->n, v)) continue;
-        note(put_off(db, f) ? &s->later : &s->now, t->name, (int)i, v, f->n);
+        note(put_off(db, f) ? &s->soon : &s->now, t->name, (int)i, v, f->n);
     }
     if (!old) return;
     for (size_t i = 0; i < s->refs.len; i++) {
@@ -358,7 +382,7 @@ void fk_row(Db *db, const Table *t, Row *old, Row *now, const bool *changed) {
         if (stays) continue;
         const int action = fk_action_of(s, f, now != NULL);
         /* (CASCADE and SET NULL leave no row with that key) */
-        if (!r->plain || has_triggers(db, r->child) || (action != FK_CASCADE && action != FK_SET_NULL)) note(put_off(db, f) ? &s->later : &s->now, r->child->name, r->fk, v, f->n);
+        if (!r->plain || has_triggers(db, r->child) || (action != FK_CASCADE && action != FK_SET_NULL)) note(put_off(db, f) ? &s->soon : &s->now, r->child->name, r->fk, v, f->n);
         if (action == FK_NO_ACTION) continue;
         if (!r->moves) {
             vec_push(&s->moves, ((FkMoves){xstrndup(t->name, strlen(t->name)), xstrndup(r->child->name, strlen(r->child->name)), r->fk, now != NULL, {0}, {0}}));
@@ -493,12 +517,13 @@ bool fk_deletes_ok(Db *db, const Table *t, const size_t *pos, size_t n, DbError 
             if (!fk_key_from(t, row->vals, row->rowid, r->cols, f->n, v)) continue;
             ok = fk_has_child(db, r->child, f, t, r->cols, v, &yes, err);
             if (!ok || !yes) continue;
-            if (put_off(db, f)) note(&s->later, r->child->name, r->fk, v, f->n);
+            if (put_off(db, f)) note(&s->soon, r->child->name, r->fk, v, f->n);
             else ok = fk_failed_parent(db, t, r, v, false, err);
         }
     }
     for (size_t i = 0; i < refs.len; i++) free(refs.items[i].cols);
     vec_free(&refs);
+    soon_over(s, ok);
     return ok;
 }
 
@@ -547,6 +572,7 @@ bool fk_close(Db *db, bool ok, DbError *err) {
     }
     if (ok && s->bad.set) *err = s->bad, ok = false;
     ok = ok && look_all(db, &s->now, err);
+    soon_over(s, ok);
     s->noting = 0;
     forget(s);
     return ok;

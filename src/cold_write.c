@@ -5,10 +5,12 @@
 #include "btree.h"
 #include "cold_int.h"
 #include "colindex.h"
+#include "dml.h"
 #include "fkey.h"
 #include "rows.h"
 #include "store.h"
 #include "temp.h"
+#include "trigger.h"
 
 #include <string.h>
 
@@ -41,7 +43,7 @@ static bool may_read(const Db *db, const Stmt *st, const Expr *e, const char *na
     return false;
 }
 
-static const char *target_table(const Db *db, const Stmt *st) {
+static const char *target_table(Db *db, const Stmt *st) {
     if (st->explain || returning_may_fail(st)) return NULL; /* (undoing needs the table) */
     if (st->kind == ST_DELETE) return plain(st->del->where) ? st->del->table : NULL;
     if (st->kind == ST_UPDATE) {
@@ -54,7 +56,8 @@ static const char *target_table(const Db *db, const Stmt *st) {
     }
     if (st->kind != ST_INSERT) return NULL;
     const Insert *ins = st->insert;
-    if (ins->conflict == OC_FAIL || ins->conflict == OC_ROLLBACK || ins->nups) return NULL;
+    const Table *into = catalog_find(&db->catalog, ins->table);
+    if (ins->conflict == OC_FAIL || ins->conflict == OC_ROLLBACK || ins->nups || (into && is_fts_command(into, ins))) return NULL; /* (these make their own) */
     for (int r = 0; r < ins->nrows; r++) {
         if (ins->lits && ins->lits[r]) continue;
         for (int i = 0; i < ins->row_len; i++) {
@@ -76,7 +79,8 @@ static bool replaces_rowids(const Table *t, const Update *u) {
 
 /* A change through a stand-in is a commit of its own; with others waiting,
  * a table in memory would take part in a group (commits.h). What a sync
- * takes, 60-100 us, in rows read while the whole table is. */
+ * takes, 60-100 us, in rows read while the whole table is; as much is
+ * counted for one of many within a statement, which are quick in memory. */
 enum { SYNC_ROWS = 500 };
 
 /* A statement that reads nothing but the table's rows it changes. */
@@ -101,10 +105,11 @@ static bool alone(const Stmt *st) {
     return true;
 }
 
-/* t, kept by the transaction, goes on. */
+/* t, kept by the transaction, goes on; st NULL: for an action of a foreign key. */
 static Table *again(Db *db, const Stmt *st, Table *t) {
     enum { FEW = 4096 }; /* (each statement looks at all rows that are here) */
-    if (t->txn_level != txn_level(db) || t->rows.len > FEW || t->unsorted || !alone(st)) return NULL;
+    if (t->rows.len > FEW || t->unsorted || (st && !alone(st))) return NULL;
+    if (t->txn_level != txn_level(db)) t = cold_part_copy(db, t); /* (a snapshot has it) */
     Table *file = table_shell(t);
     file->log.len = 0;
     file->cold_work = t->part_work;
@@ -118,15 +123,16 @@ static Table *again(Db *db, const Stmt *st, Table *t) {
     return t;
 }
 
-Table *cold_write_begin(Db *db, const Stmt *st) {
-    if (!db->pager || db->hub) return NULL;
-    const char *name = target_table(db, st);
-    Table *t = name ? catalog_find(&db->catalog, name) : NULL;
-    if (!t || !table_cold(t) || t->root_rows < LARGE_TABLE_ROWS || t->view_sql || t->last_rowid == INT64_MAX ||
-        t->refs != 1 || (table_changed(t) && !t->part) || t->conflicts || t->norowid || has_triggers(db, t) || !fk_leaves_cold(db, t, st) || !cold_charge(t, db->group.more ? SYNC_ROWS : 0)) {
-        return NULL;
-    }
-    if (st->kind == ST_UPDATE && replaces_rowids(t, st->update)) return NULL;
+/* Is the table one that may be changed through a stand-in? */
+static Table *may_stay(Db *db, const char *name) {
+    Table *t = name && db->pager && !db->hub ? catalog_find(&db->catalog, name) : NULL;
+    return t && table_cold(t) && t->root_rows >= LARGE_TABLE_ROWS && !t->view_sql && t->last_rowid != INT64_MAX && t->refs == 1 &&
+           (!table_changed(t) || t->part) && !t->conflicts && !t->norowid ? t : NULL;
+}
+
+static Table *begin(Db *db, const Stmt *st, Table *t, bool inner) {
+    if (!cold_charge(t, inner || db->group.more ? SYNC_ROWS : 0)) return NULL;
+    fk_tables_changed(db);
     if (t->part) return again(db, st, t);
     Table *to = table_shell(t);
     to->cold = false;
@@ -135,6 +141,31 @@ Table *cold_write_begin(Db *db, const Stmt *st) {
     to->txn_level = txn_level(db);
     catalog_put(&db->catalog, to);
     return to;
+}
+
+Table *cold_write_begin(Db *db, const Stmt *st, bool inner) {
+    Table *t = may_stay(db, db->pager && !db->hub ? target_table(db, st) : NULL);
+    bool later;
+    if (!t || (st->kind == ST_UPDATE && replaces_rowids(t, st->update)) || !trig_none(db, t, st) || !fk_leaves_cold(db, t, st, &later)) return NULL;
+    if (!later) return begin(db, st, t, inner);
+    db->noted = st;
+    return NULL;
+}
+
+Table *cold_write_noted(Db *db) {
+    const Stmt *st = db->noted;
+    db->noted = NULL;
+    Table *t = st ? may_stay(db, target_table(db, st)) : NULL;
+    return t ? begin(db, st, t, false) : NULL;
+}
+
+Table *cold_write_action(Db *db, const char *table) {
+    Table *t = may_stay(db, table);
+    return t ? begin(db, NULL, t, true) : NULL;
+}
+
+bool cold_write_few(Db *db, const Table *t, size_t n) {
+    return table_cold(t) && may_stay(db, t->name) == t && n <= t->root_rows / (4 * SYNC_ROWS); /* (two times each, and what the triggers do) */
 }
 
 static bool filled(const Table *t) { return t->cold_work != 0; }
@@ -239,6 +270,37 @@ bool cold_write_rows(Table *t, const SourceList *sl, Expr *where, const Expr *as
     return ok || cold_unreadable(&sc);
 }
 
+bool cold_write_rowid(Db *db, Table *t, int64_t rowid, DbError *err) {
+    if (filled(t)) return true;
+    Need need = {.ids = &rowid, .nids = 1};
+    if (cold_charge(t->origin, cold_descent(db, t->origin)) ? fill_need(db, t, &need) : fill_whole(db, t)) return true;
+    db->load_failed = true;
+    return db_error(err, "internal_error", ERR_AT_STATEMENT, "statement failed");
+}
+
+bool cold_write_keys(Db *db, Table *t, int col, const Value *keys, size_t n, DbError *err) {
+    enum { MANY = 1000 };
+    SourceList sl;
+    Source src;
+    if (!single_source(db, t->name, 0, ERR_AT_STATEMENT, &sl, &src, err)) return false;
+    Expr *in = NULL;
+    const bool whole = n > MANY;
+    if (!whole) { /* col IN (keys) */
+        Expr *e = arena_alloc(&db->stmt_arena, sizeof *e * (n + 2));
+        in = &e[n];
+        e[n + 1] = (Expr){.kind = EX_COLUMN, .name = arena_strndup(&db->stmt_arena, t->cols[col].name, strlen(t->cols[col].name))};
+        *in = (Expr){.kind = EX_IN, .a = &e[n + 1], .args = arena_alloc(&db->stmt_arena, sizeof *in->args * (n + 1)), .nargs = (int)n};
+        for (size_t i = 0; i < n; i++) {
+            e[i] = (Expr){.kind = EX_LITERAL, .lit = keys[i]};
+            in->args[i] = &e[i];
+        }
+    }
+    const Expr *asked = cold_write_asked(db, t, in);
+    EvalCtx ctx;
+    eval_ctx_for(&ctx, db, &sl, err);
+    return bind_expr(in, &sl, err) && cold_write_rows(t, &sl, in, asked, &ctx, whole);
+}
+
 bool cold_write_ids(Db *db, Table *t, const HashMap *rowids, bool whole, DbError *err) {
     if (!t->origin || filled(t)) return true;
     int64_t *ids = arena_alloc_raw(&db->stmt_arena, sizeof *ids * (rowids->len + 1));
@@ -320,30 +382,65 @@ static bool equal_rows(Db *db, Arena *a, Table *t, const Index *ix, Value *const
     return true;
 }
 
+static bool any_of(const bool *changed, const int *cols, int n) {
+    bool yes = !changed;
+    for (int i = 0; i < n && !yes; i++) yes = changed[cols[i]];
+    return yes;
+}
+
+/* The rowids of the rows that new ones (changed: these columns of theirs are
+ * new; NULL: all) could collide with; false: not known. */
+static bool may_meet(Db *db, Table *t, Value *const *rows, size_t n, int rowid_col, const bool *changed, RowIds *ids, Index *make) {
+    Arena *a = &db->stmt_arena;
+    const Table *from = t->origin;
+    bool known = n < from->root_rows && table_cold(from);
+    for (size_t r = 0; r < n && known; r++) { /* rowids given that may be taken (larger ones are free) */
+        Value v = rowid_col >= 0 ? rows[r][rowid_col] : v_null();
+        if (v.type == VT_INT && v.u.i <= from->last_rowid) vec_push(ids, v.u.i);
+        else if (v.type != VT_INT && v.type != VT_NULL) known = false; /* (an error; as ever) */
+        else if (v.type == VT_INT && v.u.i == INT64_MAX) known = false;
+    }
+    int nxp;
+    const XPath *xp = xpaths_of(db, t, &nxp);
+    for (size_t k = 0; k < t->keys.len && known; k++) {
+        const TableKey *key = &t->keys.items[k];
+        bool values = key->cols[0] == t->ipk || !any_of(changed, key->cols, key->n); /* (an order by prefixes is that of BINARY: other collations have their value index) */
+        for (int x = 0; x < nxp && !values; x++) values = xp[x].seq == key->seq;
+        if (!values) known = equal_rows(db, a, t, &(Index){.k = key, .unique = true, .n = key->n}, rows, n, ids, make);
+    }
+    for (int x = 0; x < nxp && known; x++) {
+        if (xp[x].unique && any_of(changed, xp[x].reads, xp[x].nreads)) known = equal_rows(db, a, t, &(Index){.xp = &xp[x], .unique = true, .n = xp[x].n}, rows, n, ids, make);
+    }
+    return known;
+}
+
+bool cold_update_rows(Db *db, Table *t, Value *const *rows, size_t n, const bool *changed, bool whole, DbError *err) {
+    if (!t->origin || !t->partial || !n) return true;
+    RowIds ids = {0};
+    Index make = {0};
+    const int rowid_col = t->ipk >= 0 ? (changed[t->ipk] ? t->ipk : -1) : changed[t->ncols] ? t->ncols : -1;
+    bool ok = !whole && may_meet(db, t, rows, n, rowid_col, changed, &ids, &make) && cold_charge(t->origin, ids.len * cold_descent(db, t->origin));
+    if (ok) {
+        const Need need = {.ids = ids.items, .nids = cold_unique_ids(ids.items, ids.len)};
+        ok = cold_write_more(db, t, &need);
+    } else {
+        ok = cold_write_complete(db, t);
+        if (ok && (make.k || make.xp)) cold_make_index(db, t, &make);
+    }
+    vec_free(&ids);
+    if (ok) return true;
+    db->load_failed = true;
+    return db_error(err, "internal_error", ERR_AT_STATEMENT, "statement failed");
+}
+
 bool cold_insert_rows(Db *db, Table *t, Value *const *rows, size_t n, int rowid_col, bool whole, DbError *err) {
     if (!t->origin || filled(t)) return true;
     Arena *a = &db->stmt_arena;
     const Table *from = t->origin;
     RowIds ids = {0};
-    bool known = !whole && n < from->root_rows && table_cold(from), ok = true;
-    for (size_t r = 0; r < n && known; r++) { /* rowids given that may be taken (larger ones are free) */
-        Value v = rowid_col >= 0 ? rows[r][rowid_col] : v_null();
-        if (v.type == VT_INT && v.u.i <= from->last_rowid) vec_push(&ids, v.u.i);
-        else if (v.type != VT_INT && v.type != VT_NULL) known = false; /* (an error; as ever) */
-        else if (v.type == VT_INT && v.u.i == INT64_MAX) known = false;
-    }
     Index make = {0};
-    int nxp;
-    const XPath *xp = xpaths_of(db, t, &nxp);
-    for (size_t k = 0; k < t->keys.len && known; k++) {
-        const TableKey *key = &t->keys.items[k];
-        bool values = key->cols[0] == t->ipk; /* (an order by prefixes is that of BINARY: other collations have their value index) */
-        for (int x = 0; x < nxp && !values; x++) values = xp[x].seq == key->seq;
-        if (!values) known = equal_rows(db, a, t, &(Index){.k = key, .unique = true, .n = key->n}, rows, n, &ids, &make);
-    }
-    for (int x = 0; x < nxp && known; x++) {
-        if (xp[x].unique) known = equal_rows(db, a, t, &(Index){.xp = &xp[x], .unique = true, .n = xp[x].n}, rows, n, &ids, &make);
-    }
+    bool ok = true;
+    const bool known = !whole && may_meet(db, t, rows, n, rowid_col, NULL, &ids, &make);
     if (known) {
         /* the last row there is after OR REPLACE deleted some: the next
          * rowid is one more */
@@ -366,6 +463,7 @@ bool cold_insert_rows(Db *db, Table *t, Value *const *rows, size_t n, int rowid_
 
 void cold_write_end(Db *db, Table *t, bool ok) {
     Table *was = t->origin;
+    fk_tables_changed(db);
     t->origin = NULL;
     const bool whole = filled(t) && !t->partial, own = !db->in_txn || was == db->part_file || was->txn_level == txn_level(db); /* (else a snapshot has it) */
     if (whole || (db->in_txn && (ok || was == db->part_file))) {
@@ -393,4 +491,9 @@ void cold_write_end(Db *db, Table *t, bool ok) {
     }
     catalog_put(&db->catalog, was);
     table_free(t);
+}
+
+void cold_write_done(Db *db, Table *t, bool ok) {
+    if (ok) cold_write_settle(db, t);
+    cold_write_end(db, t, ok);
 }

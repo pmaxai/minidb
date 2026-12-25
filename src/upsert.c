@@ -5,7 +5,13 @@
 #include "keyidx.h"
 #include "xindex.h"
 #include "exec_int.h"
+#include "astwalk.h"
+#include "cold_write.h"
+#include "dml.h"
+#include "fkey.h"
+#include "insert_int.h"
 #include "store.h"
+#include "xvals.h"
 
 #include <string.h>
 
@@ -59,7 +65,7 @@ static void own_names(Arena *a, Expr *e) {
 }
 
 bool returning_check(Db *db, const Stmt *st, const char *table, DbError *err) {
-    Table *t = db_table(db, table);
+    Table *t = table_def_in(db, table, 0);
     if (!t || t->view_sql) return true; /* (the statement itself says so) */
     Source src = {.t = t, .name = t->name};
     SourceList sl = {&src, 1, t->ncols + 1};
@@ -79,7 +85,7 @@ bool returning_check(Db *db, const Stmt *st, const char *table, DbError *err) {
 
 bool returning_emit(Db *db, const Stmt *st, const char *table, RetRows *rr, Output *out, DbError *err) {
     Arena *a = &db->stmt_arena;
-    Table *t = db_table(db, table);
+    Table *t = table_def_in(db, table, 0);
     if (!t) return db_error(err, "internal_error", ERR_AT_STATEMENT, "RETURNING: the table is gone");
     Source src = {0};
     src.t = t;
@@ -180,6 +186,70 @@ Row *row_with_rowid(const Table *t, int64_t rowid) {
         if (t->rows.items[r]->rowid == rowid) return t->rows.items[r];
     }
     return NULL;
+}
+
+bool upsert_stays_cold(Db *db, Table *t, const Insert *ins) {
+    if (!table_cold(t) || t->fts || ins->conflict == OC_FAIL || ins->conflict == OC_ROLLBACK || ins->conflict == OC_REPLACE) return false;
+    int *cols = arena_alloc(&db->stmt_arena, sizeof *cols * (size_t)(t->ncols + 1));
+    for (int k = 0; k < ins->nups; k++) {
+        const Upsert *u = &ins->ups[k];
+        if (!u->do_update) continue;
+        if (expr_has_subquery(u->where) || u->n > t->ncols) return false; /* (it may read the table as it changes) */
+        for (int i = 0; i < u->n; i++) {
+            cols[i] = table_find_column(t, u->cols[i]);
+            if (cols[i] < 0 || cols[i] == t->ipk || expr_has_subquery(u->exprs[i])) return false;
+        }
+        if (sets_unique(db, t, cols, u->n)) return false;
+        const Update up = {.table = ins->table, .cols = u->cols, .n = u->n};
+        FkPlan plan;
+        DbError err = {0};
+        if (!fk_plan(db, t, ST_UPDATE, &up, NULL, OC_ABORT, ins->table_off, &plan, &err) || plan >= FK_AFTER) return false;
+    }
+    return cold_write_few(db, t, 1);
+}
+
+/* Is a column generated, or its DEFAULT perhaps not the same each time? */
+static bool changing(const Cons *cs, int col) {
+    const Expr *e = cs->defaults[col];
+    while (e && e->kind == EX_UNARY) e = e->a;
+    return cs->gens[col] || (e && e->kind != EX_LITERAL);
+}
+
+/* The stand-in t gets the rows that b's new ones may meet. */
+static bool upsert_rows(Db *db, Table *t, const InsertBuf *b, DbError *err) {
+    Arena *a = b->a;
+    InsertBuf all = *b;
+    all.t = t;
+    memset(&all.rows, 0, sizeof all.rows);
+    const size_t w = sizeof(Value) * (size_t)(t->ncols + 1);
+    for (size_t r = 0; r < b->rows.len; r++) vec_push(&all.rows, memcpy(arena_alloc_raw(a, w), b->rows.items[r], w));
+    SourceList sl;
+    Source src;
+    Cons cs;
+    bool ok = single_source(db, t->name, 0, b->off, &sl, &src, err) && cons_prepare(db, t, &sl, &cs, err), whole = false;
+    /* a key with a value that is another one the next time, or a generated one: all rows */
+    int nxp;
+    const XPath *xp = xpaths_of(db, t, &nxp);
+    for (size_t k = 0; ok && k < t->keys.len; k++) {
+        for (int i = 0; i < t->keys.items[k].n; i++) whole |= changing(&cs, t->keys.items[k].cols[i]);
+    }
+    for (int x = 0; ok && x < nxp; x++) {
+        for (int i = 0; i < xp[x].nreads; i++) whole |= changing(&cs, xp[x].reads[i]);
+    }
+    cs.ngens = 0;
+    if (ok && !insert_fill(&all, &cs, err)) { /* (found again when that row has its turn) */
+        *err = (DbError){0};
+        whole = true;
+    }
+    ok = ok && cold_insert_rows(db, t, all.rows.items, all.rows.len, t->ipk >= 0 ? t->ipk : cs.rowid_given ? t->ncols : -1, whole, err);
+    vec_free(&all.rows);
+    return ok;
+}
+
+Table *upsert_stand_in(Db *db, const InsertBuf *b, const char *name, bool *ok, DbError *err) {
+    Table *t = cold_write_action(db, name);
+    if (t) *ok = upsert_rows(db, t, b, err);
+    return t;
 }
 
 bool upsert_find(Db *db, Table *t, const Upsert *u, const Value *row, bool rowid_known, int64_t rowid, Row **hit,

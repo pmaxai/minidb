@@ -19,6 +19,7 @@ import random
 import sqlite3
 import subprocess
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -51,6 +52,8 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--rounds", type=int, default=100)
     ap.add_argument("--steps", type=int, default=30)
+    ap.add_argument("--file", action="store_true")
+    ap.add_argument("--plain", action="store_true", help="without what is a connection's own: changes() (for tools/procs_shell.py)")
     a = ap.parse_args()
     bad = total = fails = 0
     for seed in range(a.seed, a.seed + a.rounds):
@@ -69,7 +72,7 @@ def main():
         two = any("(k, a)" in s for s in sts)
         key = "(k, a)" if two else "(k)"
         for _ in range(a.steps):
-            cols = r.choice([["k", "a", "n"], ["k", "n"], ["k", "a", "b", "n"], ["id", "k", "a", "n"], ["id", "k", "n"], ["id", "a"], ["n", "k"]])
+            cols = r.choice([["k", "a", "n"], ["k", "n"], ["k", "a", "b", "n"], ["id", "k", "a", "n"], ["id", "k", "n"], ["id", "a"], ["n", "k"], ["rowid", "k", "n"]])
             rows = r.choice([2, 2, 3, 5, 10, 40])
             kinds = {"k": "text"}
             vals = ", ".join("(" + ", ".join(value(r, kinds.get(c, "int"), 25 if c == "n" else wide) for c in cols) + ")" for _ in range(rows))
@@ -81,7 +84,8 @@ def main():
             src = f"VALUES {vals}" if r.random() < 0.7 else f"SELECT {', '.join(cols)} FROM (SELECT {', '.join('column%d AS %s' % (i + 1, c) for i, c in enumerate(cols))} FROM (VALUES {vals})) WHERE true"
             sts.append(f"INSERT INTO t ({', '.join(cols)}) {src} ON CONFLICT {tgt} DO {act}")
             sts.append("SELECT rowid, * FROM t ORDER BY rowid")
-            sts.append("SELECT changes(), last_insert_rowid()")
+            if not a.plain:
+                sts.append("SELECT changes(), last_insert_rowid()")
             if r.random() < 0.15:
                 sts.append(r.choice([f"DELETE FROM t WHERE rowid % 3 = {r.randint(0, 2)}", "UPDATE t SET n = 1", f"DELETE FROM t WHERE rowid > {r.randint(1, wide)}",
                                      "BEGIN", "COMMIT", "ROLLBACK"]))
@@ -92,7 +96,8 @@ def main():
                 want.append([list(z) for z in db.execute(st).fetchall()])
             except sqlite3.Error as e:
                 want.append(str(e))
-        p = subprocess.run([a.bin, "--json"], input=";\n".join(sts) + ";\n", capture_output=True, text=True, errors="replace")
+        with tempfile.TemporaryDirectory() as d:
+            p = subprocess.run([a.bin, "--json"] + ([os.path.join(d, "t.db")] if a.file else []), input=";\n".join(sts) + ";\n", capture_output=True, text=True, errors="replace")
         out = p.stdout.strip().split("\n")
         if p.returncode or len(out) != len(sts):
             print(f"seed {seed}: exit {p.returncode}, {len(out)} answers for {len(sts)}: {sts[len(out)] if len(out) < len(sts) else ''}\n{p.stderr[:1500]}")

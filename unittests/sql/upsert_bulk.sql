@@ -36,3 +36,9 @@ CREATE TABLE given(id INTEGER PRIMARY KEY, n INT, t TEXT, r REAL, m NUMERIC, b);
 INSERT INTO given(id, n) VALUES (1, 1), (2, 2);
 INSERT INTO given(id, n, t, r, m) VALUES (1, 5.0, 5.0, 5, '5.0'), (2, '6', 6, '6', 6.0) ON CONFLICT(id) DO UPDATE SET b = typeof(excluded.n) || excluded.n || typeof(excluded.t) || excluded.t || typeof(excluded.r) || excluded.r || typeof(excluded.m) || excluded.m;
 SELECT * FROM given;
+-- rowids given to a table without an INTEGER PRIMARY KEY
+CREATE TABLE plain(name TEXT PRIMARY KEY, n INT);
+INSERT INTO plain VALUES ('a', 1), ('b', 2);
+INSERT INTO plain(rowid, name, n) VALUES (26174, 'fresh', 33), (14601, 'a', 50), (NULL, 'next', 3) ON CONFLICT(name) DO UPDATE SET n = 12;
+INSERT INTO plain(rowid, name, n) VALUES (100, 'q', 33), (200, 'r', 50), (-7, 's', 1) ON CONFLICT(name) DO NOTHING;
+SELECT rowid, * FROM plain ORDER BY rowid;

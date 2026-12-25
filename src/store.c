@@ -446,6 +446,11 @@ Table *db_table_in(Db *db, const char *name, char schema) {
     return schema_mismatch(t, schema) ? NULL : t;
 }
 
+Table *table_def_in(Db *db, const char *name, char schema) {
+    Table *t = catalog_find(&db->catalog, name);
+    return schema_mismatch(t, schema) ? NULL : t;
+}
+
 const char *schema_prefix(char schema) { return schema == 'm' ? "main." : schema == 't' ? "temp." : ""; }
 
 uint64_t store_count(Db *db, Table *t) {

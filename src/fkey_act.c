@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cold_write.h"
 #include "colindex.h"
 #include "dml.h"
 #include "inset.h"
@@ -222,7 +223,7 @@ static void sort_hits(Arena *a, Hits *h) {
 
 static Hits find_hits(Arena *a, Table *c, int col, const Value *keys, size_t n) {
     Hits h = {0};
-    bool ok = n < c->rows.len / 16; /* (not made yet: the index is, the next time) */
+    bool ok = !c->partial && n < c->rows.len / 16; /* (not made yet: the index is, the next time) */
     if (ok && !colidx_covers(c, col)) colidx_auto_add(c, col);
     for (size_t i = 0; i < n && ok; i++) {
         const uint32_t *pos;
@@ -239,10 +240,11 @@ static Hits find_hits(Arena *a, Table *c, int col, const Value *keys, size_t n) 
     return h;
 }
 
-/* What m's foreign key wants done, for all its rows. */
-static bool run_set(Db *db, const FkMoves *m, DbError *err) {
+/* What m's foreign key wants done to its table, for all rows of m. cold: that
+ * is the stand-in of one that is not read. */
+static bool act(Db *db, const FkMoves *m, Table *cold, DbError *err) {
     const Table *parent = catalog_find(&db->catalog, m->parent);
-    Table *child = db_table(db, m->child);
+    Table *child = cold ? cold : db_table(db, m->child);
     if (!parent || !child) return true;
     Arena *a = &db->stmt_arena;
     const ForeignKey *f = &child->fkeys.items[m->fk];
@@ -252,6 +254,7 @@ static bool run_set(Db *db, const FkMoves *m, DbError *err) {
     free(cols);
     Value *keys = arena_alloc_raw(a, sizeof *keys * (m->old.len + 1));
     for (size_t i = 0; i < m->old.len; i++) keys[i] = apply_affinity(a, fk_value_at(parent, m->old.items[i]->vals, m->old.items[i]->rowid, key), child->cols[col].aff);
+    if (cold && !cold_write_keys(db, cold, col, keys, m->old.len, err)) return false;
     Hits h = find_hits(a, child, col, keys, m->old.len);
     if (!h.n) return true;
     if (action == FK_RESTRICT) return fk_failed_parent(db, parent, &(FkRef){.child = child, .fk = m->fk, .cols = &(int){key}}, &keys[h.of[0]], true, err);
@@ -277,6 +280,13 @@ static bool run_set(Db *db, const FkMoves *m, DbError *err) {
     if (ok) db->total_changes += count.changes;
     out_free(&count);
     if (table_sort_pending()) db_sort_tables(db);
+    return ok;
+}
+
+static bool run_set(Db *db, const FkMoves *m, DbError *err) {
+    Table *cold = cold_write_action(db, m->child);
+    const bool ok = act(db, m, cold, err);
+    if (cold) cold_write_done(db, cold, ok);
     return ok && fk_actions(db, true, err);
 }
 

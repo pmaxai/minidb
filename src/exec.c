@@ -544,7 +544,7 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
         if (!ok && !err.set) db_error(&err, "internal_error", st->off, "statement failed");
         st = NULL; /* nothing to commit */
     }
-    Table *cold = st && writes ? cold_write_begin(db, st) : NULL;
+    Table *cold = st && writes ? cold_write_begin(db, st, false) : NULL;
     if (st) {
         ctes_push(db, st->ctes, st->nctes, NULL);
         switch (st->kind) {
@@ -602,6 +602,7 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
     if (db->deferred) text_position(text, stmt_start, line, col, &db->answer_line, &db->answer_col);
     db->may_defer = false;
     if (cold) cold_write_end(db, cold, ok);
+    db->noted = NULL;
     if (db->load_failed && !ok) file_damaged(&err, stmt_start);
     db->load_failed = false; /* (a later statement may use other tables) */
     if (commit_failed) store_reset(db); /* the rows in memory are not what the file has */

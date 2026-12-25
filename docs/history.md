@@ -1749,6 +1749,24 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 16:30 UTC (24 Dec) exp/commits-wide merged as default (INSERTs of many rows or of
+  texts that wait share a sync: vec_index_insert 0.056 -> 0.041 s, embed_docs_potion
+  0.051 -> 0.041). Aggregates and GROUP BY keys that are computed (products, CASE,
+  FILTER) from the column copies (colexpr.c): 200,000 rows 15-26 -> 3-7 ms (sqlite3
+  12-170); IN over an indexed column of a large table by lookups, GLOB and instr()
+  as LIKE. Fix: min() over an index in a file counted NULLs as found (the explorer's
+  find, probe_cold_ends seed 122404).
+- 16:20 UTC (24 Dec) correlated subqueries and updates (a second set of
+  everyday queries next to sqlite3): runs after the first start from what that
+  one bound (select.c run_again) and give their memory back: an EXISTS with a
+  join over 200,000 rows no longer fails (too_complex), others 2-3x faster;
+  views and subqueries in FROM of a correlated subquery are stored once (2,000
+  rows: failed -> 12 ms); a subquery's value is a lookup key in WHERE and ON
+  (3.2 s -> 3 ms); json_each per run 99 -> 23 ms; UPDATE with a subquery on its
+  own table 180 s -> 0.24 s (dml_self.c); ORDER BY … LIMIT of joins by partial
+  and collated indexes 60 -> 0.06 ms; a load of documents 1552 -> 1009 ms.
+  Fixes: a window query's WHERE reading two levels out, EXISTS on the table an
+  UPDATE changes, max() among equal NOCASE texts. tools/probe_rerun.py.
 - 14:10 UTC (24 Dec) speed of filters: conditions with OR, NOT, IN (a list, a
   subquery), BETWEEN, IS, coalesce(), % are tested on the column copies, block
   by block (coltree.c): 200,000 rows 10-17 -> 0.7-2 ms (sqlite3 5-12), vector

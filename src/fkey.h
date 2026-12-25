@@ -48,8 +48,11 @@ bool fk_plan(Db *db, const Table *t, StmtKind kind, const Update *u, const Expr 
 bool fk_matters(Db *db, const Table *t);
 bool fk_reads_itself(Db *db, const Table *t);
 
-/* May st change t, a cold table, through a stand-in with some of its rows? */
-bool fk_leaves_cold(Db *db, const Table *t, const Stmt *st);
+/* May st change t, a cold table, through a stand-in with some of its rows?
+ * *later: one that is made in the savepoint of the statement. */
+bool fk_leaves_cold(Db *db, const Table *t, const Stmt *st, bool *later);
+/* The catalog has other tables now: what is kept of them is found anew. */
+void fk_tables_changed(Db *db);
 
 /* Before new rows are stored: FK_BEFORE's check (nothing to do while keys
  * are noted). changed: per column whether an UPDATE sets it (NULL: all).

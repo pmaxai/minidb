@@ -9,6 +9,7 @@
 
 #include <string.h>
 
+#include "cold_write.h"
 #include "eval.h"
 #include "fts.h"
 #include "store.h"
@@ -33,7 +34,7 @@ static const struct {
 };
 
 bool is_fts_command(const Table *t, const Insert *ins) {
-    if (!t->fts || !ins->cols || ins->select || ins->nups) return false;
+    if (!t->fts || !ins->cols || ins->nups) return false;
     bool named = false;
     for (int i = 0; i < ins->ncols; i++) {
         const bool own = table_find_column(t, ins->cols[i]) >= 0 || is_rowid_name(ins->cols[i]); /* (for 'delete') */
@@ -44,14 +45,23 @@ bool is_fts_command(const Table *t, const Insert *ins) {
     return named;
 }
 
-/* One statement of this file's own. */
-static bool run(Db *db, const char *sql, uint32_t off, DbError *err) {
+/* One statement of this file's own; in a transaction, on a table that may
+ * not be read yet. */
+static bool run_stmt(Db *db, Stmt *st, DbError *err) {
     Output none;
     out_init(&none, NULL, true);
+    Table *cold = db->in_txn ? cold_write_begin(db, st, true) : NULL;
+    const bool ok = st->kind == ST_DELETE ? exec_delete(db, st->del, &none, err) : exec_insert(db, st, &none, err);
+    if (table_sort_pending()) db_sort_tables(db);
+    if (cold) cold_write_done(db, cold, ok);
+    out_free(&none);
+    return ok;
+}
+
+static bool run(Db *db, const char *sql, uint32_t off, DbError *err) {
     const char *text = arena_strndup(&db->stmt_arena, sql, strlen(sql));
     Stmt *st = parse_statement(&db->stmt_arena, text, strlen(text), err);
-    const bool ok = st && (st->kind == ST_DELETE ? exec_delete(db, st->del, &none, err) : exec_insert(db, st, &none, err));
-    out_free(&none);
+    const bool ok = st && run_stmt(db, st, err);
     if (!ok) err->off = off;
     return ok;
 }
@@ -157,29 +167,103 @@ static bool run_command(Db *db, const Table *t, Value name, Value arg, Value row
     return false;
 }
 
-bool fts_command(Db *db, const Table *t, const Insert *ins, Output *out, DbError *err) {
+/* The rows of an INSERT that has a column for commands. */
+typedef struct Given {
+    Arena *a;
+    int n; /* values in each */
+    VEC(Value *) rows;
+} Given;
+
+static bool given_begin(RowSink *k, int ncols, const char *const *names) {
+    (void)names;
+    ((Given *)k->ud)->n = ncols;
+    return true;
+}
+
+static bool given_row(RowSink *k, const Value *vals) {
+    Given *g = k->ud;
+    Value *v = arena_alloc(g->a, sizeof *v * (size_t)(g->n + 1));
+    for (int i = 0; i < g->n; i++) v[i] = value_copy(g->a, vals[i]);
+    vec_push(&g->rows, v);
+    return true;
+}
+
+static bool given_rows(Db *db, const Insert *ins, Given *g, DbError *err) {
+    *g = (Given){.a = &db->stmt_arena, .n = ins->row_len};
+    if (ins->select) {
+        RowSink sink = {.begin = given_begin, .row = given_row, .ud = g, .err = err};
+        return run_select(db, ins->select, &sink, err, NULL);
+    }
     EvalCtx ctx;
     eval_ctx_for(&ctx, db, NULL, err);
     for (int r = 0; r < ins->nrows; r++) {
-        Value name = v_null(), arg = v_null(), rowid = v_null();
-        const uint32_t off = ins->col_offs[0];
-        if (ins->row_len != ins->ncols) {
-            return db_error(err, "syntax_error", off, "%d values for %d columns", ins->row_len, ins->ncols);
+        Value *v = arena_alloc(g->a, sizeof *v * (size_t)(g->n + 1));
+        for (int i = 0; i < g->n; i++) {
+            if (ins->lits && ins->lits[r]) v[i] = ins->lits[r][i];
+            else if (!bind_expr(ins->rows[r][i], NULL, err) || !eval_expr(&ctx, ins->rows[r][i], &v[i])) return false;
         }
+        vec_push(&g->rows, v);
+    }
+    return true;
+}
+
+/* A row without a command is one like any other: INSERT INTO t(its other columns). */
+static bool plain_row(Db *db, const Table *t, const Insert *ins, Value *vals, DbError *err) {
+    Arena *a = &db->stmt_arena;
+    Insert *own = arena_alloc(a, sizeof *own);
+    *own = *ins;
+    own->select = NULL;
+    own->ncols = 0;
+    const char **cols = arena_alloc(a, sizeof *cols * (size_t)(ins->ncols + 1));
+    uint32_t *offs = arena_alloc(a, sizeof *offs * (size_t)(ins->ncols + 1));
+    Value *v = arena_alloc(a, sizeof *v * (size_t)(ins->ncols + 1)), **row = arena_alloc(a, sizeof *row * 2);
+    for (int i = 0; i < ins->ncols; i++) {
+        if (table_find_column(t, ins->cols[i]) < 0 && !is_rowid_name(ins->cols[i])) continue;
+        cols[own->ncols] = ins->cols[i];
+        offs[own->ncols] = ins->col_offs[i];
+        v[own->ncols++] = vals[i];
+    }
+    row[0] = v;
+    own->cols = cols;
+    own->col_offs = offs;
+    own->lits = row;
+    own->rows = arena_alloc(a, sizeof *own->rows * 2);
+    own->nrows = 1;
+    own->row_len = own->ncols;
+    Stmt st = {.kind = ST_INSERT, .insert = own, .off = ins->table_off};
+    return run_stmt(db, &st, err);
+}
+
+bool fts_command(Db *db, const Table *t, const Insert *ins, Output *out, DbError *err) {
+    const uint32_t off = ins->col_offs[0];
+    Given g;
+    bool ok = given_rows(db, ins, &g, err);
+    if (ok && g.n != ins->ncols) ok = db_error(err, "syntax_error", off, "%d values for %d columns", g.n, ins->ncols);
+    if (!ok || !g.rows.len) {
+        vec_free(&g.rows);
+        if (ok) out_changes(out, 0);
+        return ok;
+    }
+    const char *name = arena_strndup(&db->stmt_arena, t->name, strlen(t->name));
+    const bool undo = g.rows.len > 1 || (table_cold(t) && !db->in_txn); /* (stand-ins stay within a transaction: cold_txn.c) */
+    if (undo) txn_stmt_begin(db);
+    bool plain = false;
+    for (size_t r = 0; r < g.rows.len && ok; r++) {
+        Value cmd = v_null(), arg = v_null(), rowid = v_null();
         for (int i = 0; i < ins->ncols; i++) {
-            bool lit = ins->lits && ins->lits[r];
-            Expr *e = lit ? NULL : ins->rows[r][i];
-            Value v = lit ? ins->lits[r][i] : v_null();
-            if (e && (!bind_expr(e, NULL, err) || !eval_expr(&ctx, e, &v))) return false;
+            const Value v = g.rows.items[r][i];
             if (table_find_column(t, ins->cols[i]) >= 0) continue; /* (the old text) */
             if (is_rowid_name(ins->cols[i])) rowid = apply_affinity(&db->stmt_arena, v, AFF_INTEGER);
             else if (same_name(ins->cols[i], "rank")) arg = v;
-            else name = v;
+            else cmd = v;
         }
-        if (!run_command(db, t, name, arg, rowid, off, err)) return false;
-        t = db_table(db, ins->table);
+        plain |= cmd.type == VT_NULL;
+        ok = cmd.type == VT_NULL ? plain_row(db, t, ins, g.rows.items[r], err) : run_command(db, t, cmd, arg, rowid, off, err);
+        t = table_def_in(db, name, 0);
     }
-    db->last_insert_rowid = 0;
-    out_changes(out, ins->nrows);
-    return true;
+    if (undo) txn_stmt_end(db, ok);
+    if (ok && !plain) db->last_insert_rowid = 0;
+    if (ok) out_changes(out, (long long)g.rows.len);
+    vec_free(&g.rows);
+    return ok;
 }

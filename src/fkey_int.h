@@ -39,6 +39,7 @@ struct FkState {
     bool dropping;   /* DROP TABLE: definitions that do not fit do not matter */
     VEC(FkMoves) moves;
     HashMap now, later; /* encoded key → FkKey: for the statement's end, for COMMIT */
+    HashMap soon;    /* … for later if the statement does not fail */
     const Table *of; /* refs mean this table (until a statement changes the catalog) */
     VEC(FkRef) refs;
     DbError bad;     /* found while rows changed */

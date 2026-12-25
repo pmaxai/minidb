@@ -30,3 +30,8 @@
 {"ok": true, "changes": 2}
 {"ok": true, "changes": 2}
 {"ok": true, "columns": ["id", "n", "t", "r", "m", "b"], "rows": [[1, 1, null, null, null, "real5.0real5.0real5.0text5.0"], [2, 2, null, null, null, "text6integer6text6real6.0"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["rowid", "name", "n"], "rows": [[-7, "s", 1], [1, "a", 12], [2, "b", 2], [100, "q", 33], [200, "r", 50], [26174, "fresh", 33], [26175, "next", 3]]}

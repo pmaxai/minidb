@@ -1,0 +1,73 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5000}
+{"ok": true, "changes": 6000}
+{"ok": true, "changes": 9000}
+{"ok": true, "changes": 5000}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["(SELECT count(*) FROM projects WHERE owner = 71)", "(SELECT count(*) FROM tasks WHERE who = 71)", "(SELECT group_concat(id) FROM tasks WHERE id IN (70, 5070) AND who IS NULL)"], "rows": [[0, 0, "70,5070"]]}
+{"ok": false, "error": {"code": "check_violation", "message": "FOREIGN KEY constraint failed", "line": 6, "column": 1, "hint": "a row of projects would have owner = 72, but users has no such row by its column id: insert that first, or delete or change the row of projects"}}
+{"ok": true, "columns": ["id", "who"], "rows": []}
+{"ok": false, "error": {"code": "check_violation", "message": "FOREIGN KEY constraint failed", "line": 8, "column": 1, "hint": "a row of tasks would have up = 50, but tasks has no such row by its column id: insert that first, or delete or change the row of tasks"}}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": false, "error": {"code": "check_violation", "message": "FOREIGN KEY constraint failed", "line": 3, "column": 1, "hint": "a row of tasks would have up = 9999, but tasks has no such row by its column id: insert that first, or delete or change the row of tasks"}}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "check_violation", "message": "FOREIGN KEY constraint failed", "line": 5, "column": 1, "hint": "a row of tasks would have up = 10002, but tasks has no such row by its column id: insert that first, or delete or change the row of tasks"}}
+{"ok": false, "error": {"code": "check_violation", "message": "FOREIGN KEY constraint failed", "line": 6, "column": 1, "hint": "a row of tasks would have up = 9002, but tasks has no such row by its column id: insert that first, or delete or change the row of tasks"}}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["count(*)", "max(id)"], "rows": [[8995, 9001]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "check_violation", "message": "FOREIGN KEY constraint failed", "line": 3, "column": 1, "hint": "a row of tasks would have up = 1000, but tasks has no such row by its column id: insert that first, or delete or change the row of tasks"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)"], "rows": [[3]]}
+{"ok": false, "error": {"code": "check_violation", "message": "FOREIGN KEY constraint failed", "line": 9, "column": 1, "hint": "a row of tasks would have up = 1000, but tasks has no such row by its column id: insert that first, or delete or change the row of tasks"}}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["(SELECT count(*) FROM projects)", "(SELECT count(*) FROM tasks)", "(SELECT count(*) FROM tasks WHERE who IS NULL)", "(SELECT count(*) FROM users)"], "rows": [[5997, 8995, 2997, 4999]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["max(id)"], "rows": [[5001]]}
+{"ok": true, "columns": ["id", "what"], "rows": [[5000, "line 5000"], [5001, "u20@example.org has 2"]]}
+{"ok": true, "columns": ["rowid", "title"], "rows": [[9002, "fresh task"], [9003, "fresher one"], [9004, "task zebra"]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["who", "title"], "rows": [[20, "fresher one"]]}
+{"ok": false, "error": {"code": "check_violation", "message": "a project has a title", "line": 5, "column": 1, "hint": "trigger p_no on projects refused the row with RAISE; see its text in minidb_schema"}}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id", "who"], "rows": [[7, 22]]}
+{"ok": true, "columns": ["rowid", "title"], "rows": [[100, "zebra crossing"], [9002, "fresh task"], [9004, "task zebra"]]}
+{"ok": true, "columns": ["rowid"], "rows": [[9004], [9002], [9000]]}
+{"ok": true, "columns": ["id", "title"], "rows": [[5, "five"]]}
+{"ok": true, "columns": ["id", "email", "n"], "rows": [[20, "u20@example.org", 0], [21, "u21@example.org", 1], [22, "u22@example.org", 0]]}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["count(*)"], "rows": [[8998]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["rowid", "title"], "rows": [[47, "task 47 w47"], [124, "task 124 w47"], [201, "task 201 w47"], [278, "task 278 w47"]]}
+{"ok": true, "columns": ["id", "n"], "rows": [[30, 5]]}
+{"ok": true, "changes": 4}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: users.email", "line": 4, "column": 1, "hint": "table users already has a row with users.email = \"u35@example.org\""}}
+{"ok": true, "columns": ["id", "email", "n"], "rows": [[33, "u33@example.com", 0]]}
+{"ok": true, "columns": ["id", "email", "n"], "rows": [[30, "u30@example.org", 0], [31, "u31@example.org", 1], [32, "u32@example.org", 1], [33, "u33@example.com", 0], [34, "u34@example.org", 0], [35, "u35@example.org", 0], [5000, "u5000@example.org", 0], [5001, "new@example.org", 0]]}
+{"ok": true, "columns": ["what"], "rows": [["u20@example.org has 2"], ["u30@example.org has 5"], ["new@example.org has 2"]]}
+{"ok": true, "columns": ["integrity_check"], "rows": [["ok"]]}
+{"ok": true, "columns": ["table", "rowid", "parent", "fkid"], "rows": []}

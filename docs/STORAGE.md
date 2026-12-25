@@ -159,11 +159,11 @@ indexes in memory if searches used those in the file; until it is done
 
 ### Changing a table that was not read (`cold_write.c`)
 
-A single INSERT ... VALUES, UPDATE or DELETE on such a table works on a
-stand-in too, which takes the table's place in the catalog for the
-statement. It gets the rows WHERE can keep; an UPDATE of a column that a
-key or a unique index reads needs all rows. For an INSERT it gets those
-that could collide: with rowids given that are not above the largest one,
+An INSERT, UPDATE or DELETE on such a table works on a stand-in too, which
+takes the table's place in the catalog for the statement. It gets the rows
+WHERE can keep; an UPDATE of a column that a key or a unique index reads
+then gets those that its new values could collide with
+(`cold_update_rows`). For an INSERT it gets those that could collide: with rowids given that are not above the largest one,
 or by unique keys and unique indexes of all kinds through their stored
 index, and the last rows (the next rowid follows them). The commit
 applies the change log to the tree as ever, then the table comes back with
@@ -171,7 +171,7 @@ the new root, still not read. `DELETE` without WHERE needs no rows at all.
 Subqueries, `UPDATE … FROM` (whose join runs first and names the rows) and
 `INSERT … SELECT` read the table as it was (`cold_write_source`), since they
 are done before the first row changes; a SET whose subquery reads the table
-that changes, `ON CONFLICT` and WITHOUT ROWID tables read it whole.
+that changes, OR FAIL / OR ROLLBACK and WITHOUT ROWID tables read it whole.
 In a transaction the stand-in stays after its statement (`cold_txn.c`): the
 table is cold, but has the rows changed so far, whose rowids its change log
 names (`Table.part`). The next write at the same level of savepoints adds
@@ -179,6 +179,13 @@ the rows it needs from the file, but for the logged ones; a query of this
 table alone gets the rows WHERE names from the file and all changed ones;
 anything else that reads it has the rest of the rows added first
 (`store_ready`). After COMMIT it is a cold table again.
+A statement that is several inside runs in a savepoint, and has one such
+stand-in after the other: an upsert (the rows that its new ones may meet), the
+commands of a keyword table, what foreign keys want done to other tables
+(`fkey_act.c` finds the children by their index), and, on a table with
+triggers, each row and each statement of a trigger (`trigger_rows.c`). Each
+counts as 500 rows read (`cold_charge`), so a statement that changes many rows
+one by one reads the table first.
 Where no index knows WHERE's rows, a scan of the file finds their rowids
 first, without keeping a row; if they are many, the table is read.
 

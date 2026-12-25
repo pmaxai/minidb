@@ -348,10 +348,11 @@ int8 copy up to date, which it does not use.
 memmove, positions instead of slots because scans read it in order.
 
 ## Ideas
-- storage: **foreign keys' actions on stand-ins** (2026-12-24): a DELETE whose
-  key has ON DELETE CASCADE / SET NULL reads both tables whole (35 ms at 200,000
-  rows; sqlite3 1.1), as its actions run in a savepoint of their own. The
-  stand-ins of cold_txn.c could be made inside it.
+- vector_index: **an index's numbers measured again in idle time** (from
+  exp/index_numbers-idle, 2026-12-25): as a table grows by an eighth or so, one INSERT
+  of 1,000 vectors in thirty takes 90-105 ms instead of 5 (200,000 rows; `ivf_est_added`,
+  ivf_rank's calibration), unless a search came between. It could wait for a moment
+  without input.
 - storage: **ADD COLUMN … DEFAULT without writing rows** (2026-12-24): 200 ms at
   200,000 rows (sqlite3 1.3). The catalog record would keep the value for rows
   that end before the column, and every reader of stored rows (9 places) use it;
@@ -3776,3 +3777,33 @@ table above. The answers are the same bytes (tools/probe_first_use.py).
 Decision: new default: the work moves to where nobody waits, not into another statement
 (that was exp/vector_scan-prepared). Weakness: 20 bytes a row and column for copies that
 nobody may read (60 MB for the benchmark's table).
+
+## storage: what one change starts, in a process of its own (2026-12-25, main)
+Statements with foreign keys' actions, triggers and upserts read their tables whole in
+a process that had not read them: 12-120 ms where sqlite3 takes 1-4. They ran in a
+savepoint of their own, and stand-ins for writes (cold_write.c) knew one table and one
+statement. Now such a statement has one stand-in after the other, kept as in a
+transaction (cold_txn.c; one that a savepoint's snapshot has is copied): the parent's
+rows, then the children found by their index, table by table (fkey_act.c); on a table with
+triggers each row and each statement of the triggers (trigger_rows.c, split off
+trigger.c); an upsert's rows with those they may meet; commands of keyword tables. An
+UPDATE of a unique column looks its new values up when it has them.
+A process each, 100,000-300,000 rows, ms, before -> after (sqlite3 3.55):
+- foreign keys: DELETE of a user with projects, tasks (reached two ways) and notes 52 -> 2.6
+  (3.1), of a project 56 -> 1.0 (2.7), one that nothing refers to 45 -> 1.3 (1.6), a code
+  with ON UPDATE CASCADE 11 -> 2.8 (2.0), INSERT OR REPLACE of a user 51 -> 0.7 (1.2)
+- triggers: a row of a table with a keyword index kept by triggers, INSERT 124 -> 0.9 (1.6),
+  UPDATE 121 -> 0.7 (1.7), DELETE 18 -> 1.3 (1.8); an account's balance and an audit line
+  46 -> 0.5 (1.4); a trigger that changes its own table 13 -> 0.6 (1.3)
+- upserts 27-33 -> 0.4-1.6 (0.3-1.8); UPDATE of a unique column 37 -> 1.7 (1.1), of the
+  INTEGER PRIMARY KEY 21 -> 1.9 (1.5)
+In memory nothing changed (triggers and cascades of 30,000-50,000 rows, medians of 11 in
+turn). Probe: probe_cold_write.py with trees, all actions, 14 more triggers, a keyword index
+kept by triggers: 330,000 statements, and probe_triggers.py, probe_fkeys.py, probe_upsert.py
+with a process per statement against sqlite3.
+Found on the way: a multi-row upsert that names `rowid` in a table without INTEGER
+PRIMARY KEY ignored the rowids given (upsert_bulk.c); the keys of deferred foreign keys
+noted by a statement that failed were looked at by COMMIT; `INSERT INTO ft(ft, …) SELECT
+'delete', …` was an unknown column.
+Still whole: WITHOUT ROWID tables (18-29 ms at 200,000 rows; sqlite3 1), ADD COLUMN with a
+DEFAULT.

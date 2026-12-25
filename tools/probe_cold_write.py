@@ -3,7 +3,9 @@
 
 A database file with tables of 4500 to 7000 rows (rowids given or not,
 unique columns, indexes of several kinds with expressions, NOCASE and
-partial ones, a CHECK, a generated column).
+partial ones, a CHECK, a generated column; foreign keys with all actions, a
+tree, triggers that change other tables and their own, a keyword index that
+triggers keep).
 Random INSERT, UPDATE and DELETE statements run once each on their own
 in a fresh process, where only the rows they need are read (cold_write.c,
 cold_index.c), and once inside BEGIN and COMMIT where the whole tables
@@ -49,15 +51,49 @@ def setup(r):
                       "CREATE UNIQUE INDEX b_two ON b (k, lower(v)) WHERE x IS NOT NULL", "CREATE UNIQUE INDEX a_sum ON a (n + id, t) WHERE n > 20",
                       "CREATE INDEX b_some ON b (v) WHERE k = 7", "CREATE INDEX a_off ON a (abs(n - 500))", "CREATE INDEX d_low ON d (lower(t), n)"]
           if r.random() < 0.5]
+    # a tree, and a table whose rows go by several ways when a row of d does
+    s += [f"CREATE TABLE e (id INTEGER PRIMARY KEY, up INT REFERENCES e (id) {r.choice(['', 'ON DELETE CASCADE', 'ON DELETE SET NULL', 'DEFERRABLE INITIALLY DEFERRED'])}, "
+          f"did INT REFERENCES d (id) {r.choice(['ON DELETE CASCADE', 'ON DELETE SET NULL ON UPDATE CASCADE', 'ON DELETE RESTRICT', 'ON UPDATE SET NULL', ''])}, "
+          f"fid INT REFERENCES f (id) {r.choice(['ON DELETE CASCADE', 'ON DELETE CASCADE', 'ON DELETE SET NULL', 'ON UPDATE CASCADE'])}, n INT)",
+          gen(5) + f"INSERT INTO e SELECT x, CASE WHEN x > 9 THEN {r.choice(['x / 3', 'x - 5', '1 + x % 9'])} END, CASE x % {r.choice([1, 7])} WHEN 0 THEN x * 3 % 4400 + 1 END, "
+          "CASE x % 4 WHEN 1 THEN x * 5 % 4400 + 1 END, x % 50 FROM s"]
+    s += [i for i in ["CREATE INDEX e_up ON e (up)", "CREATE INDEX e_did ON e (did, n)", "CREATE INDEX e_fid ON e (fid)"] if r.random() < 0.7]
     s += [i for i in ["CREATE TRIGGER d_in BEFORE INSERT ON d WHEN new.n > 30 BEGIN UPDATE u SET n = n + 1 WHERE id = new.n; END",
                       "CREATE TRIGGER a_out AFTER DELETE ON a WHEN old.id > 4000 BEGIN INSERT INTO b (k, v) VALUES (old.id, 'gone' || old.id); END",
                       "CREATE TRIGGER w_up AFTER UPDATE OF n ON w BEGIN DELETE FROM b WHERE rowid = old.rowid; INSERT INTO a (n, t) VALUES (new.n, 'w' || new.rowid); END"]
           if r.random() < 0.15]
+    busy = r.choice([0, 0, 0.15, 0.4])
+    s += [i for i in TRIGGERS if r.random() < busy]
+    if r.random() < 0.3: # (the usual way to keep a keyword index of a table)
+        s += ["CREATE VIRTUAL TABLE a_ft USING fts5(t, r, content='a', content_rowid='id')", "INSERT INTO a_ft (a_ft) VALUES ('rebuild')",
+              "CREATE TRIGGER ft_in AFTER INSERT ON a BEGIN INSERT INTO a_ft (rowid, t, r) VALUES (new.id, new.t, new.r); END",
+              "CREATE TRIGGER ft_out AFTER DELETE ON a BEGIN INSERT INTO a_ft (a_ft, rowid, t, r) VALUES ('delete', old.id, old.t, old.r); END",
+              "CREATE TRIGGER ft_up AFTER UPDATE ON a BEGIN INSERT INTO a_ft (a_ft, rowid, t, r) VALUES ('delete', old.id, old.t, old.r); "
+              "INSERT INTO a_ft (rowid, t, r) SELECT new.id, new.t, new.r; END"]
     return s
 
 
+# Triggers that keep other tables, or their own one, up to date, or say no.
+TRIGGERS = [
+    "CREATE TRIGGER t1 AFTER INSERT ON f WHEN new.did IS NOT NULL BEGIN UPDATE d SET n = n + 1 WHERE id = new.did; END",
+    "CREATE TRIGGER t2 AFTER DELETE ON f BEGIN UPDATE d SET n = n - 1 WHERE id = old.did; UPDATE a SET n = n + 1 WHERE id = old.id; END",
+    "CREATE TRIGGER t3 AFTER UPDATE ON d WHEN new.n % 3 = 0 BEGIN INSERT INTO b (k, v, x) VALUES (new.n, 'd' || new.id || '.' || (SELECT count(*) FROM b WHERE k = new.n), old.n); END",
+    "CREATE TRIGGER t4 AFTER UPDATE OF t ON a BEGIN UPDATE a SET n = coalesce(n, 0) + 1 WHERE id = new.id; END",
+    "CREATE TRIGGER t5 BEFORE UPDATE ON u WHEN new.n = 7 BEGIN SELECT RAISE(ABORT, 'no sevens'); END",
+    "CREATE TRIGGER t6 BEFORE DELETE ON u WHEN old.n = 5 BEGIN SELECT RAISE(IGNORE); END",
+    "CREATE TRIGGER t7 AFTER INSERT ON b WHEN new.k = 11 BEGIN SELECT RAISE(FAIL, 'eleven'); END",
+    "CREATE TRIGGER t8 AFTER INSERT ON d BEGIN DELETE FROM d WHERE id = new.id - 1000; UPDATE d SET n = (SELECT max(n) FROM d WHERE id < 50) WHERE id = new.id; END",
+    "CREATE TRIGGER t9 BEFORE UPDATE OF n ON a WHEN (SELECT count(*) FROM a WHERE n = new.n) > 5 BEGIN DELETE FROM b WHERE k = new.n AND rowid < 90; END",
+    "CREATE TRIGGER t10 AFTER DELETE ON b BEGIN INSERT OR IGNORE INTO w (name, n) VALUES ('of-b-' || old.k, old.rowid); END",
+    "CREATE TRIGGER t11 AFTER INSERT ON w BEGIN INSERT OR REPLACE INTO u (id, code, n, m) VALUES (new.rowid, 'w' || new.name, 70, new.rowid); END",
+    "CREATE TRIGGER t12 AFTER UPDATE ON e BEGIN INSERT INTO b (k, v) SELECT n, 'e' || id || ',' || new.n FROM e WHERE up = new.id AND id < 60; END",
+    "CREATE TRIGGER t13 AFTER DELETE ON e BEGIN UPDATE f SET n = 0 WHERE id = old.fid; END",
+    "CREATE TRIGGER t14 BEFORE INSERT ON e WHEN new.n > 40 BEGIN UPDATE e SET n = n + 1 WHERE id = new.up; END",
+]
+
+
 TABLES = {"a": ["id", "n", "t", "r"], "b": ["rowid", "k", "v", "x"], "u": ["id", "code", "n", "m"], "w": ["rowid", "name", "n"],
-          "d": ["id", "n", "t"], "f": ["id", "did", "code", "n"]}
+          "d": ["id", "n", "t"], "f": ["id", "did", "code", "n"], "e": ["id", "up", "did", "fid", "n"]}
 
 
 def rowid(r, top=7000):
@@ -69,6 +105,8 @@ def value(r, col):
         return r.choice(["NULL", "'text'", "1.5", "-9", "x'00'", "9223372036854775807", "1/0"])
     if col in ("id", "rowid"):
         return r.choice([rowid(r), rowid(r), "NULL", str(r.randint(7000, 30000))])
+    if col in ("up", "did", "fid"):
+        return r.choice([str(r.randint(1, 4400)), str(r.randint(1, 4400)), str(r.randint(1, 60)), "NULL", rowid(r)])
     if col == "code":
         return r.choice([f"'code{r.randint(1, 8000)}'", f"'CODE{r.randint(1, 5000) * 7}'", f"'code{r.randint(1, 5000) * 7}'", f"'new{r.randint(1, 99999)}'"])
     if col == "v":
@@ -91,7 +129,7 @@ def inner(r, t, k=None):
     each row (t's), sometimes through WITH's table (cte)."""
     o = r.choice(list(TABLES))
     c = r.choice([x for x in TABLES[o] if x != "rowid"])
-    own = {"a": "a.id", "b": "b.rowid", "u": "u.id", "w": "w.rowid", "d": "d.id", "f": "f.id"}[t]
+    own = {"a": "a.id", "b": "b.rowid", "u": "u.id", "w": "w.rowid", "d": "d.id", "f": "f.id", "e": "e.id"}[t]
     return r.choice([f"(SELECT max(z.{c}) FROM {o} z WHERE z.rowid < {r.randint(1, 5000)})", f"(SELECT count(*) FROM {o} z WHERE z.rowid <= {own} AND z.rowid > {own} - 5)",
                      f"(SELECT z.{c} FROM {o} z WHERE z.rowid = {own} + {r.randint(0, 3)})", f"(SELECT min(z.n) FROM a z WHERE z.n > {r.randint(0, 900)})"])
 
@@ -134,7 +172,7 @@ def ret(r, t):
 def upsert(r, t):
     """ON CONFLICT … for one or two of t's keys (some are no key in every file)."""
     cols = TABLES[t]
-    keys = {"a": ["(id)", "(r)"], "b": ["(v)"], "u": ["(id)", "(code)", "(n, m)"], "w": ["(name)", "(lower(name))"], "d": ["(id)", "(t)"], "f": ["(id)"]}[t]
+    keys = {"a": ["(id)", "(r)"], "b": ["(v)"], "u": ["(id)", "(code)", "(n, m)"], "w": ["(name)", "(lower(name))"], "d": ["(id)", "(t)"], "f": ["(id)"], "e": ["(id)"]}[t]
     s = ""
     for key in r.sample(keys, r.choice([1, 1, min(2, len(keys))])):
         c = r.choice(cols)
@@ -251,6 +289,7 @@ def main():
     a = ap.parse_args()
     total = errors = 0
     dump = [f"SELECT rowid, * FROM {t} ORDER BY rowid" for t in TABLES] + ["SELECT * FROM sqlite_sequence"]
+    words = ["SELECT count(*), sum(rowid) FROM a_ft", "SELECT rowid FROM a_ft WHERE a_ft MATCH 't5* OR w7' ORDER BY rowid"]
     with tempfile.TemporaryDirectory() as tmp:
         for seed in range(a.seed, a.seed + a.rounds):
             r = random.Random(seed)
@@ -263,6 +302,7 @@ def main():
                 print(f"seed {seed}: setup failed:", [x for x in out or [] if '"ok": false' in x])
                 return 1
             shutil.copy(one, two)
+            all_ = dump + (words if any("a_ft" in q for q in setup(random.Random(seed))) else [])
             for batch in range(a.batches):
                 keys = "PRAGMA foreign_keys = " + r.choice(["OFF", "OFF", "ON"])
                 if r.random() < 0.5:
@@ -280,14 +320,15 @@ def main():
                     print(f"seed {seed} batch {batch}: {sql}\n  {'cold' if x is None else 'warm'} died")
                     return 1
                 for q, p, s in zip(sql, x, y[1::3]):
-                    p, s = (re.sub(r'"line": \d+', "", o) for o in (p, s))
+                    # (which of two rows that are both there twice, or of two keys without a parent, is named depends on the way they are found)
+                    p, s = (re.sub(r'"line": \d+|already has a row with [^"]*|a row of \w+ would have [^"]*', "", o) for o in (p, s))
                     total += 1
                     errors += p.startswith('{"ok": false')
                     if p != s and not other_order(q, p, s):
                         print(f"seed {seed} batch {batch}: {q}\n  cold {p[:400]}\n  warm {s[:400]}")
                         return 1
                 if batch % 6 == 5 or batch == a.batches - 1:
-                    x, y = (run(a.bin, f, dump + ["PRAGMA integrity_check"]) for f in (one, two))
+                    x, y = (run(a.bin, f, all_ + ["PRAGMA integrity_check"]) for f in (one, two))
                     if x != y or '["ok"]' not in x[-1]:
                         print(f"seed {seed} batch {batch}: files differ, integrity {x[-1]} {y[-1]}")
                         for t, p, s in zip(TABLES, x, y):

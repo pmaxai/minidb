@@ -204,12 +204,15 @@ def main():
     ap.add_argument("--steps", type=int, default=25)
     ap.add_argument("--file", action="store_true")
     ap.add_argument("--temp", action="store_true")
+    ap.add_argument("--plain", action="store_true", help="without what is a connection's own: changes() and the like (for tools/procs_shell.py)")
     a = ap.parse_args()
     asked = failed = differ = 0
     for seed in range(a.seed, a.seed + a.rounds):
         s = (content_script if seed % 4 == 0 and not a.temp else script)(random.Random(seed), a.steps)
         if a.temp:
             s = tempered(random.Random(seed), s)
+        if a.plain:
+            s = [re.sub(r"\w+\(\) \|\| '/' \|\| total_changes\(\).*?last_insert_rowid\(\)", "0", q) for q in s if q != LOOKS[0]]
         db = sqlite3.connect(":memory:", isolation_level=None)
         with tempfile.TemporaryDirectory() as d:
             path = [os.path.join(d, "t.db")] if a.file else []

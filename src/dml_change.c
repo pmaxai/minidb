@@ -353,6 +353,37 @@ static bool new_labels(Table *t, const size_t *order, Value **vals, size_t n, co
     return true;
 }
 
+/* The rows live until the statement ends, wherever they go. */
+static void rows_hold(Db *db, const Table *t, const size_t *order, size_t n) {
+    Table *h = table_new("held");
+    for (size_t j = 0; j < n; j++) {
+        row_ref(t->rows.items[order[j]]);
+        rows_push(h, t->rows.items[order[j]]);
+    }
+    vec_push(&db->temps, h);
+}
+
+bool sets_unique(Db *db, Table *t, const int *cols, int n) {
+    bool yes = false;
+    for (int i = 0; i < n; i++) {
+        for (size_t k = 0; k < t->keys.len; k++) {
+            for (int c = 0; c < t->keys.items[k].n; c++) {
+                int kc = t->keys.items[k].cols[c];
+                yes |= kc == cols[i] || (kc >= 0 && t->cols[kc].gen_sql);
+            }
+        }
+    }
+    int nxp;
+    const XPath *xp = xpaths_of(db, t, &nxp); /* (and those of unique indexes on expressions, partial ones) */
+    for (int x = 0; x < nxp; x++) {
+        for (int c = 0; c < xp[x].nreads && xp[x].unique; c++) {
+            yes |= t->cols[xp[x].reads[c]].gen_sql != NULL;
+            for (int i = 0; i < n; i++) yes |= xp[x].reads[c] == cols[i];
+        }
+    }
+    return yes;
+}
+
 bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err) {
     Arena *a = &db->stmt_arena;
     SourceList sl;
@@ -404,24 +435,9 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     Expr *where = u->from ? NULL : u->where;
     EvalCtx ctx;
     eval_ctx_for(&ctx, db, &sl, err);
-    bool keyed = rowid_set; /* (a changed key must be compared with every row's) */
-    for (int i = 0; i < u->n; i++) {
-        for (size_t k = 0; k < t->keys.len; k++) {
-            for (int c = 0; c < t->keys.items[k].n; c++) {
-                int kc = t->keys.items[k].cols[c];
-                keyed |= kc == target[i] || (kc >= 0 && t->cols[kc].gen_sql);
-            }
-        }
-    }
-    int nxp;
-    const XPath *xp = xpaths_of(db, t, &nxp); /* (and those of unique indexes on expressions, partial ones) */
-    for (int x = 0; x < nxp; x++) {
-        for (int c = 0; c < xp[x].nreads && xp[x].unique; c++) {
-            keyed |= t->cols[xp[x].reads[c]].gen_sql != NULL;
-            for (int i = 0; i < u->n; i++) keyed |= xp[x].reads[c] == target[i];
-        }
-    }
-    bool ok_cold = u->from ? cold_write_ids(db, t, &from_vals, keyed, err) : cold_write_rows(t, &sl, where, asked, &ctx, keyed || !where);
+    const bool keyed = t->origin && (rowid_set || sets_unique(db, t, target, u->n)); /* (the rows its new keys may meet come later) */
+    if (keyed && t->unsorted) db_sort_tables(db);
+    bool ok_cold = u->from ? cold_write_ids(db, t, &from_vals, false, err) : cold_write_rows(t, &sl, where, asked, &ctx, !where);
     if (!ok_cold) {
         if (u->from) hm_free(&from_vals);
         return false;
@@ -557,7 +573,6 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
      * Cons.src_rows); gone also collects the rows an OR REPLACE deletes,
      * skip the new rows not written */
     size_t *src_rows = order;
-    bool *gone = flags_take(&db->flags, t->rows.len + 1);
     bool *skip = arena_alloc(a, n + 1);
     OnConflict oc = (OnConflict)u->conflict;
     Cons cs;
@@ -585,6 +600,17 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         rowid_set = cs.rowid_given = changed[t->ncols] = true;
         for (j = 0; j < n; j++) rowids[j] = t->rows.items[order[j]]->rowid;
     }
+    if (keyed && t->partial) {
+        flags_unset(sel, order, n);
+        flags_give(&db->flags, sel);
+        rows_hold(db, t, order, n); /* (the values may lie in them) */
+        if (!cold_update_rows(db, t, vals, n, changed, cons_nulls_default(&cs, vals, n, oc), err)) return false;
+        for (j = 0; j < n; j++) order[j] = (size_t)rowid_position(t, rowids[j]);
+        sel = flags_take(&db->flags, t->rows.len + 1);
+        for (j = 0; j < n; j++) sel[order[j]] = true;
+        v_start = t->version;
+    }
+    bool *gone = flags_take(&db->flags, t->rows.len + 1);
     cs.src_rows = src_rows;
     cs.changed = changed;
     size_t keep = n; /* OR FAIL: the rows updated before the failing one stay */
@@ -706,13 +732,15 @@ static bool noted(Db *db, Update *u, uint32_t off, Delete *d, FkPlan fk, Output 
         fk_open(db);
         txn_stmt_begin(db);
     }
+    Table *cold = cold_write_noted(db);
     bool ok = u ? update_rows(db, u, off, out, err) : delete_rows(db, d, out, err);
+    if (cold) cold_write_done(db, cold, ok);
     if (fk == FK_SETS) ok = ok && fk_actions(db, true, err);
     return own ? fk_end(db, ok, err) : ok;
 }
 
 bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err) {
-    const Table *t = db_table_in(db, u->table, u->schema);
+    const Table *t = table_def_in(db, u->table, u->schema); /* (read when rows are looked for, if at all) */
     TrigSet s = {0};
     if (t && has_triggers(db, t) && !trig_set(db, t, ST_UPDATE, u, &s, err)) return false;
     FkPlan fk;
@@ -729,7 +757,7 @@ static bool delete_with(Db *db, Delete *d, FkPlan fk, Output *out, DbError *err)
 }
 
 bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
-    const Table *t = db_table_in(db, d->table, d->schema);
+    const Table *t = table_def_in(db, d->table, d->schema);
     TrigSet s = {0};
     if (t && has_triggers(db, t) && !trig_set(db, t, ST_DELETE, NULL, &s, err)) return false;
     FkPlan fk;

@@ -33,3 +33,16 @@ INSERT INTO bad(bad) VALUES ('rebuild');
 CREATE VIRTUAL TABLE none USING fts5(x, content='');
 INSERT INTO none(none) VALUES ('rebuild');
 SELECT name, sql FROM sqlite_schema WHERE name = 'docs_fts';
+-- commands from a query, and rows without one
+CREATE TABLE book(id INTEGER PRIMARY KEY, a TEXT, b TEXT);
+CREATE VIRTUAL TABLE bf USING fts5(a, b, content='book', content_rowid='id');
+INSERT INTO book VALUES (1, 'one apple', 'red'), (2, 'two apples', 'green'), (3, 'three pears', 'yellow'), (7, 'plain row', 'x');
+INSERT INTO bf(rowid, a, b) SELECT * FROM book WHERE id < 5;
+INSERT INTO bf(bf, rowid, a, b) SELECT 'delete', id, a, b FROM book WHERE id IN (1, 3);
+SELECT rowid FROM bf WHERE bf MATCH 'apple OR apples OR pears' ORDER BY rowid;
+INSERT INTO bf(bf, rowid, a, b) VALUES (NULL, 7, 'plain row', 'x'), ('delete', 2, 'two apples', 'green');
+SELECT rowid, a FROM bf WHERE bf MATCH 'plain OR apples' ORDER BY rowid;
+INSERT INTO bf(bf) SELECT 'rebuild';
+INSERT INTO bf(bf, rowid, a, b) SELECT 'delete', id, a, b FROM book WHERE id > 100;
+INSERT INTO bf(bf) SELECT 'nonsense';
+SELECT rowid FROM bf WHERE bf MATCH 'apple OR apples OR pears OR plain' ORDER BY rowid;

@@ -471,8 +471,8 @@ void table_insert_bulk(RowBulk *b, Table *t, const Value *vals, int64_t rowid) {
 int64_t table_top_rowid(const Table *t) { return t->rows.len || t->autoinc || table_cold(t) || t->partial ? t->last_rowid : 0; }
 
 void table_reset_last_rowid(Table *t) {
-    if (t->partial) {
-        t->last_unsure |= !t->autoinc;
+    if (t->partial && !t->autoinc) {
+        t->last_unsure = true; /* (cold_write_settle looks at the file, too) */
         return;
     }
     const size_t n = t->rows.len, m0 = t->unsorted ? t->sorted_len : n; /* rows [0, m0) are in rowid order */

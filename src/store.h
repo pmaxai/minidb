@@ -51,6 +51,8 @@ struct Table *db_table(Db *db, const char *name);
  * FromItem.schema 'm' / 't', 0 none): NULL when the table is in the
  * other one; schema_prefix gives "main." / "temp." / "" for messages. */
 struct Table *db_table_in(Db *db, const char *name, char schema);
+/* … as it is defined: its rows may not be read yet. */
+struct Table *table_def_in(Db *db, const char *name, char schema);
 bool schema_mismatch(const struct Table *t, char schema);
 const char *schema_prefix(char schema);
 bool store_ready(Db *db, struct Table *t);
