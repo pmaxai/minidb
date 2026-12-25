@@ -1,0 +1,26 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6000}
+{"ok": true, "changes": 3000}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "name", "kind", "price"], "rows": [[3001, "n1", 1, 0.25], [3001, "n301", 5, 0.25]]}
+{"ok": true, "columns": ["count(*)", "sum(price)"], "rows": [[1285, 7920.0]]}
+{"ok": true, "columns": ["id", "name", "kind", "price"], "rows": [[149, "n149", 2, 12.25], [199, "n199", 3, 12.25], [249, "n249", 4, 12.25]]}
+{"ok": true, "columns": ["id", "price"], "rows": [[8417, 4.25], [7517, 4.25], [6617, 4.25], [5717, 4.25]]}
+{"ok": true, "columns": ["kind", "name"], "rows": [[0, "n1"], [0, "n1"], [0, "n10"]]}
+{"ok": true, "columns": ["name", "price"], "rows": [["n1", 0.25], ["n101", 0.25], ["n151", 0.25], ["n201", 0.25]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[117]]}
+{"ok": true, "columns": ["n", "k"], "rows": [["n10", 6], ["n12", 6], ["n13", 6], ["n14", 6], ["n16", 6]]}
+{"ok": true, "columns": ["count(*)", "min(n)", "max(k)"], "rows": [[1500, "n0", 4]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[50]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[23]]}
+{"ok": true, "columns": ["name", "kind"], "rows": [["n1", 1], ["n101", 1], ["n103", 1]]}
+{"ok": true, "columns": ["price", "kind"], "rows": [[12.25, 0], [12.25, 1], [12.25, 2], [12.25, 3]]}
+{"ok": true, "columns": ["tag", "kind"], "rows": [[null, 6], ["Red", 5], [null, 5], ["red", 4]]}
+{"ok": true, "columns": ["k", "price"], "rows": [[7, 0.0], [6, 0.0], [5, 0.0], [4, 0.0], [3, 0.0]]}
+{"ok": true, "columns": ["n"], "rows": [["n99"], ["n98"], ["n97"]]}
+{"ok": true, "columns": ["kind"], "rows": [[0], [1], [2], [3], [4], [5], [6]]}
+{"ok": true, "columns": ["kind"], "rows": [[6], [5]]}

@@ -83,6 +83,20 @@ void distinct_key(StrBuf *sb, const Value *vals, int n) {
 
 enum { HEAP_MOST = 256, HEAP_FEW = 3, CUT_ROOM = 200 };
 
+bool same_column(const Expr *a, const Expr *b) {
+    return a->kind == EX_COLUMN && b->kind == EX_COLUMN && a->col == b->col && a->depth == b->depth && a->coll == b->coll;
+}
+
+bool order_in_result(const Select *s, const ResultCol *rcs, int ncols, const int *ref) {
+    for (int i = 0; i < s->norder; i++) {
+        const int own = ref[i] >= 0 ? expr_collation(rcs[ref[i]].e) : 0;
+        bool shows = ref[i] >= 0 && (!own || own == expr_collation(s->order[i].e));
+        for (int k = 0; k < ncols && !shows; k++) shows = same_column(s->order[i].e, rcs[k].e);
+        if (!shows) return false;
+    }
+    return true;
+}
+
 static const Expr *key_expr(const Collector *c, int i) { return c->ref[i] >= 0 ? c->rcs[c->ref[i]].e : c->s->order[i].e; }
 
 void collector_init(Collector *c, Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
@@ -95,7 +109,8 @@ void collector_init(Collector *c, Select *s, ResultCol *rcs, int ncols, int *ref
     c->ctx = ctx;
     hm_init(&c->seen, false);
     sb_init(&c->key);
-    if (s->norder && !s->distinct && limit >= 0 && offset >= 0 && limit < 1000000 && offset < 1000000) {
+    if (s->norder && limit >= 0 && offset >= 0 && limit < 1000000 && offset < 1000000 &&
+        (!s->distinct || order_in_result(s, rcs, ncols, ref))) {
         c->k = (size_t)(limit + offset);
         /* (a heap takes a row out for every better one: with rows that come in
          * the opposite order, cutting many down at once is twice as fast. But
@@ -232,7 +247,7 @@ bool collect_row(Collector *c) {
         vec_push(&c->rows, sr);
         return true;
     }
-    if (c->keys && c->k && !c->s->distinct && (c->big ? c->cut != NULL : c->rows.len == c->k)) {
+    if (c->keys && c->k && (c->big ? c->cut != NULL : c->rows.len == c->k)) {
         const SortSpec sp = {c->s->order, c->s->norder}, first = {c->s->order, 1};
         const Value *worst = c->big ? c->cut : c->rows.items[0].keys;
         c->last = c->keys;

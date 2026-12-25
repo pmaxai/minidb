@@ -4,7 +4,8 @@
  * the column to the last one are taken, too, so what comes through is what
  * comes first. A table still in the file: cold_join.c reads only these rows
  * (Scan.lead). One in memory of which the join would visit every row: they are
- * found by a scan of that table alone (Scan.outer). */
+ * found by a scan of that table alone (Scan.outer), with which the loops begin
+ * then, whatever the plan was. */
 #include "cold.h"
 #include "colindex.h"
 #include "select_int.h"
@@ -182,11 +183,19 @@ static bool outermost(const Scan *sc, int k) {
     return !sc->done && !sc->failed && !sc->rj && !t->origin && !t->stream && (sc->ord ? sc->ord[0] : 0) == k && !(sc->fills && sc->fills[k]);
 }
 
+/* So many of k's rows may lead: more take as long as all of them. (In the order
+ * of an index on e no others are looked at.) */
+static bool may_lead(const Scan *sc, int k, const Expr *e, int64_t take) {
+    const Table *t = sc->sl->src[k].t;
+    const int c = access_level_col(sc->sl, k, e);
+    return (uint64_t)take <= t->rows.len / (c >= 0 && c < t->ncols && !expr_collation(e) && colidx_of(t, c) ? 4 : 16);
+}
+
 /* The join sc, narrowed already, is to visit only the first `take` rows of
  * source k by its column e: false if that is no use, sc is as it was then
  * (or sc->failed). *all: these are all there are. */
 static bool lead_memory(Scan *sc, int k, const Expr *e, bool desc, int64_t take, bool *all) {
-    if (!outermost(sc, k) || (uint64_t)take > sc->sl->src[k].t->rows.len / 16) return false;
+    if (!outermost(sc, k) || !may_lead(sc, k, e, take)) return false;
     const size_t few = (size_t)take * 4;
     if ((sc->outer && sc->outer->narrowed && sc->outer->ix_n <= few && sc->outer->ix) || (sc->semi_ix && sc->semi_n <= few)) return false;
     First f;
@@ -228,6 +237,30 @@ static bool lead_mixed(Scan *sc, const Expr *where, int k, const Expr *e, bool d
     lead_on(sc, k, &f);
     *all = f.all;
     return true;
+}
+
+/* The join sc as lead_memory has it; if its loops begin with another table
+ * than k, of which many rows are to be read, then with k after all. */
+static bool lead_first(Scan *sc, const Expr *where, int k, const Expr *e, bool desc, int64_t take, bool *all) {
+    if (lead_memory(sc, k, e, desc, take, all)) return true;
+    if (sc->failed || sc->done || sc->rj || outermost(sc, k) || !may_lead(sc, k, e, take)) return false;
+    const int o = sc->ord ? sc->ord[0] : 0;
+    const Table *t = sc->sl->src[o].t;
+    if (t->origin || t->stream || t->gen || t->fts || sc->sl->src[k].t->fts) return false;
+    double read = (double)t->rows.len * own_share(sc, o); /* (so many rows are joined now) */
+    if (sc->outer && sc->outer->narrowed && sc->outer->ix && (double)sc->outer->ix_n < read) read = (double)sc->outer->ix_n;
+    if (sc->semi_ix && (double)sc->semi_n < read) read = (double)sc->semi_n;
+    if (read < (double)take * 16) return false;
+    const Scan was = *sc;
+    scan_init(sc, was.sl, was.items, was.ctx);
+    sc->can_cover = was.can_cover;
+    sc->can_stream = was.can_stream;
+    if (lead_mixed(sc, where, k, e, desc, take, all)) return true;
+    const bool failed = sc->failed;
+    *sc = was;
+    sc->failed = failed;
+    sc->ctx->row = sc->wide;
+    return false;
 }
 
 /* The rows of sc go into c; *some: enough for `most`, or all there are (all). */
@@ -274,6 +307,13 @@ int lead_join(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most, Colle
     }
 }
 
+/* So many rows have the first `most` values of column col, which is all that
+ * is asked for (a DISTINCT of it, or groups by it). */
+static int64_t rows_of_keys(const Table *t, int col, int64_t most, Arena *a) {
+    const double rows = (double)most * own_per_key(t, col, a);
+    return rows < (double)lead_take(most) ? lead_take(most) : rows > (double)t->rows.len ? (int64_t)t->rows.len : (int64_t)rows;
+}
+
 int lead_scan(Scan *sc, Select *s, const ReadySelect *r, int64_t most, Collector *c) {
     int col = -1;
     EvalCtx *ctx = sc->ctx;
@@ -281,10 +321,12 @@ int lead_scan(Scan *sc, Select *s, const ReadySelect *r, int64_t most, Collector
     const int k = c->keep || r->embeds || !e ? -1 : leader(s, r->sl, e, ctx, most, &col);
     if (k < 0) return 0;
     const Table *t = r->sl->src[k].t;
-    if (t->origin || col < 0 || col == t->ncols || col == t->ipk || colidx_of(t, col)) return 0; /* (the join itself comes in this order) */
+    if (t->origin || col < 0) return 0;
+    if (!s->distinct && (col == t->ncols || col == t->ipk || colidx_of(t, col))) return 0; /* (the join itself comes in this order) */
     const Scan as = *sc;
     bool all, some = false;
-    for (int64_t take = lead_take(most); lead_memory(sc, k, e, s->order[0].desc, take, &all); take *= 4) {
+    const int64_t begin = s->distinct && r->ncols == 1 ? rows_of_keys(t, col, most, ctx->arena) : lead_take(most);
+    for (int64_t take = begin; lead_first(sc, s->where, k, e, s->order[0].desc, take, &all); take *= 4) {
         if (!collect_led(sc, s, c, most, all, &some)) return -1;
         if (some) return 1;
         collector_free(c); /* too few came through the join */
@@ -336,6 +378,7 @@ void lead_groups(GroupLead *l, Scan *sc, const Select *s, const ResultCol *rcs, 
     }
     const int of = one ? k : -1;
     if ((!one && !by) || !fixed_by(s->having, s, sl, of)) return;
+    if (!one && s->ngroup == 1 && !t->origin && l->take == lead_take(most)) l->take = rows_of_keys(t, col, most, sc->ctx->arena);
     for (int i = 0; i < ncols; i++) {
         if (!fixed_by(rcs[i].e, s, sl, of)) return;
     }
@@ -353,7 +396,7 @@ void lead_groups(GroupLead *l, Scan *sc, const Select *s, const ResultCol *rcs, 
     bool all = false;
     scan_narrow(sc, s->where);
     l->narrowed = true;
-    l->leads = lead_memory(sc, k, e, desc, l->take, &all);
+    l->leads = lead_first(sc, s->where, k, e, desc, l->take, &all);
     l->part = l->leads && !all;
 }
 

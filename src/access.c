@@ -34,6 +34,7 @@ struct LevelPath {
     const Expr *term;         /* LP_ROWID / LP_INDEX: … of this condition, true for exactly the rows found */
     KeyedLevel *keyed;        /* LP_INDEX: … by several columns instead */
     JoinHash *hash;           /* LP_HASH */
+    struct LevelPath *other;  /* LP_INDEX: the key is a constant that many rows have: from the third start on by a hash table */
     RangeLevel *range;        /* LP_RANGE: rows between two values (joinrange.h) */
     struct NearLevel *near;   /* LP_NEAR: rows near a vector (vecscan.h) */
     struct MatchLevel *match; /* LP_MATCH: rows that match a text (exec_int.h; term: exactly those) */
@@ -295,14 +296,15 @@ static bool eval_quiet(EvalCtx *ctx, const Expr *e, Value *v) {
     return ok;
 }
 
-/* Does the path look up one constant by an automatic index, and find more
- * rows than it is worth when a distance can find them? */
+/* Does the path look up one constant by an index, and find more rows than it
+ * is worth when a distance or a key can find them? */
 static bool many_found(Scan *sc, int k, const LevelPath *p) {
     Table *t = sc->sl->src[k].t;
     Value key;
     const uint32_t *rows;
     size_t n;
-    if (p->kind != LP_INDEX || p->keyed || !p->key->konst || !eval_quiet(sc->ctx, p->key, &key) || key.type == VT_NULL) return false;
+    if (p->kind == LP_INDEX && p->keyed) return keyed_level_fixed(p->keyed) && keyed_level_rows(sc, k, p->keyed, &rows, &n) && n > t->rows.len / 16;
+    if (p->kind != LP_INDEX || !p->key->konst || !eval_quiet(sc->ctx, p->key, &key) || key.type == VT_NULL) return false;
     if (p->to_num && key.type == VT_TEXT) key = apply_affinity(sc->ctx->arena, key, AFF_NUMERIC);
     else if (p->to_text) key = apply_affinity(sc->ctx->arena, key, AFF_TEXT);
     return colidx_equal(t, p->col, key, sc->ctx->arena, &rows, &n) && n > t->rows.len / 16;
@@ -327,6 +329,11 @@ void access_plan_join(Scan *sc, const Expr *where) {
             KeyedLevel *by = keyed_level_find(sc, k, where, p->kind == LP_INDEX && colidx_of(sl->src[k].t, p->col) ? p->col : -1);
             if (by) *p = (LevelPath){.kind = LP_INDEX, .keyed = by};
         }
+        if (!p->by && !sc->rj && sl->src[k].t->rows.len > ORDERED_MAX && many_found(sc, k, p)) {
+            LevelPath *h = arena_alloc(sc->ctx->arena, sizeof *h);
+            find_hash(sc, k, where, h);
+            if (h->kind == LP_HASH && !h->key->konst) p->other = h;
+        }
         if (p->kind == LP_HASH && !p->by && !sc->rj && p->key->konst) memset(p, 0, sizeof *p); /* (a term on this table alone: early_own has it) */
         if (p->kind == LP_SCAN && !p->by && (p->match = match_level_find(sc, k, where)) != NULL) {
             p->kind = LP_MATCH;
@@ -343,6 +350,7 @@ void access_plan_join(Scan *sc, const Expr *where) {
     }
     sc->paths = any ? paths : NULL;
     for (int k = 0; k < sl->n; k++) {
+        if (paths[k].other) continue;
         sc->by_paths |= access_term_bit(sc, paths[k].term);
         if (paths[k].kind == LP_RANGE) sc->by_paths |= range_level_bits(sc, paths[k].range);
         if (paths[k].keyed) sc->by_paths |= keyed_level_bits(sc, paths[k].keyed);
@@ -409,6 +417,10 @@ static void find_level_rows(Scan *sc, int k) {
     LevelPath *p = &sc->paths[k];
     Table *t = sc->sl->src[k].t;
     EvalCtx *ctx = sc->ctx;
+    if (p->other && ++p->starts > 2) {
+        *p = *p->other;
+        sc->unsure |= 1ull << (k & 63);
+    }
     p->mode = LM_ALL;
     if (p->by && !p->order) make_order(sc, k, p);
     if (p->order) { /* (all of them, but for a hash table) */
@@ -500,7 +512,7 @@ bool access_level_void(const Scan *sc, int k) {
 
 uint32_t access_exact_terms(const Scan *sc, int k) {
     const LevelPath *p = &sc->paths[k];
-    if ((p->kind != LP_INDEX && p->kind != LP_MATCH) || p->by) return 0;
+    if ((p->kind != LP_INDEX && p->kind != LP_MATCH) || p->by || p->other) return 0;
     return p->keyed ? keyed_level_bits(sc, p->keyed) : access_term_bit(sc, p->term);
 }
 

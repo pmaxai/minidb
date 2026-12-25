@@ -164,6 +164,11 @@ typedef struct Collector {
  * one any more. */
 bool collector_past(const Collector *c, int n);
 
+bool same_column(const Expr *a, const Expr *b); /* a and b are the same column */
+/* Is each ORDER BY term a result column? Then rows alike in the result are
+ * alike in the order: a DISTINCT with a LIMIT needs to look at none that comes
+ * after the last row kept, and may begin with the first ones. */
+bool order_in_result(const Select *s, const ResultCol *rcs, int ncols, const int *ref);
 void collector_init(Collector *c, Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx, int64_t limit,
                     int64_t offset);
 void collector_free(Collector *c);

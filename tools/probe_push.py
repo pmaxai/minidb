@@ -87,6 +87,9 @@ def inner(r):
             ("SELECT t.id, t.b, t.d FROM t%s UNION ALL SELECT id, b, d FROM t%s UNION ALL SELECT id + 100, b, d FROM t WHERE a = 1" % (where, w2), ["id", "b", "d"]),
             ("SELECT a, count(*) AS n FROM t%s GROUP BY a UNION ALL SELECT k, count(*) FROM u GROUP BY k" % where, ["a", "n"]),
             ("SELECT id, a FROM t%s UNION SELECT id, k FROM u" % where, ["id", "a"]),
+            ("SELECT a, d FROM t%s UNION SELECT k, n FROM u" % where, ["a", "d"]),
+            ("SELECT d, c FROM t%s %s SELECT d, c FROM t%s" % (where, r.choice(["UNION", "INTERSECT", "EXCEPT"]), w2), ["d", "c"]),
+            ("SELECT a, id AS i FROM t%s %s SELECT a, id FROM t%s %s SELECT k, id FROM u" % (where, r.choice(["UNION", "INTERSECT", "EXCEPT", "UNION ALL"]), w2, r.choice(["UNION", "INTERSECT", "EXCEPT", "UNION ALL"])), ["a", "i"]),
             ("SELECT id, a FROM t%s UNION ALL SELECT id, k FROM u EXCEPT SELECT 3, 1" % where, ["id", "a"]),
             ("SELECT id, a FROM t%s UNION ALL SELECT id, k FROM u ORDER BY 1 LIMIT 9" % where, ["id", "a"]),
             ("SELECT id, a FROM t%s UNION ALL VALUES (3, 4), (5, NULL)" % where, ["id", "a"])])
@@ -145,6 +148,9 @@ def query(r, i):
         return start, head + "SELECT count(*), min(%s), max(%s) FROM %s%s" % (shown[0], shown[-1], frm, w)
     if form < 0.32 and how >= 0.5 and not joined:
         return start, head + "SELECT %s FROM x%s UNION ALL SELECT %s FROM x ORDER BY %s" % (", ".join(names), w.replace("x.", ""), ", ".join(names), ", ".join(str(k + 1) for k in range(len(names))))
+    if form < 0.6 and not joined and not set(names) & {"g", "b", "g_", "b_"}:  # (in an order that the subquery can take over)
+        by = r.sample(shown, len(shown))
+        return start, head + "SELECT %s FROM %s%s ORDER BY %s LIMIT %d%s" % (", ".join(shown), frm, w, ", ".join(c + r.choice(["", "", " DESC", " NULLS LAST"]) for c in by), r.randint(1, 9), r.choice(["", " OFFSET 3"]))
     full = ", ".join("typeof(%s), %s COLLATE BINARY" % (c, c) for c in shown)
     lim = r.choice(["", "", " LIMIT 5"])
     return start, head + "SELECT %s FROM %s%s ORDER BY %s%s" % (", ".join(shown), frm, w, full, lim)

@@ -1749,6 +1749,10 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 05:30 UTC (25 Dec) what a change starts, in a process of its own: foreign keys'
+  actions, triggers, upserts, UPDATEs of unique columns and commands of keyword tables
+  no longer read their tables whole (12-124 -> 0.4-2.8 ms, sqlite3 0.3-4). Fixes: rowids given
+  in multi-row upserts, deferred keys of failed statements, `INSERT INTO ft(ft, …) SELECT`.
 - 03:00 UTC (25 Dec) a third schema (measurements WITHOUT ROWID, events, a tree,
   words; 47 queries) in a process each 353 -> 270 ms (sqlite3 467): the newest value of
   each sensor (a subquery as the key in ON) 47 -> 4 ms, with LIMIT 0.6; the order of

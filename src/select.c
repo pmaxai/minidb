@@ -147,23 +147,8 @@ static bool ties_by_index(const Select *s, const ResultCol *rcs, const int *ref,
     return walks || (first >= 0 && t->xindexes.len);
 }
 
-static bool same_column(const Expr *a, const Expr *b) {
-    return a->kind == EX_COLUMN && b->kind == EX_COLUMN && a->col == b->col && a->depth == b->depth && a->coll == b->coll;
-}
-
-/* Is each ORDER BY term a result column? (Then rows alike in the result are
- * alike in the order, and DISTINCT may look at the first rows first.) */
-static bool order_shows(const Select *s, const ResultCol *rcs, int ncols, const int *ref) {
-    for (int i = 0; i < s->norder; i++) {
-        bool shows = ref[i] >= 0;
-        for (int k = 0; k < ncols && !shows; k++) shows = same_column(s->order[i].e, rcs[k].e);
-        if (!shows) return false;
-    }
-    return true;
-}
-
-/* … and each result column an ORDER BY term: which rows of the tables are
- * read first makes no difference to a DISTINCT. */
+/* Is each result column an ORDER BY term, too (order_in_result)? Then which rows of
+ * the tables are read first makes no difference to a DISTINCT. */
 static bool order_covers(const Select *s, const ResultCol *rcs, int ncols, const int *ref) {
     for (int k = 0; k < ncols; k++) {
         bool there = false;
@@ -183,7 +168,7 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
     collector_init(&c, s, rcs, ncols, ref, ctx, limit, offset);
     if (keep) collector_keep(&c, sl->n > 1 ? sl->width : 0);
     bool ok = true;
-    const bool shown = !s->distinct || order_shows(s, rcs, ncols, ref);
+    const bool shown = !s->distinct || order_in_result(s, rcs, ncols, ref);
     const bool some = limit > 0 && limit < INT64_MAX - offset, leads = some && shown;
     if (sl->n && some) {
         int got = s->distinct ? 0 : join_topk(s, r, ctx, limit + offset, &c);

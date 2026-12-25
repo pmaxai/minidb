@@ -9,7 +9,7 @@
  *   wintop.c);
  * - the LIMIT of a query that does nothing else with it.
  *
- * Of a UNION ALL each core is told on its own (which core's column a
+ * Of a compound each core is told on its own (which core's column a
  * condition is on, its place among the first core's says), and the query's
  * ORDER BY with a LIMIT goes to all of it (compound.c limit_cores).
  *
@@ -30,7 +30,8 @@ typedef struct Push {
     Select *sub;
     const char *const *names; /* its columns' names, where a view or WITH table lists them */
     int nnames;
-    const Select *head; /* a core of a UNION ALL: the first one, whose names count (NULL: no compound) */
+    const Select *head; /* a core of a compound: the first one, whose names count (NULL: no compound) */
+    bool sets;          /* … with UNION, INTERSECT or EXCEPT, which keep one of the rows that are equal */
     bool all;           /* … every condition has gone in, on a stored column that all cores keep alike */
 } Push;
 
@@ -313,7 +314,8 @@ static const Column *stored_column(const Push *p, const Select *q, const Expr *e
 
 /* Does the column that e names have the same affinity and collation in
  * every core, *stored: as a stored one? Then each core's compares as the
- * whole compound's does. */
+ * whole compound's does. (With sets values that are equal must look alike, too:
+ * no 1 and 1.0, no 'a' and 'A'.) */
 static bool kept_alike(const Push *p, const Expr *e, bool *stored) {
     const int at = place_of(p, e->name);
     int aff = -2, coll = 0;
@@ -325,6 +327,7 @@ static bool kept_alike(const Push *p, const Expr *e, bool *stored) {
         const Column *k = stored_column(p, c, x);
         if (!x || (!k && (x->kind == EX_COLUMN || x->kind == EX_COLLATE || x->kind == EX_CAST || x->kind == EX_SUBQUERY))) return false;
         const int is = k ? k->no_aff ? -1 : (int)k->aff : -1, by = k ? k->coll : 0;
+        if (p->sets && (is == -1 || is == AFF_NONE || by)) return false;
         if (aff != -2 && (is != aff || by != coll)) return false;
         aff = is;
         coll = by;
@@ -507,7 +510,7 @@ static Expr *literal(Arena *a, int64_t n, const Expr *at) {
 }
 
 /* The query does nothing but show the first rows (ordered: in an order of
- * its own, which the UNION ALL is told, too). */
+ * its own, which the compound is told, too). */
 static void limit_too(Push *p, bool ordered) {
     const Select *s = p->by;
     Select *q = p->sub;
@@ -554,12 +557,7 @@ void push_into(EvalCtx *ctx, const FromItem *it, Select *sub, const char *const 
         if (!s->where) limit_too(&p, false);
         return;
     }
-    for (const Select *c = sub->compound; c->next; c = c->next) {
-        if (c->next_op != CO_UNION_ALL) {
-            if (!s->where) limit_too(&p, false);
-            return;
-        }
-    }
+    for (const Select *c = sub->compound; c->next; c = c->next) p.sets = p.sets || c->next_op != CO_UNION_ALL;
     p.head = sub->compound;
     for (Select *c = sub->compound; c && !sub->limit && !sub->offset; c = c->next) {
         p.sub = c;

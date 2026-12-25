@@ -206,6 +206,13 @@ bool keyed_level_rows(Scan *sc, int k, KeyedLevel *p, const uint32_t **list, siz
     return colidx_find(v, p->xp ? &v->indexes.items[0] : p->k, &q, sc->ctx->arena, list, n);
 }
 
+bool keyed_level_fixed(const KeyedLevel *p) {
+    for (int i = 0; i < p->n; i++) {
+        if (!p->eq[i].e->konst) return false;
+    }
+    return (!p->lo.e || p->lo.e->konst) && (!p->hi.e || p->hi.e->konst);
+}
+
 uint32_t keyed_level_bits(const Scan *sc, const KeyedLevel *p) {
     uint32_t bits = 0;
     for (int i = 0; i < p->n; i++) bits |= access_term_bit(sc, p->eq[i].term);
