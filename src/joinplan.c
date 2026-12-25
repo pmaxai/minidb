@@ -133,7 +133,9 @@ static Expr *const *const_term(const Expr *w) {
     if (w->coll || w->negated || w->rown) return NULL;
     if (w->kind == EX_BETWEEN) return plain_col(w->a) && w->b->konst && w->c->konst ? &w->a : NULL;
     if (w->kind == EX_IN) {
-        if (w->sub || w->nargs < 1 || !plain_col(w->a)) return NULL;
+        if (!plain_col(w->a)) return NULL;
+        if (w->sub) return w->sub->ran && !w->sub->correlated ? &w->a : NULL; /* (one set for all rows) */
+        if (w->nargs < 1) return NULL;
         for (int i = 0; i < w->nargs; i++) {
             if (!w->args[i]->konst) return NULL;
         }
@@ -236,24 +238,29 @@ static bool match_term(const SourceList *sl, int k, const Expr *w) {
     return w->kind == EX_MATCH && w->fts && w->b && w->b->konst && w->a && access_src_of_col(sl, w->a->col) == k;
 }
 
-static bool own_term(const SourceList *sl, int k, const Expr *w) {
-    if (w->konst) return false;
-    if (match_term(sl, k, w)) return true;
-    if (w->kind == EX_IN && w->sub && !w->sub->correlated && !w->rown) return access_local_to(sl, k, w->a) && finds(sl, w);
+/* w reads source k alone, if by a look into what a subquery gives (it is bound). */
+static bool alone_term(const SourceList *sl, int k, const Expr *w) {
+    if (w->kind == EX_IN && w->sub && !w->rown) return w->sub->ran && !w->sub->correlated && access_local_to(sl, k, w->a);
     return access_local_to(sl, k, w);
 }
 
-const Expr *access_own_terms(Scan *sc, int k) {
+static bool own_term(const SourceList *sl, int k, const Expr *w) { return !w->konst && (match_term(sl, k, w) || alone_term(sl, k, w)); }
+
+/* … those with a subquery, or the others, joined to own by AND. */
+static Expr *own_terms(const Scan *sc, int k, bool subs, Expr *own) {
     const struct JoinTerms *jt = sc->terms;
     Arena *a = sc->ctx->arena;
-    Expr *own = NULL;
     for (int i = 0; jt && i < jt->n; i++) {
         const Expr *w = jt->w[i];
-        if (sc->fills[jt->from[i]] || w->konst || !(access_local_to(sc->sl, k, w) || match_term(sc->sl, k, w))) continue;
+        if (sc->fills[jt->from[i]] || (w->sub != NULL) != subs || !own_term(sc->sl, k, w)) continue;
         own = and_also(a, own, access_rebased(a, w, &sc->sl->src[k]));
     }
     return own;
 }
+
+/* (a subquery runs only for rows that pass the others) */
+const Expr *access_own_terms(const Scan *sc, int k) { return own_terms(sc, k, true, own_terms(sc, k, false, NULL)); }
+const Expr *access_own_plain(const Scan *sc, int k) { return own_terms(sc, k, false, NULL); }
 
 /* A scan of source k's table by itself, not started. */
 Scan *access_alone(Scan *sc, int k) {
@@ -270,25 +277,36 @@ Scan *access_alone(Scan *sc, int k) {
     return o;
 }
 
-void access_plan_outer(Scan *sc) {
+/* The terms on source k alone that a scan of its table is to test, joined to
+ * own by AND. big: all of them (on the copies of the columns), not only those
+ * an index may find rows by. sets: those that look into what a subquery gives
+ * and find no rows, else the others. */
+static Expr *outer_terms(Scan *sc, int k, bool big, bool sets, Expr *own) {
     const SourceList *sl = sc->sl;
-    const int k = sc->ord ? sc->ord[0] : 0;
-    const Source *s = &sl->src[k];
-    const Table *t = s->t;
     const struct JoinTerms *jt = sc->terms;
-    sc->outer = NULL;
-    sc->by_outer = 0;
-    if (!jt || sc->rj || s->lateral || t->stream || t->gen || t->rows.len < 2) return;
-    Arena *a = sc->ctx->arena;
-    Expr *own = NULL;
-    const bool big = t->rows.len >= BIG_ROWS && colcache_on();
     for (int i = 0; i < jt->n + jt->nmore; i++) {
         const bool more = i >= jt->n;
         const Expr *w = more ? jt->more[i - jt->n] : jt->w[i];
-        if ((!more && sc->fills[jt->from[i]]) || !own_term(sl, k, w) || (!big && !finds(sl, w) && !match_term(sl, k, w))) continue;
-        own = and_also(a, own, access_rebased(a, w, s));
+        if ((!more && sc->fills[jt->from[i]]) || !own_term(sl, k, w)) continue;
+        const bool found = finds(sl, w) || match_term(sl, k, w);
+        if ((!big && !found) || (w->kind == EX_IN && w->sub && !found) != sets) continue;
+        own = and_also(sc->ctx->arena, own, access_rebased(sc->ctx->arena, w, &sl->src[k]));
         sc->by_outer |= 1u << (more ? jt->of[i - jt->n] : i);
     }
+    return own;
+}
+
+void access_plan_outer(Scan *sc) {
+    enum { FEW = 1024 }; /* (so many are looked up in a set one by one, if the join still has them then) */
+    const int k = sc->ord ? sc->ord[0] : 0;
+    const Source *s = &sc->sl->src[k];
+    const Table *t = s->t;
+    sc->outer = NULL;
+    sc->by_outer = 0;
+    if (!sc->terms || sc->rj || s->lateral || t->stream || t->gen || t->rows.len < 2) return;
+    const bool big = t->rows.len >= BIG_ROWS && colcache_on();
+    Expr *own = outer_terms(sc, k, big, false, NULL);
+    if (big && (!own || own_passing(sc, t, own) * (double)t->rows.len > FEW)) own = outer_terms(sc, k, big, true, own);
     if (!own) return;
     Scan *o = access_alone(sc, k);
     scan_narrow(o, own);

@@ -122,11 +122,6 @@ static int value_of(Scan *sc, const Bound *b, Value *v) {
     return v->type != VT_NULL;
 }
 
-static int cmp_pos(const void *a, const void *b) {
-    const uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
-    return (x > y) - (x < y);
-}
-
 /* The rows that are NULL in col come first in its index, and are below
  * nothing. */
 static void skip_nulls(const Table *t, int col, RangeRows *out) {
@@ -166,7 +161,7 @@ RangeRows range_level_rows(Scan *sc, int k, RangeLevel *r) {
         r->list = arena_alloc_raw(sc->ctx->arena, sizeof *r->list * r->cap);
     }
     memcpy(r->list, out.list, sizeof *r->list * out.n);
-    qsort(r->list, out.n, sizeof *r->list, cmp_pos);
+    u32_sort(r->list, out.n);
     out.list = r->list;
     return out;
 }

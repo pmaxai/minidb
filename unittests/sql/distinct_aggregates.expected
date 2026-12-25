@@ -1,0 +1,9 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3001}
+{"ok": true, "changes": 6}
+{"ok": true, "columns": ["g", "count(DISTINCT x)", "count(DISTINCT n)", "count(DISTINCT y)", "sum(DISTINCT y)", "avg(DISTINCT y)"], "rows": [[0, 48, 2, 1, 0.0, 0.0], [1, 48, 1, 1, 1.0, 1.0], [2, 48, 12, 13, 78.0, 6.0], [3, 48, 17, 19, 171.0, 9.0], [4, 48, 22, 25, 300.0, 12.0], [5, 48, 27, 31, 465.0, 15.0], [6, 48, 32, 37, 666.0, 18.0], [8, 4, 3, 3, 4.5, 1.5]]}
+{"ok": true, "columns": ["g", "group_concat(DISTINCT n)"], "rows": [[0, "A0,a1"], [1, "a1"], [2, "a2,A9,a4,a11,A6,a1,a8,A3,a10,a5,A0,a7"], [3, "A3,a10,a0,A7,a14,a4,A11,a1,a8,A15,a5,a12,A2,a9,a16,A6,a13"], [8, ",é,É"]]}
+{"ok": true, "columns": ["count(DISTINCT x)", "count(DISTINCT n)", "count(DISTINCT n COLLATE BINARY)", "sum(DISTINCT g)", "min(DISTINCT y)", "max(DISTINCT x)"], "rows": [[51, 35, 67, 29, 0.0, {"blob": ""}]]}
+{"ok": true, "columns": ["g", "count(DISTINCT x || n)", "count(DISTINCT x) FILTER (WHERE y > 3)"], "rows": [[2, 170, 46], [3, 343, 48], [4, 343, 48], [5, 284, 47], [6, 291, 48]]}
+{"ok": true, "columns": ["n", "count(DISTINCT b.x)", "count(*)"], "rows": [["a1", 48, 299013]]}
+{"ok": true, "columns": ["count(DISTINCT x)"], "rows": [[0], [1], [2], [8], [9], [10], [11], [12], [17], [18], [19], [26], [27], [48]]}

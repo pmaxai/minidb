@@ -262,11 +262,6 @@ bool narrow_in_list(EvalCtx *ctx, const Expr *w, int caff, size_t max, Value **v
     return true;
 }
 
-static int cmp_i64(const void *a, const void *b) {
-    int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
-    return (x > y) - (x < y);
-}
-
 bool narrow_rowids(EvalCtx *ctx, const Expr *w, size_t max, int64_t **ids, int *n) {
     Value *vals;
     int nv;
@@ -277,7 +272,7 @@ bool narrow_rowids(EvalCtx *ctx, const Expr *w, size_t max, int64_t **ids, int *
         Value v = apply_affinity(ctx->arena, vals[i], AFF_NUMERIC); /* (3.0 is rowid 3) */
         if (v.type == VT_INT) ik[m++] = v.u.i; /* (2.5, 1e300, 'x', x'00' equal no rowid) */
     }
-    qsort(ik, (size_t)m, sizeof *ik, cmp_i64);
+    ints_sort(ik, (size_t)m);
     int o = 0;
     for (int i = 0; i < m; i++) {
         if (!o || ik[i] != ik[o - 1]) ik[o++] = ik[i];

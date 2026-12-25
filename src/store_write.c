@@ -113,11 +113,6 @@ static bool free_catalog(StoreCommit *c, const Branch *b) {
 
 /* ---- rows ---- */
 
-static int by_int64(const void *a, const void *b) {
-    int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
-    return (x > y) - (x < y);
-}
-
 /* First position ≥ from whose rowid is ≥ rowid (steps doubling from from:
  * the changed rowids are looked up in ascending order). */
 static size_t find_rowid(const Table *t, size_t from, int64_t rowid) {
@@ -196,9 +191,8 @@ static bool writer_put(Writer *w, const Table *t, const Row *r) {
 /* The rows whose rowids are in log[0 .. n), as they are in t now. */
 static bool put_changes(Writer *w, const Table *t, int64_t *log, size_t n) {
     size_t pos = 0;
-    bool sorted = true, ok = true;
-    for (size_t i = 1; i < n && sorted; i++) sorted = log[i - 1] < log[i];
-    if (!sorted) qsort(log, n, sizeof *log, by_int64);
+    bool ok = true;
+    ints_sort(log, n);
     /* (rows added at the end: found without a search) */
     if (t->rows.len > n && t->rows.items[t->rows.len - n]->rowid == log[0]) pos = t->rows.len - n;
     for (size_t i = 0; i < n && ok; i++) {

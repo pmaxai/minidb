@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-25 10:06 UTC
+Updated: 2026-12-25 12:10 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (10:06 UTC 25 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (12:10 UTC 25 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,16 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 12:10 UTC (25 Dec) two serious fixes that new seeds of the probes found: a search by a
+  vector of zeros (cosine) over 16384 rows or more of which some have no vector wrote past
+  its memory (crash or a wrong nearest row); a file with an index of more columns than its
+  table (CREATE INDEX i ON t (a, a), or after DROP COLUMN) could not be opened again.
+  Speed of random everyday queries (tools/speed_fuzz.py: three tables, 5-20 times
+  faster than sqlite3 in all): DISTINCT that changes nothing is dropped (alike.c), DISTINCT
+  and GROUP BY over joins with LIMIT read the first rows only, `a.b_id IN (SELECT …)` on a
+  join is tested on the copies of the column and reaches the other table (11 -> 0.5 ms),
+  count(DISTINCT x) in small groups 82 -> 24 ms, constants reach grouped subqueries
+  through either side of the join condition, one radix sort for row positions.
 - 10:06 UTC (25 Dec) a query in a process of its own that reads nothing but an index's first
   two columns (and the rowid) gets its rows from the stored index alone: 24 -> 5 us a
   lookup of 10 rows among 1M, joins that count partners x2.5. Fix: ORDER BY rowid DESC
@@ -59,11 +69,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   actions, triggers, upserts, UPDATEs of unique columns and commands of keyword tables
   no longer read their tables whole (12-124 -> 0.4-2.8 ms, sqlite3 0.3-4). Fixes: rowids given
   in multi-row upserts, deferred keys of failed statements, `INSERT INTO ft(ft, …) SELECT`.
-- 03:00 UTC (25 Dec) a third schema (measurements WITHOUT ROWID, events, a tree,
-  words; 47 queries) in a process each 353 -> 270 ms (sqlite3 467): the newest value of
-  each sensor (a subquery as the key in ON) 47 -> 4 ms, with LIMIT 0.6; the order of
-  WITHOUT ROWID rows is used by groups and joins. Fix: a DELETE whose foreign keys'
-  actions touch a table with a missing parent is an error as in SQLite, also with no row.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

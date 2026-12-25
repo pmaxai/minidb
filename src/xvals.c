@@ -431,11 +431,6 @@ const Table *xvals_ready(const Table *t, uint64_t seq, bool *partial) {
 
 /* ---- following the table ---- */
 
-static int cmp_u32(const void *a, const void *b) {
-    const uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
-    return (x > y) - (x < y);
-}
-
 void xvals_changed(Table *t, uint64_t v_start, const bool *cols, const size_t *pos, Row *const *fresh, size_t n) {
     for (XVals *x = t->xvals; x; x = x->next) {
         if (!x->v || x->version != v_start) continue;
@@ -455,7 +450,7 @@ void xvals_changed(Table *t, uint64_t v_start, const bool *cols, const size_t *p
         for (size_t i = 0; i < n; i++) {
             if (fresh[i] && pos[i] < x->v->rows.len) x->redo[x->nredo++] = (uint32_t)pos[i];
         }
-        qsort(x->redo, x->nredo, sizeof *x->redo, cmp_u32);
+        u32_sort(x->redo, x->nredo);
         size_t m = 0;
         for (size_t i = 0; i < x->nredo; i++) {
             if (!m || x->redo[i] != x->redo[m - 1]) x->redo[m++] = x->redo[i];

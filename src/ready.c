@@ -303,6 +303,20 @@ static void drop_repeated(Select *s, const ReadySelect *r) {
     s->norder = n;
 }
 
+/* A join WHERE t.open = 1 ORDER BY t.open, t.id: the first term decides
+ * nothing, and the second one leads (lead.c). (One table: scanorder.c.) */
+static void drop_fixed(Select *s, const ReadySelect *r) {
+    if (r->sl->n < 2 || !s->where || !reads_large(r->sl)) return;
+    int n = 0;
+    for (int i = 0; i < s->norder; i++) {
+        const Expr *e = order_expr(s, r, i);
+        if (e->kind == EX_COLUMN && !e->depth && where_fixes(s->where, e->col) && (n || i + 1 < s->norder)) continue;
+        s->order[n] = s->order[i];
+        r->ref[n++] = r->ref[i];
+    }
+    s->norder = n;
+}
+
 /* Is it an aggregate query, which window functions has it, and which
  * result columns do its ORDER BY terms name? */
 bool ready_kind(Select *s, EvalCtx *ctx, ReadySelect *r) {
@@ -334,7 +348,14 @@ bool ready_kind(Select *s, EvalCtx *ctx, ReadySelect *r) {
     r->ref = arena_alloc(ctx->arena, sizeof(int) * (size_t)(s->norder + 1));
     const BindScope base = {r->sl, NULL, 0, ctx->parent, s};
     const bool ok = resolve_order(s, &base, r->rcs, r->ncols, r->ref, ctx->err);
-    if (ok) drop_repeated(s, r);
+    if (ok) {
+        drop_repeated(s, r);
+        drop_fixed(s, r);
+    }
     s->order_ref = r->ref;
+    if (ok && s->distinct && rows_differ(s, r)) {
+        s->distinct = false; /* (as parsed again in the next run: prep.h) */
+        if (!s->norder && !r->wins.len) r->ref = NULL;
+    }
     return ok;
 }

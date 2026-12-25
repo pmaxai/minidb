@@ -890,8 +890,10 @@ bool own_order_free(const Scan *sc);
 /* The share of source s's rows that its own conditions let through, and how
  * many rows of t have the same value in column c: judged by samples. */
 double own_share(Scan *sc, int s);
+double own_passing(const Scan *sc, const Table *t, const Expr *own); /* the share of t's rows that pass own (NULL: all), tried on some */
 double own_per_key(const Table *t, int c, Arena *a);
 bool own_order(Scan *sc, int *ord); /* (also with Scan.sorts) */
+bool looks_alike(const Expr *e); /* values of e that are equal look alike: no 1 and 1.0, no 'a' and 'A' */
 /* The order SQLite reads the rows of a one-table query in: rowids, or an
  * index's keys (backwards: back), by which it finds them, or which gives
  * ORDER BY's order or holds all it reads (covering.c follows it). */
@@ -925,7 +927,8 @@ uint32_t access_exact_terms(const Scan *sc, int k);
 /* e, which reads source s alone, as a scan of that table by itself numbers
  * its columns; all conditions on source k alone, so. */
 Expr *access_rebased(Arena *a, const Expr *e, const Source *s);
-const Expr *access_own_terms(Scan *sc, int k);
+const Expr *access_own_terms(const Scan *sc, int k);
+const Expr *access_own_plain(const Scan *sc, int k); /* … but those with a subquery */
 bool access_only_terms(const Scan *sc, int k, uint32_t bits);
 size_t access_level_rest(Scan *sc, int k);
 /* Does e read no table but source k? */

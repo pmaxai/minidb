@@ -31,14 +31,13 @@ enum { TABLES = 6, WAYS = 24, SAMPLE = 128, PAIRS = 128, SIZE_CACHED = 16384, FE
 
 static bool plain_aff(int aff) { return aff == AFF_INTEGER || aff == AFF_REAL || aff == AFF_NUMERIC || aff == AFF_TEXT; }
 
-/* Values that are equal look alike: no 1 and 1.0, no 'a' and 'A'. */
-static bool alike(const Expr *e) {
+bool looks_alike(const Expr *e) {
     if (!e || e->konst) return true;
     if (expr_collation(e)) return false;
     if (e->kind == EX_COLUMN) return plain_aff(e->aff);
-    if (e->sub || e->win || !alike(e->a) || !alike(e->b) || !alike(e->c)) return false;
+    if (e->sub || e->win || !looks_alike(e->a) || !looks_alike(e->b) || !looks_alike(e->c)) return false;
     for (int i = 0; i < e->nargs; i++) {
-        if (!alike(e->args[i])) return false;
+        if (!looks_alike(e->args[i])) return false;
     }
     return true;
 }
@@ -91,7 +90,7 @@ static bool shows(const Scan *sc, const Select *q, const Expr *e) {
     if (e->win || e->sub) return true;
     if (e->kind == EX_FUNC && aggregate_kind(e) != AGG_NONE) {
         const AggKind k = aggregate_kind(e);
-        if (k == AGG_MIN || k == AGG_MAX) return !alike(e->args[0]);
+        if (k == AGG_MIN || k == AGG_MAX) return !looks_alike(e->args[0]);
         return k != AGG_COUNT_STAR && k != AGG_COUNT && k != AGG_SUM && k != AGG_AVG && k != AGG_TOTAL;
     }
     if (e->kind == EX_FUNC && e->fdef && e->fdef->nondet) return true;
@@ -109,7 +108,7 @@ bool own_order_free(const Scan *sc) {
     for (int i = 0; i < q->nres && !grouped; i++) grouped = agg_find(q->res[i]) != NULL;
     if (!grouped) return false;
     for (int i = 0; i < q->ngroup; i++) {
-        if (!alike(q->group[i])) return false;
+        if (!looks_alike(q->group[i])) return false;
     }
     for (int i = 0; i < q->nres; i++) {
         if (shows(sc, q, q->res[i])) return false;
@@ -122,8 +121,15 @@ bool own_order_free(const Scan *sc) {
 
 /* ---- sizes ---- */
 
-/* The share of t's rows that pass own (NULL: all). */
-static double passing(const Scan *sc, const Table *t, const Expr *own) {
+/* (a term that is NULL ends it: the next ones may have subqueries) */
+static bool passes(EvalCtx *ctx, const Expr *w, bool *ok) {
+    if (w->kind == EX_BINARY && w->op == OP_AND) return passes(ctx, w->a, ok) && passes(ctx, w->b, ok);
+    Value v;
+    *ok = *ok && eval_expr(ctx, w, &v);
+    return *ok && value_truth(v) == 1;
+}
+
+double own_passing(const Scan *sc, const Table *t, const Expr *own) {
     const size_t n = t->rows.len;
     if (!own || !n) return 1;
     EvalCtx ctx = *sc->ctx;
@@ -133,16 +139,16 @@ static double passing(const Scan *sc, const Table *t, const Expr *own) {
     size_t pass = 0;
     for (size_t i = 0; i < tries; i++) {
         const Row *r = t->rows.items[(size_t)((double)i * (double)n / (double)tries)];
-        Value v;
+        bool ok = true;
         ctx.row = r->vals;
         ctx.rowid = r->rowid;
-        if (!eval_expr(&ctx, own, &v)) return 1;
-        pass += value_truth(v) == 1;
+        pass += passes(&ctx, own, &ok);
+        if (!ok) return 1;
     }
     return pass ? (double)pass / (double)tries : 0.4 / (double)tries;
 }
 
-double own_share(Scan *sc, int s) { return sc->fills[s] ? 1 : passing(sc, sc->sl->src[s].t, access_own_terms(sc, s)); }
+double own_share(Scan *sc, int s) { return sc->fills[s] ? 1 : own_passing(sc, sc->sl->src[s].t, access_own_terms(sc, s)); }
 
 double own_per_key(const Table *t, int c, Arena *a) {
     const size_t n = t->rows.len;
@@ -188,6 +194,7 @@ typedef struct Way {
 typedef struct Own {
     const Scan *sc;
     int n, nways;
+    bool sets;     /* what follows from x IN (SELECT …) counts (which runs it) */
     double rows[TABLES], pass[TABLES]; /* pass: the share of its rows that its own conditions let through */
     double first[TABLES], start[TABLES]; /* as the outermost table: so many rows, read in so many ns */
     uint32_t before[TABLES];                          /* a LEFT JOIN's table comes after those */
@@ -275,11 +282,12 @@ static bool found_by(const Scan *sc, int s, const Expr *own) {
     return c->col < 0 || c->col == t->ipk || colidx_covers(t, c->col); /* (rebased: as in a query of s alone) */
 }
 
-/* The conditions on source s alone, those that follow from others (Scan.derived)
- * among them, as a scan of s by itself reads them. */
-static const Expr *all_own(const Scan *sc, int s, const Expr *own, const Expr *more) {
-    if (!more) return own;
-    if (more->kind == EX_BINARY && more->op == OP_AND) return all_own(sc, s, all_own(sc, s, own, more->a), more->b);
+/* The conditions on source s alone, those that follow from others (more:
+ * Scan.derived; sets: x IN (SELECT …), too) among them, as a scan of s by
+ * itself reads them. */
+static const Expr *all_own(const Scan *sc, int s, const Expr *own, const Expr *more, bool sets) {
+    if (!more || (more->sub && !sets)) return own;
+    if (more->kind == EX_BINARY && more->op == OP_AND) return all_own(sc, s, all_own(sc, s, own, more->a, sets), more->b, sets);
     if (sc->fills[s] || !access_local_to(sc->sl, s, more)) return own;
     const Expr *e = access_rebased(sc->ctx->arena, more, &sc->sl->src[s]);
     if (!own) return e;
@@ -321,9 +329,9 @@ static bool by_copies(const Scan *sc, const Table *t, const Expr *own) {
 /* What it takes to read source s first. */
 static void read_first(Own *o, Scan *sc, int s, const Expr *own) {
     const double n = o->rows[s];
-    const Expr *all = all_own(sc, s, own, sc->derived);
+    const Expr *all = all_own(sc, s, own, sc->derived, o->sets);
     const double found = found_first(sc, s, all);
-    o->first[s] = n * (all == own ? o->pass[s] : passing(sc, sc->sl->src[s].t, all));
+    o->first[s] = n * (all == own ? o->pass[s] : own_passing(sc, sc->sl->src[s].t, all));
     if (found >= 0 && found < o->first[s]) o->first[s] = found;
     o->start[s] = found >= 0 ? 200 + found * (10 + miss(n)) : n * (!all ? 12 : by_copies(sc, sc->sl->src[s].t, all) ? 4 + 20 * o->first[s] / (n + 1) : 45);
 }
@@ -364,15 +372,6 @@ bool own_order(Scan *sc, int *ord) {
     const int n = sl->n;
     size_t all = 0;
     if (n < 2 || n > TABLES || sc->rj || sc->first || !sc->terms) return false;
-    const bool free = own_order_free(sc);
-    if (!free) {
-        /* (of large tables equal rows may come in any order: covering.c. The
-         * usual loops stop early or have found few rows unless a condition on
-         * a table inside takes most of them away) */
-        bool inside = false;
-        for (int s = 0; s < n && !inside; s++) inside = s != ord[0] && !sc->fills[s] && access_own_terms(sc, s);
-        if (!sc->sorts || !inside || sl->src[ord[0]].t->rows.len <= 4096) return false;
-    }
     for (int s = 0; s < n; s++) {
         const Table *t = sl->src[s].t;
         if (t->fts || t->stream || t->gen || t->origin || t->partial || sl->src[s].lateral || sc->items[s].indexed_by) return false;
@@ -380,15 +379,28 @@ bool own_order(Scan *sc, int *ord) {
         all += t->rows.len;
     }
     if (all < OWN_ROWS) return false;
-    const double few = found_first(sc, ord[0], all_own(sc, ord[0], access_own_terms(sc, ord[0]), sc->derived));
+    const bool free = own_order_free(sc);
+    /* (of large tables equal rows may come in any order: covering.c. The
+     * usual loops stop early or have found few rows unless a condition on
+     * a table inside takes most of them away) */
+    bool inside = free;
+    if (!free && (!sc->sorts || sl->src[ord[0]].t->rows.len <= 4096)) return false;
+    bool sets = true; /* (if a table's other conditions let few rows through, subqueries hardly run) */
+    for (int s = 0; s < n && sets; s++) {
+        const Expr *plain = access_own_plain(sc, s);
+        sets = !plain || own_passing(sc, sl->src[s].t, plain) * (double)sl->src[s].t->rows.len > FEW;
+    }
+    for (int s = 0; s < n && !inside; s++) inside = s != ord[0] && !sc->fills[s] && all_own(sc, s, access_own_terms(sc, s), sc->derived, sets);
+    if (!inside) return false;
+    const double few = found_first(sc, ord[0], all_own(sc, ord[0], sets ? access_own_terms(sc, ord[0]) : access_own_plain(sc, ord[0]), sc->derived, sets));
     if (few >= 0 && few <= (FEW < OWN_ROWS ? FEW : OWN_ROWS)) return false; /* (nothing to gain) */
-    Own o = {.sc = sc, .n = n};
+    Own o = {.sc = sc, .n = n, .sets = sets};
     for (int s = 0; s < n; s++) {
         const Table *t = sl->src[s].t;
         const Expr *own = access_own_terms(sc, s);
         o.rows[s] = (double)t->rows.len;
-        o.pass[s] = passing(sc, t, own);
-        read_first(&o, sc, s, own);
+        o.pass[s] = own_passing(sc, t, own);
+        read_first(&o, sc, s, sets ? own : access_own_plain(sc, s));
         o.before[s] = sc->fills[s] ? (1u << s) - 1 : 0;
     }
     const Expr *w;

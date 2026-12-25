@@ -13,13 +13,8 @@
 #include "colindex.h"
 #include "store.h"
 
-static int cmp_id(const void *a, const void *b) {
-    int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
-    return (x > y) - (x < y);
-}
-
 int cold_unique_ids(int64_t *ids, size_t n) {
-    if (n > 1) qsort(ids, n, sizeof *ids, cmp_id);
+    ints_sort(ids, n);
     size_t o = 0;
     for (size_t i = 0; i < n; i++) {
         if (!o || ids[i] != ids[o - 1]) ids[o++] = ids[i];

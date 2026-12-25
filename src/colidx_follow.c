@@ -72,11 +72,6 @@ void colidx_carry(Table *t, uint64_t v0) {
     if (t->xvals) xvals_carry(t, v0);
 }
 
-static int cmp_u32(const void *a, const void *b) {
-    const uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
-    return (x > y) - (x < y);
-}
-
 void colidx_changed(Table *t, uint64_t v_start, const bool *cols, const size_t *pos, Row *const *fresh, size_t n) {
     uint32_t *p = NULL;
     for (ColIndex *ci = t->colidx; ci; ci = ci->next) {
@@ -93,7 +88,7 @@ void colidx_changed(Table *t, uint64_t v_start, const bool *cols, const size_t *
         for (size_t i = 0; i < n; i++) {
             if (fresh[i] && pos[i] < colidx_old(ci)) p[m++] = (uint32_t)pos[i];
         }
-        qsort(p, m, sizeof *p, cmp_u32);
+        u32_sort(p, m);
         old_numbers(ci, p, m);
         add_notes(&ci->redo, &ci->nredo, p, m);
         ci->version = t->version;

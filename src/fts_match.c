@@ -604,11 +604,6 @@ bool fts_weights(EvalCtx *ctx, const Expr *e, const FtsTable *f, const double **
     return true;
 }
 
-static int cmp_i64(const void *a, const void *b) {
-    int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
-    return x < y ? -1 : x > y;
-}
-
 /* Where the phrases of fc's query occur in column col of the row whose
  * tokens are cols: offset << 16 | phrase, sorted. */
 void fts_instances(FtsMatchCache *fc, const ColToks *cols, int col, PosList *inst) {
@@ -616,7 +611,7 @@ void fts_instances(FtsMatchCache *fc, const ColToks *cols, int col, PosList *ins
     HitCtx h = {cols, f, fc->only_col, NULL, NULL, col, inst};
     int next = 0;
     tree_hits(fc->q, fts_node_match(fc->q, cols, f, fc->only_col), &h, &next);
-    if (inst->n) qsort(inst->p, inst->n, sizeof(int64_t), cmp_i64);
+    ints_sort(inst->p, inst->n);
 }
 
 /* Tokens of each phrase of fc's query (statement arena). */

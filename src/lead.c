@@ -299,8 +299,8 @@ int lead_scan(Scan *sc, Select *s, const ReadySelect *r, int64_t most, Collector
     return sc->failed ? -1 : 0;
 }
 
-/* Outside of aggregates e reads only columns of source k and those that
- * GROUP BY names. */
+/* Outside of aggregates e reads only columns of source k (-1: none) and those
+ * that GROUP BY names. */
 static bool fixed_by(const Expr *e, const Select *s, const SourceList *sl, int k) {
     if (!e || aggregate_kind(e) != AGG_NONE) return true;
     if (e->kind == EX_STAR || e->sub || e->win) return false;
@@ -328,17 +328,19 @@ void lead_groups(GroupLead *l, Scan *sc, const Select *s, const ResultCol *rcs, 
     const int k = e ? leader(s, sl, e, sc->ctx, most, &col) : -1;
     if (k < 0) return;
     const Table *t = sl->src[k].t;
-    bool one = false; /* GROUP BY has k's rowid: a group is of one row of k */
+    bool one = false, by = false; /* GROUP BY has k's rowid: a group is of one row of k; … has e: of rows that are all taken */
     for (int i = 0; i < s->ngroup && !one; i++) {
         const int c = access_level_col(sl, k, s->group[i]);
         one = c >= 0 && (c == t->ncols || c == t->ipk);
+        by = by || (c >= 0 && c == col && expr_collation(s->group[i]) == expr_collation(e));
     }
-    if (!one || !fixed_by(s->having, s, sl, k)) return;
+    const int of = one ? k : -1;
+    if ((!one && !by) || !fixed_by(s->having, s, sl, of)) return;
     for (int i = 0; i < ncols; i++) {
-        if (!fixed_by(rcs[i].e, s, sl, k)) return;
+        if (!fixed_by(rcs[i].e, s, sl, of)) return;
     }
     for (int i = 0; i < s->norder; i++) {
-        if (ref[i] < 0 && !fixed_by(s->order[i].e, s, sl, k)) return;
+        if (ref[i] < 0 && !fixed_by(s->order[i].e, s, sl, of)) return;
     }
     if (t->origin) {
         if (!lead_with(sc, e, desc, k, col, l->take)) return;
@@ -360,7 +362,7 @@ void lead_groups(GroupLead *l, Scan *sc, const Select *s, const ResultCol *rcs, 
 bool join_sorted(const Select *s, const ReadySelect *r, EvalCtx *ctx, Scan *sc, int64_t limit, int64_t offset, RowSink *sink) {
     const SourceList *sl = r->sl;
     Arena *a = ctx->arena;
-    const int n = s->norder + sl->n;
+    const int n = s->norder + (s->distinct ? 0 : sl->n); /* (DISTINCT: the ORDER BY covers the rows) */
     Select *t = arena_alloc(a, sizeof *t);
     *t = *s;
     t->norder = n;
@@ -370,7 +372,7 @@ bool join_sorted(const Select *s, const ReadySelect *r, EvalCtx *ctx, Scan *sc, 
         t->order[i] = s->order[i];
         ref[i] = r->ref[i];
     }
-    for (int L = 0; L < sl->n; L++) {
+    for (int L = 0; s->norder + L < n; L++) {
         const Source *src = &sl->src[sc->sqlite_ord[L]];
         Expr *id = arena_alloc(a, sizeof *id);
         *id = (Expr){.kind = EX_COLUMN, .name = "rowid", .col = src->base + src->t->ncols, .aff = AFF_INTEGER};

@@ -132,7 +132,7 @@ static bool dec_keys(Dec *d, Arena *a, Table *t, bool plain) {
     uint32_t n = dec_u32(d);
     for (uint32_t i = 0; i < n && d->ok; i++) {
         uint32_t nc = dec_u32(d);
-        if (!d->ok || nc == 0 || nc > (uint32_t)t->ncols) return d->ok = false;
+        if (!d->ok || nc == 0 || nc > (size_t)(d->end - d->p) / 4) return d->ok = false; /* (more than the table has: CREATE INDEX i ON t (a, a)) */
         TableKey k = {0};
         k.cols = xmalloc(sizeof(int) * (nc + 1));
         k.n = (int)nc;

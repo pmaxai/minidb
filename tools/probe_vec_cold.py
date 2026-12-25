@@ -49,6 +49,8 @@ class Round:
         r = self.r
         if stored and r.random() < self.gaps:
             return "NULL" if r.random() < 0.8 or self.metric == "l2" else f"vector('{json.dumps([0] * self.dims)}')"
+        if not stored and r.random() < 0.05:
+            return f"vector('{json.dumps([0] * self.dims)}')"
         c = r.choice(self.centers)
         digits = r.choice([1, 4, 4, 4])
         v = [round(x + r.gauss(0, self.spread), digits) for x in c]

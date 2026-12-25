@@ -139,11 +139,6 @@ static bool semi_terms(Scan *sc, const Expr *w, SemiParts *parts) {
     return semi_or(sc, w, parts) && parts->len;
 }
 
-static int cmp_u32(const void *a, const void *b) {
-    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
-    return (x > y) - (x < y);
-}
-
 /* semi_list for few keys on columns of ascending integers (ids, as
  * often): each key is a binary search in the column's copy. */
 static bool semi_sorted(Scan *sc, const struct SemiFilter *f, ColView *v) {
@@ -171,7 +166,7 @@ static bool semi_sorted(Scan *sc, const struct SemiFilter *f, ColView *v) {
             for (; lo < v[i].n && v[i].iv[lo] == key; lo++) vec_push(&at, (uint32_t)lo);
         }
     }
-    if (at.len) qsort(at.items, at.len, sizeof *at.items, cmp_u32); /* (level 0 walks them in row order) */
+    u32_sort(at.items, at.len); /* (level 0 walks them in row order) */
     uint32_t *ix = arena_alloc_raw(sc->ctx->arena, sizeof(uint32_t) * (at.len + 1));
     size_t m = 0;
     for (size_t k = 0; k < at.len; k++) {

@@ -127,12 +127,15 @@ def query(r, i):
         conds = [c if " x." in " " + c or "{" in c else c for c in conds]
         c = pick()
         key = "x.%s = u.%s" % (c, r.choice(["id", "k", "n", "m"]))
+        turned = " = ".join(reversed(key.split(" = "))) if r.random() < 0.5 else key
         extra = [term(r, "x.rn", True)] if "rn" in names and r.random() < 0.4 else [term(r, "x." + pick(), False)] if r.random() < 0.3 else []
         kind = r.choice(["JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN"])
-        frm = "%s %s %s ON %s" % (("u", kind, frm, " AND ".join([key] + extra)) if r.random() < 0.5 else (frm, kind, "u", " AND ".join([key] + extra)))
+        frm = "%s %s %s ON %s" % (("u", kind, frm, " AND ".join([turned] + extra)) if r.random() < 0.5 else (frm, kind, "u", " AND ".join([turned] + extra)))
         conds = [("x." if not c.startswith("x.") and c.split(" ")[0] in names else "") + c for c in conds]
         if r.random() < 0.4:
             conds.append("u.%s = %s" % (key.split("u.")[1], r.choice(["1", "2", "'2'", "2.5", "'x'"])))
+        elif r.random() < 0.6:  # (few partners: their keys go into the subquery)
+            conds.append(r.choice(["u.k = 3", "u.n = 'x'", "'2' = u.n", "u.m = 1", "u.m = '1' AND u.k > 1", "u.k = 1 AND u.n IS NOT NULL", "u.id = 5", "u.k = 2 OR u.id = 7"]))
     shown = ["x." + c for c in names] + (["u.id", "u.k"] if joined else [])
     w = " WHERE " + " AND ".join(conds) if conds else ""
     form = r.random()

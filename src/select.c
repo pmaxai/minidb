@@ -147,6 +147,32 @@ static bool ties_by_index(const Select *s, const ResultCol *rcs, const int *ref,
     return walks || (first >= 0 && t->xindexes.len);
 }
 
+static bool same_column(const Expr *a, const Expr *b) {
+    return a->kind == EX_COLUMN && b->kind == EX_COLUMN && a->col == b->col && a->depth == b->depth && a->coll == b->coll;
+}
+
+/* Is each ORDER BY term a result column? (Then rows alike in the result are
+ * alike in the order, and DISTINCT may look at the first rows first.) */
+static bool order_shows(const Select *s, const ResultCol *rcs, int ncols, const int *ref) {
+    for (int i = 0; i < s->norder; i++) {
+        bool shows = ref[i] >= 0;
+        for (int k = 0; k < ncols && !shows; k++) shows = same_column(s->order[i].e, rcs[k].e);
+        if (!shows) return false;
+    }
+    return true;
+}
+
+/* … and each result column an ORDER BY term: which rows of the tables are
+ * read first makes no difference to a DISTINCT. */
+static bool order_covers(const Select *s, const ResultCol *rcs, int ncols, const int *ref) {
+    for (int k = 0; k < ncols; k++) {
+        bool there = false;
+        for (int i = 0; i < s->norder && !there; i++) there = ref[i] == k || same_column(s->order[i].e, rcs[k].e);
+        if (!there || !looks_alike(rcs[k].e)) return false;
+    }
+    return true;
+}
+
 /* keep: the rows themselves are the result (collector_keep, ncols 0). */
 static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t offset, RowSink *sink, bool keep) {
     const SourceList *sl = r->sl;
@@ -157,9 +183,11 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
     collector_init(&c, s, rcs, ncols, ref, ctx, limit, offset);
     if (keep) collector_keep(&c, sl->n > 1 ? sl->width : 0);
     bool ok = true;
-    if (sl->n && limit > 0 && limit < INT64_MAX - offset && !s->distinct) {
-        int got = join_topk(s, r, ctx, limit + offset, &c);
-        if (!got) got = lead_join(s, r, ctx, limit + offset, &c);
+    const bool shown = !s->distinct || order_shows(s, rcs, ncols, ref);
+    const bool some = limit > 0 && limit < INT64_MAX - offset, leads = some && shown;
+    if (sl->n && some) {
+        int got = s->distinct ? 0 : join_topk(s, r, ctx, limit + offset, &c);
+        if (!got && leads) got = lead_join(s, r, ctx, limit + offset, &c);
         if (got) {
             ok = got > 0 && collector_finish(&c, limit, offset, sink);
             collector_free(&c);
@@ -195,15 +223,15 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
     sc.can_cover = !keep;
     sc.can_stream = !keep && !r->embeds; /* (rows of embed() wait in batches) */
     if (sl->n == 1 && any_desc(s) && ties_by_index(s, rcs, ref, sl->src[0].t)) sc.can_stream = false;
-    sc.sorts = sl->n > 1 && !keep && !r->embeds && !s->distinct && !s->correlated && limit < INT64_MAX - offset;
+    sc.sorts = sl->n > 1 && !keep && !r->embeds && shown && (!s->distinct || order_covers(s, rcs, ncols, ref)) && !s->correlated && limit < INT64_MAX - offset;
     sc.sorts_most = sc.sorts && limit >= 0 ? limit + offset : 0;
-    sc.sorts_by = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
+    if (s->norder) sc.sorts_by = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
     scan_narrow(&sc, s->where);
     if (sc.sqlite_ord) {
         collector_free(&c);
         return join_sorted(s, r, ctx, &sc, limit, offset, sink);
     }
-    if (sl->n > 1 && limit > 0 && limit < INT64_MAX - offset && !s->distinct) {
+    if (sl->n > 1 && leads) {
         const int got = lead_scan(&sc, s, r, limit + offset, &c);
         if (got) {
             ok = got > 0 && collector_finish(&c, limit, offset, sink);

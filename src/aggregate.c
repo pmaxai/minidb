@@ -62,10 +62,20 @@ bool agg_check_args(const Expr *e, AggKind kind, DbError *err) {
     return true;
 }
 
+/* The first few values that DISTINCT has seen (a group has rarely more):
+ * looked through one by one, before there is a set. */
+enum { FEW_SEEN = 16 };
+typedef struct FewSeen {
+    int n, cap;
+    Value v[]; /* integers and texts (their collation's keys) */
+} FewSeen;
+
 struct AggMore {
     char *buf;        /* group_concat, json_group_* (statement arena) */
     size_t len, cap;
-    HashMap *seen;    /* DISTINCT (values that are not integers) */
+    HashMap *seen;    /* DISTINCT (values that are neither of the following) */
+    FewSeen *few;     /* … the integers and texts while they are few (statement arena), */
+    bool many;        /* … which they are no more: */
     IntSet *iseen;    /* DISTINCT integers (and reals holding one) */
     BytesSet *tseen;  /* DISTINCT texts (their bytes stay in rows / the statement arena) */
     /* f(x ORDER BY k, …): inputs kept (statement arena) as entries of
@@ -278,20 +288,51 @@ bool agg_merge(AggState *st, AggKind kind, const AggState *from) {
     return true;
 }
 
+/* v, an integer or a text, into its set: false if it was there. */
+static bool seen_add(struct AggMore *mo, Value v) {
+    if (v.type == VT_INT) {
+        if (!mo->iseen) mo->iseen = xcalloc(1, sizeof(IntSet));
+        return intset_add(mo->iseen, v.u.i);
+    }
+    if (!mo->tseen) mo->tseen = xcalloc(1, sizeof(BytesSet));
+    return bytesset_add(mo->tseen, v.u.s, v.n);
+}
+
+/* Was v there? It is now. */
+static bool among_few(struct AggMore *mo, Arena *a, Value v) {
+    FewSeen *f = mo->few;
+    const int n = f ? f->n : 0;
+    for (int i = 0; i < n; i++) {
+        const Value *x = &f->v[i];
+        if (x->type == v.type && (v.type == VT_INT ? x->u.i == v.u.i : x->n == v.n && (!v.n || memcmp(x->u.s, v.u.s, v.n) == 0))) return true;
+    }
+    if (n == FEW_SEEN) {
+        for (int i = 0; i < n; i++) seen_add(mo, f->v[i]);
+        mo->many = true;
+        return !seen_add(mo, v);
+    }
+    if (!f || n == f->cap) {
+        const int cap = n ? n * 4 : 1;
+        FewSeen *more = arena_alloc_raw(a, sizeof *more + sizeof(Value) * (size_t)cap);
+        more->cap = cap;
+        for (int i = 0; i < n; i++) more->v[i] = f->v[i];
+        mo->few = f = more;
+    }
+    f->v[n] = v;
+    f->n = n + 1;
+    return false;
+}
+
 /* DISTINCT: has a value equal to v been stepped already? Keeps the first
  * row of each value in input order, before any ORDER BY sorting (as
  * SQLite). */
 static inline __attribute__((always_inline)) bool seen_before(AggState *st, const Expr *call, EvalCtx *ctx, Value v) {
     int64_t ik;
     struct AggMore *mo = more_of(st, ctx);
-    if (intset_key(v.type == VT_INT, v.u.i, v.type == VT_REAL, v.u.r, &ik)) {
-        if (!mo->iseen) mo->iseen = xcalloc(1, sizeof(IntSet));
-        return !intset_add(mo->iseen, ik);
-    }
-    if (v.type == VT_TEXT) {
-        if (!mo->tseen) mo->tseen = xcalloc(1, sizeof(BytesSet));
-        Value k = value_coll_key(ctx->arena, v, expr_collation(call->args[0])); /* (NOCASE: 'A' = 'a') */
-        return !bytesset_add(mo->tseen, k.u.s, k.n);
+    const bool number = intset_key(v.type == VT_INT, v.u.i, v.type == VT_REAL, v.u.r, &ik);
+    if (number || v.type == VT_TEXT) {
+        v = number ? v_int(ik) : value_coll_key(ctx->arena, v, expr_collation(call->args[0])); /* (NOCASE: 'A' = 'a') */
+        return mo->many ? !seen_add(mo, v) : among_few(mo, ctx->arena, v);
     }
     if (!mo->seen) {
         mo->seen = xmalloc(sizeof(HashMap));
@@ -560,6 +601,8 @@ bool agg_final(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value
 void agg_free(AggState *st) {
     struct AggMore *mo = st->more;
     if (!mo) return;
+    mo->few = NULL;
+    mo->many = false;
     if (mo->iseen) {
         intset_free(mo->iseen);
         free(mo->iseen);

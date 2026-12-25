@@ -350,6 +350,13 @@ static uint32_t *join_rows(const Scan *sc, Arena *a, const uint32_t *x, size_t n
     return o;
 }
 
+static bool all_zero(Value q) {
+    for (uint32_t i = 0; i < q.n; i++) {
+        if (q.u.v[i] != 0) return false;
+    }
+    return true;
+}
+
 /* Of the rows without a distance, those WHERE keeps. */
 static size_t nones_kept(EvalCtx *ctx, const Table *t, const Expr *where, uint32_t *pos, size_t n) {
     const Value *row0 = ctx->row;
@@ -538,7 +545,7 @@ static bool vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int 
     size_t nn = 0;
     /* 2a (vector_scan sq8): bounds from the int8 copy; only rows whose
      * lower bound reaches the k-th upper bound go on (vcache.h) */
-    bool sq8 = vector_scan_codes();
+    bool sq8 = vector_scan_codes() && !(metric == 0 && all_zero(q)); /* (no row has a cosine distance to that) */
     /* fewer rows (a selective WHERE): only when the column's copy exists
      * already (reading 384 int8 bytes per row instead of 1536 f32 ones) */
     VCache *have = sq8 && m >= 512 && m < 16384 && (size_t)k < m && k > 0 && !desc
@@ -598,12 +605,14 @@ static bool vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int 
     bool some_none;
     if (!vec_distances(t, col, metric, desc, q, pos, m, all, &some_none)) return true;
     if (some_none) { /* (without the copy they are found only now) */
-        nones = arena_alloc_raw(ctx->arena, sizeof *nones * (m + 1));
-        size_t with = 0;
+        uint32_t *more = arena_alloc_raw(ctx->arena, sizeof *more * (m + 1));
+        size_t with = 0, nmore = 0;
         for (size_t i = 0; i < m; i++) {
-            if (isnan(all[i].d)) nones[nn++] = all[i].r;
+            if (isnan(all[i].d)) more[nmore++] = all[i].r;
             else all[with++] = all[i];
         }
+        nones = nn ? join_rows(sc, ctx->arena, nones, nn, more, nmore) : more;
+        nn += nmore;
         m = with;
     }
     if (nn && (capped || (last && m >= (size_t)k))) nn = 0;

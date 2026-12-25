@@ -68,7 +68,7 @@ def main():
                 qs.append((rng.choice([f"UPDATE t SET e = {v} WHERE id % {rng.choice([7, 50, 400])} = 3;", f"DELETE FROM t WHERE id % {rng.choice([11, 60])} = 5;",
                                        f"INSERT INTO t (id, e) SELECT id + {i} * 1000000, CASE id % 3 WHEN 0 THEN e END FROM t WHERE id % {rng.choice([9, 40])} = 1;"]), "SELECT 0;"))
             fn = rng.choice(["vec_distance_cosine", "vec_distance_l2"])
-            q = rng.choice(pool) if rng.random() < 0.8 else vec(rng, d)
+            q = "[" + ",".join("0" * d) + "]" if rng.random() < 0.06 else rng.choice(pool) if rng.random() < 0.8 else vec(rng, d)
             qlit = rng.choice([f"'{q}'", f"vector('{q}')"])
             args = ("e", qlit) if rng.random() < 0.7 else (qlit, "e")
             dist = f"{fn}({args[0]}, {args[1]})"

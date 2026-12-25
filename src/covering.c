@@ -82,16 +82,11 @@ const uint32_t *key_order(Arena *a, const Table *t, const TableKey *k) {
     return pos;
 }
 
-static int cmp_pos(const void *a, const void *b) {
-    const uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
-    return (x > y) - (x < y);
-}
-
 /* The rows found by an index in the order of the table. */
 static void scan_by_rowid(Scan *sc) {
     uint32_t *pos = arena_alloc_raw(sc->ctx->arena, sizeof *pos * (sc->ix_n + 1));
     memcpy(pos, sc->ix, sizeof *pos * sc->ix_n);
-    qsort(pos, sc->ix_n, sizeof *pos, cmp_pos);
+    u32_sort(pos, sc->ix_n);
     sc->ix = pos;
     sc->ix_key = NULL;
     sc->ix_neq = 0;
@@ -266,7 +261,7 @@ void change_order(EvalCtx *ctx, const SourceList *sl, const Expr *where, Expr *c
     for (size_t i = 0; i < n; i++) at[i] = (uint32_t)pos[i];
     const bool by_key = o.how == ROWS_BY_INDEX && o.key->cols[0] != t->ipk;
     if (by_key) rows_by_key(t, o.key, at, n);
-    else qsort(at, n, sizeof *at, cmp_pos);
+    else u32_sort(at, n);
     for (size_t i = 0; i < n; i++) pos[i] = at[i];
     const bool other = by_key && !(t->norowid && o.key->primary); /* (not the table itself) */
     *key = other ? o.key->cols : NULL;

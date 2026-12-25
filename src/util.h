@@ -12,6 +12,9 @@
 
 _Noreturn void die(const char *msg);
 void *xmalloc(size_t n);
+/* Ascending (one that is sorted already costs next to nothing). */
+void ints_sort(int64_t *v, size_t n);
+void u32_sort(uint32_t *v, size_t n);
 /* qsort with a context argument for cmp (glibc's qsort_r order of
  * arguments; macOS's qsort_r differs, so this one is portable). */
 void sort_with(void *base, size_t n, size_t size, int (*cmp)(const void *, const void *, void *), void *ctx);

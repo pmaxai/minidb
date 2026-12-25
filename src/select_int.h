@@ -41,6 +41,16 @@ void ready_put_away(const Select *s);
 bool ready_bind(Select *s, EvalCtx *ctx, ReadySelect *r);
 bool ready_columns(Select *s, const RowSink *sink, EvalCtx *ctx, ReadySelect *r);
 bool ready_kind(Select *s, EvalCtx *ctx, ReadySelect *r);
+/* alike.c: a table of the query has so many rows that equal rows may come in
+ * any order. */
+bool reads_large(const SourceList *sl);
+/* scanorder.c: WHERE (its AND chain w) holds `col = constant`: the column
+ * (as EX_COLUMN has it) has one value in every row found, so an ORDER BY term
+ * on it orders nothing (SQLite drops such terms, which also decides which way
+ * it walks an index). */
+bool where_fixes(const Expr *w, int col);
+/* alike.c: no two rows of SELECT DISTINCT s are the same (r: kind known; only told of large tables). */
+bool rows_differ(const Select *s, const ReadySelect *r);
 /* Only embeds and pins. */
 void ready_functions(const Select *s, ReadySelect *r);
 

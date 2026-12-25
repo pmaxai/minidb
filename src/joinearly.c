@@ -191,6 +191,30 @@ static bool sub_reads(const SourceList *sl, const Expr *e, uint32_t *reads) {
     return true;
 }
 
+/* Is some subquery in e run again for other rows? */
+static bool runs_again(const Expr *e) {
+    if (!e) return false;
+    if (e->sub && e->sub->correlated) return true;
+    if (runs_again(e->a) || runs_again(e->b) || runs_again(e->c)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (runs_again(e->args[i])) return true;
+    }
+    return false;
+}
+
+/* So many rows of the level where e could be tested to so many where it is
+ * tested now: is that worth it? As many are, if it is a look into the set
+ * that its subquery gave, or if later rows have no way to be fewer. */
+static bool worth(const Scan *sc, const Early *e, uint64_t early, uint64_t late) {
+    if (early * 2 <= late) return true;
+    if (e->usual < 0) {
+        bool stay = true;
+        for (int L = e->level + 1; L < sc->sl->n && stay; L++) stay = sc->fills[sc->ord ? sc->ord[L] : L];
+        if (stay) return true;
+    }
+    return early <= late + late / 4 && !runs_again(e->w);
+}
+
 /* Which of the terms with subqueries are tested early from now on? */
 static bool look(Scan *sc) {
     struct EarlyTerms *et = sc->early;
@@ -204,9 +228,14 @@ static bool look(Scan *sc) {
         e.level = last_level(sc, reads);
         if (e.level >= (e.usual < 0 ? last : e.usual)) continue;
         const uint64_t there = e.usual < 0 ? et->made[last] : et->tested[e.usual];
-        if (there < WAKE || et->made[e.level] * 2 > there) {
+        if (there < WAKE || !worth(sc, &e, et->made[e.level], there)) {
             et->late[m++] = e; /* (not worth it so far) */
             continue;
+        }
+        const int first = sc->ord ? sc->ord[0] : 0;
+        if (!e.level && e.usual < 0 && e.w->kind == EX_IN && !e.w->rown && !e.w->sub->correlated && access_local_to(sc->sl, first, e.w->a)) {
+            e.alone = access_rebased(sc->ctx->arena, e.w, &sc->sl->src[first]);
+            sc->early_first = true;
         }
         et->t[et->n++] = e; /* (from the next row of its level on) */
     }

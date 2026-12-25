@@ -69,11 +69,6 @@ void notes_clone(Table *c, const Table *t) {
     o->span[o->nspan++].to = UINT64_MAX;
 }
 
-static int by_rowid(const void *a, const void *b) {
-    const int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
-    return (x > y) - (x < y);
-}
-
 bool notes_know(const Table *t, uint64_t v) {
     const RowNotes *w = t->notes;
     if (!w || t->unsorted || w->at != t->version || w->len != t->rows.len || v < w->from || v > t->version) return false;
@@ -87,7 +82,7 @@ bool notes_since(const Table *t, uint64_t v, int64_t *out, size_t *n) {
     const RowNotes *w = t->notes;
     size_t m = 0;
     for (int i = w->n; i-- > 0 && w->row[i].version >= v;) out[m++] = w->row[i].rowid;
-    if (m > 1) qsort(out, m, sizeof *out, by_rowid);
+    ints_sort(out, m);
     size_t o = 0;
     for (size_t i = 0; i < m; i++) {
         if (!o || out[o - 1] != out[i]) out[o++] = out[i];

@@ -99,8 +99,45 @@ static int ordered(int rounds) {
     return failures;
 }
 
+static int by_number(const void *a, const void *b) {
+    const int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
+    return (x > y) - (x < y);
+}
+
+/* ints_sort and u32_sort (util.h) against qsort. */
+static int numbers(int rounds) {
+    int failures = 0;
+    for (int r = 0; r < rounds; r++) {
+        const size_t n = rnd(3) ? rnd(300) : rnd(5000);
+        const unsigned bits = 1 + rnd(64);
+        const bool sorted = !rnd(8);
+        int64_t *a = malloc(sizeof *a * (n + 1)), *b = malloc(sizeof *b * (n + 1));
+        uint32_t *u = malloc(sizeof *u * (n + 1));
+        for (size_t i = 0; i < n; i++) {
+            const uint64_t x = (((uint64_t)rnd(1u << 30) << 34) ^ ((uint64_t)rnd(1u << 30) << 17) ^ rnd(1u << 30)) >> (64 - bits);
+            a[i] = sorted ? (int64_t)(i / 2) : rnd(40) ? (int64_t)(x - (bits < 64 ? 1ull << (bits - 1) : 0)) : rnd(2) ? INT64_MIN : INT64_MAX;
+            if (rnd(4) && bits < 60 && a[i] > INT64_MAX / 2) a[i] = 7;
+        }
+        memcpy(b, a, sizeof *a * n);
+        for (size_t i = 0; i < n; i++) u[i] = (uint32_t)a[i];
+        ints_sort(a, n);
+        qsort(b, n, sizeof *b, by_number);
+        bool ok = !memcmp(a, b, sizeof *a * n);
+        for (size_t i = 0; i < n; i++) b[i] = u[i];
+        u32_sort(u, n);
+        qsort(b, n, sizeof *b, by_number);
+        for (size_t i = 0; i < n; i++) ok = ok && u[i] == (uint32_t)b[i];
+        if (!ok) fprintf(stderr, "round %d: %zu numbers of %u bits\n", r, n, bits);
+        failures += !ok;
+        free(a);
+        free(b);
+        free(u);
+    }
+    return failures;
+}
+
 int main(void) {
-    int failures = ordered(400);
+    int failures = ordered(400) + numbers(2000);
     for (int round = 0; round < 300; round++) {
         Table *t = table_new("t");
         for (int c = 0; c < 3; c++) table_add_column(t, c == 0 ? "a" : c == 1 ? "b" : "c", "");

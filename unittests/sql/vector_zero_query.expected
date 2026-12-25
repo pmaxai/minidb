@@ -1,0 +1,16 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 17000}
+{"ok": true, "columns": ["id"], "rows": [[7], [9], [107]]}
+{"ok": true, "columns": ["id"], "rows": [[82], [1599], [3116]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["id"], "rows": [[17000], [16999], [16998]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["id"], "rows": [[16001], [16002], [16003]]}
+{"ok": true, "columns": ["id"], "rows": [[16005], [16006], [16008], [16009], [16010], [16011], [16012]]}
+{"ok": true, "columns": ["id"], "rows": [[16997], [16992], [16987]]}
+{"ok": true, "columns": ["id"], "rows": [[16907], [16807], [16707]]}
+{"ok": true, "columns": ["id", "(SELECT m.id FROM v m WHERE m.id > a.id ORDER BY vec_distance_cosine(m.e, a.e), m.id LIMIT 1)"], "rows": [[5, 7], [7, 8], [8, 9], [9, 10], [10, 107]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["id"], "rows": [[9017], [9018], [9019]]}

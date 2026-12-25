@@ -52,11 +52,6 @@ static bool row_sides(Arena *a, const Expr *w, Sides *s) {
     return true;
 }
 
-static int cmp_pos(const void *a, const void *b) {
-    const uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
-    return (x > y) - (x < y);
-}
-
 typedef struct {
     uint32_t *pos;
     size_t n, cap;
@@ -82,7 +77,7 @@ static size_t ascending(Arena *a, Rows *r, size_t rows) {
         }
         return n;
     }
-    if (r->n) qsort(r->pos, r->n, sizeof *r->pos, cmp_pos);
+    u32_sort(r->pos, r->n);
     for (size_t k = 0; k < r->n; k++) {
         if (!n || r->pos[k] != r->pos[n - 1]) r->pos[n++] = r->pos[k];
     }

@@ -1749,6 +1749,11 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 03:00 UTC (25 Dec) a third schema (measurements WITHOUT ROWID, events, a tree,
+  words; 47 queries) in a process each 353 -> 270 ms (sqlite3 467): the newest value of
+  each sensor (a subquery as the key in ON) 47 -> 4 ms, with LIMIT 0.6; the order of
+  WITHOUT ROWID rows is used by groups and joins. Fix: a DELETE whose foreign keys'
+  actions touch a table with a missing parent is an error as in SQLite, also with no row.
 - 02:20 UTC (25 Dec) exp/first_use-ahead merged as default (column copies made in idle
   time: group_by 0.078 -> 0.038 s, range 0.028 -> 0.022).
 - 01:50 UTC (25 Dec) three races in the server, one of them a crash (a search reads

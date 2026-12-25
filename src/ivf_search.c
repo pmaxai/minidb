@@ -94,11 +94,6 @@ bool ivf_query(bool l2, const float *q, uint32_t dims, float *qn) {
 #define IVF_BATCH 4
 #endif
 
-static int by_pos(const void *a, const void *b) {
-    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
-    return (x > y) - (x < y);
-}
-
 /* Members of the lists ord[0..n) (any order; no groups among those within
  * kth) that the k-th distance kth does not exclude (list bound and
  * annulus). */
@@ -204,7 +199,7 @@ static bool top_out(const IvfTop *t, Arena *a, uint32_t **pos, size_t *n) {
     for (size_t i = 0; i < t->nc; i++) {
         if (t->cand[i].d <= kth) out[no++] = t->cand[i].pos;
     }
-    qsort(out, no, sizeof *out, by_pos);
+    u32_sort(out, no);
     *pos = out;
     *n = no;
     return true;

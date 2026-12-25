@@ -333,6 +333,98 @@ static bool kept_alike(const Push *p, const Expr *e, bool *stored) {
     return true;
 }
 
+/* e reads columns of item `of` alone (or none). */
+static bool reads_only(const Push *p, const Expr *e, const FromItem *of) {
+    if (!e) return true;
+    if (e->sub || e->win) return false;
+    if (e->kind == EX_COLUMN) {
+        for (int k = 0; k < p->by->nfrom; k++) {
+            const FromItem *it = &p->by->from[k];
+            if (e->star || it->natural || it->nusing) return false;
+            if (e->table ? (it == of) != same(called(it), e->table) : item_has(p->db, it, e->name) != (it == of)) return false;
+        }
+        return true;
+    }
+    if (!reads_only(p, e->a, of) || !reads_only(p, e->b, of) || !reads_only(p, e->c, of)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!reads_only(p, e->args[i], of)) return false;
+    }
+    return true;
+}
+
+/* The terms of w that read item `of` alone, joined by AND to *own; *few: one
+ * of them compares a column with a constant for equality. */
+static void terms_of(const Push *p, const Expr *w, const FromItem *of, Expr **own, bool *few) {
+    if (!w) return;
+    if (w->kind == EX_BINARY && w->op == OP_AND) {
+        terms_of(p, w->a, of, own, few);
+        terms_of(p, w->b, of, own, few);
+        return;
+    }
+    if (!reads_only(p, w, of)) return;
+    Expr *c = fold_copy(p->db, p->a, w, true);
+    if (!c) return;
+    if (w->kind == EX_BINARY && w->op == OP_EQ && !w->rown) {
+        const Expr *l = w->a, *r = w->b;
+        *few = *few || (l->kind == EX_COLUMN && r->kind == EX_LITERAL) || (r->kind == EX_COLUMN && l->kind == EX_LITERAL);
+    }
+    if (*own) {
+        Expr *both = arena_alloc(p->a, sizeof *both);
+        *both = (Expr){.kind = EX_BINARY, .op = OP_AND, .a = *own, .b = c, .off = (*own)->off, .end = (*own)->end};
+        c = both;
+    }
+    *own = c;
+}
+
+/* Does the subquery read a table where fewer rows are worth another look at
+ * the partner's? (Small ones keep SQLite's order of rows, too.) */
+static bool reads_many(const Push *p) {
+    for (int k = 0; k < p->sub->nfrom; k++) {
+        const Table *t = stored(p->db, &p->sub->from[k]);
+        if (t && (table_cold(t) ? t->root_rows : t->rows.len) > LARGE_TABLE_ROWS) return true;
+    }
+    return false;
+}
+
+/* x.customer = c.id where the query's own terms on c leave few rows (c.email
+ * = '…'): x.customer is one of their ids, x's column e so IN (SELECT id FROM
+ * customers c WHERE …). NULL: not so. */
+static Expr *partners(const Push *p, const Expr *e, const Expr *col) {
+    const FromItem *of = NULL;
+    for (int k = 0; k < p->by->nfrom; k++) {
+        const FromItem *it = &p->by->from[k];
+        if (it != p->it && reads_only(p, col, it)) of = it;
+        if (it->join == JOIN_RIGHT || it->join == JOIN_FULL) return NULL;
+    }
+    const Table *t = of ? stored(p->db, of) : NULL;
+    if (!t || of->indexed_by || !reads_many(p)) return NULL;
+    const int at = table_find_column(t, col->name);
+    const Column *mine = stored_column(p, p->sub, e), *theirs = at < 0 ? NULL : &t->cols[at];
+    if (!mine || !theirs || mine->coll || theirs->coll || mine->no_aff || theirs->no_aff) return NULL;
+    if (mine->aff != theirs->aff && !(mine->aff >= AFF_NUMERIC && theirs->aff >= AFF_NUMERIC)) return NULL;
+    if (mine->aff == AFF_NONE) return NULL;
+    Expr *own = NULL;
+    bool few = false;
+    terms_of(p, p->by->where, of, &own, &few);
+    for (int k = 0; k < p->by->nfrom; k++) {
+        const FromItem *o = &p->by->from[k];
+        if (o->on && (o->join == JOIN_INNER || o->join == JOIN_CROSS)) terms_of(p, o->on, of, &own, &few);
+    }
+    if (!few) return NULL;
+    Select *s = arena_alloc(p->a, sizeof *s);
+    s->off = col->off;
+    s->ncols = 1;
+    s->cols = arena_alloc(p->a, sizeof *s->cols);
+    s->cols[0] = (ResultCol){fold_copy(p->db, p->a, col, true), NULL, "k"};
+    s->nfrom = 1;
+    s->from = arena_alloc(p->a, sizeof *s->from);
+    s->from[0] = (FromItem){.name = of->name, .off = of->off, .schema = of->schema, .stored = of->stored, .alias = of->alias, .join = JOIN_INNER, .real = true};
+    s->where = own;
+    Expr *in = arena_alloc(p->a, sizeof *in);
+    *in = (Expr){.kind = EX_IN, .off = col->off, .end = col->end, .a = fold_copy(p->db, p->a, e, true), .sub = s, .in = arena_alloc(p->a, sizeof *in->in)};
+    return s->cols[0].e && in->a ? in : NULL;
+}
+
 /* One term of the reading query's conditions. */
 static void term(Push *p, const Expr *t) {
     if (t->kind == EX_BINARY && t->op == OP_AND) {
@@ -344,12 +436,14 @@ static void term(Push *p, const Expr *t) {
     const Expr *e = at ? column_named(p, *at) : NULL;
     Expr eq;
     if (t->kind == EX_BINARY && t->op == OP_EQ && t->a->kind == EX_COLUMN && t->b->kind == EX_COLUMN) { /* x.customer = c.id */
-        if (!e) {
-            at = &t->a;
+        if (!e) { /* (c.id = x.customer) */
+            at = at == &t->a ? &t->b : &t->a;
             e = column_named(p, *at);
         }
-        const Expr *n = e ? held(p, p->by->where, at == &t->a ? t->b : t->a) : NULL;
+        const Expr *other = at == &t->a ? t->b : t->a, *n = e ? held(p, p->by->where, other) : NULL;
         if (!n) {
+            Expr *in = e && !p->head && !e->win && moves_in(p, e) ? partners(p, e, other) : NULL;
+            if (in) add(p, in);
             p->all = false;
             return;
         }

@@ -70,7 +70,7 @@ for r in range(args.rounds):
         where = rng.choice(["", "", " WHERE cat < 5", " WHERE cat = 3", " WHERE cat <> 2", " WHERE id % 3 = 0"])
         desc = rng.choice(["", "", "", " DESC"])
         off = rng.choice(["", "", " OFFSET 3"])
-        q = lit(vec(d, centres) if rng.random() < 0.8 else [rng.gauss(0, 5) for _ in range(d)])
+        q = lit([0] * d if rng.random() < 0.05 else vec(d, centres) if rng.random() < 0.8 else [rng.gauss(0, 5) for _ in range(d)])
         stmts.append(f"SELECT id, {dist}(e, {q}) AS dd FROM {t}{where} ORDER BY dd{desc}, id LIMIT {k}{off};")
         stmts.append(f"SELECT id FROM {t}{where} ORDER BY {dist}(e, {q}){desc} LIMIT {k}{off};")
         x = rng.random()

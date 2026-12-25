@@ -116,6 +116,45 @@ char *read_whole_file(const char *path, size_t *len) {
     return buf;
 }
 
+/* Sorts by the bits of a number's distance from the lowest one, the last ones
+ * first: for each width of numbers one function (lists that are sorted
+ * already, and short ones, are left to simpler ways). */
+enum { SORT_FEW = 128, SORT_BITS = 11, SORT_SLOTS = 1 << SORT_BITS };
+#define SORT_BY_BITS(NAME, T, U)                                                                           \
+    static int NAME##_order(const void *a, const void *b) {                                                \
+        const T x = *(const T *)a, y = *(const T *)b;                                                      \
+        return (x > y) - (x < y);                                                                          \
+    }                                                                                                      \
+    void NAME(T *v, size_t n) {                                                                            \
+        size_t i = 1;                                                                                      \
+        while (i < n && v[i - 1] <= v[i]) i++;                                                             \
+        if (i >= n) return;                                                                                \
+        if (n < SORT_FEW) {                                                                                \
+            qsort(v, n, sizeof *v, NAME##_order);                                                          \
+            return;                                                                                        \
+        }                                                                                                  \
+        T lo = v[0], hi = v[0];                                                                            \
+        for (i = 1; i < n; i++) {                                                                          \
+            lo = v[i] < lo ? v[i] : lo;                                                                    \
+            hi = v[i] > hi ? v[i] : hi;                                                                    \
+        }                                                                                                  \
+        const U span = (U)hi - (U)lo;                                                                      \
+        T *more = xmalloc(sizeof *more * n), *from = v, *to = more;                                        \
+        for (unsigned shift = 0; shift < sizeof(T) * 8 && span >> shift; shift += SORT_BITS) {             \
+            size_t at[SORT_SLOTS + 1] = {0};                                                               \
+            for (i = 0; i < n; i++) at[1 + (((U)from[i] - (U)lo) >> shift & (SORT_SLOTS - 1))]++;          \
+            for (i = 1; i <= SORT_SLOTS; i++) at[i] += at[i - 1];                                          \
+            for (i = 0; i < n; i++) to[at[((U)from[i] - (U)lo) >> shift & (SORT_SLOTS - 1)]++] = from[i];  \
+            T *t = from;                                                                                   \
+            from = to;                                                                                     \
+            to = t;                                                                                        \
+        }                                                                                                  \
+        if (from != v) memcpy(v, from, sizeof *v * n);                                                     \
+        free(more);                                                                                        \
+    }
+SORT_BY_BITS(ints_sort, int64_t, uint64_t)
+SORT_BY_BITS(u32_sort, uint32_t, uint32_t)
+
 static _Thread_local int (*sort_cmp)(const void *, const void *, void *);
 static _Thread_local void *sort_ctx;
 

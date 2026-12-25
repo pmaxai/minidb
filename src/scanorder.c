@@ -13,13 +13,9 @@ bool any_desc(const Select *s) {
     return false;
 }
 
-/* WHERE (its AND chain) holds `col = constant`: the one table's column col
- * has one value in every row found, so an ORDER BY term on it orders
- * nothing (SQLite drops such terms, which also decides which way it walks
- * an index). */
-static bool fixed_col(const Expr *w, int col) {
+bool where_fixes(const Expr *w, int col) {
     if (!w) return false;
-    if (w->kind == EX_BINARY && w->op == OP_AND) return fixed_col(w->a, col) || fixed_col(w->b, col);
+    if (w->kind == EX_BINARY && w->op == OP_AND) return where_fixes(w->a, col) || where_fixes(w->b, col);
     if (w->kind != EX_BINARY || (w->op != OP_EQ && w->op != OP_IS)) return false;
     const Expr *a = w->a, *b = w->b;
     if (w->op == OP_IS && (a->truefalse || b->truefalse)) return false; /* (IS TRUE: every number but 0) */
@@ -33,7 +29,7 @@ static bool stream_sorted(const Select *s, const ResultCol *rcs, const int *ref,
     for (int i = 0; i < s->norder; i++) {
         const Expr *e = ref[i] >= 0 ? rcs[ref[i]].e : s->order[i].e;
         if (!e || e->kind != EX_COLUMN || e->depth || e->coll) return false;
-        if (fixed_col(s->where, e->col)) continue;
+        if (where_fixes(s->where, e->col)) continue;
         return (e->col == -1 || e->col == t->ipk) && !s->order[i].desc && s->order[i].nulls != 2;
     }
     return true;
@@ -61,7 +57,7 @@ bool presorted_scan(const Select *s, const SourceList *sl, const ResultCol *rcs,
         if (!e) return false;
         const bool col = e->kind == EX_COLUMN && e->depth == 0 && !e->coll;
         plain = plain && col; /* (else only an index on the expression, or with the collation, has the order) */
-        if (col && fixed_col(s->where, e->col)) continue;
+        if (col && where_fixes(s->where, e->col)) continue;
         if (s->order[i].desc) {
             ndesc++;
             nfirst += s->order[i].nulls == 1;
@@ -218,7 +214,7 @@ int sorted_prefix(const Select *s, const SourceList *sl, const ResultCol *rcs, c
     for (; m < s->norder; m++) {
         const Expr *e = ref[m] >= 0 ? rcs[ref[m]].e : s->order[m].e;
         if (!e || e->kind != EX_COLUMN || e->depth != 0 || e->coll || s->order[m].desc != desc || s->order[m].nulls) break;
-        if (fixed_col(s->where, e->col)) continue;
+        if (where_fixes(s->where, e->col)) continue;
         cols[n++] = e->col;
         if (!m && !sc->narrowed && scan_index_order(sc, e->col)) {
             /* (rows are read in the index's order, all over memory: worth it for a small part) */

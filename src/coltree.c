@@ -106,10 +106,6 @@ static const TreeNode *mod_term(Build *b, const Expr *w) {
     return leaf(b, (NumTerm){.col = m->a->col, .op = op, .k = v}, by.u.i);
 }
 
-static int by_int(const void *a, const void *b) {
-    const int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
-    return (x > y) - (x < y);
-}
 static int by_real(const void *a, const void *b) {
     const double x = *(const double *)a, y = *(const double *)b;
     return (x > y) - (x < y);
@@ -153,7 +149,7 @@ static const TreeNode *list_term(Build *b, const Expr *w) {
             texts[l->ntext++] = (Prefix){text_prefix(v[i].u.s, v[i].n), text_whole(v[i].u.s, v[i].n)};
         } /* (others: the copies leave such values undecided) */
     }
-    qsort(ints, (size_t)l->nint, sizeof *ints, by_int);
+    ints_sort(ints, (size_t)l->nint);
     qsort(reals, (size_t)l->nreal, sizeof *reals, by_real);
     qsort(texts, (size_t)l->ntext, sizeof *texts, by_prefix);
     uint64_t *p = arena_alloc_raw(a, sizeof *p * ((size_t)l->ntext + 1));
