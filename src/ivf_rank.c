@@ -125,6 +125,31 @@ void ivf_rank_calibrate(Ivf *ix, const Table *t, int col, size_t k, const double
     arena_free(&a);
 }
 
+static void ahead_drop(Ivf *ix) {
+    ivf_est_free(ix->est);
+    ix->est = NULL;
+    ix->est_rows = 0;
+    ix->nrank_cal = 0;
+    ix->ahead = false;
+}
+
+bool ivf_ahead_begin(Ivf *ix, uint64_t version) {
+    if (ix->ahead && ix->ahead_version != version) ahead_drop(ix);
+    if (ix->ahead) return true;
+    /* (numbers of an index that was dropped stay as they are; dead slots:
+     * ivf_est_make would pack them, and rows that come later would get
+     * other slots than without it) */
+    if (ix->est || ix->est_rows || ix->nrank_cal || ix->cal_rows || ix->slots.dead.len) return false;
+    ix->ahead = true;
+    ix->ahead_version = version;
+    return true;
+}
+
+void ivf_ahead_settle(Ivf *ix, uint64_t version, bool same) {
+    if (ix->ahead && (!same || ix->ahead_version != version)) ahead_drop(ix);
+    ix->ahead = false;
+}
+
 float ivf_rank_slack(Ivf *ix, const Table *t, int col, double target, size_t k, int rank, double miss) {
     float slack;
     if (!cached(ix, target, k, t->rows.len, &slack)) {

@@ -131,5 +131,18 @@ void ivf_est_ready(Ivf *ix, int col);
  * asked. */
 void ivf_stop_set(bool (*stop)(void *), void *ud);
 bool ivf_stop_asked(void);
+/* Whether the estimate's numbers and ivf_rank's slacks may be measured
+ * ahead now on ix, a load's lists that no index has, for the table at
+ * version: only where the lists have no numbers yet (or those measured
+ * ahead for this version, maybe not all of them: a stop came) and no
+ * slot is dead (measuring would not move anything then). Numbers measured
+ * ahead for another version are thrown away first. True: what is measured
+ * from now on is marked as measured ahead for version. */
+bool ivf_ahead_begin(Ivf *ix, uint64_t version);
+/* An index takes the lists ix: numbers measured ahead stay only if it
+ * would measure the same ones at once (same: an ivf_rank index) for the
+ * table as it is now (version); else they are thrown away, and ix is as
+ * if nothing had been measured ahead. */
+void ivf_ahead_settle(Ivf *ix, uint64_t version, bool same);
 
 #endif

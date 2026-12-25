@@ -126,6 +126,7 @@ struct Db {
     void *left_ud;
     char *loaded;                 /* the table with vectors that an INSERT went to (malloc'd; else NULL), … */
     char *behind;                 /* one with rows that its vector indexes do not have yet, maybe (vectors_idle) */
+    bool behind_bulk;             /* … a bulk load went to it since (index_numbers idle measures after those only) */
     size_t loaded_rows;           /* … and how many (vectors_loaded) */
     bool index_built;             /* an index was made that the file does not have (store_save_indexes) */
     struct IvfFile *ivf_file;     /* what searches of cold tables read last (vec_cold.c), … */
@@ -1264,13 +1265,16 @@ void vectors_loaded(Db *db);
 /* When no statement comes: the rows that wait since then are placed. */
 void vectors_idle(Db *db, bool (*stop)(void *), void *ud);
 /* Area `index_numbers`, method `idle` (the default; MINIDB_INDEX_NUMBERS=create:
- * not): what CREATE VECTOR INDEX of the default method (cosine) measures on
- * its lists before the first search (the estimate's numbers, ivf_rank's
- * slacks, ivf_probe's curve) is measured for lists that a bulk load has
- * made, when no input has come for a moment after it (vectors_idle): the
- * index then only takes them over. stop (may be NULL) is asked now and
- * then while it measures (ivf_int.h ivf_stop_set); false: it said true, and
- * nothing of the measurement under way was kept. */
+ * not): what CREATE VECTOR INDEX of the default method ivf_rank always
+ * measures on its lists (the estimate's numbers, the slacks for 0.95 and
+ * 0.99) is measured for the lists that a bulk load has made, when no input
+ * has come for a moment after it (vectors_idle): an index that is created
+ * while the table is still the same only takes them over; after any change
+ * of the table, or for another method, they are thrown away and it
+ * measures as without this (ivf.h ivf_ahead_begin, ivf_ahead_settle): an
+ * index has the same numbers either way. stop (may be NULL) is asked now
+ * and then while it measures (ivf.h ivf_stop_set); false: it said true,
+ * and nothing of the measurement under way was kept. */
 bool vindex_numbers_idle(void);
 bool vindex_measure(const Table *t, int col, struct Ivf *ix, bool (*stop)(void *), void *ud);
 bool vclusters_there(const Table *t, int col, bool l2);

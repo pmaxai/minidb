@@ -9,11 +9,15 @@ The bursts: the bench's clustered vectors loaded in one statement (30,000 or
 more rows, so that the load makes the lists); a pause that is none, shorter than
 the 100 ms after which idle measures, one that ends while it measures (the
 measuring is given up and done again later) or longer; searches without an
-index; CREATE VECTOR INDEX (default method, or --method); searches at the recall
-targets 0.95, 0.99 and 1 with and without filters and their EXPLAIN QUERY PLAN
-(the lists and rows an approximate search expects to leave out: the estimate's
-numbers); more rows after the index is there, deletes, searches again, a second
-index (l2), DROP INDEX and CREATE again, with pauses of all kinds between. With
+index; then, in most rounds, a change of the table after the numbers may have
+been measured (more rows in one statement or one by one, rows deleted or
+updated, a transaction rolled back, another recall target), with a pause or
+none after it; CREATE VECTOR INDEX (default method, or --method); searches at
+the recall targets 0.95, 0.99, 0.9 and 1 with and without filters and their
+EXPLAIN QUERY PLAN (the lists and rows an approximate search expects to leave
+out: the estimate's numbers); more rows after the index is there, deletes,
+searches again, a second index (l2), DROP INDEX and CREATE again, a second
+table loaded in two parts and indexed, with pauses of all kinds between. With
 --timed also prints what CREATE VECTOR INDEX took.
 
 usage: tools/index_numbers_same.py [--bin ./minidb] [--rounds 3] [--seed 1] [--rows 30000] [--method M] [--timed]
@@ -40,11 +44,36 @@ def bursts(r, rows, method, base, queries):
     out = [(pause(), ["CREATE TABLE docs (id INTEGER, cat INTEGER, emb VECTOR(384));",
                       f"INSERT INTO docs (id, cat, emb) SELECT n, n % 100, v FROM read_vectors({bench.sql_text(base)}, 384) WHERE n < {rows};"])]
     out.append((pause(), [f"SELECT id FROM docs ORDER BY vec_distance_cosine(emb, {lit(q)}) LIMIT 5;" for q in queries[:3]]))
+    # the table changes after the numbers may have been measured, before an index takes them
+    top = rows
+    for _ in range(r.choice([0, 1, 1, 2])):
+        what = r.choice(["bulk", "single", "delete", "update", "rollback", "recall", "small"])
+        if what == "bulk":
+            more = rows // r.choice([2, 5, 20])
+            stmts = [f"INSERT INTO docs (id, cat, emb) SELECT n, n % 100, v FROM read_vectors({bench.sql_text(base)}, 384) "
+                     f"WHERE n >= {top} AND n < {top + more};"]
+            top += more
+        elif what == "small":
+            stmts = [f"INSERT INTO docs (id, cat, emb) SELECT n, n % 100, v FROM read_vectors({bench.sql_text(base)}, 384) "
+                     f"WHERE n >= {top} AND n < {top + 40};"]
+            top += 40
+        elif what == "single":
+            stmts = [f"INSERT INTO docs VALUES ({9000000 + i}, {i % 100}, {lit(q)});" for i, q in enumerate(r.sample(queries, 5))]
+        elif what == "delete":
+            stmts = [f"DELETE FROM docs WHERE id % {r.choice([3, 11, 500])} = 2;"]
+        elif what == "update":
+            stmts = [f"UPDATE docs SET emb = {lit(r.choice(queries))} WHERE id = {r.randrange(rows)};",
+                     f"UPDATE docs SET cat = cat + 1 WHERE id = {r.randrange(rows)};"]
+        elif what == "rollback":
+            stmts = ["BEGIN;", f"DELETE FROM docs WHERE id < {rows // 3};", "ROLLBACK;"]
+        else:
+            stmts = [f"PRAGMA vector_recall = {r.choice(['0.9', '1', '0.99'])};"]
+        out.append((pause(), stmts))
     out.append((pause(), [f"CREATE VECTOR INDEX docs_emb ON docs (emb) METRIC cosine{using};"]))
 
     def searches(qs):
         s = []
-        for target in ("0.95", "0.99", "1"):
+        for target in ("0.95", "0.99", "0.9", "1"):
             s.append(f"PRAGMA vector_recall = {target};")
             for q in qs:
                 where = r.choice(["", "", " WHERE cat < 50", " WHERE cat = 7", " WHERE cat < 10"])
@@ -59,19 +88,26 @@ def bursts(r, rows, method, base, queries):
     out.append((pause(), searches(r.sample(queries, 12))))
     more = rows // r.choice([3, 10, 40])
     out.append((pause(), [f"INSERT INTO docs (id, cat, emb) SELECT n + 5000000, n % 100, v FROM read_vectors({bench.sql_text(base)}, 384) "
-                          f"WHERE n >= {rows} AND n < {rows + more};"]))
+                          f"WHERE n >= {top} AND n < {top + more};"]))
     out.append((pause(), searches(r.sample(queries, 6))))
     out.append((pause(), [f"DELETE FROM docs WHERE id % {r.choice([2, 7, 50])} = 1;"] + searches(r.sample(queries, 6))))
     out.append((pause(), ["CREATE VECTOR INDEX docs_l2 ON docs (emb) METRIC l2;"] +
                 [f"SELECT id FROM docs ORDER BY vec_distance_l2(emb, {lit(q)}) LIMIT 5;" for q in queries[:3]]))
     out.append((pause(), ["DROP INDEX docs_emb;"]))
     out.append((pause(), [f"CREATE VECTOR INDEX docs_emb ON docs (emb) METRIC cosine{using};"] + searches(r.sample(queries, 6))))
-    # a second table whose load nobody indexes, and one that is indexed after more rows
+    # a second table, loaded in two parts with a pause between; searched without an index, then with one
     out.append((pause(), ["CREATE TABLE more (id INTEGER, emb VECTOR(384));",
                           f"INSERT INTO more (id, emb) SELECT n, v FROM read_vectors({bench.sql_text(base)}, 384) WHERE n < {rows};"]))
-    out.append((pause(), [f"INSERT INTO more (id, emb) SELECT n, v FROM read_vectors({bench.sql_text(base)}, 384) WHERE n >= {rows} AND n < {rows + rows // 8};"]))
+    out.append((pause(), [f"INSERT INTO more (id, emb) SELECT n, v FROM read_vectors({bench.sql_text(base)}, 384) "
+                          f"WHERE n >= {rows} AND n < {rows + rows // r.choice([2, 8, 100])};"]))
     out.append((pause(), ["PRAGMA vector_recall = 0.95;"] +
                 [f"SELECT id FROM more ORDER BY vec_distance_cosine(emb, {lit(q)}) LIMIT 10;" for q in queries[:4]]))
+    out.append((pause(), [f"CREATE VECTOR INDEX more_emb ON more (emb) METRIC cosine{using};"]))
+    for target in ("0.95", "0.99"):
+        out.append((pause(), [f"PRAGMA vector_recall = {target};"] +
+                    [f"SELECT id, round(vec_distance_cosine(emb, {lit(q)}), 6) FROM more ORDER BY vec_distance_cosine(emb, {lit(q)}) LIMIT 10;"
+                     for q in r.sample(queries, 8)] +
+                    [f"EXPLAIN QUERY PLAN SELECT id FROM more ORDER BY vec_distance_cosine(emb, {lit(queries[0])}) LIMIT 10;"]))
     return out
 
 
