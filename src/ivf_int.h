@@ -132,11 +132,13 @@ struct Ivf {
     } rank_cal[4];
     int nrank_cal;
     /* est and rank_cal were measured ahead of an index, on a load's lists
-     * (ivf_ahead_begin), for the table at ahead_version: an index that
-     * takes the lists keeps them only if it would measure the same now
-     * (ivf_ahead_settle) */
+     * (ivf_ahead_begin), for the table at ahead_version with ahead_rows
+     * rows (as ivf_in_sync tells one state of a table from another): an
+     * index that takes the lists keeps them only if it would measure the
+     * same now (ivf_ahead_settle) */
     bool ahead;
     uint64_t ahead_version;
+    size_t ahead_rows;
     size_t stride, stride2; /* bytes of a member's codes (0: no codes) */
     void *bits_block, *cc_block; /* the lists' codes as they were made at once */
     void *cols_block; /* … and their first codes by columns (IvfList.cols) */

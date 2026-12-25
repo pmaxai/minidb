@@ -246,7 +246,7 @@ static Ivf *index_data(Db *db, const VecIndex *vi, const Table *t) {
         *slot = stored_data(db, vi, t);
         if (!*slot && t->rows.len >= 16384) vcache_get((Table *)t, vi->col, vi->l2);
         if (!*slot && (*slot = vclusters_take(cs, vi->col, vi->l2))) {
-            ivf_ahead_settle(*slot, t->version, strcmp(vi->method, "ivf_rank") == 0);
+            ivf_ahead_settle(*slot, t, strcmp(vi->method, "ivf_rank") == 0);
         }
         if (*slot && !ivf_in_sync(*slot, t)) ivf_sync(*slot, t, vi->col);
         if (!*slot) {
@@ -382,7 +382,7 @@ bool vindex_measure(const Table *t, int col, Ivf *ix, bool (*stop)(void *), void
     /* (only what CREATE VECTOR INDEX of ivf_rank measures whatever the
      * recall target is then: rank_prepare) */
     const char *method = method_find("vector_index", default_method("vector_index"));
-    if (!method || strcmp(method, "ivf_rank") != 0 || !ivf_ahead_begin(ix, t->version)) return true;
+    if (!method || strcmp(method, "ivf_rank") != 0 || !ivf_ahead_begin(ix, t)) return true;
     const VecIndex vi = {.col = col, .method = method};
     ivf_stop_set(stop, ud);
     rank_prepare(&vi, ix, t);

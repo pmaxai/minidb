@@ -133,20 +133,26 @@ static void ahead_drop(Ivf *ix) {
     ix->ahead = false;
 }
 
-bool ivf_ahead_begin(Ivf *ix, uint64_t version) {
-    if (ix->ahead && ix->ahead_version != version) ahead_drop(ix);
+static bool ahead_for(const Ivf *ix, const Table *t) {
+    return ix->ahead_version == t->version && ix->ahead_rows == t->rows.len;
+}
+
+bool ivf_ahead_begin(Ivf *ix, const Table *t) {
+    if (ix->ahead && !ahead_for(ix, t)) ahead_drop(ix);
     if (ix->ahead) return true;
+    if (!ivf_in_sync(ix, t)) return false;
     /* (numbers of an index that was dropped stay as they are; dead slots:
      * ivf_est_make would pack them, and rows that come later would get
      * other slots than without it) */
     if (ix->est || ix->est_rows || ix->nrank_cal || ix->cal_rows || ix->slots.dead.len) return false;
     ix->ahead = true;
-    ix->ahead_version = version;
+    ix->ahead_version = t->version;
+    ix->ahead_rows = t->rows.len;
     return true;
 }
 
-void ivf_ahead_settle(Ivf *ix, uint64_t version, bool same) {
-    if (ix->ahead && (!same || ix->ahead_version != version)) ahead_drop(ix);
+void ivf_ahead_settle(Ivf *ix, const Table *t, bool same) {
+    if (ix->ahead && (!same || !ahead_for(ix, t))) ahead_drop(ix);
     ix->ahead = false;
 }
 

@@ -20,13 +20,20 @@ searches again, a second index (l2), DROP INDEX and CREATE again, a second
 table loaded in two parts and indexed, with pauses of all kinds between. With
 --timed also prints what CREATE VECTOR INDEX took.
 
-usage: tools/index_numbers_same.py [--bin ./minidb] [--rounds 3] [--seed 1] [--rows 30000] [--method M] [--timed]
+Both processes run with MINIDB_STATEMENTS=serial: with statements that wait
+together run side by side (the default), an approximate search now and then
+answers with another row of the same recall from one run to the next, also
+without this area (main de14f83, seed 113 of this tool: one LIMIT 50 search
+after a DELETE, in 4 of 16 runs), and the comparison would not be one.
+
+usage: tools/index_numbers_same.py [--bin ./minidb] [--rounds 3] [--seed 1] [--rows 30000] [--method M] [--file] [--timed]
 Exit 1 if an output differs, a statement fails or the program reports anything."""
 import argparse
 import os
 import random
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -111,8 +118,8 @@ def bursts(r, rows, method, base, queries):
     return out
 
 
-def run(binary, parts, env, timed):
-    p = subprocess.Popen([binary, "--json"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+def run(binary, parts, env, timed, path=None):
+    p = subprocess.Popen([binary, "--json"] + ([path] if path else []), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     lines, errs = [], []
 
     def read():
@@ -148,6 +155,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--rows", type=int, default=30000)
     ap.add_argument("--method")
+    ap.add_argument("--file", action="store_true", help="on a database file (a new one for each run)")
     ap.add_argument("--timed", action="store_true")
     a = ap.parse_args()
     S = bench.SIZES["full"]
@@ -158,8 +166,9 @@ def main():
         parts = bursts(random.Random(seed), a.rows, a.method, base, queries)
         outs = []
         for numbers in ("idle", "create"):
-            env = dict(os.environ, MINIDB_INDEX_NUMBERS=numbers)
-            out, code, err, took = run(os.path.abspath(a.bin), parts, env, a.timed)
+            env = dict(os.environ, MINIDB_INDEX_NUMBERS=numbers, MINIDB_STATEMENTS="serial")
+            with tempfile.TemporaryDirectory() as d:
+                out, code, err, took = run(os.path.abspath(a.bin), parts, env, a.timed, os.path.join(d, "t.db") if a.file else None)
             if code != 0 or err.strip():
                 sys.exit(f"seed {seed}, {numbers}: exit {code}\n{err.decode('utf-8', 'replace')[-2000:]}")
             if a.timed:
