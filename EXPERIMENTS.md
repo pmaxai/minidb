@@ -31,6 +31,7 @@
 | statements | ahead (ahead.c, 2026-12-23): parallel, and the next two waiting statements of 4 KB or more that are not SELECTs are parsed by a second thread while one runs | kept (default before 2026-12-23 13:00) | load_rows 0.603 -> 0.498 s (medians of 9 in turn; best 0.509 -> 0.447); the same load in memory 0.327 -> 0.198 s; nothing else changes | main (exp/statements-ahead) |
 | commits | wide (commits.c, 2026-12-24): as grouped, and a group that holds back fewer than 32 answers lasts up to 100 ms, of statements of up to 20 ms and 1 MB of text each | default | medians of 9 in turn, twice: vec_index_insert 0.056 -> 0.041 and 0.046 -> 0.039 s, embed_docs_potion 0.051 -> 0.041 and 0.053 -> 0.046, single_inserts the same | exp/commits-wide (a8ad38e) |
 | vector_text | digits (vecfmt.c, 2026-12-24): the digits of a 32-bit float from 128-bit integers instead of printf and strtod, the same bytes | default (before: printf, kept) | `SELECT v` of 5,000 x 384 0.336 -> 0.101 s, `vec_to_json(v)` 2.76 -> 0.16, 200 searches that return vectors 0.327 -> 0.230; embed_query_potion 0.102 -> 0.077 ms, minilm the same | exp/vector_text-digits (0b661c1) |
+| embed_queries | together (embed_ahead.c, 2026-12-25): the texts of embed() calls in SELECTs that wait side by side are made in one batch by the first that asks, the other threads help | default (before: single, kept) | embed_query_minilm, median of 21: 0.51 -> 0.32 ms a query; 2,000 queries in a process 0.72 -> 0.45 s; 200 searches by a new text 0.127 -> 0.095 s | exp/embed_queries-together (4764de2) |
 | statements | prepared: the syntax tree is kept as an image and put back before each run (prep.c); requests of the usual shapes read without a JSON tree; `SELECT cols FROM t WHERE id = n` answered without planner or bound expressions (keyed.c); INSERT with `many` run as one multi-row INSERT; answers of instant statements written together | default (2026-12-21) | 300k lookups in 1M rows incl. ~0.17 s load: prepared 1.07 -> 0.31 s, as text 0.96 -> 0.52 s (2.4x per lookup); 100k rows by `many` 0.23 -> 0.045 s, 5000 vectors 0.35 -> 0.085 s; server 290k -> 490k lookups/s, 8 clients 650k -> 1.18M/s | main |
 | server | thread per connection, tables shared as immutable versions, commits grouped: one writer at a time builds on the newest (not yet synced) state, a flusher writes all waiting ones with one fdatasync; each waiter has its own condition variable and is woken only when its turn comes; 2026-12-21: while commits follow each other, the hub's thread writes and sends the answers, sessions do not wait | default | 8 clients: 512k-590k lookups/s (3.2x one client), 12.4k commits/s (2.4x one client's 5.1k; CPU-bound: ~70 us server + ~60 us client per commit on 2 cores); 2026-12-21: 15.9k → 18.4k commits/s (21k over 32,000 commits); broadcasts and shared condvars before: 10.7k commits/s, 92 us per commit | exp/storage-shared |
 | branch_pages | page owner + birth per page allocated in the session; a branch frees eagerly the pages it wrote after its last fork (pager_set_owner), the rest leaks until the sweep (dropped first try: keep all pages while 2+ branches exist, sweep at open, d06643d) | default | 2000 single-row UPDATEs on a branch of a 0.5 MB file: keep-all 0.52 → 25.1 MB, 0.50 s; default 0.52 → 1.01 MB, 0.27 s (2 cores Xeon @ 2.10GHz, 2026-12-19) | main |
@@ -3697,3 +3698,21 @@ queries as sqlite3; without ORDER BY 125 of 7,500 in another order than SQLite's
 123. Weakness: how many rows pass is judged from 128 of them; under a LIMIT the usual
 loops look cheap if the sample shows too many, so the own order is taken if it costs no
 more, instead of 0.6 of it.
+
+## embed_queries: together (proposal exp/embed_queries-together at 4764de2, reviewed 2026-12-25 00:35 UTC, new default)
+Idea (the explorer's): a short text's time in the transformer model is mostly reading its
+10.6 MB of weights: alone 0.43-0.67 ms, in a pass of 16 texts 0.21 ms each. Queries sent
+together paid for a pass each. Now the pipeline looks through the SELECTs it hands out
+for `embed('text' …)` with literal arguments and notes the texts; the first statement that
+asks for one makes all that wait in one batch (bert.c BertBatch), a second thread that
+asks takes its share of the passes. The vectors are the same bits.
+Main's numbers (merged with 1d149ea; 2 cores Xeon @ 2.10 GHz, medians in turn): table
+above; best of 21 0.378 -> 0.272 ms, of 100 queries at a time 0.386 -> 0.203. The method
+single on the branch is as main; potion (no transformer) and the other benchmarks (vector,
+keyword, hybrid, loads) are unchanged. The outputs have the same md5; tools/
+probe_embed_queries.py on the fast build and under the thread checker: 0 differ, no race.
+Decision: new default. Weakness: a text noted and never asked for is made for nothing; the
+first answer of a run waits for its batch (64 texts, 16 KB at most); one query at a time,
+MINIDB_THREADS=1 and the server's sessions gain nothing.
+Not built (the explorer's list): a table of layer 0's queries, keys and values per word
+piece and position (about 8% of the products).

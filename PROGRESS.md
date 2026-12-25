@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-25 00:20 UTC
+Updated: 2026-12-25 00:40 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
-Proposals: exp/embed_queries-together ready since 23:50 UTC 24 Dec (being reviewed)
-Last run: unfinished: this run is still working (00:20 UTC 25 Dec); everything so far is pushed and passed the gate
+Proposals: none waiting (exp/vector_text-digits and exp/embed_queries-together merged as defaults, 24-25 Dec)
+Last run: unfinished: this run is still working (00:40 UTC 25 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,8 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 00:40 UTC (25 Dec) exp/embed_queries-together merged as default (texts of waiting
+  queries in one batch: embed_query_minilm 0.51 -> 0.32 ms, searches by text x1.3).
 - 00:20 UTC (25 Dec) everyday joins, in memory: the first rows of the table that
   ORDER BY … LIMIT names lead (lead.c), and plain queries take the order of loops by
   real sizes, too (joinown.c, join_sorted): posts with their number of comments, newest
