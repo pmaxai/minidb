@@ -501,7 +501,8 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     }
     if (two_pass) in_table_order(a, order, n, t->rows.len);
     /* embed() texts of the SET expressions computed together first */
-    if (n >= 2 && exprs) {
+    const bool plain = exprs && update_is_plain(db, u, t, target, n);
+    if (n >= 2 && exprs && !plain) {
         EmbedBatch eb = {0};
         for (size_t x = 0; x < n; x++) {
             ctx.row = t->rows.items[order[x]]->vals;
@@ -525,6 +526,16 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     const bool memo = db->memo, steady = db->steady;
     db->memo = memo || !progressive;
     db->steady = true;
+    if (plain && !progressive) {
+        const bool ok = update_plain(db, u, t, &sl, &ctx, target, order, n, stmt_off, err);
+        db->memo = memo;
+        db->steady = steady;
+        if (!ok) return false;
+        flags_unset(sel, order, n);
+        flags_give(&db->flags, sel);
+        out_changes(out, (long long)n);
+        return true;
+    }
     db->changing = progressive ? t : NULL;
     Row **old_rows = progressive ? arena_alloc(a, sizeof(Row *) * (t->rows.len + 1)) : NULL;
     Value **vals = arena_alloc(a, sizeof(Value *) * (n + 1));
@@ -610,6 +621,7 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     if (t->norowid && !cons_key_defaults(&cs, vals, n, labels_key(t), oc, stmt_off, err)) return false;
     if (t->norowid && new_labels(t, order, vals, n, changed, a)) {
         rowid_set = cs.rowid_given = changed[t->ncols] = true;
+        v_start = t->version; /* (all rows may have new labels: what was made from the old ones does not follow) */
         for (j = 0; j < n; j++) rowids[j] = t->rows.items[order[j]]->rowid;
     }
     if (keyed && t->partial) {

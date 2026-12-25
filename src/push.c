@@ -5,6 +5,7 @@
  * - conditions on its columns that hold for all the rows of a group, a
  *   partition or the result alike, added to its WHERE: SELECT … FROM (SELECT
  *   customer, sum(amount) … GROUP BY customer) x WHERE x.customer = 5;
+ * - conditions on its aggregates, added to its HAVING;
  * - WHERE rn <= 3 for its row_number() or rank() rn (Select.rn_most,
  *   wintop.c);
  * - the LIMIT of a query that does nothing else with it.
@@ -16,8 +17,10 @@
  * On the syntax tree, once per subquery. The query tests its conditions as
  * ever, so what is left as it was costs time only. */
 #include "aggregate.h"
+#include "ast_copy.h"
 #include "catalog.h"
 #include "exec_int.h"
+#include "functions.h"
 #include "parser.h"
 
 #include <string.h>
@@ -34,6 +37,7 @@ typedef struct Push {
     bool sets;          /* … with UNION, INTERSECT or EXCEPT, which keep one of the rows that are equal */
     bool filled;        /* the conditions now told stand behind an outer join that gives the item rows of NULLs */
     bool all;           /* … every condition has gone in, on a stored column that all cores keep alike */
+    bool sure;          /* … every condition has gone in, and is a comparison with a number */
 } Push;
 
 static bool same(const char *a, const char *b) { return ascii_casecmp_n(a, strlen(a), b, strlen(b)) == 0; }
@@ -218,8 +222,36 @@ static bool moves_in(const Push *p, const Expr *e) {
     return true;
 }
 
-static void add(Push *p, Expr *term) {
-    Expr *w = p->sub->where;
+/* e gives the same value when it is computed again (subqueries: not looked at). */
+static bool steady(const Expr *e) {
+    if (!e) return true;
+    if (e->sub || e->win || e->rown || e->nagg_order || e->agg_filter) return false;
+    if (e->kind == EX_FUNC && aggregate_kind(e) == AGG_NONE) {
+        DbError scratch = {0};
+        const FuncDef *d = check_function(e, &scratch);
+        if (!d || d->nondet || same(e->name, "embed")) return false;
+    }
+    for (int i = 0; i < e->nargs; i++) {
+        if (!steady(e->args[i])) return false;
+    }
+    return steady(e->a) && steady(e->b) && steady(e->c);
+}
+
+/* A condition on e, an aggregate, may as well be one of HAVING. */
+static bool on_groups(const Push *p, const Expr *e) {
+    const Select *q = p->sub;
+    if (p->head || !q->ngroup || q->limit || q->offset || q->compound || q->values || !agg_find(e) || !steady(e)) return false;
+    for (int i = 0; i < q->ncols; i++) {
+        if (has_window(q->cols[i].e)) return false;
+    }
+    for (int i = 0; i < q->norder; i++) {
+        if (has_window(q->order[i].e)) return false;
+    }
+    return true;
+}
+
+static void add_to(const Push *p, Expr **where, Expr *term) {
+    Expr *w = *where;
     if (w) {
         Expr *both = arena_alloc(p->a, sizeof *both);
         both->kind = EX_BINARY;
@@ -230,8 +262,10 @@ static void add(Push *p, Expr *term) {
         both->b = term;
         term = both;
     }
-    p->sub->where = term;
+    *where = term;
 }
+
+static void add(Push *p, Expr *term) { add_to(p, &p->sub->where, term); }
 
 /* rn <= N, rn = N, rn BETWEEN 1 AND N on a window function: only so many of
  * its first rows are wanted. */
@@ -501,6 +535,9 @@ static void term(Push *p, const Expr *t) {
     }
     Expr *const *at = one_column(t);
     const Expr *e = at ? column_named(p, *at) : NULL;
+    const bool sure = p->sure && t->kind == EX_BINARY && (t->b->kind == EX_LITERAL ? t->b : t->a)->kind == EX_LITERAL &&
+                      ((t->b->kind == EX_LITERAL ? t->b : t->a)->lit.type == VT_INT || (t->b->kind == EX_LITERAL ? t->b : t->a)->lit.type == VT_REAL);
+    p->sure = false;
     Expr eq;
     if (t->kind == EX_BINARY && t->op == OP_EQ && t->a->kind == EX_COLUMN && t->b->kind == EX_COLUMN) { /* x.customer = c.id */
         if (!e) { /* (c.id = x.customer) */
@@ -538,7 +575,8 @@ static void term(Push *p, const Expr *t) {
         first_only(p, e, op == OP_IS ? OP_EQ : op, turned ? t->a : t->b);
         return;
     }
-    if (!moves_in(p, e)) {
+    const bool in = moves_in(p, e);
+    if (!in && !on_groups(p, e)) {
         p->all = false;
         return;
     }
@@ -549,13 +587,15 @@ static void term(Push *p, const Expr *t) {
     Expr **to[3] = {&c->a, &c->b, &c->c};
     for (int i = 0; i < 3; i++) {
         if (!*from[i]) continue;
-        if (!(*to[i] = fold_copy(p->db, p->a, from[i] == at ? e : *from[i], from[i] == at))) return;
+        *to[i] = from[i] == at && !in ? ast_copy_expr(p->a, e, NULL, NULL) : fold_copy(p->db, p->a, from[i] == at ? e : *from[i], from[i] == at);
+        if (!*to[i]) return;
     }
     if (t->nargs) c->args = arena_alloc(p->a, sizeof(Expr *) * (size_t)t->nargs);
     for (int i = 0; i < t->nargs; i++) {
         if (!(c->args[i] = fold_copy(p->db, p->a, t->args[i], false))) return;
     }
-    add(p, c);
+    add_to(p, in ? &p->sub->where : &p->sub->having, c);
+    p->sure = sure;
 }
 
 static bool number(const Expr *e, int64_t *n) {
@@ -619,10 +659,10 @@ void push_into(EvalCtx *ctx, const FromItem *it, Select *sub, const char *const 
     const Select *s = ctx->sel;
     if (!s || !sub || sub->pushed || sub->ran || sub->nested || name_probe) return;
     sub->pushed = true;
-    Push p = {.db = ctx->db, .a = ctx->arena, .by = s, .it = it, .sub = sub, .names = names, .nnames = nnames, .all = true};
+    Push p = {.db = ctx->db, .a = ctx->arena, .by = s, .it = it, .sub = sub, .names = names, .nnames = nnames, .all = true, .sure = true};
     if (!sub->compound) {
         conditions(&p);
-        if (!s->where) limit_too(&p, false);
+        if (!s->where || p.sure) limit_too(&p, false);
         return;
     }
     for (const Select *c = sub->compound; c->next; c = c->next) p.sets = p.sets || c->next_op != CO_UNION_ALL;

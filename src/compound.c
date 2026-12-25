@@ -1,6 +1,7 @@
 /* Compound SELECTs: UNION [ALL], INTERSECT, EXCEPT (left-associative),
  * with ORDER BY / LIMIT on the combined rows. See exec_int.h. */
 #include "exec_int.h"
+#include "setops.h"
 
 #include <stdio.h>
 #include <stdint.h>
@@ -77,18 +78,6 @@ static const char *op_name(CompoundOp op) {
     return "UNION";
 }
 
-static _Thread_local int sort_ncols; /* for cmp_rows (qsort has no context) */
-static _Thread_local const int *sort_colls;
-
-static int cmp_rows(const void *x, const void *y) {
-    const Value *a = *(Value *const *)x, *b = *(Value *const *)y;
-    for (int i = 0; i < sort_ncols; i++) {
-        int c = sort_colls[i] ? value_compare_coll(a[i], b[i], sort_colls[i]) : value_compare(a[i], b[i]);
-        if (c) return c;
-    }
-    return 0;
-}
-
 /* The key of a row for UNION/INTERSECT/EXCEPT: texts as their columns'
  * collations see them (NOCASE: 'A' = 'a'). */
 void compound_key(StrBuf *key, Arena *a, const Value *r, int ncols, const int *colls, bool any) {
@@ -101,69 +90,22 @@ void compound_key(StrBuf *key, Arena *a, const Value *r, int ncols, const int *c
     distinct_key(key, k, ncols);
 }
 
-/* The rows in ascending order of all columns. */
-static void sort_all(RowBuf *acc, const int *colls) {
-    sort_ncols = acc->ncols;
-    sort_colls = colls;
-    if (acc->rows.len > 1) qsort(acc->rows.items, acc->rows.len, sizeof *acc->rows.items, cmp_rows);
-}
-
 /* acc = acc op rb. UNION, INTERSECT and EXCEPT give distinct rows, in
- * ascending order of all columns as SQLite's (it collects them in an
- * index); UNION ALL appends. */
+ * ascending order of all columns as SQLite's; UNION ALL appends. */
 static void combine(RowBuf *acc, RowBuf *rb, CompoundOp op, const int *colls) {
+    const size_t na = acc->rows.len, nb = rb->rows.len;
+    vec_reserve(&acc->rows, na + nb + 1);
     if (op == CO_UNION_ALL) {
-        for (size_t i = 0; i < rb->rows.len; i++) vec_push(&acc->rows, rb->rows.items[i]);
+        if (nb) memcpy(acc->rows.items + na, rb->rows.items, sizeof *acc->rows.items * nb);
+        acc->rows.len = na + nb;
         return;
     }
-    bool any = false;
-    for (int i = 0; i < acc->ncols; i++) any = any || colls[i];
-    StrBuf key;
-    sb_init(&key);
-    HashMap right, seen;
-    hm_init(&right, false);
-    hm_init(&seen, false);
-    if (op != CO_UNION) {
-        for (size_t i = 0; i < rb->rows.len; i++) {
-            compound_key(&key, acc->a, rb->rows.items[i], acc->ncols, colls, any);
-            hm_put(&right, key.buf, key.len, NULL);
-        }
-    }
-    /* Equal rows (1 and 1.0), as SQLite keeps them: within one input the
-     * first; a row of UNION's right input replaces an equal one of the
-     * left (each input deduplicated first). */
-    size_t out = 0;
-    for (size_t i = 0; i < acc->rows.len; i++) {
-        Value *r = acc->rows.items[i];
-        compound_key(&key, acc->a, r, acc->ncols, colls, any);
-        if (hm_get(&seen, key.buf, key.len, NULL)) continue;
-        if (op == CO_INTERSECT && !hm_get(&right, key.buf, key.len, NULL)) continue;
-        if (op == CO_EXCEPT && hm_get(&right, key.buf, key.len, NULL)) continue;
-        hm_put(&seen, key.buf, key.len, (void *)(uintptr_t)(out + 1));
-        acc->rows.items[out++] = r;
-    }
-    acc->rows.len = out;
-    if (op == CO_UNION) {
-        HashMap taken; /* keys already given by the right input */
-        hm_init(&taken, false);
-        for (size_t i = 0; i < rb->rows.len; i++) {
-            Value *r = rb->rows.items[i];
-            compound_key(&key, acc->a, r, acc->ncols, colls, any);
-            if (hm_get(&taken, key.buf, key.len, NULL)) continue;
-            hm_put(&taken, key.buf, key.len, NULL);
-            void *slot = NULL;
-            if (hm_get(&seen, key.buf, key.len, &slot)) {
-                acc->rows.items[(size_t)(uintptr_t)slot - 1] = r;
-                continue;
-            }
-            vec_push(&acc->rows, r);
-        }
-        hm_free(&taken);
-    }
-    hm_free(&right);
-    hm_free(&seen);
-    sb_free(&key);
-    sort_all(acc, colls);
+    const SetOrder o = {acc->ncols, colls};
+    const size_t left = rows_to_set(&o, acc->rows.items, na), right = rows_to_set(&o, rb->rows.items, nb);
+    Value **out = xmalloc(sizeof *out * (left + right + 1));
+    acc->rows.len = rows_merge(&o, op, acc->rows.items, left, rb->rows.items, right, out);
+    if (acc->rows.len) memcpy(acc->rows.items, out, sizeof *out * acc->rows.len);
+    free(out);
 }
 
 static bool alike(const char *a, const char *b) { return ascii_casecmp_n(a, strlen(a), b, strlen(b)) == 0; }
@@ -486,7 +428,7 @@ static bool run_cores(Db *db, Select *w, size_t need, RowSink *sink, DbError *er
 bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer) {
     const bool one = first_row_only(w, sink);
     const size_t need = one ? 1 : db->dry ? 0 : rows_needed(db, w);
-    if (!need || !w->norder) return run_cores(db, w, one || all_appended(w) ? need : 0, sink, err, outer);
+    if (one || !need || (!w->norder && all_appended(w))) return run_cores(db, w, need, sink, err, outer);
     int n = 0;
     for (const Select *c = w->compound; c; c = c->next) n++;
     CoreWas *was = arena_alloc(&db->stmt_arena, sizeof *was * (size_t)n);
@@ -558,7 +500,7 @@ static bool run_cores(Db *db, Select *w, size_t need, RowSink *sink, DbError *er
     vec_free(&bufs);
     /* with any of them SQLite merges sorted inputs: all rows come in order
      * of all columns, also as the ties of an ORDER BY (3.55) */
-    if (ok && appended) sort_all(&acc, colls);
+    if (ok && appended) rows_sort(&(SetOrder){acc.ncols, colls}, acc.rows.items, acc.rows.len);
     /* SQLite: a compound subquery compares with its rightmost core's affinity */
     w->res0 = core->res0;
     w->res = core->res;

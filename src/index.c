@@ -4,6 +4,7 @@
  * indexes live in vindex.c; all index names share one namespace. */
 #include "fts.h"
 #include "colindex.h"
+#include "keysort.h"
 #include "xvals.h"
 #include "exec_int.h"
 #include "store.h"
@@ -59,43 +60,50 @@ const Table *index_table(Db *db, const char *name) {
     return of ? catalog_find(&db->catalog, of) : find_index(db, name, &t, &u, &pos) ? t : NULL;
 }
 
-static _Thread_local const TableKey *sort_key; /* for cmp_rows (qsort has no context) */
-
-static _Thread_local const Table *sort_table;
-
-static int cmp_rows(const void *a, const void *b) {
-    const Row *x = *(Row *const *)a, *y = *(Row *const *)b;
-    for (int j = 0; j < sort_key->n; j++) {
-        int c = value_compare_coll(x->vals[sort_key->cols[j]], y->vals[sort_key->cols[j]],
-                                   key_coll(sort_table, sort_key, j)); /* (UNIQUE … COLLATE NOCASE: 'A' = 'a') */
-        if (c) return c;
-    }
-    return 0;
-}
-
-/* Existing rows must already be unique for a new unique index: sort by
- * the key, then compare neighbours (NULLs never clash). */
-static bool rows_unique(Db *db, Table *t, const TableKey *k, uint32_t off, DbError *err) {
-    size_t n = t->rows.len;
-    if (n < 2) return true;
-    Row **rows = arena_alloc_raw(&db->stmt_arena, sizeof(Row *) * n);
-    memcpy(rows, t->rows.items, sizeof(Row *) * n);
-    sort_key = k;
-    sort_table = t;
-    qsort(rows, n, sizeof(Row *), cmp_rows);
-    for (size_t i = 1; i < n; i++) {
-        if (cmp_rows(&rows[i - 1], &rows[i]) != 0) continue;
-        bool has_null = false;
-        for (int j = 0; j < k->n; j++) has_null |= rows[i]->vals[k->cols[j]].type == VT_NULL;
-        if (has_null) continue;
-        StrBuf cols = {0};
-        for (int j = 0; j < k->n; j++) sb_printf(&cols, "%s%s.%s", j ? ", " : "", t->name, t->cols[k->cols[j]].name);
-        db_error(err, "unique_violation", off, "UNIQUE constraint failed: %s", sb_cstr(&cols));
-        db_error_hint(err, "table %s already has duplicate values in %s", t->name, sb_cstr(&cols));
-        sb_free(&cols);
-        return false;
+/* Have the rows at x and y the same values in key k, none of them NULL? */
+static bool same_key(const Table *t, const TableKey *k, uint32_t x, uint32_t y) {
+    const Value *p = t->rows.items[x]->vals, *q = t->rows.items[y]->vals;
+    for (int j = 0; j < k->n; j++) {
+        const int c = k->cols[j];
+        if (p[c].type == VT_NULL || value_compare_coll(p[c], q[c], key_coll(t, k, j)) != 0) return false; /* (UNIQUE … COLLATE NOCASE: 'A' = 'a') */
     }
     return true;
+}
+
+static const Value *vals_at(const void *ud, uint32_t at) { return ((const Table *)ud)->rows.items[at]->vals; }
+
+/* Existing rows must already be unique for a new unique index k: in its
+ * order (as it was just built, if it was) equal ones are neighbours. */
+static bool rows_unique(Table *t, const TableKey *k, uint32_t off, DbError *err) {
+    enum { AHEAD = 8 };
+    const size_t n = t->rows.len;
+    if (n < 2) return true;
+    int *coll = xmalloc(sizeof *coll * (size_t)k->n);
+    bool plain = true;
+    for (int j = 0; j < k->n; j++) plain = !(coll[j] = key_coll(t, k, j)) && plain;
+    const ColIndex *ci = plain ? colidx_built(t, k) : NULL;
+    KeyAt *a = NULL;
+    if (!ci || ci->ngone || ci->nredo || ci->nrows != n) {
+        ci = NULL;
+        a = xmalloc(sizeof *a * n);
+        for (size_t i = 0; i < n; i++) a[i].at = (uint32_t)i;
+        key_sort(&(KeySort){.vals = vals_at, .ud = t, .col = k->cols, .n = k->n, .coll = coll}, a, n, false);
+    }
+    free(coll);
+    bool unique = true;
+    for (size_t i = 1; i < n && unique; i++) {
+        if (i + AHEAD < n && ci) __builtin_prefetch(&t->rows.items[ci->pos[i + AHEAD]]->vals[k->cols[0]]);
+        if (ci ? ci->pfx[i - 1] != ci->pfx[i] : a[i - 1].p != a[i].p) continue;
+        unique = !(ci ? same_key(t, k, ci->pos[i - 1], ci->pos[i]) : same_key(t, k, a[i - 1].at, a[i].at));
+    }
+    free(a);
+    if (unique) return true;
+    StrBuf cols = {0};
+    for (int j = 0; j < k->n; j++) sb_printf(&cols, "%s%s.%s", j ? ", " : "", t->name, t->cols[k->cols[j]].name);
+    db_error(err, "unique_violation", off, "UNIQUE constraint failed: %s", sb_cstr(&cols));
+    db_error_hint(err, "table %s already has duplicate values in %s", t->name, sb_cstr(&cols));
+    sb_free(&cols);
+    return false;
 }
 
 bool exec_create_index(Db *db, IndexDef *d, Output *out, DbError *err) {
@@ -139,15 +147,16 @@ bool exec_create_index(Db *db, IndexDef *d, Output *out, DbError *err) {
             return false;
         }
     }
-    if (d->unique && !rows_unique(db, t, &k, d->name_off, err)) {
-        table_key_free(&k);
-        return false;
-    }
     k.name = xstrndup(d->name, strlen(d->name));
     k.sql = xstrndup(d->sql, strlen(d->sql));
     if (d->unique) vec_push(&t->keys, k);
     else vec_push(&t->indexes, k);
     colidx_make(t, d->unique ? &t->keys.items[t->keys.len - 1] : &t->indexes.items[t->indexes.len - 1]);
+    if (d->unique && !rows_unique(t, &t->keys.items[t->keys.len - 1], d->name_off, err)) {
+        xvals_drop(t, k.seq);
+        table_key_free(&t->keys.items[--t->keys.len]);
+        return false;
+    }
     out_changes(out, 0);
     return true;
 }

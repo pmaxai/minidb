@@ -1770,6 +1770,22 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 13:25 UTC (25 Dec) a third serious fix in search: ORDER BY distance LIMIT with WHERE col
+  IS NOT NULL AND …, without a vector index, let rows through that the rest of WHERE
+  rejects if 512 rows or more had the same distance (or none). tools/probe_vec_topk.py
+  had never searched its large tables (its INSERT failed); it does now, and it and seven
+  other probes are in the gate. tools/probe_schema.py: random schemas with every clause,
+  a process per statement, 60,000 answers, 0 differ now. Fixes from it: PRIMARY KEY columns
+  of STRICT tables are NOT NULL; NULL keys that ON CONFLICT REPLACE gives their DEFAULT were
+  placed wrongly in WITHOUT ROWID tables; an index of an expression compares texts by
+  BINARY unless COLLATE stands outermost; RENAME COLUMN "null" replaced the word NULL in
+  CHECKs and indexes; type mismatch on DEFAULT; details of the PRAGMAs.
+- 12:55 UTC (25 Dec) random everyday queries again: a join with ORDER BY or GROUP BY of
+  one of its tables and a LIMIT begins with that table, whatever the plan was (35 -> 0.5 ms),
+  SELECT DISTINCT … ORDER BY … LIMIT keeps only the best rows (24 -> 1 ms), conditions,
+  ORDER BY and LIMIT of a query over a view of UNION, INTERSECT or EXCEPT go into its
+  halves (16 -> 1 ms), a constant that many rows of a table have is no way to look up its
+  rows for each row of another one. ORDER BY terms that WHERE fixes are left out in joins.
 - 12:10 UTC (25 Dec) two serious fixes that new seeds of the probes found: a search by a
   vector of zeros (cosine) over 16384 rows or more of which some have no vector wrote past
   its memory (crash or a wrong nearest row); a file with an index of more columns than its

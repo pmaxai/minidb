@@ -624,6 +624,8 @@ typedef struct Scan {
     int cc_nlike;
     bool cc_all;        /* … they are all of WHERE */
     bool cc_on;         /* … in use: rows come from cc_buf */
+    bool may_stop;      /* the caller may need only the first few rows that come (LIMIT without a sort): no copies made for them, */
+    bool cc_later;      /* … these rows are tested by WHERE itself */
     uint32_t *cc_buf;   /* positions of the current block that the terms do not reject */
     size_t cc_lo, cc_bn, cc_bi; /* next block's first position; rows in the buffer; next one */
     size_t cc_end, cc_step;     /* the scan's end (positions, or entries of ix); entries of the next block of ix */
@@ -843,6 +845,11 @@ bool scan_past_cap(Scan *sc, const Expr *where, const Expr *e);
  * the collector picks the same rows as from a full scan. Leaves the scan
  * alone when it can't tell. */
 bool scan_col_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, int64_t k);
+/* topkeys.c: of a large table only the rows whose e, what the ORDER BY term
+ * by sorts, is one of its k best values (or a NULL that comes before them):
+ * enough for the first k groups or different rows in that order. False,
+ * the scan as it was: it cannot tell, or not many rows would stay out. */
+bool scan_top_keys(Scan *sc, Expr *where, const Expr *e, const OrderTerm *by, int64_t k);
 /* aggscan.c: one group (no GROUP BY) over one table whose rows all pass
  * WHERE as scanned (no WHERE, or an exact index or rowid slice), before
  * the first scan_next: count/sum/total/avg/min/max of plain columns read
@@ -854,20 +861,18 @@ bool scan_col_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
  * or where aggregate bare_agg last took a new value). */
 bool agg_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, int bare_agg,
                      AggState *states, size_t *rowpos, bool *any, bool *ok);
-/* GROUP BY one or two integer keys read from column copies (col, col % c
- * or col / c, c > 0) or one text column, the aggregates as agg_scan_copies: false when that
- * does not apply (nothing read); else the scan is done, *ok is false on
- * an error, and *out (heap, the caller frees it) lists the *nout groups
- * in order of their first row: key, states (arena a) and the row the
- * bare columns take. */
+/* GROUP BY up to four columns (or col % c, col / c, c > 0, or what colexpr.h
+ * computes) read from column copies, the aggregates as agg_scan_copies: false
+ * when that does not apply (nothing read); else the scan is done, *ok is false
+ * on an error, and *out lists the groups in order of their first row. */
 typedef struct GroupOut {
-    Value key;
-    AggState *states;
-    size_t rowpos;
-    Value key2; /* the second GROUP BY term's value (GROUP BY a, b) */
+    size_t n;
+    Value *keys;      /* per group the GROUP BY terms' values (arena a) */
+    AggState *states; /* … nagg states (arena a) */
+    size_t *row;      /* … the row that bare columns are read from (malloc'd, the caller's) */
 } GroupOut;
 bool group_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, int bare_agg,
-                       Arena *a, GroupOut **out, size_t *nout, bool *ok);
+                       Arena *a, GroupOut *out, bool *ok);
 /* joincount.c, after scan_narrow: of the last level of the join s reads,
  * nothing is wanted but how many rows there are (Scan.counts, alike). */
 bool scan_counts(Scan *sc, const Select *s, const ResultCol *rcs, int ncols, const int *ref, Expr *const *calls, const AggKind *kinds, int nagg);
@@ -1054,6 +1059,7 @@ struct RowSink {
     void *ud;
     DbError *err;
     bool one;   /* a scalar subquery: its first row is all that is read */
+    bool few;   /* … or EXISTS: the first row that comes ends the query */
     bool typed; /* the columns' affinities and collations matter (a temporary table): scalar subqueries among them are bound first */
     /* set by the query for begin(): per result column its comparison
      * affinity (-1 = none); NULL = unknown (compounds) */

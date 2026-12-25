@@ -41,17 +41,14 @@ static bool from_copies(GroupScan *g, bool *ok) {
         vec_push(&g->groups, ((Group){.row = r->vals, .rowid = r->rowid, .states = states, .key = arena_alloc_raw(a, sizeof(Value))}));
         return true;
     }
-    GroupOut *go;
-    size_t n;
-    if (g->s->ngroup < 1 || !*ok || g->sc->done || g->coll || !group_scan_copies(g->sc, g->s, g->calls, g->kinds, g->nagg, g->bare_agg, a, &go, &n, ok)) return false;
-    for (size_t i = 0; i < n; i++) {
-        const Row *r = t->rows.items[go[i].rowpos];
-        Value *key = arena_alloc_raw(a, sizeof(Value) * 2);
-        key[0] = go[i].key;
-        key[1] = go[i].key2;
-        vec_push(&g->groups, ((Group){.row = r->vals, .rowid = r->rowid, .states = go[i].states, .key = key}));
+    GroupOut go;
+    if (g->s->ngroup < 1 || !*ok || g->sc->done || g->coll || !group_scan_copies(g->sc, g->s, g->calls, g->kinds, g->nagg, g->bare_agg, a, &go, ok)) return false;
+    vec_reserve(&g->groups, go.n + 1);
+    for (size_t i = 0; i < go.n; i++) {
+        const Row *r = t->rows.items[go.row[i]];
+        vec_push(&g->groups, ((Group){.row = r->vals, .rowid = r->rowid, .states = go.states + i * (size_t)g->nagg, .key = go.keys + i * (size_t)g->s->ngroup}));
     }
-    free(go);
+    free(go.row);
     return true;
 }
 

@@ -1,0 +1,30 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 9000}
+{"ok": true, "columns": ["day", "count(*)", "sum(amount)"], "rows": [["2024-06-18", 10, 429.0], ["2024-06-17", 10, 458.0], ["2024-06-16", 10, 487.0]]}
+{"ok": true, "columns": ["day", "count(*)"], "rows": [[null, 92], ["2022-01-01", 10], ["2022-01-02", 10]]}
+{"ok": true, "columns": ["day", "count(*)"], "rows": [["2022-01-02", 10], ["2022-01-03", 10]]}
+{"ok": true, "columns": ["note", "count(*)", "max(id)"], "rows": [["customer number 1", 1, 574], ["customer number 10", 1, 5740], ["customer number 100", 1, 3394]]}
+{"ok": true, "columns": ["cust", "status", "group_concat(DISTINCT status)", "count(DISTINCT day)"], "rows": [[679, "paid", "paid", 8], [678, "sent", "sent", 9], [677, "sent", "sent", 9], [676, "open", "open", 9]]}
+{"ok": true, "columns": ["amount", "count(*)"], "rows": [[-5.0, 3], [-4.9, 3], [-4.8, 4]]}
+{"ok": true, "columns": ["cust", "count(*)"], "rows": [[-19, 13], [-18, 13], [-17, 13]]}
+{"ok": true, "columns": ["cust", "count(*)"], "rows": [[301, 13], [302, 13], [303, 13]]}
+{"ok": true, "columns": ["note"], "rows": []}
+{"ok": true, "columns": ["cust / 7", "sum(amount)"], "rows": [[0, 7545.2], [23, 4222.6], [49, 4222.4]]}
+{"ok": true, "columns": ["cust", "status", "day IS NULL", "count(*)"], "rows": [[-19, "sent", 0, 13], [-18, "sent", 0, 13], [-17, "paid", 0, 13]]}
+{"ok": true, "columns": ["day", "status", "cust % 5", "count(*)"], "rows": [[null, "sent", 1, 10], ["2022-01-01", "open", 0, 10], ["2022-01-02", "sent", 4, 10]]}
+{"ok": true, "columns": ["day"], "rows": [["2024-06-18"], ["2024-06-17"], ["2024-06-16"]]}
+{"ok": true, "columns": ["amount", "cust"], "rows": [[-4.9, -1], [-4.9, 99], [-4.9, 199]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[5]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["cust", "count(*)"], "rows": []}
+{"ok": true, "columns": ["cust", "min(day)"], "rows": [[679, "2022-02-21"], [678, "2022-01-03"]]}
+{"ok": true, "columns": ["cust"], "rows": [[-20], [-19], [-18]]}
+{"ok": true, "columns": ["cust"], "rows": [[-20], [-19], [-18], [-17], [-16], [-15], [-14], [-13], [-12], [-11], [-10], [-9], [-8], [-7], [-6], [-5], [-4], [-3], [-2], [-1], [0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[339]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[5001]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[9001]]}
+{"ok": true, "columns": ["cust", "n"], "rows": [[-19, 13], [-18, 13], [-17, 13]]}
+{"ok": true, "columns": ["count(*)", "min(i)"], "rows": [[8950, 51]]}
+{"ok": true, "columns": ["EXISTS (SELECT 1 FROM o WHERE amount > 90)", "EXISTS (SELECT 1 FROM o WHERE amount > 900)"], "rows": [[1, 0]]}
+{"ok": true, "columns": ["id"], "rows": [[992], [996], [1992]]}

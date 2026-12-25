@@ -127,13 +127,21 @@ void scan_cc_start(Scan *sc, Table *t) {
         sc->cc_end = sc->ix ? sc->ix_n : sc->reverse ? sc->rev_hi - sc->rev_lo : sc->end < n ? sc->end : n;
         const size_t rows = sc->cc_end > sc->cc_lo ? sc->cc_end - sc->cc_lo : 0;
         if (rows < CC_FEW || !colcache_worth(t, sc->cc_terms, sc->cc_n, rows)) return;
+    } else {
+        sc->cc_later = sc->may_stop && sc->cc_n;
     }
     sc->cc_buf = arena_alloc_raw(sc->ctx->arena, sizeof(uint32_t) * CC_BLOCK * 2);
     sc->cc_on = true;
 }
 
-/* The rows lo … hi - 1 that the terms on copies let through into cc_buf. */
+/* The rows lo … hi - 1 that the terms on copies let through into cc_buf (all,
+ * undecided, while making the copies would take longer than testing them). */
 static size_t in_copies(Scan *sc, Table *t, size_t lo, size_t hi) {
+    sc->cc_later = sc->cc_later && !colcache_worth(t, sc->cc_terms, sc->cc_n, hi - lo);
+    if (sc->cc_later) {
+        for (size_t i = lo; i < hi; i++) sc->cc_buf[i - lo] = (uint32_t)i | CC_UNDECIDED;
+        return hi - lo;
+    }
     if (sc->cc_n) return colcache_filter(t, sc->cc_terms, sc->cc_n, lo, hi, !sc->cc_all, sc->cc_buf);
     for (size_t i = lo; i < hi; i++) sc->cc_buf[i - lo] = (uint32_t)i;
     return hi - lo;
@@ -142,7 +150,7 @@ static size_t in_copies(Scan *sc, Table *t, size_t lo, size_t hi) {
 /* The next block's rows into cc_buf; false: the copies cannot be read. */
 static bool cc_fill(Scan *sc, Table *t) {
     size_t m, step = CC_BLOCK;
-    if (sc->ix || sc->reverse) { /* (small blocks first: a LIMIT may need few) */
+    if (sc->ix || sc->reverse || sc->cc_later) { /* (small blocks first: a LIMIT may need few) */
         step = sc->cc_step;
         if (sc->cc_step < CC_BLOCK) sc->cc_step *= 2;
     }

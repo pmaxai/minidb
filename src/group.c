@@ -366,7 +366,7 @@ static bool runs_of(const Scan *sc, const Select *s, bool in_order) {
  * the rows come in that order, so the first groups are the answer
  * (scan_first_keys). */
 static bool groups_first(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, int64_t keep) {
-    if (!s->ngroup || s->having || s->norder > s->ngroup) return false;
+    if (!s->ngroup || keep < 1 || s->norder > s->ngroup) return false;
     const bool desc = s->norder && s->order[0].desc;
     if (desc && s->norder < s->ngroup) return false; /* (ties would come backwards) */
     for (int i = 0; i < s->norder; i++) {
@@ -378,6 +378,13 @@ static bool groups_first(Scan *sc, const Select *s, const ResultCol *rcs, const 
     }
     if (sc->nrun) return !desc && runs_of(sc, s, true);
     return scan_first_keys(sc, (const Expr *const *)s->group, s->ngroup, desc, keep, s->where);
+}
+
+/* Did conditions narrow the scan of a table to rows that are still many? */
+static bool many_left(const Scan *sc) {
+    if (sc->sl->n != 1 || !sc->narrowed || sc->started || sc->failed) return false;
+    const size_t all = sc->sl->src[0].t->rows.len, left = sc->ix ? sc->ix_n : sc->end > sc->next ? sc->end - sc->next : 0;
+    return left > all / 16;
 }
 
 /* GROUP BY … ORDER BY min(distance) LIMIT k (or max(1 - distance) DESC,
@@ -440,11 +447,12 @@ bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
         near.take *= 8;
     }
     const bool some = sl->n > 1 && s->ngroup && limit > 0 && limit < INT64_MAX - offset && !s->distinct && !wins->len;
-    GroupLead lead = {.take = some ? lead_take(limit + offset) : 0};
+    const bool few = s->having && s->ngroup && sl->n == 1 && limit > 0 && limit < INT64_MAX - offset && !s->distinct && !wins->len;
+    GroupLead lead = {.take = some ? lead_take(limit + offset) : 0, .few = few ? lead_take(limit + offset) : 0};
     for (;;) {
         const bool ok = grouped(s, sl, rcs, ncols, ref, ctx, wins, limit, offset, sink, NULL, &lead);
         if (!ok || !lead.again) return ok;
-        lead = (GroupLead){.take = lead.take * 4};
+        lead = (GroupLead){.take = lead.take * 4, .few = lead.few * 8 < 1000 ? lead.few * 8 : 0};
     }
 }
 
@@ -561,17 +569,33 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
         order = access_row_order(&one, s->where).groups;
         if (sc.planned && !first_win && walked_back(s, rcs, ref, order)) scan_reverse(&sc);
     }
-    const bool first_groups = !first && !(order && order->odd) && !wins->len && !any_coll && limit > 0 && most < INT64_MAX && groups_first(&sc, s, rcs, ref, most);
+    const int64_t wanted = !s->having ? most : lead ? lead->few : 0;
+    const bool ends = !first && !wins->len && !any_coll && !s->distinct && limit > 0 && most < INT64_MAX && wanted > 0;
+    bool first_groups = ends && !(order && order->odd) && groups_first(&sc, s, rcs, ref, wanted);
+    if (ends && !first_groups && !(order && order->odd) && many_left(&sc)) { /* WHERE found the rows in another order: by the groups' instead? */
+        Scan by;
+        scan_init(&by, sl, s->from, ctx);
+        first_groups = groups_first(&by, s, rcs, ref, wanted);
+        if (first_groups) sc = by;
+    }
     const bool counts = !wins->len && !first && scan_counts(&sc, s, rcs, ncols, ref, calls.items, kinds, nagg);
     struct JoinGroups *pre = NULL;
     GroupScan gs = {.sc = &sc, .s = s, .calls = calls.items, .kinds = kinds, .nagg = nagg, .bare_agg = bare_agg, .coll = any_coll ? gcoll : NULL,
-                    .copies = !wins->len && !one_end && !first_groups && !first, .counts = counts, .one_end = one_end, .first = first_groups ? most : 0, .runs = runs_of(&sc, s, false)};
+                    .copies = !wins->len && !one_end && !first_groups && !first, .counts = counts, .one_end = one_end, .first = first_groups ? wanted : 0, .runs = runs_of(&sc, s, false)};
     if (!first && !wins->len && !first_groups && !counts && sl->n > 1) {
         gs.pre = pre = join_groups_begin(&sc, s, calls.items, kinds, nagg);
         if (pre) {
             scan_init(&sc, sl, s->from, ctx);
             scan_narrow(&sc, s->where);
         }
+    }
+    bool part = first_groups;
+    if (ends && s->ngroup && !first_groups && !one_end && sl->n == 1) {
+        const OrderTerm up = {.e = s->group[0]}, *by = s->norder ? &s->order[0] : &up;
+        const Expr *e = s->norder && ref[0] >= 0 ? rcs[ref[0]].e : by->e;
+        bool key = false;
+        for (int i = 0; i < s->ngroup; i++) key = key || expr_alike(e, s->group[i]);
+        part = key && scan_top_keys(&sc, s->where, e, by, wanted);
     }
     bool ok = !sc.failed && group_rows(&gs);
     if (pre) join_groups_end(pre);
@@ -588,6 +612,8 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
         return true;
     }
     if (s->ngroup && !first_groups) plan_note(ctx->db, "USE HASH TABLE FOR GROUP BY, GROUPS SORTED BY KEY");
+    const bool best = s->norder && limit >= 0 && most < INT64_MAX && !s->distinct && !wins->len;
+    if (ok && s->ngroup && groups_cut(&gs, on_keys, on_all, !best ? NULL : ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e, s->order, most)) on_keys = on_all = NULL;
     if (ok && s->ngroup && gs.groups.len > 1) {
         sort_groups(&gs, order, first_win);
     }
@@ -625,7 +651,7 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
         }
         ctx->agg_vals = NULL;
     }
-    if (lead) lead->again = ok && lead->part && (int64_t)c.rows.len < most;
+    if (lead) lead->again = ok && (lead->part || (part && s->having)) && (int64_t)c.rows.len < most;
     const bool done = ok && !(lead && lead->again);
     if (done && wins->len) ok = window_finish(s, rcs, ncols, ref, ctx, wins, wrows.items, wrows.len, limit, offset, sink);
     else if (done) ok = collector_finish(&c, limit, offset, sink);

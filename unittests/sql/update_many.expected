@@ -1,0 +1,33 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3000}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3000}
+{"ok": true, "columns": ["changes()", "count(*)", "sum(a)", "min(a)", "max(a)"], "rows": [[3000, 3000, 76500, 1, 50]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[60]]}
+{"ok": true, "changes": 2400}
+{"ok": true, "columns": ["changes()", "sum(a)", "max(b)", "typeof(c)", "sum(c)", "min(length(b))"], "rows": [[2400, 149700, "b6-993", "real", 295875.0, 2]]}
+{"ok": true, "columns": ["id", "a", "b", "c"], "rows": [[49, 100, "b0-49", 50.0], [99, 100, "b1-99", 50.0], [149, 100, "b2-149", 50.0]]}
+{"ok": false, "error": {"code": "check_violation", "message": "CHECK constraint failed: a < 5000", "line": 11, "column": 1, "hint": "table u, constraint CHECK (a < 5000); values: a = 5000"}}
+{"ok": true, "columns": ["sum(a)"], "rows": [[149700]]}
+{"ok": false, "error": {"code": "not_null_violation", "message": "NOT NULL constraint failed: u.b", "line": 13, "column": 1, "hint": "column u.b of table u cannot be NULL (value: null)"}}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'nothing': syntax error", "line": 15, "column": 55, "hint": "expected an expression, found the keyword 'nothing'; as a name it needs quotes: \"nothing\""}}
+{"ok": true, "columns": ["sum(a)", "sum(c)"], "rows": [[149700, 295875.0]]}
+{"ok": true, "changes": 3000}
+{"ok": true, "columns": ["sum(a)", "sum(c)", "typeof(c)"], "rows": [[6000, 21000.0, "real"]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[3000]]}
+{"ok": true, "changes": 3000}
+{"ok": true, "columns": ["sum(a)"], "rows": [[27000]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3000}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["sum(a)", "max(b)"], "rows": [[27000, "b6-993"]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id", "b"], "rows": [[17, "met"]]}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: u.c", "line": 29, "column": 21, "hint": "table u already has duplicate values in u.c"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3000}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: u.a", "line": 32, "column": 21, "hint": "table u already has duplicate values in u.a"}}
+{"ok": true, "columns": ["name"], "rows": [["u1"], ["u2"], ["u3"]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[1]]}

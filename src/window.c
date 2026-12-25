@@ -36,8 +36,8 @@ int window_kind(const Expr *call) {
 }
 
 /* The frame of a window function: a number for each kind. The ranks and the
- * like have one of their own in SQLite, whatever the window says. */
-static int frame_of(const Expr *call) {
+ * like have one of their own in SQLite, whatever the window says (*own). */
+static int frame_of(const Expr *call, bool *own) {
     enum { UP = FB_UNBOUNDED_PRECEDING, ROW = FB_CURRENT, END = FB_UNBOUNDED_FOLLOWING };
     const WindowSpec *w = call->win;
     int frame = w->frame ? w->frame : FR_RANGE, start = w->frame ? w->fstart : UP, end = w->frame ? w->fend : ROW, exclude = w->exclude;
@@ -48,16 +48,19 @@ static int frame_of(const Expr *call) {
     case WK_CUME_DIST: frame = FR_GROUPS, start = FB_FOLLOWING, end = END; break;
     case WK_NTILE: frame = FR_ROWS, start = ROW, end = END; break;
     case WK_LEAD: frame = FR_ROWS, start = UP, end = END; break;
-    default: break;
+    default: *own = false; return ((frame * 8 + start) * 8 + end) * 8 + exclude;
     }
-    return ((frame * 8 + start) * 8 + end) * 8 + exclude;
+    *own = true;
+    return ((frame * 8 + start) * 8 + end) * 8;
 }
 
 /* Are the windows of two calls one for SQLite (sqlite3WindowCompare)? */
 static bool same_window(const Expr *a, const Expr *b) {
     const WindowSpec *x = a->win, *y = b->win;
-    if (x->npart != y->npart || x->norder != y->norder || frame_of(a) != frame_of(b) || !x->fstart_n != !y->fstart_n || !x->fend_n != !y->fend_n) return false;
-    if ((x->fstart_n && !expr_alike(x->fstart_n, y->fstart_n)) || (x->fend_n && !expr_alike(x->fend_n, y->fend_n))) return false;
+    bool owna, ownb;
+    if (x->npart != y->npart || x->norder != y->norder || frame_of(a, &owna) != frame_of(b, &ownb)) return false;
+    const Expr *from[2] = {owna ? NULL : x->fstart_n, ownb ? NULL : y->fstart_n}, *to[2] = {owna ? NULL : x->fend_n, ownb ? NULL : y->fend_n}; /* (n of n PRECEDING) */
+    if (!expr_alike(from[0], from[1]) || !expr_alike(to[0], to[1])) return false;
     for (int i = 0; i < x->npart; i++) {
         if (!expr_alike(x->part[i], y->part[i])) return false;
     }

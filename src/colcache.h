@@ -119,6 +119,8 @@ typedef struct ColView {
     size_t n;
 } ColView;
 bool colcache_view(Table *t, int col, ColView *v);
+/* No text of the column, whose view is up to date, is longer than its prefix. */
+bool colcache_short_texts(Table *t, int col);
 /* colcache_view, true only when every value is an integer and they are in
  * ascending order (ids often are): then a value is found by a binary
  * search. Checked once per table version. */

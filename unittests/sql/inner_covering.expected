@@ -8,3 +8,9 @@
 {"ok": true, "columns": ["w", "v"], "rows": [["x", "a"], ["x", "b"], ["x", "c"], ["x", "d"], ["x", "e"], ["y", "a"], ["y", "b"], ["y", "c"], ["y", "d"], ["y", "e"]]}
 {"ok": true, "columns": ["group_concat(y.k)"], "rows": [["1,5,1,5"]]}
 {"ok": true, "columns": ["w", "k", "w"], "rows": [["x", null, "y"], ["x", null, "y"], ["x", 1, "y"], ["x", 3, "y"], ["x", 5, "y"], ["y", null, "x"], ["y", null, "x"], ["y", 1, "x"], ["y", 3, "x"], ["y", 5, "x"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 8}
+{"ok": true, "changes": 9}
+{"ok": true, "columns": ["y", "id"], "rows": [[3, 3], [3, 6], [3, 7], [1, 1], [1, 4], [1, 8], [2, 5], [2, 9]]}
+{"ok": true, "columns": ["k0", "k1"], "rows": [[1, 1], [3, 3], [1, 4], [2, 5], [3, 6], [3, 7], [1, 8], [2, 9]]}

@@ -134,6 +134,8 @@ tools/param_shell.py probe_norowid.py --rounds 8
 ./minidb around_changes.py --tables --seed 3
 ./minidb probe_union_types.py
 ./minidb probe_recursion.py --rounds 3
+./minidb probe_top_groups.py --rounds 8
+./minidb-check probe_top_groups.py --seed 2 --rounds 1
 ./minidb-check probe_union_types.py --seed 2 --rounds 1
 ./minidb-check probe_recursion.py --seed 2 --rounds 1 --queries 400
 ./minidb around_changes.py --rounds 2 --seed 1

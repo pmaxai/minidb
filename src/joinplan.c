@@ -309,6 +309,7 @@ void access_plan_outer(Scan *sc) {
     if (big && (!own || own_passing(sc, t, own) * (double)t->rows.len > FEW)) own = outer_terms(sc, k, big, true, own);
     if (!own) return;
     Scan *o = access_alone(sc, k);
+    o->may_stop = sc->may_stop;
     scan_narrow(o, own);
     if (o->failed) sc->failed = true;
     else if (o->narrowed || o->cc_n || o->cc_nlike) sc->outer = o;

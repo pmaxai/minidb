@@ -205,6 +205,7 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
         sc.topk_k = limit + offset;
     }
     sc.topk_exact = keep;
+    sc.may_stop = limit >= 0 && !s->norder; /* (DISTINCT) */
     sc.can_cover = !keep;
     sc.can_stream = !keep && !r->embeds; /* (rows of embed() wait in batches) */
     if (sl->n == 1 && any_desc(s) && ties_by_index(s, rcs, ref, sl->src[0].t)) sc.can_stream = false;
@@ -239,6 +240,9 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
     const int prefix = ok && !presorted && limit > 0 && c.k && !er.on ? sorted_prefix(s, sl, rcs, ref, &sc, ctx, most, &all) : 0;
     presorted = presorted || all;
     const bool first = ok && !presorted && limit > 0 && !er.on && distinct_first(s, rcs, ncols, ref, &sc, most);
+    if (ok && s->distinct && !presorted && !first && limit > 0 && !er.on && s->norder && order_in_result(s, rcs, ncols, ref)) {
+        scan_top_keys(&sc, s->where, ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e, &s->order[0], most);
+    }
     if (presorted && !s->distinct) collector_sorted(&c);
     if (s->distinct) plan_note(ctx->db, "USE TEMP B-TREE FOR DISTINCT");
     if (s->norder && !presorted) {
@@ -253,7 +257,8 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
         offset = 0;
         if (!s->where || sc.exact) kept += scan_skip(&sc, -kept);
     }
-    while (ok && scan_next(&sc, &ok)) {
+    const bool any = s->distinct && !s->norder && limit >= 0; /* (the first different ones will do) */
+    while (ok && !(any && (int64_t)c.rows.len >= most) && scan_next(&sc, &ok)) {
         bool pass = true;
         if (!sc.exact) ok = where_ok(ctx, s->where, &pass);
         if (ok && pass) {
@@ -485,6 +490,7 @@ static bool select_plain(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t 
     Scan sc;
     scan_init(&sc, r->sl, s->from, ctx);
     if (limit >= 0 && limit < INT64_MAX - offset) sc.first_rows = limit + offset;
+    sc.may_stop = limit >= 0 || sink->few;
     if (r->sl->n == 1 && !s->where) sc.skip_rows = offset;
     sc.can_cover = true;
     sc.can_stream = !r->embeds; /* (rows of embed() wait in batches) */

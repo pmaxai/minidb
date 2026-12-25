@@ -295,6 +295,11 @@ bool colcache_view(Table *t, int col, ColView *v) {
     return true;
 }
 
+bool colcache_short_texts(Table *t, int col) {
+    const ColCache *c = cc_find(cache_use(t), col);
+    return c && !has_long_text(c);
+}
+
 bool colcache_view_sorted(Table *t, int col, ColView *v) {
     if (!colcache_view(t, col, v)) return false;
     ColCache *c = cc_find(cache_use(t), col); /* (cc_get made it: the set is held) */

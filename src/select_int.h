@@ -83,6 +83,11 @@ typedef struct GroupScan {
 } GroupScan;
 /* False with ctx->err set on an error (the groups so far are there). */
 bool group_rows(GroupScan *g);
+/* groupcut.c: of many groups only those that HAVING (on_keys, on_all: its two
+ * parts, exec_int.h having_split) keeps, and that are not behind the first
+ * `most` by the value of e, what the ORDER BY term by sorts (NULL: any). True:
+ * HAVING need not be tested again; false: the groups are as they were. */
+bool groups_cut(GroupScan *g, Expr *on_keys, Expr *on_all, const Expr *e, const OrderTerm *by, int64_t most);
 void groups_free(GroupScan *g);
 
 /* joingroups.c: a join whose rows are grouped before it is made. sc: s's
@@ -230,6 +235,7 @@ typedef struct GroupLead {
     bool leads;    /* … the scan visits only the first rows of a table in memory; */
     bool part;     /* … there are more rows than those read; */
     bool again;    /* … and too few groups came of them */
+    int64_t few;   /* with HAVING: look for the first so many groups before all (0: at all) */
 } GroupLead;
 void lead_groups(GroupLead *l, Scan *sc, const Select *s, const ResultCol *rcs, int ncols, const int *ref, int64_t most);
 

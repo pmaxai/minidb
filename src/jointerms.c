@@ -72,9 +72,10 @@ bool jc_is_null(const Expr *w) {
 }
 
 /* … of a column that cannot be: SQLite drops such a condition (or knows
- * that it holds for no row). */
+ * that it holds for no row). Not of one that comes from outside a folded
+ * subquery: there it was not known to be such a column. */
 static bool never_null(const Plan *p, const Expr *w) {
-    if (!jc_is_null(w) || w->a->kind != EX_COLUMN || w->a->depth) return false;
+    if (!jc_is_null(w) || w->a->kind != EX_COLUMN || w->a->depth || w->a->as) return false;
     const int s = access_src_of_col(p->sc->sl, w->a->col);
     if (s < 0 || (p->sc->fills && p->sc->fills[s])) return false;
     const Table *t = p->sc->sl->src[s].t;

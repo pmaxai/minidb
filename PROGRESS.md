@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-25 21:06 UTC
+Updated: 2026-12-25 22:36 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (21:06 UTC 25 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (22:36 UTC 25 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,17 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 22:36 UTC (25 Dec) speed: pages of groups and different rows, many groups, set operations,
+  bulk changes (300,000 rows, before -> after): SELECT DISTINCT a, b … LIMIT 5 44 -> 0.04 ms;
+  GROUP BY note ORDER BY note LIMIT 5 120 -> 3 (src/topkeys.c: only rows with the k best keys);
+  GROUP BY day, note HAVING count(*) > 1 222 -> 70, GROUP BY of texts and reals 110 -> 41,
+  15 -> 3 (groupkeys.c, aggroups.c: up to 4 columns numbered from the copies; groupcut.c: HAVING
+  and ORDER BY … LIMIT before the sort); UNION of ids 134 -> 29 (setops.c); WHERE x > 5 LIMIT 5 for the
+  first time 4.7 -> 0.35 (no column copy for it); UPDATE of all rows 128 -> 45 (dml_plain.c);
+  CREATE UNIQUE INDEX 188 -> 48. tools/probe_top_groups.py, new. Conditions on aggregates of a
+  subquery go into its HAVING. Wrong answers fixed: after an UPDATE of keys of a WITHOUT ROWID table
+  row by row, INSERT … ON CONFLICT could take a new key for an old one and drop the row;
+  rank() OVER (… ROWS n PRECEDING) next to other windows numbered equal rows otherwise.
 - 21:05 UTC (25 Dec) `--tables` for both around probes (the public tests' tables with other types,
   collations, constraints, keys), tools/probe_union_types.py and tools/around_errors.py (37,000
   broken statements: does the error fit SQLite's?), new. Wrong answers fixed: WITH RECURSIVE's
@@ -70,22 +81,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   others; a table without a row that passes ends the reading of the others; conditions are
   tested on the bytes of a row wherever they stand in WHERE (9.9 -> 2.7 ms); `id IS NULL`
   on a column without NULLs reads nothing.
-- 13:25 UTC (25 Dec) a third serious fix in search: ORDER BY distance LIMIT with WHERE col
-  IS NOT NULL AND …, without a vector index, let rows through that the rest of WHERE
-  rejects if 512 rows or more had the same distance (or none). tools/probe_vec_topk.py
-  had never searched its large tables (its INSERT failed); it does now, and it and seven
-  other probes are in the gate. tools/probe_schema.py: random schemas with every clause,
-  a process per statement, 60,000 answers, 0 differ now. Fixes from it: PRIMARY KEY columns
-  of STRICT tables are NOT NULL; NULL keys that ON CONFLICT REPLACE gives their DEFAULT were
-  placed wrongly in WITHOUT ROWID tables; an index of an expression compares texts by
-  BINARY unless COLLATE stands outermost; RENAME COLUMN "null" replaced the word NULL in
-  CHECKs and indexes; type mismatch on DEFAULT; details of the PRAGMAs.
-- 12:55 UTC (25 Dec) random everyday queries again: a join with ORDER BY or GROUP BY of
-  one of its tables and a LIMIT begins with that table, whatever the plan was (35 -> 0.5 ms),
-  SELECT DISTINCT … ORDER BY … LIMIT keeps only the best rows (24 -> 1 ms), conditions,
-  ORDER BY and LIMIT of a query over a view of UNION, INTERSECT or EXCEPT go into its
-  halves (16 -> 1 ms), a constant that many rows of a table have is no way to look up its
-  rows for each row of another one. ORDER BY terms that WHERE fixes are left out in joins.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

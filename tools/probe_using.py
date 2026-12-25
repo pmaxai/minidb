@@ -172,7 +172,8 @@ def main():
                     continue
             elif got["rows"] == want and got["columns"] == cols:
                 continue
-            elif got["columns"] == cols and pieces(got["rows"], q) == pieces(want, q):
+            elif got["columns"] == cols and (pieces(got["rows"], q) == pieces(want, q) or
+                                             ("GROUP BY" in q and str(pieces(got["rows"], q)).lower() == str(pieces(want, q)).lower())):  # ('u' or 'U': the first row of the group)
                 order += 1
                 continue
             differ += 1

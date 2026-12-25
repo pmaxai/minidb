@@ -47,6 +47,11 @@ void stand_in(Table *t, Row **old, const bool *changed, size_t r, Row *fresh);
 /* The rows old[order[0..n)] (NULL: none) back in t, which was at v_start
  * before the first stood in. */
 void stand_back(Table *t, Row **old, const bool *changed, const size_t *order, size_t n, Arena *a, uint64_t v_start);
+/* dml_plain.c: does u change the n rows of t in no way that needs a look at
+ * other rows (target: the columns that it sets)? Then this does it, for the
+ * rows at order[0 … n), and SET's expressions, bound, are run by ctx. */
+bool update_is_plain(Db *db, const Update *u, const Table *t, const int *target, size_t n);
+bool update_plain(Db *db, const Update *u, Table *t, SourceList *sl, EvalCtx *ctx, const int *target, const size_t *order, size_t n, uint32_t off, DbError *err);
 /* The one-table SourceList of a statement that writes to the table. */
 bool single_source(Db *db, const char *name, char schema, uint32_t off, SourceList *sl, Source *src, DbError *err);
 
