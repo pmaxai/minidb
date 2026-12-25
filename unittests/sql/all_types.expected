@@ -1,0 +1,115 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 7}
+{"ok": true, "columns": ["a"], "rows": [[1]]}
+{"ok": true, "columns": ["a"], "rows": [[1]]}
+{"ok": true, "columns": ["a"], "rows": [[1], [5], [6]]}
+{"ok": true, "columns": ["a"], "rows": [[5]]}
+{"ok": true, "columns": ["a"], "rows": [[6]]}
+{"ok": true, "columns": ["a"], "rows": [[1]]}
+{"ok": true, "columns": ["a"], "rows": [[1], [2], [3], [5], [6]]}
+{"ok": true, "columns": ["a"], "rows": [[1], [6], [7]]}
+{"ok": true, "columns": ["a"], "rows": [[1], [2], [5], [6], [7]]}
+{"ok": true, "columns": ["a"], "rows": [[1], [5], [6], [7]]}
+{"ok": true, "columns": ["a"], "rows": [[3]]}
+{"ok": true, "columns": ["a"], "rows": [[2]]}
+{"ok": true, "columns": ["a", "typeof(b)", "typeof(c)", "typeof(d)", "typeof(e)"], "rows": [[1, "text", "integer", "text", "text"], [2, "text", "integer", "integer", "integer"], [3, "text", "text", "blob", "text"], [4, "null", "null", "null", "null"], [5, "text", "integer", "real", "text"], [6, "text", "integer", "text", "real"], [7, "text", "text", "text", "text"]]}
+{"ok": true, "columns": ["e"], "rows": [[null], [9], [10.0], [" "], ["10"], ["1e1"], ["ABC"]]}
+{"ok": true, "columns": ["d"], "rows": [[{"blob": "616263"}], ["10.0"], ["10"], [""], [10.0], [9], [null]]}
+{"ok": true, "columns": ["c", "count(*)"], "rows": [[null, 1], [9, 1], [10, 3], [" ", 1], ["abc", 1]]}
+{"ok": true, "columns": ["e"], "rows": [[null], [9], [10.0], [" "], ["10"], ["1e1"], ["ABC"]]}
+{"ok": true, "columns": ["a"], "rows": [[1], [2]]}
+{"ok": true, "columns": ["a"], "rows": [[1], [2], [5], [6]]}
+{"ok": true, "columns": ["a"], "rows": [[1], [2]]}
+{"ok": true, "columns": ["a"], "rows": [[1], [2], [3], [5], [6]]}
+{"ok": true, "columns": ["a"], "rows": [[1], [2], [3], [5], [6]]}
+{"ok": true, "columns": ["a"], "rows": [[1], [2], [5], [6]]}
+{"ok": true, "columns": ["a"], "rows": [[1]]}
+{"ok": true, "columns": ["a"], "rows": []}
+{"ok": true, "columns": ["a"], "rows": [[1], [5], [6]]}
+{"ok": true, "columns": ["a"], "rows": [[1], [6]]}
+{"ok": true, "columns": ["a"], "rows": [[3]]}
+{"ok": true, "columns": ["a"], "rows": [[3]]}
+{"ok": true, "columns": ["a"], "rows": [[3]]}
+{"ok": true, "columns": ["max(b)", "min(b)", "max(e)", "min(e)", "max(c)", "min(d)"], "rows": [["abc", "", "ABC", 9, "abc", 9]]}
+{"ok": true, "columns": ["sum(b)", "avg(b)", "total(e)", "sum(e)", "sum(a) || ''"], "rows": [[39.0, 6.5, 39.0, 39.0, "28"]]}
+{"ok": true, "columns": ["a"], "rows": [[1], [4]]}
+{"ok": true, "columns": ["a"], "rows": [[3], [5]]}
+{"ok": true, "columns": ["a"], "rows": [[7]]}
+{"ok": true, "columns": ["1 + 2 * 3 - 4 / 2 % 3", "2 || 3 * 2", "1 = 1 = 1", "1 < 2 < 3", "3 > 2 > 1", "NOT 1 = 2", "- - 1", "~ ~ 5", "1 OR 0 AND 0", "(1 OR 0) AND 0"], "rows": [[5, 46, 1, 1, 0, 1, 1, 5, 1, 0]]}
+{"ok": true, "columns": ["'1' + '2'", "'1' || '2' + 1", "'a' < 'b' = 1", "1 IN (1) = 1", "5 BETWEEN 1 AND 3 OR 1", "'x' LIKE 'X' = 1"], "rows": [[3, 13, 1, 1, 1, 1]]}
+{"ok": true, "columns": ["'{\"a\":1}' ->> 'a' + 1", "'{\"a\":\"b\"}' ->> 'a' || 'c'", "'{\"a\":1}' -> 'a' = '1'"], "rows": [[2, "bc", 1]]}
+{"ok": true, "columns": ["1"], "rows": []}
+{"ok": true, "columns": ["1"], "rows": [[1]]}
+{"ok": true, "columns": ["1"], "rows": [[1]]}
+{"ok": true, "columns": ["1"], "rows": []}
+{"ok": true, "columns": ["1"], "rows": [[1]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "sub-select returns 5 columns - expected 1", "line": 47, "column": 30, "hint": "expected a subquery with that many columns; as a value it has one: name the column wanted instead of *"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["a"], "rows": [[3], [5]]}
+{"ok": true, "columns": ["a"], "rows": [[1], [2], [4], [6], [7]]}
+{"ok": true, "columns": ["a"], "rows": [[1]]}
+{"ok": true, "columns": ["1"], "rows": [[1]]}
+{"ok": true, "columns": ["2 -- the end"], "rows": [[2]]}
+{"ok": true, "columns": ["3 /* not ; the end */"], "rows": [[3]]}
+{"ok": true, "columns": ["'line\nbreak'"], "rows": [["line\nbreak"]]}
+{"ok": true, "columns": ["b"], "rows": [["a"]]}
+{"ok": true, "columns": ["it\"s"], "rows": [[5]]}
+{"ok": true, "columns": ["a b"], "rows": [[5]]}
+{"ok": true, "columns": ["x y"], "rows": [[1]]}
+{"ok": true, "columns": ["b", "c d"], "rows": [[1, "10"]]}
+{"ok": true, "columns": ["a"], "rows": [[2]]}
+{"ok": true, "columns": ["x", "x"], "rows": [[3, 5]]}
+{"ok": true, "columns": ["x", "x"], "rows": [[3, 5], [5, null]]}
+{"ok": true, "columns": ["x", "x"], "rows": [[5, 3], [5, 5], [3, 3], [3, 5]]}
+{"ok": true, "columns": ["rk", "x"], "rows": [[1, 3], [2, 5]]}
+{"ok": true, "columns": ["x", "(SELECT max(x) FROM one WHERE x < o.x)"], "rows": [[3, null], [5, 3]]}
+{"ok": true, "columns": ["x"], "rows": [[5]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'ALL': syntax error", "line": 71, "column": 29, "hint": "expected an expression, found 'ALL'"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'SELECT': syntax error", "line": 72, "column": 34, "hint": "expected an expression, found 'SELECT'"}}
+{"ok": true, "columns": ["coalesce((SELECT x FROM one WHERE x > 100), 'none')"], "rows": [["none"]]}
+{"ok": true, "columns": ["count(*)", "count(x)", "sum(x)"], "rows": [[0, 0, null]]}
+{"ok": true, "columns": ["count(*)"], "rows": []}
+{"ok": true, "columns": ["max(x)"], "rows": [[null]]}
+{"ok": true, "columns": ["x"], "rows": [[5], [3]]}
+{"ok": true, "columns": ["x", "s"], "rows": [[3, 8], [5, 8]]}
+{"ok": true, "columns": ["y"], "rows": [[10]]}
+{"ok": true, "columns": ["y"], "rows": [[5]]}
+{"ok": true, "columns": ["size", "count(*)"], "rows": [[null, 1], ["big", 1]]}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["x"], "rows": [[null], [2], [3], [5], [13], [15], [16]]}
+{"ok": true, "columns": ["x"], "rows": [[16], [15], [13], [5], [3], [2], [null]]}
+{"ok": true, "columns": ["x"], "rows": [[null], [16], [15], [13], [5], [3], [2]]}
+{"ok": true, "columns": ["x"], "rows": [[13], [15], [16], [null], [2], [3], [5]]}
+{"ok": true, "columns": ["x"], "rows": [[null], [5], [3]]}
+{"ok": true, "changes": 6}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["x"], "rows": [[17], [7], [3]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["a", "b", "c", "d = date('now')", "e", "f", "hex(g)", "h"], "rows": [[5, "x", 3, 1, -1.5, null, "00", 1], [null, "x", 3, 1, -1.5, null, "00", 1]]}
+{"ok": true, "columns": ["TRUE", "FALSE", "typeof(TRUE)", "TRUE + 1"], "rows": [[1, 0, "integer", 2]]}
+{"ok": true, "columns": ["CURRENT_TIMESTAMP = datetime('now')", "length(CURRENT_TIME)", "CURRENT_DATE = date()"], "rows": [[1, 8, 1]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": false, "error": {"code": "primary_key_violation", "message": "UNIQUE constraint failed: pk.a, pk.b", "line": 101, "column": 1, "hint": "table pk already has a row with pk.a, pk.b = 1, 1"}}
+{"ok": true, "columns": ["a", "b"], "rows": [[1, 1], [1, null], [1, null]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["a", "b"], "rows": [[null, 1]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["a", "rowid", "b"], "rows": [[null, 1, 1]]}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: t.b", "line": 110, "column": 1, "hint": "table t already has a row with t.b = \"9\" in the partial index px"}}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)"], "rows": [[2]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["a"], "rows": [[3]]}
+{"ok": true, "columns": ["a"], "rows": [[3]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "no such index: nosuch", "line": 116, "column": 28, "hint": "expected the name of an index of the table after INDEXED BY; SELECT * FROM minidb_schema lists them"}}
+{"ok": true, "columns": ["a"], "rows": [[1]]}
+{"ok": true, "changes": 0}

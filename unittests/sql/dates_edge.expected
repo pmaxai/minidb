@@ -1,0 +1,35 @@
+{"ok": true, "columns": ["datetime(0,'-1.5 days')"], "rows": [[null]]}
+{"ok": true, "columns": ["datetime(0,'-1.5 days','+2 days')"], "rows": [["-4713-11-25 00:00:00"]]}
+{"ok": true, "columns": ["datetime(0,'-1.5 days','utc')"], "rows": [[null]]}
+{"ok": true, "columns": ["datetime(0,'-1.5 days','start of day')"], "rows": [[null]]}
+{"ok": true, "columns": ["datetime(0,'-1.5 days','start of month')"], "rows": [[null]]}
+{"ok": true, "columns": ["datetime(0,'-1.5 days','weekday 0')"], "rows": [[null]]}
+{"ok": true, "columns": ["datetime(0,'-1.5 days','floor')"], "rows": [[null]]}
+{"ok": true, "columns": ["datetime(0,'-1.5 days','+2 months')"], "rows": [[null]]}
+{"ok": true, "columns": ["datetime(0,'-1.5 days','+10:00')"], "rows": [[null]]}
+{"ok": true, "columns": ["datetime(0,'-1.5 days','+11:00','+11:00','+18:00')"], "rows": [["-4713-11-24 16:00:00"]]}
+{"ok": true, "columns": ["datetime(0,'-1.5 days','+0001-01-01')"], "rows": [[null]]}
+{"ok": true, "columns": ["datetime('9999-12-31 23:00','+2 hours','-3 hours')"], "rows": [["9999-12-31 22:00:00"]]}
+{"ok": true, "columns": ["datetime('9999-12-31 23:00','+2 hours','utc')"], "rows": [[null]]}
+{"ok": true, "columns": ["datetime('14:16:21-00:00','utc')"], "rows": [["2000-01-01 14:16:21"]]}
+{"ok": true, "columns": ["datetime('2024-01-01 14:16:21+00:00','utc')"], "rows": [["2024-01-01 14:16:21"]]}
+{"ok": true, "columns": ["datetime('2024-01-01 14:16:21Z','utc')"], "rows": [["2024-01-01 14:16:21"]]}
+{"ok": true, "columns": ["datetime('24:00','start of day')"], "rows": [["2000-01-01 00:00:00"]]}
+{"ok": true, "columns": ["datetime('2024-01-01 24:00','start of month')"], "rows": [["2024-01-01 00:00:00"]]}
+{"ok": true, "columns": ["datetime('2024-01-31 24:00','weekday 0')"], "rows": [["2024-02-04 00:00:00"]]}
+{"ok": true, "columns": ["datetime('2024-01-31 24:00','weekday 4')"], "rows": [["2024-02-01 00:00:00"]]}
+{"ok": true, "columns": ["datetime('2024-01-31 24:00+01:00','weekday 4')"], "rows": [["2024-02-01 23:00:00"]]}
+{"ok": true, "columns": ["datetime('24:00 +02:00')"], "rows": [["2000-01-01 22:00:00"]]}
+{"ok": true, "columns": ["datetime('24:00 +02:00','weekday 1')"], "rows": [["2000-01-03 00:00:00"]]}
+{"ok": true, "columns": ["datetime('24:00 +02:00','weekday 6')"], "rows": [["2000-01-08 00:00:00"]]}
+{"ok": true, "columns": ["datetime('24:00 +02:00','weekday 0')"], "rows": [["2000-01-02 00:00:00"]]}
+{"ok": true, "columns": ["datetime('24:00 +02:00','start of day')"], "rows": [["2000-01-01 00:00:00"]]}
+{"ok": true, "columns": ["datetime('2024-01-31 24:00','+1 day')"], "rows": [["2024-02-02 00:00:00"]]}
+{"ok": true, "columns": ["datetime('2024-01-01 12:00','+01:00 ')"], "rows": [["2024-01-01 13:00:00"]]}
+{"ok": true, "columns": ["date(253402300799, 'auto', '+1 day', 'start of month')"], "rows": [[null]]}
+{"ok": true, "columns": ["datetime(253402300800, 'ceiling', 'utc')"], "rows": [[null]]}
+{"ok": true, "columns": ["time('24:00', 'start of day')"], "rows": [["00:00:00"]]}
+{"ok": true, "columns": ["datetime('24:00', 'start of day')"], "rows": [["2000-01-01 00:00:00"]]}
+{"ok": true, "columns": ["datetime('14:16:21-00:00', 'utc')"], "rows": [["2000-01-01 14:16:21"]]}
+{"ok": true, "columns": ["time('-9999-12-31 15:59 +02:00', 'utc')"], "rows": [["23:00:00"]]}
+{"ok": true, "columns": ["datetime(5373485, 'subsec', 'utc', 'start of month')"], "rows": [[null]]}

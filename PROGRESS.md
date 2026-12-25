@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-25 06:40 UTC
+Updated: 2026-12-25 07:50 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (06:40 UTC 25 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (07:50 UTC 25 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,10 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 07:50 UTC (25 Dec) dates: a time zone in a modifier ('+01:00Z') is an error (NULL), what
+  goes past the years 0-9999 stays NULL, '24:00' and '…-00:00' as in sqlite3
+  (tools/probe_dates.py: 1.4 million answers in six time zones that SQLite 3.45 and
+  3.55 agree on, 0 differ). parser.c, parse_expr.c, jsonv.c and func_date.c are split.
 - 06:40 UTC (25 Dec) 700 hand-written statements over the whole of SQL and every keyword as
   a name in 32 places against sqlite3 (names of columns too): `x IN ((SELECT …))` is the
   query's rows, not its first value; columns of subqueries and WITH tables are called as
@@ -54,13 +58,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   negative first one in INSERT … ON CONFLICT, json_valid(x, 8) of a zero escape.
 - 00:40 UTC (25 Dec) exp/embed_queries-together merged as default (texts of waiting
   queries in one batch: embed_query_minilm 0.51 -> 0.32 ms, searches by text x1.3).
-- 00:20 UTC (25 Dec) everyday joins, in memory: the first rows of the table that
-  ORDER BY … LIMIT names lead (lead.c), and plain queries take the order of loops by
-  real sizes, too (joinown.c, join_sorted): posts with their number of comments, newest
-  20: 115 -> 0.9 ms (sqlite3 82); comments of posts with a condition: 11.5 -> 0.11 (14).
-  In a process per query a condition without an index finds its rows by a pass that
-  keeps none (cold_join.c): 29-70 -> 1-17 ms (0.9-14). ORDER BY n DESC, n: a repeated
-  term is dropped. tools/probe_cold_join.py --memory: 45,000 queries as sqlite3.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's
@@ -97,20 +94,22 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   follows real SQLite since 2026-12-19, digit for digit since 2026-12-24.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-25 01:50 UTC, reflection 48 (same run, 10 commits since the last).
-- Deep checks: full checking run 6388/6388, fuzzer 10 min (7,944 scripts, 0
-  problems), arm64, macOS, 35 methods, warnings: ok. small_limits.sh: three races in
-  the server (fixed); one failure under load was a test's limit of 10 ms.
-- Four bugs that lost or doubled rows in a day, all in code for a process per
-  statement (21-24 Dec), and all found by making a probe wider, not by tests: the
-  probe wrote no NULL into a column with a DEFAULT, deleted no last rows, had no
-  AUTOINCREMENT. A new path needs its probe to make every clause of the statement.
-- A check with one fixed seed proves little: the thread checker had run a dozen
-  times with seed 5 and never met the race that seed 9 and 16 show at once.
-- Gains: a second schema (orders, items) showed at once what the first one no longer
-  did: 20 of 55 queries slower than sqlite3 in a process each, none in memory.
-- Wasted: lead.c for joins in memory was written a day after the one for files,
-  though both choose the same rows: think of both when a plan is new.
-- Next: 1. a third schema (measurements over time, trees, text keys: done);
-  2. EXISTS over many outer rows in a file; 3. foreign keys' actions on stand-ins;
-  4. the server's sessions with the probes that now run on files.
+2026-12-25 07:45 UTC, reflection 49 (same run, 10 commits since the last).
+- Deep checks: full checking run 6388/6388, fuzzer 10 min (8,252 scripts, 0
+  problems), small_limits.sh, arm64, macOS, all methods: ok, but for one limit of
+  10 ms in a loaded machine. warnings.sh had three (a gcc 12 might have stopped at
+  them): fixed. It was not run after the last commits, and nothing said so.
+- Gains: changes in a process of their own (foreign keys, triggers, upserts, keys)
+  12-124 -> 0.2-2.8 ms, found by timing every kind of change once in a file.
+- Bugs were found where a probe did not look yet, again: rowids in upserts, WITHOUT
+  ROWID with triggers, `IN ((SELECT …))`, dates with zones in modifiers. 700
+  statements written by hand found as many kinds as 500,000 random ones: both are
+  needed (unittests/sql/all_*.sql, tools/compare.py).
+- Wasted: ~30 min making dates as SQLite 3.55 has them, though DEVELOPMENT.md ("Which
+  SQLite") says to ask 3.45, too; probe_dates.py now asks both and compares what they
+  agree on. Two gates at the same time garble their log.
+- Sources over 1,000 lines are split (parser, expressions, JSON paths, dates).
+- Next: 1. the other probes with random functions ask both SQLite versions; 2. what is
+  still slower than sqlite3 in a process of its own (EXISTS over many rows, a new
+  column with a DEFAULT, AVG over groups of a file); 3. full benchmark; 4. the server
+  under changes of the schema.

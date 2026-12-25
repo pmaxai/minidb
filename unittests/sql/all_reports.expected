@@ -1,0 +1,86 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "check_violation", "message": "CHECK constraint failed: bal >= 0", "line": 9, "column": 1, "hint": "table acc, constraint CHECK (bal >= 0); values: bal = -45"}}
+{"ok": true, "changes": 3}
+{"ok": false, "error": {"code": "check_violation", "message": "still money", "line": 11, "column": 1, "hint": "trigger acc_d on acc refused the row with RAISE; see its text in minidb_schema"}}
+{"ok": true, "columns": ["id"], "rows": [[3]]}
+{"ok": true, "columns": ["acc", "delta"], "rows": [[1, 10], [2, 20], [3, 0], [1, -5]]}
+{"ok": true, "columns": ["seq"], "rows": [[4]]}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "check_violation", "message": "FOREIGN KEY constraint failed", "line": 16, "column": 1, "hint": "a row of hist would have acc = 99, but acc has no such row by its column id: insert that first, or delete or change the row of hist"}}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["count(*)"], "rows": [[1]]}
+{"ok": true, "columns": ["id"], "rows": [[7]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name", "bal"], "rows": [["z", 20]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "name", "bal"], "rows": [[1, "z", 0], [2, "y", 2]]}
+{"ok": true, "columns": ["name", "bal"], "rows": [["y", 7]]}
+{"ok": true, "columns": ["name", "bal"], "rows": [["q", 1]]}
+{"ok": true, "columns": ["name", "bal", "(SELECT count(*) FROM hist WHERE acc = acc.id)"], "rows": [["q", 1, 2], ["y", 7, 2], ["z", 0, 3]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "name", "bal"], "rows": [[2, "y", 1007]]}
+{"ok": true, "columns": ["name"], "rows": [["z"], ["y*"], ["q"]]}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "no such trigger: nosuch", "line": 37, "column": 14, "hint": "triggers: acc_u, acc_i, acc_d, rich_i, rich_u, rich_d"}}
+{"ok": true, "columns": ["name", "tbl_name"], "rows": [["acc_d", "acc"], ["acc_i", "acc"], ["acc_u", "acc"], ["rich_d", "rich"], ["rich_i", "rich"], ["rich_u", "rich"]]}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.hist", "line": 40, "column": 1, "hint": "in trigger acc_u of acc: tables: acc, rich, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": true, "columns": ["name"], "rows": [["acc_d"], ["acc_i"], ["acc_u"], ["rich_d"], ["rich_i"], ["rich_u"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["id", "path"], "rows": [[1, "root"], [2, "root/a"], [4, "root/a/aa"], [5, "root/a/aa/aaa"], [3, "root/b"]]}
+{"ok": true, "columns": ["group_concat(id, '<')"], "rows": [["5<4<2<1"]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id", "up", "n"], "rows": [[1, null, "root"], [3, 1, "b"]]}
+{"ok": false, "error": {"code": "check_violation", "message": "FOREIGN KEY constraint failed", "line": 51, "column": 1, "hint": "a row of tree would have up = 1, but tree has no such row by its column id: insert that first, or delete or change the row of tree"}}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)"], "rows": [[3]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id"], "rows": [[3], [20], [21], [30], [32]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["m", "a", "b", "count(*)"], "rows": [["2024-01", 9, 2, 4], ["2024-02", 0, 7, 1]]}
+{"ok": true, "columns": ["d", "s", "run", "ma"], "rows": [["2024-01-01", 3, 3, 3.0], ["2024-01-02", 3, 6, 3.0], ["2024-01-03", 5, 11, 4.0], ["2024-02-01", 7, 18, 6.0]]}
+{"ok": true, "columns": ["k", "v", "pct"], "rows": [["a", 1, 11.11111111111111], ["a", 3, 33.333333333333336], ["a", 5, 55.55555555555556], ["b", 2, 22.22222222222222], ["b", 7, 77.77777777777777]]}
+{"ok": true, "columns": ["d", "k", "v"], "rows": [["2024-01-03", "a", 5], ["2024-02-01", "b", 7]]}
+{"ok": true, "columns": ["k", "max(v)", "d"], "rows": [["a", 5, "2024-01-03"], ["b", 7, "2024-02-01"]]}
+{"ok": true, "columns": ["week", "sum(v)"], "rows": [[null, 18]]}
+{"ok": true, "columns": ["days", "date('2024-01-31', '+1 month')", "strftime('%s', '2024-01-01') + 0"], "rows": [[31.0, "2024-03-02", 1704067200]]}
+{"ok": true, "columns": ["group_concat(k || ':' || v, ', ')"], "rows": [["b:9, a:9"]]}
+{"ok": true, "columns": ["d"], "rows": [["2024-01-01"], ["2024-01-02"]]}
+{"ok": true, "columns": ["d", "coalesce(sum(v), 0)"], "rows": [["2024-01-01", 3], ["2024-01-02", 3], ["2024-01-03", 5], ["2024-01-04", 0], ["2024-01-05", 0]]}
+{"ok": true, "columns": ["k", "k", "count(*)"], "rows": [["a", "b", 1]]}
+{"ok": true, "columns": ["k"], "rows": [["a"]]}
+{"ok": true, "columns": ["band", "count(*)"], "rows": [["low", 2], ["mid", 2], ["high", 1]]}
+{"ok": true, "columns": ["printf('%-5s|%5.1f|%03d', k, v, v)"], "rows": [["a    |  1.0|001"], ["b    |  2.0|002"]]}
+{"ok": true, "columns": ["sum(v) FILTER (WHERE k = 'a') * 1.0 / count(DISTINCT d)"], "rows": [[2.25]]}
+{"ok": true, "columns": ["v", "ntile(3) OVER (ORDER BY v)", "v - lag(v, 1, 0) OVER (ORDER BY v)"], "rows": [[1, 1, 1], [2, 1, 1], [3, 2, 1], [5, 2, 2], [7, 3, 2]]}
+{"ok": true, "columns": ["min(v)", "max(v)", "avg(v)", "median(v)"], "rows": [[1, 7, 3.6, 3.0]]}
+{"ok": true, "columns": ["percentile(v, 50)", "percentile_cont(v, 0.5)", "percentile_disc(v, 0.5)"], "rows": [[3.0, 3.0, 3.0]]}

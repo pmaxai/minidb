@@ -8,7 +8,7 @@
 #include "colindex.h"
 #include "embed.h"
 #include "func_json.h"
-#include "func_more.h"
+#include "datetime.h"
 #include "hub.h"
 #include "fts_file.h"
 #include "fts_index.h"

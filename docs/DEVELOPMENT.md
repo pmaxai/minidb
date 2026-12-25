@@ -88,9 +88,11 @@ probe_strings, probe_upsert).
 
 | Tool | Compares |
 |---|---|
+| `tools/compare.py FILE.sql [--bin B] [--messages]` | the statements of a file vs sqlite3: rows, their order, names of columns, errors (`unittests/sql/all_*.sql` are 560 of them written by hand over the whole of SQL) |
 | `tools/difftest.py [--seeds N]` | random tables and queries vs Python's sqlite3 |
 | `tools/funcdiff.py [SEED]` | random scalar function calls vs sqlite3 |
 | `tools/printfdiff.py [--n N] [--seed S]` | random `printf`/`format` specs and math/char functions vs sqlite3 (diffs Python cannot decode as UTF-8 are not real) |
+| `tools/probe_dates.py [--bin B] [--seed N] [--n N]` | date/time functions with odd values, modifiers and formats in six time zones; only the answers that two SQLite versions (this Python's and `/usr/bin/python3`'s) agree on are compared (in the gate) |
 | `tools/datediff.py [--n N] [--seed S]` | random time values and modifiers through the date/time functions vs sqlite3 |
 | `tools/probe_json_skim.py [--n N] [--seed S]` | texts that are nearly JSON (blanks, escapes, repeated keys, characters lost) through `json_extract`, `->`, `->>`, `json_valid` and `json_each` vs sqlite3 |
 | `tools/jsondiff.py [--n N] [--seed S]` | random documents, paths and edits through the JSON functions, `json_each`/`json_tree` (all columns) vs sqlite3 |

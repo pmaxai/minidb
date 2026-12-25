@@ -1749,6 +1749,13 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 00:20 UTC (25 Dec) everyday joins, in memory: the first rows of the table that
+  ORDER BY … LIMIT names lead (lead.c), and plain queries take the order of loops by
+  real sizes, too (joinown.c, join_sorted): posts with their number of comments, newest
+  20: 115 -> 0.9 ms (sqlite3 82); comments of posts with a condition: 11.5 -> 0.11 (14).
+  In a process per query a condition without an index finds its rows by a pass that
+  keeps none (cold_join.c): 29-70 -> 1-17 ms (0.9-14). ORDER BY n DESC, n: a repeated
+  term is dropped. tools/probe_cold_join.py --memory: 45,000 queries as sqlite3.
 - 22:50 UTC (24 Dec) four bugs in statements on tables that were not read yet (a
   process of its own, > 4096 rows): a transaction that deleted the last rows and then
   inserted replaced row 1 (since 21:40 UTC); INSERT OR REPLACE of a NULL that becomes
@@ -1891,6 +1898,25 @@ search, keyword index from the file, column indexes through writes).
 - 01:55 UTC (24 Dec) proposal merged as default: exp/vector_index-relsample (the
   estimate's sample relative to its lists' means: searches below recall 1
   x1.03-1.09, 200,000 rows now by groups, too).
+
+## Reflection 48
+2026-12-25 01:50 UTC, reflection 48 (same run, 10 commits since the last).
+- Deep checks: full checking run 6388/6388, fuzzer 10 min (7,944 scripts, 0
+  problems), arm64, macOS, 35 methods, warnings: ok. small_limits.sh: three races in
+  the server (fixed); one failure under load was a test's limit of 10 ms.
+- Four bugs that lost or doubled rows in a day, all in code for a process per
+  statement (21-24 Dec), and all found by making a probe wider, not by tests: the
+  probe wrote no NULL into a column with a DEFAULT, deleted no last rows, had no
+  AUTOINCREMENT. A new path needs its probe to make every clause of the statement.
+- A check with one fixed seed proves little: the thread checker had run a dozen
+  times with seed 5 and never met the race that seed 9 and 16 show at once.
+- Gains: a second schema (orders, items) showed at once what the first one no longer
+  did: 20 of 55 queries slower than sqlite3 in a process each, none in memory.
+- Wasted: lead.c for joins in memory was written a day after the one for files,
+  though both choose the same rows: think of both when a plan is new.
+- Next: 1. a third schema (measurements over time, trees, text keys: done);
+  2. EXISTS over many outer rows in a file; 3. foreign keys' actions on stand-ins;
+  4. the server's sessions with the probes that now run on files.
 
 ## Reflection 47
 2026-12-24 19:10 UTC, reflection 47 (same run, 9 commits since the last).

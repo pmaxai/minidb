@@ -66,7 +66,7 @@ static bool fn_compileoption_used(EvalCtx *ctx, const Expr *call, int argc, Valu
     return true;
 }
 
-/* RAISE(IGNORE), RAISE(ABORT | FAIL | ROLLBACK, message): in triggers only (parser.c). */
+/* RAISE(IGNORE), RAISE(ABORT | FAIL | ROLLBACK, message): in triggers only (parse_func.c). */
 static bool fn_raise(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
     (void)call;
     *out = v_null();

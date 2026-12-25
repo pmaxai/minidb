@@ -17,8 +17,6 @@ extern const FuncDef date_functions[];
 extern const size_t n_date_functions;
 /* "non-deterministic use of date() in …" (call->pure); false. */
 bool clock_error(const Expr *call, DbError *err);
-/* 'now' is read again from the next statement on (db_execute). */
-void datetime_statement_start(void);
 
 bool fn_printf(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out);
 

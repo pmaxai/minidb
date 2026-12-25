@@ -1,5 +1,7 @@
-/* Internal interface shared by the parser files (parse_expr.c for
- * expressions, parser.c for statements). Not used outside the parser.
+/* Internal interface shared by the parser files: parser.c (statements),
+ * parse_query.c, parse_dml.c, parse_ddl.c, parse_trigger.c; parse_expr.c
+ * (expressions), parse_func.c (function calls, CASE, CAST), parse_tokens.c
+ * (names, literals, types, errors). Not used outside the parser.
  *
  * Ownership: as in parser.h; everything is allocated in p->a. */
 #ifndef MINIDB_PARSE_INT_H
@@ -131,5 +133,29 @@ AlterTable *parse_alter(Parser *p);
 DropTable *parse_drop_table(Parser *p);
 CreateTable *parse_create_virtual(Parser *p);
 VecIndexDef *parse_vector_index(Parser *p);
+
+/* ---- shared by parser.c, parse_query.c and parse_dml.c ---- */
+void count_reads(const Parser *p);
+bool parse_indexed(Parser *p, const char **name, uint32_t *off);
+bool parse_changed_alias(Parser *p, const char **alias);
+bool parse_from(Parser *p, Select *s);
+bool parse_result_cols(Parser *p, ResultCol **out, int *nout);
+bool parse_with_list(Parser *p, Cte **out, int *nout);
+Update *parse_update(Parser *p);
+Delete *parse_delete(Parser *p);
+Insert *parse_insert(Parser *p, bool replace);
+bool parse_upserts(Parser *p, Insert *ins);
+
+/* ---- shared by parse_expr.c, parse_func.c and parse_tokens.c ---- */
+void too_deep(Parser *p);
+Expr *fin(Parser *p, Expr *e);
+bool blob_literal(Parser *p, const Token *t, Value *out);
+Token no_separators(Parser *p, Token t);
+bool integer_literal(const Token *t, Value *out);
+Value float_literal(const Token *t);
+bool is_two_pow63(const Token *t);
+Expr *parse_function(Parser *p, const Token *name_tok);
+Expr *parse_case(Parser *p);
+Expr *parse_cast(Parser *p);
 
 #endif

@@ -38,6 +38,7 @@ done << 'LIST'
 ./minidb-check probe_index_pick.py --rounds 8
 ./minidb-check probe_procs.py --rounds 5
 ./minidb probe_changes.py --steps 300
+./minidb probe_dates.py --n 20000
 ./minidb-check probe_changes.py --steps 80
 ./minidb probe_cold_cover.py --rounds 2
 ./minidb-check probe_cold_cover.py --rounds 1 --rows 5000

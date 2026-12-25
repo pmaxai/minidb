@@ -1,0 +1,89 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["a", "b", "c", "d"], "rows": [[1, "zz", 9.25, null]]}
+{"ok": true, "columns": ["a", "b", "c", "dd", "a+1"], "rows": [[2, "yy", 4.0, "two", 3]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["a", "b", "c", "d"], "rows": [[1, "zz", 9.25, null], [2, "yy", 4.0, "two"], [3, "q", null, 3], [4, "four", 4.0, {"blob": "0102"}]]}
+{"ok": true, "columns": ["a", "b", "c", "d", "x"], "rows": [[3, "q", null, 3, 3]]}
+{"ok": true, "columns": ["(1,2) < (1,3)", "(1,2) = (1,2)", "(1,NULL) = (1,2)", "(1,NULL) = (2,2)", "(2,1) > (1,NULL)"], "rows": [[1, 1, null, 0, 1]]}
+{"ok": true, "columns": ["a"], "rows": [[2], [4]]}
+{"ok": true, "columns": ["a"], "rows": [[1], [4]]}
+{"ok": true, "columns": ["a"], "rows": [[1], [2]]}
+{"ok": true, "columns": ["CASE (1,2) WHEN (1,2) THEN 'y' ELSE 'n' END"], "rows": [["y"]]}
+{"ok": true, "columns": ["1"], "rows": [[1]]}
+{"ok": true, "columns": ["column1", "column2"], "rows": [[1, 2], [3, 4]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'ORDER': syntax error", "line": 16, "column": 20, "hint": "VALUES takes no ORDER BY here: write SELECT * FROM (VALUES …) ORDER BY …"}}
+{"ok": true, "columns": ["column1", "column2"], "rows": [[1, 2], [3, 4]]}
+{"ok": true, "columns": ["v.column1 + v.column2"], "rows": [[3], [7]]}
+{"ok": true, "columns": ["y", "x"], "rows": [[4, 3], [2, 1]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'ORDER': syntax error", "line": 20, "column": 35, "hint": "VALUES takes no ORDER BY here: write SELECT * FROM (VALUES …) ORDER BY …"}}
+{"ok": true, "columns": ["'a' COLLATE NOCASE = 'A'", "'a' = 'A' COLLATE NOCASE", "'a' = 'A'"], "rows": [[1, 1, 0]]}
+{"ok": true, "columns": ["5 % 3", "-5 % 3", "5 % -3", "5.9 % 3.1", "5 % 0", "5 / 0", "5.0 / 0", "7 / 2", "-7 / 2"], "rows": [[2, -2, 2, 2.0, null, null, null, 3, -3]]}
+{"ok": true, "columns": ["1 || 2", "1 || NULL", "'a' || 1.0", "x'41' || 'b'", "typeof(x'41' || 'b')"], "rows": [["12", null, "a1.0", "Ab", "text"]]}
+{"ok": true, "columns": ["~5", "-(-5)", "+'5'", "- '5'", "-'abc'", "NOT 5", "NOT 0", "NOT NULL", "NOT 'abc'"], "rows": [[-6, 5, "5", -5, 0, 0, 1, null, 1]]}
+{"ok": true, "columns": ["1 << 2", "1 << 64", "1 << -1", "-1 >> 1", "256 >> 9", "1 << 63"], "rows": [[4, 0, 0, -1, 0, -9223372036854775808]]}
+{"ok": true, "columns": ["5 & 3", "5 | 3", "5 & NULL", "'5' & 3", "5.7 | 0"], "rows": [[1, 7, null, 1, 5]]}
+{"ok": true, "columns": ["1 = 1.0", "1 IS 1.0", "NULL IS NULL", "NULL = NULL", "1 IS NOT NULL", "1 IS NOT DISTINCT FROM 1", "NULL IS DISTINCT FROM 1"], "rows": [[1, 1, 1, null, 1, 1, 1]]}
+{"ok": true, "columns": ["1 IS TRUE", "0 IS FALSE", "2 IS TRUE", "NULL IS TRUE", "NULL IS NOT TRUE", "'a' IS FALSE"], "rows": [[1, 1, 1, 0, 1, 1]]}
+{"ok": true, "columns": ["3 BETWEEN 1 AND 5", "3 NOT BETWEEN 1 AND 5", "NULL BETWEEN 1 AND 2", "3 BETWEEN 4 AND NULL", "3 BETWEEN 1 AND NULL"], "rows": [[1, 0, null, 0, null]]}
+{"ok": true, "columns": ["1 IN ()", "1 NOT IN ()", "NULL IN ()", "NULL IN (1)", "1 IN (1,NULL)", "2 IN (1,NULL)", "2 NOT IN (1,NULL)"], "rows": [[0, 1, 0, null, 1, null, null]]}
+{"ok": true, "columns": ["'abc' LIKE 'A%'", "'abc' LIKE 'a_c'", "'a%c' LIKE 'a\\%c' ESCAPE '\\'", "'abc' LIKE 'a\\%c' ESCAPE '\\'", "NULL LIKE 'a'", "'ä' LIKE 'Ä'"], "rows": [[1, 1, 1, 0, null, 0]]}
+{"ok": true, "columns": ["'abc' GLOB 'a*'", "'abc' GLOB 'A*'", "'abc' GLOB 'a[bx]c'", "'abc' GLOB 'a[^b]c'", "'a]c' GLOB 'a[]]c'", "'a-c' GLOB 'a[a-]c'", "'abc' GLOB 'a?c'"], "rows": [[1, 0, 1, 0, 1, 1, 1]]}
+{"ok": true, "columns": ["like('a%','abc')", "glob('a*','abc')", "like('a!%','a%','!')"], "rows": [[1, 1, 1]]}
+{"ok": true, "columns": ["CAST('12abc' AS INTEGER)", "CAST('  12 ' AS INTEGER)", "CAST('1e3' AS INTEGER)", "CAST('1e3' AS NUMERIC)", "CAST('0x10' AS INTEGER)", "CAST(12.9 AS INTEGER)", "CAST(-12.9 AS INTEGER)"], "rows": [[12, 12, 1, 1000, 0, 12, -12]]}
+{"ok": true, "columns": ["CAST('1.0' AS NUMERIC)", "typeof(CAST('1.0' AS NUMERIC))", "typeof(CAST('1.5' AS NUMERIC))", "CAST(1e20 AS INTEGER)", "CAST('99999999999999999999' AS INTEGER)"], "rows": [[1, "integer", "real", 9223372036854775807, 9223372036854775807]]}
+{"ok": true, "columns": ["CAST(x'414243' AS TEXT)", "CAST('abc' AS BLOB)", "CAST(5 AS TEXT)", "CAST(5.0 AS TEXT)", "CAST(NULL AS INTEGER)", "CAST('abc' AS REAL)"], "rows": [["ABC", {"blob": "616263"}, "5", "5.0", null, 0.0]]}
+{"ok": true, "columns": ["0x10", "0XFF", "1e3", ".5", "5.", "1_000", "1_0.5_0", "'it''s'", "x'ab'", "X'AB'", "0x7fffffffffffffff", "0xffffffffffffffff"], "rows": [[16, 255, 1000.0, 0.5, 5.0, 1000, 10.5, "it's", {"blob": "ab"}, {"blob": "ab"}, 9223372036854775807, -1]]}
+{"ok": true, "columns": ["9223372036854775807 + 1", "9223372036854775807 * 2", "-9223372036854775808", "9223372036854775808", "-9223372036854775807 - 2"], "rows": [[9.223372036854776e+18, 1.8446744073709552e+19, -9223372036854775808, 9.223372036854776e+18, -9.223372036854776e+18]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 39, "column": 23, "hint": "a text stands in single quotes: 'nosuch'; in double quotes it is a name: columns of t: a, b, c, d"}}
+{"ok": true, "columns": ["a", "a", "a", "a", "a"], "rows": [[1, 1, 1, 1, 1]]}
+{"ok": true, "columns": ["a", "count(*)"], "rows": [[1, 4]]}
+{"ok": true, "columns": ["max(a)", "b"], "rows": [[4, "four"]]}
+{"ok": true, "columns": ["min(c)", "b"], "rows": [[4.0, "yy"]]}
+{"ok": true, "columns": ["b", "max(a)", "min(a)"], "rows": [["zz", 4, 1]]}
+{"ok": true, "columns": ["count(*) FILTER (WHERE a > 2)", "sum(a) FILTER (WHERE a < 0)", "group_concat(b, '-') FILTER (WHERE a <> 2)"], "rows": [[2, null, "zz-q-four"]]}
+{"ok": true, "columns": ["group_concat(b ORDER BY a DESC)", "string_agg(b, ';' ORDER BY b)", "group_concat(DISTINCT d)"], "rows": [["four,q,yy,zz", "four;q;yy;zz", "two,3,\u0001\u0002"]]}
+{"ok": true, "columns": ["total(a)", "sum(NULL)", "avg(a)", "count(c)", "count(DISTINCT b)"], "rows": [[10.0, null, 2.5, 3, 4]]}
+{"ok": true, "columns": ["k", "count(*)"], "rows": [[0, 2], [1, 2]]}
+{"ok": true, "columns": ["a % 2", "count(*)"], "rows": [[1, 2], [0, 2]]}
+{"ok": true, "columns": ["a % 2"], "rows": [[1], [0]]}
+{"ok": true, "columns": ["a"], "rows": [[2], [4], [1], [3]]}
+{"ok": true, "columns": ["a"], "rows": [[3], [1], [2], [4]]}
+{"ok": true, "columns": ["a"], "rows": [[1], [2], [3], [4]]}
+{"ok": true, "columns": ["a"], "rows": [[2], [3]]}
+{"ok": true, "columns": ["a"], "rows": [[2], [3]]}
+{"ok": true, "columns": ["a"], "rows": [[3], [4]]}
+{"ok": true, "columns": ["a"], "rows": [[1], [2]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "datatype mismatch", "line": 58, "column": 1, "hint": "expected an integer for LIMIT or OFFSET, found NULL"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "datatype mismatch", "line": 59, "column": 1, "hint": "expected an integer for LIMIT or OFFSET, found text"}}
+{"ok": true, "columns": ["a"], "rows": [[3]]}
+{"ok": true, "columns": ["a", "b"], "rows": [[4, "four"], [3, "q"], [2, "yy"], [1, "zz"]]}
+{"ok": true, "columns": ["a", "a"], "rows": [[1, 2], [1, 3], [2, 3]]}
+{"ok": true, "columns": ["a", "b", "c", "d"], "rows": [[1, "zz", 9.25, null]]}
+{"ok": true, "columns": ["a", "b", "c", "d", "z"], "rows": [[1, "zz", 9.25, null, 5]]}
+{"ok": true, "columns": ["a", "b", "c", "d", "z"], "rows": [[1, "zz", 9.25, null, 5], [2, "yy", 4.0, "two", null], [3, "q", null, 3, null], [4, "four", 4.0, {"blob": "0102"}, null]]}
+{"ok": true, "columns": ["a", "z", "b", "c", "d"], "rows": [[1, null, "zz", 9.25, null], [2, null, "yy", 4.0, "two"], [3, null, "q", null, 3], [4, null, "four", 4.0, {"blob": "0102"}]]}
+{"ok": true, "columns": ["a", "z", "b", "c", "d"], "rows": [[1, null, "zz", 9.25, null], [2, null, "yy", 4.0, "two"], [3, null, "q", null, 3], [4, null, "four", 4.0, {"blob": "0102"}], [7, 5, null, null, null]]}
+{"ok": true, "columns": ["a"], "rows": [[1]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[3]]}
+{"ok": true, "columns": ["(SELECT b FROM t WHERE a = 1)", "(SELECT b FROM t WHERE a = 99)", "(SELECT a FROM t ORDER BY a DESC)"], "rows": [["zz", null, 4]]}
+{"ok": true, "columns": ["EXISTS (SELECT 1 FROM t WHERE a = 1)", "NOT EXISTS (SELECT 1 FROM t WHERE a = 99)"], "rows": [[1, 1]]}
+{"ok": true, "columns": ["iif(a > 2, 'big', 'small')", "if(a > 2, 'big')", "iif(a=1,'x',a=2,'y','z')"], "rows": [["small", null, "x"], ["small", null, "y"], ["big", "big", "z"], ["big", "big", "z"]]}
+{"ok": true, "columns": ["coalesce(NULL, NULL, 3)", "ifnull(NULL, 4)", "nullif(3, 3)", "nullif(3, 4)", "max(1, 2, NULL)", "min(3, 1, 2)", "max('a', 1)"], "rows": [[3, 4, null, 3, null, 1, "a"]]}
+{"ok": true, "columns": ["CASE a WHEN 1 THEN 'one' WHEN 2 THEN 'two' END", "CASE WHEN a > 3 THEN 'x' ELSE a END"], "rows": [["one", 1], ["two", 2], [null, 3], [null, "x"]]}
+{"ok": true, "columns": ["abs(-5)", "abs('-5.5')", "abs('x')", "abs(NULL)", "sign(-3)", "sign(0.0)", "sign('x')", "round(2.5)", "round(-2.5)", "round(2.345, 2)", "round(5)", "round(1234.5, -2)"], "rows": [[5, 5.5, 0.0, null, -1, 0, null, 3.0, -3.0, 2.35, 5.0, 1235.0]]}
+{"ok": true, "columns": ["ceil(1.2)", "floor(-1.2)", "trunc(-1.7)", "ceiling(3)", "mod(7, 3)", "mod(-7.5, 2)", "pow(2, 10)", "power(2, 0.5)", "sqrt(2)", "sqrt(-1)", "exp(1)", "ln(10)", "log(100)", "log10(1000)", "log2(8)", "log(2, 8)", "pi()"], "rows": [[2.0, -2.0, -1.0, 3, 1.0, -1.5, 1024.0, 1.4142135623730952, 1.4142135623730952, null, 2.718281828459045, 2.302585092994046, 2.0, 3.0, 3.0, 3.0, 3.141592653589793]]}
+{"ok": true, "columns": ["sin(1)", "cos(1)", "tan(1)", "asin(1)", "acos(1)", "atan(1)", "atan2(1, 2)", "sinh(1)", "cosh(1)", "tanh(1)", "asinh(1)", "acosh(2)", "atanh(0.5)", "radians(180)", "degrees(pi())"], "rows": [[0.8414709848078965, 0.5403023058681398, 1.5574077246549023, 1.5707963267948966, 0.0, 0.7853981633974483, 0.4636476090008061, 1.1752011936438014, 1.5430806348152437, 0.7615941559557649, 0.881373587019543, 1.3169578969248166, 0.5493061443340548, 3.141592653589793, 180.0]]}
+{"ok": true, "columns": ["length('häß')", "length(x'0102')", "length(NULL)", "length(12345)", "octet_length('häß')", "unicode('ä')", "char(228, 65, 8364)", "hex('ä')", "hex(12)", "unhex('4142')", "unhex('41 42', ' ')", "unhex('4x')"], "rows": [[3, 2, null, 5, 5, 228, "äA€", "C3A4", "3132", {"blob": "4142"}, {"blob": "4142"}, null]]}
+{"ok": true, "columns": ["lower('ÄBC')", "upper('äbc')", "trim('  a ')", "trim('xxaxx', 'x')", "ltrim('xxaxx', 'x')", "rtrim('xxaxx', 'x')", "trim('abcba', 'ab')"], "rows": [["Äbc", "äBC", "a", "a", "axx", "xxa", "c"]]}
+{"ok": true, "columns": ["substr('hello', 2, 3)", "substr('hello', -3)", "substr('hello', 0)", "substr('hello', 0, 2)", "substr('hello', 2, -1)", "substr('hello', -2, 1)", "substring('hello', 2)", "substr(x'01020304', 2, 2)"], "rows": [["ell", "llo", "hello", "h", "h", "l", "ello", {"blob": "0203"}]]}
+{"ok": true, "columns": ["instr('hello', 'l')", "instr('hello', 'z')", "instr('hello', '')", "instr(x'010203', x'02')", "replace('hello', 'l', 'LL')", "replace('hello', '', 'x')", "concat('a', NULL, 1)", "concat_ws('-', 'a', NULL, 'b', 2)"], "rows": [[3, 0, 1, 2, "heLLLLo", "hello", "a1", "a-b-2"]]}
+{"ok": true, "columns": ["printf('%d|%5d|%-5d|%05d|%+d|%x|%X|%o|%c|%s|%10.3f|%e|%g|%%', 5, 5, 5, 5, 5, 255, 255, 8, 'abc', 'str', 3.14159, 12345.678, 0.0001)"], "rows": [["5|    5|5    |00005|+5|ff|FF|10|a|str|     3.142|1.234568e+04|0.0001|%"]]}
+{"ok": true, "columns": ["format('%,d %q %Q %w %10s|%-10s|%.2s %s', 1234567, 'it''s', 'it''s', 'a\"b', 'r', 'l', 'abc', NULL)"], "rows": [["1,234,567 it''s 'it''s' a\"\"b          r|l         |ab "]]}
+{"ok": true, "columns": ["quote('it''s')", "quote(NULL)", "quote(1.5)", "quote(x'ab')", "quote(5)", "quote(1e100)", "quote(0.1)"], "rows": [["'it''s'", "NULL", "1.5", "X'AB'", "5", "1.0e+100", "0.1"]]}
+{"ok": true, "columns": ["typeof(1)", "typeof(1.0)", "typeof('a')", "typeof(x'00')", "typeof(NULL)", "typeof(1+1.0)", "typeof(1/2)", "typeof('1'+1)"], "rows": [["integer", "real", "text", "blob", "null", "real", "integer", "integer"]]}
+{"ok": false, "error": {"code": "no_such_function", "message": "no such function: soundex", "line": 86, "column": 8, "hint": "no function with a similar name exists; check the name"}}
+{"ok": true, "columns": ["date('2024-02-29', '+1 year')", "date('2024-01-31', '+1 month')", "date('2024-01-31', '+1 month', 'floor')", "date('2024-01-31', '+1 month', 'ceiling')", "time('12:34:56', '+90 minutes')", "datetime('2024-01-01 00:00:00', '-1 second')"], "rows": [["2025-03-01", "2024-03-02", "2024-02-29", "2024-03-02", "14:04:56", "2023-12-31 23:59:59"]]}
+{"ok": true, "columns": ["date('2024-06-15', 'start of month')", "date('2024-06-15', 'start of year')", "date('2024-06-15', 'weekday 0')", "date('2024-06-15 13:00', 'start of day')", "julianday('2024-06-15')", "unixepoch('2024-06-15')", "datetime(1718409600, 'unixepoch')", "datetime(2460476.5)", "date(1718409600, 'auto')"], "rows": [["2024-06-01", "2024-01-01", "2024-06-16", "2024-06-15", 2460476.5, 1718409600, "2024-06-15 00:00:00", "2024-06-15 00:00:00", "2024-06-15"]]}
+{"ok": true, "columns": ["strftime('%Y-%m-%d %H:%M:%S %j %w %W %s %J %f %p %I %e %k %l %u %G %V %g %U %R %T %F %D %%', '2024-12-30 15:04:05.678')"], "rows": [[null]]}
+{"ok": true, "columns": ["timediff('2024-03-01', '2024-02-28')", "timediff('2023-01-01 12:00', '2024-02-28 13:30')", "strftime('%d/%m', 'now') IS NOT NULL", "date('bogus')", "date('2024-13-01')", "datetime('2024-01-01T10:00:00Z')", "datetime('2024-01-01 10:00:00+02:00')", "time('2024-01-01 10:00', 'subsec')"], "rows": [["+0000-00-02 00:00:00.000", "-0001-01-27 01:30:00.000", 1, null, null, "2024-01-01 10:00:00", "2024-01-01 08:00:00", "10:00:00.000"]]}

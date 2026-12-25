@@ -1,0 +1,97 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["name", "rn", "rank() OVER w", "dense_rank() OVER w", "percent_rank() OVER w", "cume_dist() OVER w", "ntile(2) OVER w"], "rows": [["Ann", 1, 5, 4, 1.0, 1.0, 2], ["Bob", 2, 4, 3, 0.75, 0.8, 2], ["Cid", 3, 2, 2, 0.25, 0.6, 1], ["Dee", 4, 2, 2, 0.25, 0.6, 1], ["Eve", 5, 1, 1, 0.0, 0.2, 1]]}
+{"ok": true, "columns": ["name", "lag(name) OVER o", "lag(name, 2, 'none') OVER o", "lead(sal) OVER o", "first_value(name) OVER o", "last_value(name) OVER o", "nth_value(name, 2) OVER o"], "rows": [["Ann", null, "none", 90.0, "Ann", "Ann", null], ["Bob", "Ann", "none", null, "Ann", "Bob", "Bob"], ["Cid", null, "none", 80.0, "Cid", "Cid", null], ["Dee", "Cid", "none", null, "Cid", "Dee", "Dee"], ["Eve", null, "none", null, "Eve", "Eve", null]]}
+{"ok": true, "columns": ["id", "s", "r", "g"], "rows": [[1, 190.0, 190.0, 2], [2, 270.0, 250.0, 3], [3, 250.0, 230.0, 3], [4, 230.0, 230.0, 3], [5, 150.0, 70.0, 1]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'EXCLUDE': syntax error", "line": 7, "column": 174, "hint": "expected ')', found 'EXCLUDE'"}}
+{"ok": true, "columns": ["dept", "sum(sal)", "rank() OVER (ORDER BY sum(sal) DESC)"], "rows": [[null, 70.0, 3], ["hr", 160.0, 2], ["it", 190.0, 1]]}
+{"ok": true, "columns": ["name", "n"], "rows": [["Ann", 1], ["Cid", 1], ["Eve", 1]]}
+{"ok": true, "columns": ["lvl", "tree"], "rows": [[0, "Ann"], [1, "..Bob"], [1, "..Cid"], [2, "....Dee"], [2, "....Eve"]]}
+{"ok": true, "columns": ["tree"], "rows": [["Ann"], ["..Bob"], ["....Eve"], ["..Cid"], ["....Dee"]]}
+{"ok": true, "columns": ["group_concat(x)"], "rows": [["1,3,2,6,4,5"]]}
+{"ok": true, "columns": ["x"], "rows": [[1], [2], [3], [4], [5]]}
+{"ok": true, "columns": ["a"], "rows": [[0], [1], [1], [2], [3], [5], [8], [13], [21], [34]]}
+{"ok": true, "columns": ["x", "y"], "rows": [[1, 2]]}
+{"ok": true, "columns": ["x + y"], "rows": [[3]]}
+{"ok": true, "columns": ["name", "sal"], "rows": [["Eve", 75.0]]}
+{"ok": true, "columns": ["id", "name", "dept", "sal", "boss", "hired"], "rows": [[5, "Eve", null, 75.0, 2, "2023-02-14"]]}
+{"ok": true, "columns": ["id", "name"], "rows": [[5, "Fay"], [6, "Gus"]]}
+{"ok": true, "columns": ["id", "sal"], "rows": [[2, 101.0], [3, 101.0], [4, 81.0]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: e.name", "line": 21, "column": 63, "hint": "did you mean 'emp'? tables in FROM: emp; did you mean 'name'? columns of emp: id, name, dept, sal, boss, hired"}}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id", "name", "dept", "sal", "boss", "hired"], "rows": [[1, "dup!", "it", 200.0, null, "2020-01-05"]]}
+{"ok": true, "columns": ["id", "name", "dept", "sal", "boss", "hired"], "rows": []}
+{"ok": true, "columns": ["id", "name", "dept", "sal", "boss", "hired"], "rows": [[1, "rep", null, null, null, null]]}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "not_null_violation", "message": "NOT NULL constraint failed: emp.name", "line": 27, "column": 1, "hint": "column emp.name of table emp cannot be NULL (value: null)"}}
+{"ok": true, "columns": ["id"], "rows": [[6]]}
+{"ok": true, "columns": ["dept", "names", "json_group_array(name)"], "rows": [[null, "rep2,rep,ok,Fay", "[\"rep\",\"rep2\",\"Fay\",\"ok\"]"], ["hr", "Dee,Cid", "[\"Cid\",\"Dee\"]"]]}
+{"ok": true, "columns": ["json_group_object(name, sal)"], "rows": [["{\"rep\":null,\"rep2\":null,\"Cid\":101.0,\"Dee\":81.0,\"Fay\":null,\"ok\":null}"]]}
+{"ok": true, "columns": ["json_group_array(json_object('n', name, 's', sal) ORDER BY id DESC)"], "rows": [["[{\"n\":\"Cid\",\"s\":101.0},{\"n\":\"rep2\",\"s\":null},{\"n\":\"rep\",\"s\":null}]"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["dept", "n", "avg sal"], "rows": [[null, 4, null], ["hr", 2, 91.0]]}
+{"ok": true, "columns": ["avg sal", "n"], "rows": [[91.0, 2]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["y", "x"], "rows": [["rep", 1], ["rep2", 2]]}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["id", "nm"], "rows": [[1, "rep"], [2, "rep2"]]}
+{"ok": true, "columns": ["id", "nm"], "rows": [[2, "rep2"], [1, "rep"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["a", "b", "c", "d"], "rows": [[3, 4, 7, "3-4"]]}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "generated_column", "message": "cannot write to generated column \"c\"", "line": 44, "column": 18, "hint": "g.c is computed from (a + b); write the columns it is computed from instead"}}
+{"ok": true, "columns": ["a", "b", "c", "d"], "rows": [[10, 2, 12, "10-2"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["a"], "rows": [[10]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "check_violation", "message": "cannot store TEXT value in INT column s.i", "line": 50, "column": 1, "hint": "s is a STRICT table: column i takes INT values (or NULL)"}}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["typeof(i)", "typeof(t)", "typeof(r)", "typeof(b)", "typeof(a)"], "rows": [["integer", "text", "real", "blob", "text"], ["integer", "text", "real", "blob", "integer"]]}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "check_violation", "message": "CHECK constraint failed: x > 0", "line": 54, "column": 1, "hint": "table ch, constraint CHECK (x > 0); values: x = 0"}}
+{"ok": false, "error": {"code": "check_violation", "message": "CHECK constraint failed: y < 10", "line": 55, "column": 1, "hint": "table ch, constraint CHECK (y < 10); values: y = 50"}}
+{"ok": false, "error": {"code": "check_violation", "message": "CHECK constraint failed: x < y", "line": 56, "column": 1, "hint": "table ch, constraint CHECK (x < y); values: x = 5, y = 4"}}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["x", "y"], "rows": [[null, 4], [3, 4]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["a", "b", "c"], "rows": [[1, 1, "y"], [1, 2, "X"]]}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: u.c", "line": 62, "column": 1, "hint": "table u already has a row with u.c = \"Y\""}}
+{"ok": true, "columns": ["cid", "name", "type", "notnull", "dflt_value", "pk"], "rows": [[0, "a", "INT", 0, null, 0], [1, "b", "INT", 0, null, 0], [2, "c", "TEXT", 0, null, 0]]}
+{"ok": true, "columns": ["name", "notnull", "pk"], "rows": [["a", 0, 0], ["b", 0, 0], ["c", 0, 0], ["d", 0, 0]]}
+{"ok": true, "columns": ["cid", "name", "type", "notnull", "dflt_value", "pk"], "rows": [[0, "id", "INTEGER", 0, null, 1], [1, "name", "TEXT", 1, null, 0], [2, "dept", "TEXT", 0, null, 0], [3, "sal", "REAL", 0, null, 0], [4, "boss", "INT", 0, null, 0], [5, "hired", "TEXT", 0, null, 0]]}
+{"ok": true, "columns": ["seq", "name", "unique", "origin", "partial"], "rows": [[0, "sqlite_autoindex_u_1", 1, "u", 0], [1, "sqlite_autoindex_u_2", 1, "u", 0]]}
+{"ok": true, "columns": ["seqno", "cid", "name"], "rows": [[0, 2, "c"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["user_version"], "rows": [[7]]}
+{"ok": true, "columns": ["application_id"], "rows": [[0]]}
+{"ok": true, "columns": ["type", "name", "tbl_name"], "rows": [["table", "ch", "ch"], ["table", "emp", "emp"], ["table", "g", "g"], ["index", "g_c", "g"], ["table", "s", "s"], ["index", "sqlite_autoindex_u_1", "u"], ["index", "sqlite_autoindex_u_2", "u"], ["table", "u", "u"], ["view", "v", "v"], ["view", "v2", "v2"]]}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE emp(id INTEGER PRIMARY KEY, name TEXT NOT NULL, dept TEXT, sal REAL, boss INT, hired TEXT)"], ["CREATE INDEX g_c ON g(c)"], ["CREATE VIEW v AS SELECT dept, count(*) AS n, avg(sal) \"avg sal\" FROM emp GROUP BY dept"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "not_null_violation", "message": "cannot add a NOT NULL column with default value NULL", "line": 76, "column": 27, "hint": "see the message; error codes are listed in docs/USAGE.md"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "error in table ch after drop column: no such column: y", "line": 77, "column": 28, "hint": "expected a column that no PRIMARY KEY, UNIQUE, index, CHECK on several columns, generated column or vector index uses, found 'y'"}}
+{"ok": true, "columns": ["aa", "b", "c", "z"], "rows": [[1, 1, "y", 5], [1, 2, "X", 5]]}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE \"uu\"(aa INT, b INT, c TEXT COLLATE NOCASE UNIQUE, z INT NOT NULL DEFAULT 5, UNIQUE(aa, b) ON CONFLICT REPLACE)"]]}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: nosuch", "line": 81, "column": 12, "hint": "tables: v2, emp, g, s, tt, uu, ch, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "table_exists", "message": "table emp already exists", "line": 83, "column": 14, "hint": "use CREATE TABLE IF NOT EXISTS, or DROP TABLE first"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)"], "rows": [[6]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["min(name)", "max(name)"], "rows": [["Cid", "rep2"]]}
+{"ok": true, "columns": ["changes()", "total_changes() > 5", "last_insert_rowid()"], "rows": [[6, 1, 3]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": []}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}

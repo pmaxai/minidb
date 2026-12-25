@@ -8,6 +8,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 _Noreturn void die(const char *msg);
 void *xmalloc(size_t n);

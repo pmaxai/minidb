@@ -143,8 +143,8 @@ static bool make_way(Db *db, InsertBuf *b, Insert *ins, const char *name, DbErro
     for (size_t x = 0; x < def->xindexes.len; x++) others |= def->xindexes.items[x].unique; /* (left to insert_store) */
     db->ret = NULL;
     for (size_t k = def->keys.len + 1; ok && k-- > 0;) { /* (the last: the rowid) */
-        TrigRow nw;
-        Own o;
+        TrigRow nw = {0};
+        Own o = {0};
         ok = new_row(db, b, b->rows.items[0], first, &nw, err) && own_open(db, name, false, &o, err);
         if (!ok) break;
         b->t = o.t;

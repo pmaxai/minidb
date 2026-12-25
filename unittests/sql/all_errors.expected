@@ -1,0 +1,101 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["id", "k", "v", "id", "aid", "v"], "rows": [[1, 10, "x", 1, 1, "p"], [1, 10, "x", 2, 1, "q"], [2, 20, "y", 3, 2, "r"]]}
+{"ok": true, "columns": ["id", "k", "v", "id:1", "aid", "v:1"], "rows": [[1, 10, "x", 1, 1, "p"], [1, 10, "x", 2, 1, "q"], [2, 20, "y", 3, 2, "r"]]}
+{"ok": true, "columns": ["id", "id:1", "v", "v:1"], "rows": [[1, 1, "x", "p"], [1, 2, "x", "q"]]}
+{"ok": true, "columns": ["id:1"], "rows": [[1], [2], [3]]}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["id", "id:1", "v", "v:1", "1", "1+1", "count(*)"], "rows": [[1, 1, "x", "p", 1, 2, 1], [1, 2, "x", "q", 1, 2, 1], [2, 3, "y", "r", 1, 2, 1]]}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE ct(\n  id INT,\n  \"id:1\" INT,\n  v TEXT,\n  \"v:1\" TEXT,\n  \"1\",\n  \"1+1\",\n  \"count(*)\"\n)"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "id:1", "a.v || b.v", "max(a.k, b.aid)"], "rows": [[1, 1, "xp", 10]]}
+{"ok": true, "columns": ["id", "k", "v", "aid", "v"], "rows": [[1, 10, "x", 1, "p"], [2, 20, "y", 1, "q"]]}
+{"ok": true, "columns": ["id", "k", "v", "id", "aid", "v"], "rows": [[1, 10, "x", 1, 1, "p"], [2, 20, "y", 2, 1, "q"]]}
+{"ok": true, "columns": ["id", "id", "id"], "rows": [[1, 1, 1], [2, 2, 2]]}
+{"ok": true, "columns": ["id", "k", "v", "aid"], "rows": []}
+{"ok": true, "columns": ["id", "k", "v", "aid"], "rows": [[1, 10, "x", null], [2, 20, "y", null]]}
+{"ok": true, "columns": ["count", "total", "mv", "m v"], "rows": [[2, 30, "y", "x"]]}
+{"ok": true, "columns": ["k + 1", "k+1", "k", "-k", "NOT k", "k IS NULL", "CASE k WHEN 10 THEN 1 END", "CAST(k AS TEXT)", "(SELECT max(id) FROM b)"], "rows": [[11, 11, 10, -10, 0, 0, 1, "10", 3], [21, 21, 20, -20, 0, 0, null, "20", 3]]}
+{"ok": true, "columns": ["w"], "rows": [["p"], ["q"], ["r"], ["x"], ["y"]]}
+{"ok": true, "columns": ["x"], "rows": [[1], [2], [10], [20]]}
+{"ok": true, "columns": ["a.id", "k"], "rows": [[1, 10], [2, 20]]}
+{"ok": true, "columns": ["k", "id"], "rows": [[1, 10], [2, 20]]}
+{"ok": true, "columns": ["z"], "rows": [[1]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: z", "line": 27, "column": 17, "hint": "did you mean 'k' or 'v'? columns of a: id, k, v"}}
+{"ok": true, "columns": ["z"], "rows": [[2]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 29, "column": 8, "hint": "columns of a: id, k, v"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: a.nosuch", "line": 30, "column": 8, "hint": "columns of a: id, k, v"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: x.id", "line": 31, "column": 8, "hint": "did you mean 'a'? tables in FROM: a; did you mean 'id'? columns of a: id, k, v"}}
+{"ok": false, "error": {"code": "ambiguous_column", "message": "ambiguous column name: id", "line": 32, "column": 8, "hint": "qualify the name: a.id, b.id"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: nosuch", "line": 33, "column": 15, "hint": "tables: vw, b, ct, a, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.nosuch", "line": 34, "column": 20, "hint": "tables: vw, b, ct, a, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: other.a", "line": 35, "column": 15, "hint": "tables: vw, b, ct, a, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": false, "error": {"code": "no_such_function", "message": "no such function: nosuch", "line": 36, "column": 8, "hint": "no function with a similar name exists; check the name"}}
+{"ok": false, "error": {"code": "wrong_argument_count", "message": "wrong number of arguments to function abs()", "line": 37, "column": 8, "hint": "abs() takes 1 argument"}}
+{"ok": false, "error": {"code": "wrong_argument_count", "message": "wrong number of arguments to function abs()", "line": 38, "column": 8, "hint": "abs() takes 1 argument"}}
+{"ok": false, "error": {"code": "wrong_argument_count", "message": "wrong number of arguments to function substr()", "line": 39, "column": 8, "hint": "substr() takes 2 to 3 arguments"}}
+{"ok": false, "error": {"code": "wrong_argument_count", "message": "wrong number of arguments to function count()", "line": 40, "column": 8, "hint": "count(*), count(x) or count(DISTINCT x); of several columns: SELECT count(*) FROM (SELECT DISTINCT a, b FROM t); count() takes one argument or *"}}
+{"ok": false, "error": {"code": "misuse_of_aggregate", "message": "misuse of aggregate function sum()", "line": 41, "column": 12, "hint": "an aggregate cannot take another aggregate; aggregate a subquery's result instead"}}
+{"ok": false, "error": {"code": "misuse_of_aggregate", "message": "misuse of aggregate function sum()", "line": 42, "column": 23, "hint": "aggregates are allowed in the SELECT list, HAVING and ORDER BY"}}
+{"ok": false, "error": {"code": "misuse_of_aggregate", "message": "aggregate functions are not allowed in the GROUP BY clause", "line": 43, "column": 26, "hint": "aggregates are allowed in the SELECT list, HAVING and ORDER BY"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "1st ORDER BY term out of range - should be between 1 and 3", "line": 44, "column": 26, "hint": "a number in ORDER BY or GROUP BY is the place of a result column, counted from 1"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "1st GROUP BY term out of range - should be between 1 and 3", "line": 45, "column": 26, "hint": "a number in ORDER BY or GROUP BY is the place of a result column, counted from 1"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "SELECTs to the left and right of UNION do not have the same number of result columns", "line": 46, "column": 24, "hint": "expected as many columns in every SELECT of UNION, INTERSECT and EXCEPT: add NULL AS name where one is missing"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "1st ORDER BY term does not match any column in the result set", "line": 47, "column": 49, "hint": "expected the name or the place of a result column: after UNION, INTERSECT or EXCEPT, ORDER BY sorts the result; put it into a subquery to sort by something else"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'UNION': syntax error", "line": 48, "column": 30, "hint": "expected end of statement, found 'UNION'"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'UNION': syntax error", "line": 49, "column": 26, "hint": "expected end of statement, found 'UNION'"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "sub-select returns 2 columns - expected 1", "line": 50, "column": 8, "hint": "expected a subquery with that many columns; as a value it has one: name the column wanted instead of *"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "sub-select returns 2 columns - expected 1", "line": 51, "column": 24, "hint": "expected a subquery with that many columns; as a value it has one: name the column wanted instead of *"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "sub-select returns 1 columns - expected 2", "line": 52, "column": 24, "hint": "expected a subquery with that many columns; as a value it has one: name the column wanted instead of *"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "row value misused", "line": 53, "column": 8, "hint": "a row value (a, b) can be compared with another of the same size or a subquery, tested with IN (SELECT …), or assigned with UPDATE … SET (a, b) = …"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "row value misused", "line": 54, "column": 8, "hint": "a row value (a, b) can be compared with another of the same size or a subquery, tested with IN (SELECT …), or assigned with UPDATE … SET (a, b) = …"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "row value misused", "line": 55, "column": 16, "hint": "a row value (a, b) can be compared with another of the same size or a subquery, tested with IN (SELECT …), or assigned with UPDATE … SET (a, b) = …"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "table a has 3 columns but 1 values were supplied", "line": 56, "column": 1, "hint": "expected 3 values per row, found 1; columns of a: id, k, v (to leave some out, name the others: INSERT INTO a (…))"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "3 values for 2 columns", "line": 57, "column": 1, "hint": "expected 2 values per row, found 3; the columns named: id, k"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "table a has no column named nosuch", "line": 58, "column": 15, "hint": "columns of a: id, k, v"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "all VALUES must have the same number of terms", "line": 59, "column": 33, "hint": "expected as many values in every row (…) of VALUES as in the first"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "table a has 3 columns but 2 values were supplied", "line": 60, "column": 15, "hint": "expected 3 values per row, found 2; columns of a: id, k, v (to leave some out, name the others: INSERT INTO a (…))"}}
+{"ok": false, "error": {"code": "primary_key_violation", "message": "UNIQUE constraint failed: a.id", "line": 61, "column": 1, "hint": "table a already has a row with a.id = 1"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: nosuch", "line": 62, "column": 13, "hint": "tables: vw, b, ct, a, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 63, "column": 14, "hint": "columns of a: id, k, v"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: nosuch", "line": 64, "column": 8, "hint": "tables: vw, b, ct, a, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "2 columns assigned 1 values", "line": 65, "column": 23, "hint": "give as many values as columns: SET (a, b) = (1, 2)"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "2 columns assigned 1 values", "line": 66, "column": 23, "hint": "expected as many values as columns: SET (a, b) = (1, 2) or = (SELECT x, y …)"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: nosuch", "line": 67, "column": 13, "hint": "tables: vw, b, ct, a, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": false, "error": {"code": "table_exists", "message": "table a already exists", "line": 68, "column": 14, "hint": "use CREATE TABLE IF NOT EXISTS, or DROP TABLE first"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "duplicate column name: X", "line": 69, "column": 14, "hint": "expected column names that differ (letter case does not count): rename or leave out one of them"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "table p2 has more than one primary key", "line": 70, "column": 32, "hint": "expected one PRIMARY KEY; for several columns write PRIMARY KEY (a, b) after the last column"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY", "line": 71, "column": 17, "hint": "expected INTEGER PRIMARY KEY AUTOINCREMENT, with the type INTEGER; ids count up without AUTOINCREMENT, too"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: nosuch", "line": 72, "column": 20, "hint": "tables: b, a, vw, ct, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 73, "column": 22, "hint": "columns of a: id, k, v"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "index_exists", "message": "index i1 already exists", "line": 75, "column": 14, "hint": "use CREATE INDEX IF NOT EXISTS, or DROP INDEX first"}}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: b.aid", "line": 76, "column": 21, "hint": "table b already has duplicate values in b.aid"}}
+{"ok": false, "error": {"code": "no_such_index", "message": "no such index: nosuch", "line": 77, "column": 12, "hint": "indexes: i1"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "use DROP TABLE to delete table a", "line": 78, "column": 11, "hint": "a is a table, not a view"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "use DROP VIEW to delete view vw", "line": 79, "column": 12, "hint": "vw is a view, not a table"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "object name reserved for internal use: sqlite_x", "line": 80, "column": 14, "hint": "names may not start with sqlite_; choose another one"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 82, "column": 20, "hint": "columns of a: id, k, v"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.nosuch", "line": 84, "column": 35, "hint": "tables: b, a, vw, ct, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "cannot create INSTEAD OF trigger on table: a", "line": 85, "column": 40, "hint": "expected BEFORE or AFTER: INSTEAD OF is for views"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "cannot create AFTER trigger on view: vw", "line": 86, "column": 35, "hint": "expected INSTEAD OF: a view has no rows of its own to change"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "duplicate column name: k", "line": 87, "column": 26, "hint": "expected column names that differ (letter case does not count): rename or leave out one of them"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "cannot add a PRIMARY KEY or UNIQUE column", "line": 88, "column": 26, "hint": "add the column without the constraint, then CREATE UNIQUE INDEX on it; a new PRIMARY KEY needs a new table"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "cannot add a PRIMARY KEY or UNIQUE column", "line": 89, "column": 26, "hint": "add the column without the constraint, then CREATE UNIQUE INDEX on it; a new PRIMARY KEY needs a new table"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "cannot drop PRIMARY KEY column: \"id\"", "line": 90, "column": 27, "hint": "expected a column that no PRIMARY KEY, UNIQUE, index, CHECK on several columns, generated column or vector index uses, found 'id'"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: \"nosuch\"", "line": 91, "column": 27, "hint": "columns of a: id, k, v"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: \"nosuch\"", "line": 92, "column": 29, "hint": "columns of a: id, k, v"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "duplicate column name: v", "line": 93, "column": 34, "hint": "expected a name no other column of a has, found 'v'"}}
+{"ok": false, "error": {"code": "table_exists", "message": "there is already another table or index with this name: b", "line": 94, "column": 25, "hint": "use CREATE TABLE IF NOT EXISTS, or DROP TABLE first"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: nosuch", "line": 95, "column": 13, "hint": "tables: vw, b, ct, a, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": false, "error": {"code": "transaction_error", "message": "cannot commit - no transaction is active", "line": 96, "column": 1, "hint": "COMMIT without BEGIN"}}
+{"ok": false, "error": {"code": "transaction_error", "message": "cannot rollback - no transaction is active", "line": 97, "column": 1, "hint": "ROLLBACK without BEGIN"}}
+{"ok": false, "error": {"code": "transaction_error", "message": "no such savepoint: nosuch", "line": 98, "column": 9, "hint": "no savepoint is open; create one with SAVEPOINT name"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "transaction_error", "message": "cannot start a transaction within a transaction", "line": 100, "column": 1, "hint": "a transaction is already open; COMMIT or ROLLBACK it first"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "near '','': syntax error", "line": 117, "column": 17, "hint": "expected end of statement, found '',''"}}
