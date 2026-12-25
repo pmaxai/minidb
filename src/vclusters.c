@@ -82,6 +82,9 @@ void vclusters_make(Table *t, int col) {
 void vectors_loaded(Db *db) {
     Table *t = catalog_find(&db->catalog, db->loaded);
     const size_t n = t ? t->rows.len : 0, added = db->loaded_rows;
+    const bool again = db->behind && strcmp(db->behind, db->loaded) == 0;
+    const bool bulk = n >= MIN_ROWS && (added >= MIN_ROWS || added * 8 >= n);
+    db->behind_bulk = bulk || (again && db->behind_bulk);
     free(db->behind);
     db->behind = db->loaded;
     db->loaded = NULL;
@@ -93,7 +96,6 @@ void vectors_loaded(Db *db) {
         cache_end();
         return;
     }
-    const bool bulk = n >= MIN_ROWS && (added >= MIN_ROWS || added * 8 >= n);
     bool vectors = false;
     for (int c = 0; n && c < t->ncols; c++) {
         if (t->cols[c].vec_dims <= 0) continue;
@@ -105,11 +107,15 @@ void vectors_loaded(Db *db) {
     cache_end();
 }
 
-void vectors_idle(Db *db) {
-    Table *t = db->behind ? catalog_find(&db->catalog, db->behind) : NULL;
-    free(db->behind);
+void vectors_idle(Db *db, bool (*stop)(void *), void *ud) {
+    char *behind = db->behind;
+    Table *t = behind ? catalog_find(&db->catalog, behind) : NULL;
     db->behind = NULL;
-    if (!t || t->rows.len < MIN_ROWS || t->partial || t->origin) return;
+    if (!t || t->rows.len < MIN_ROWS || t->partial || t->origin) {
+        free(behind);
+        db->behind_bulk = false;
+        return;
+    }
     CacheSet *cs = cache_peek(t);
     for (int c = 0; cs && c < t->ncols; c++) {
         if (t->cols[c].vec_dims <= 0) continue;
@@ -117,8 +123,21 @@ void vectors_idle(Db *db) {
         vindex_sync(db, cs, t, c);
         struct Ivf *ix = *cache_ivf(cs, place(c));
         if (ix) ivf_sync(ix, t, c);
+        /* (lists of a bulk load that no index has taken yet: what an index
+         * of the default method would measure first, while nobody waits) */
+        const char *name, *method;
+        const bool measure = ix && db->behind_bulk && vindex_numbers_idle() && !db->hub && !db->in_txn &&
+                             !vindex_find(db, t, c, false, &name, &method);
+        const bool went_on = !measure || (!(stop && stop(ud)) && vindex_measure(t, c, ix, stop, ud));
         cache_build_unlock(cs);
+        if (!went_on) { /* (input came: again when there is time) */
+            db->behind = behind;
+            behind = NULL;
+            break;
+        }
     }
+    if (behind) db->behind_bulk = false;
+    free(behind);
     cache_end();
 }
 

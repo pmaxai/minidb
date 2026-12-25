@@ -3,7 +3,7 @@ Updated: 2026-12-25 05:30 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
-Proposals: exp/index_numbers-idle ready since 04:15 UTC 25 Dec (review next); first_use-ahead merged as default 02:20 UTC
+Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
 Last run: unfinished: this run is still working (05:30 UTC 25 Dec); everything so far is pushed and passed the gate
 
 ## Status
@@ -22,6 +22,9 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 06:10 UTC (25 Dec) exp/index_numbers-idle merged as default (CREATE VECTOR INDEX after a
+  bulk load and a pause: 43 -> 1.4 ms at 200,000 rows). Fix: escapes in the keys of JSON
+  paths and of `->` as in sqlite3.
 - 05:30 UTC (25 Dec) what a change starts, in a process of its own: foreign keys'
   actions, triggers, upserts, UPDATEs of unique columns and commands of keyword tables
   no longer read their tables whole (12-124 -> 0.4-2.8 ms, sqlite3 0.3-4). Fixes: rowids given
@@ -66,14 +69,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   crashed; INSERT … SELECT from such a table stored damaged texts if a foreign key or
   a trigger ran a statement between. tools/probe_cold_write.py has transactions,
   foreign keys, FROM; unittests/file tests several processes on one file.
-- 18:20 UTC (24 Dec) joins and lookups of a process per query (cold_join.c, lead.c,
-  cold_index.c): ORDER BY … LIMIT of a join, also with GROUP BY, begins with the
-  first rows of the table it orders by (200,000 posts: 38-295 -> 0.1-3 ms), counts
-  from an index's entries, indexes stored again when a few hundred changes all over
-  the table made them old (every lookup read the table: 20-100 -> 2-3 ms). Fixes:
-  LEFT JOIN p … WHERE p.x IS NULL, ORDER BY … LIMIT along an old index; JSON of
-  1000 levels, Inf / QNaN / SNaN, json_error_position() as sqlite3.
-  tools/probe_cold_join.py. exp/vector_scan-prepared dropped (a shift of work).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

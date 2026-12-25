@@ -46,6 +46,8 @@ done << 'LIST'
 ./minidb-check probe_embed_queries.py --rounds 2
 ./minidb probe_first_use.py --rounds 3
 ./minidb-check probe_first_use.py --rounds 1
+./minidb index_numbers_same.py --rounds 3
+./minidb-check index_numbers_same.py --file --rounds 1
 ./minidb-check fuzz_file.py --rounds 100
 ./minidb probe_cold_kept.py --rounds 2
 ./minidb-check probe_cold_kept.py --rounds 1

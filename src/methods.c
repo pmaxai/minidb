@@ -29,6 +29,8 @@ static const MethodInfo methods[] = {
     {"vector_text", "printf", "a vector's numbers written by the C library: one snprintf per number in a row, up to nine snprintf and strtod per number in a text"},
     {"first_use", "ahead", "what a table's first statements would have to make is there before them: rows appended in rowid order are known to be in order from the first row on, and the column copies of large tables are made when no input has come for 100 ms after rows changed"},
     {"first_use", "lazy", "the first lookup by rowid reads every row to see whether they are in order, and the first statement that filters or groups by a column makes its copy"},
+    {"index_numbers", "idle", "what CREATE VECTOR INDEX of the default method measures on the lists of a bulk load (the estimate's numbers, ivf_rank's slacks) is measured when no input has come for 100 ms after the load; the index, or the first search below recall 1, takes them over"},
+    {"index_numbers", "create", "CREATE VECTOR INDEX measures them, or the first search that needs them"},
     {"distance", "scalar_f64", "reference loop in 64-bit floats"},
     {"distance", "avx2_f64", "AVX2 + FMA, 4 doubles per register"},
     {"distance", "avx512_f32b", "avx2_f32b with 16 lanes (AVX-512F), blocks of 64; when the processor has AVX-512"},

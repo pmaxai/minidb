@@ -71,7 +71,7 @@ Each area: one small interface, a method registry (methods.c), `MINIDB_<AREA>` s
 
 - `vector_index`: `ivf_rank` (default) / `ivf_est` / `ivf` / `ivf_probe` / `flat`; the first four share lists, building and upkeep.
 - `vector_scan`: `clusters` (default) / `sq8` (int8 copy, rigorous bounds, a 4-bit copy read first on VNNI processors) / `f32`.
-- `filter_scan`: `columns` (colcache.c) / `rows`. `distance`: `DistanceMethod` (distance.h; f32 blocks summed in f64 by default). `first_use`: `ahead` (default: column copies made in idle time, exec.c db_idle) / `lazy`.
+- `filter_scan`: `columns` (colcache.c) / `rows`. `distance`: `DistanceMethod` (distance.h; f32 blocks summed in f64 by default). `first_use`: `ahead` (default: column copies made in idle time, exec.c db_idle) / `lazy`. `index_numbers`: `idle` (default: vclusters.c vectors_idle) / `create`.
 - `embed`: `bert_amx8` (default) / `bert_int8` (what it is without AMX) / `bert_amx` / `bert_f32` / `_1thread` / `_erff`. `embed_queries`: `together` (default, embed_ahead.c: texts of waiting statements in one batch) / `single`.
 - `statements`: `batched` (default: `ahead`, answers of a run written in batches, pipeline.c) / `ahead` (ahead.c + pipeline.c) / `parallel` (pipeline.c) / `serial`.
 - `row_write`: `cells` (default, store_write.c) / `values`.

@@ -224,7 +224,7 @@ void db_idle(Db *db, int fd) {
     if (db->hub) hub_settle(db);
     struct pollfd p = {.fd = fd, .events = POLLIN};
     if (poll(&p, 1, MOMENT) != 0) return;
-    if (db->behind) vectors_idle(db);
+    if (db->behind) vectors_idle(db, input_waits, &p);
     if (db->index_built && !db->in_txn && poll(&p, 1, 0) == 0) store_save_indexes(db, input_waits, &p);
     if (copies && !db->in_txn && poll(&p, 1, 0) == 0) {
         const int64_t at = db->total_changes;

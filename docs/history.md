@@ -1749,6 +1749,14 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 18:20 UTC (24 Dec) joins and lookups of a process per query (cold_join.c, lead.c,
+  cold_index.c): ORDER BY … LIMIT of a join, also with GROUP BY, begins with the
+  first rows of the table it orders by (200,000 posts: 38-295 -> 0.1-3 ms), counts
+  from an index's entries, indexes stored again when a few hundred changes all over
+  the table made them old (every lookup read the table: 20-100 -> 2-3 ms). Fixes:
+  LEFT JOIN p … WHERE p.x IS NULL, ORDER BY … LIMIT along an old index; JSON of
+  1000 levels, Inf / QNaN / SNaN, json_error_position() as sqlite3.
+  tools/probe_cold_join.py. exp/vector_scan-prepared dropped (a shift of work).
 - 16:30 UTC (24 Dec) exp/commits-wide merged as default (INSERTs of many rows or of
   texts that wait share a sync: vec_index_insert 0.056 -> 0.041 s, embed_docs_potion
   0.051 -> 0.041). Aggregates and GROUP BY keys that are computed (products, CASE,
