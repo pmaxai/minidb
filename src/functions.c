@@ -65,9 +65,19 @@ static bool fn_coalesce(EvalCtx *ctx, const Expr *call, int argc, Value *argv, V
     return true;
 }
 
+/* The collation that min, max and nullif compare with: the first argument's
+ * that has one. */
+static int args_collation(const Expr *call) {
+    for (int i = 0; i < call->nargs; i++) {
+        const int c = expr_own_collation(call->args[i]);
+        if (c >= 0) return c;
+    }
+    return COLL_BINARY;
+}
+
 static bool fn_nullif(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
     UNUSED_ARGS;
-    bool eq = argv[0].type != VT_NULL && argv[1].type != VT_NULL && value_compare(argv[0], argv[1]) == 0;
+    bool eq = argv[0].type != VT_NULL && argv[1].type != VT_NULL && value_compare_coll(argv[0], argv[1], args_collation(call)) == 0;
     *out = eq ? v_null() : argv[0];
     return true;
 }
@@ -110,11 +120,10 @@ static bool fn_length(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Val
     case VT_NULL: *out = v; break;
     case VT_BLOB: *out = v_int(v.n); break;
     case VT_VECTOR: *out = v_int(v.n); break;
-    case VT_TEXT: { /* characters before the first NUL, as SQLite */
-        const char *z = v.n ? memchr(v.u.s, 0, v.n) : NULL;
-        *out = v_int((int64_t)utf8_length(v.u.s, z ? (uint32_t)(z - v.u.s) : v.n));
+    case VT_TEXT: /* characters before the first NUL, as SQLite */
+        v = value_to_nul(v);
+        *out = v_int((int64_t)utf8_length(v.u.s, v.n));
         break;
-    }
     default: {
         Value t = value_to_text(ctx->arena, v);
         *out = v_int(t.n);
@@ -164,7 +173,7 @@ static bool fn_substr(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Val
         *out = v_null();
         return true;
     }
-    if (!blob) x = value_to_text(ctx->arena, x);
+    if (!blob) x = value_to_nul(value_to_text(ctx->arena, x));
     int64_t len = blob ? (int64_t)x.n : (int64_t)utf8_length(x.u.s, x.n);
     int64_t p1 = value_as_int_arg(argv[1]);
     /* without a length: SQLite's length limit (1e9), not "infinite", so a
@@ -219,7 +228,7 @@ static bool do_trim(EvalCtx *ctx, int argc, Value *argv, Value *out, int mode) {
         return true;
     }
     Value x = value_to_text(ctx->arena, argv[0]);
-    Value set = argc > 1 ? value_to_text(ctx->arena, argv[1]) : v_text(" ", 1);
+    const Value set = argc > 1 ? value_to_nul(value_to_text(ctx->arena, argv[1])) : v_text(" ", 1);
     size_t start = 0, end = x.n;
     for (;;) {
         if (!(mode & 1) || start >= end) break;
@@ -284,7 +293,7 @@ static bool fn_replace(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Va
         return true;
     }
     Value y = value_to_text(ctx->arena, argv[1]);
-    if (y.n == 0) {
+    if (y.n == 0 || !y.u.s[0]) {
         *out = value_to_text(ctx->arena, argv[0]); /* as text, like SQLite */
         return true;
     }
@@ -400,13 +409,13 @@ static bool fn_round(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Valu
     int64_t n = argc > 1 ? value_as_int_arg(argv[1]) : 0;
     if (n < 0) n = 0;
     if (n > 30) n = 30;
-    if (n == 0 && fabs(r) < 9223372036854775807.0) {
-        double t = (double)(int64_t)(fabs(r) + 0.5);
-        *out = v_real(r < 0 ? -t : t);
+    if (!(fabs(r) < 4503599627370496.0)) { /* (2^52: no digits behind the point from here on) */
+        *out = v_real(r);
         return true;
     }
-    if (fabs(r) >= 4503599627370496.0 || isnan(r) || isinf(r)) {
-        *out = v_real(r);
+    if (n == 0) {
+        double t = (double)(int64_t)(fabs(r) + 0.5);
+        *out = v_real(r < 0 ? -t : t);
         return true;
     }
     double v;
@@ -459,6 +468,7 @@ static bool fn_quote(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Valu
     } else if (x.type == VT_REAL && isinf(x.u.r)) {
         sb_puts(&sb, x.u.r < 0 ? "-9.0e+999" : "9.0e+999");
     } else if (x.type == VT_TEXT) {
+        x = value_to_nul(x);
         sb_putc(&sb, '\'');
         for (uint32_t i = 0; i < x.n; i++) {
             if (x.u.s[i] == '\'') sb_putc(&sb, '\'');
@@ -475,16 +485,17 @@ static bool fn_quote(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Valu
     return true;
 }
 
-static bool minmax(int argc, Value *argv, Value *out, int sign) {
+static bool minmax(const Expr *call, int argc, Value *argv, Value *out, int sign) {
     if (any_null(argc, argv)) {
         *out = v_null();
         return true;
     }
     /* Ties as in SQLite's minmaxFunc: min() takes the later of equal
      * values, max() keeps the earlier (min(0.0, 0) is 0, max(0.0, 0) 0.0). */
+    const int coll = args_collation(call);
     Value best = argv[0];
     for (int i = 1; i < argc; i++) {
-        int c = value_compare(argv[i], best) * sign;
+        int c = value_compare_coll(argv[i], best, coll) * sign;
         if (c > 0 || (c == 0 && sign < 0)) best = argv[i];
     }
     *out = best;
@@ -493,14 +504,12 @@ static bool minmax(int argc, Value *argv, Value *out, int sign) {
 
 static bool fn_min(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
     (void)ctx;
-    (void)call;
-    return minmax(argc, argv, out, -1);
+    return minmax(call, argc, argv, out, -1);
 }
 
 static bool fn_max(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
     (void)ctx;
-    (void)call;
-    return minmax(argc, argv, out, 1);
+    return minmax(call, argc, argv, out, 1);
 }
 
 bool vector_of_text(EvalCtx *ctx, Expr *from, Value v, Value *out, DbError *err) {

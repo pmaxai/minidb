@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-25 07:50 UTC
+Updated: 2026-12-25 08:17 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (07:50 UTC 25 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (08:17 UTC 25 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,11 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 08:17 UTC (25 Dec) functions on odd values, against what SQLite 3.45 and 3.55 agree on
+  (tools/two_sqlites.py; probe_exprs, probe_printf, probe_json: 2 million answers): min,
+  max and nullif compare with the first collation among their arguments; quote, substr,
+  unhex, trim's characters and replace stop at a zero byte; ceil('5.0') stays 5.0;
+  round() above 2^52; `x IN ()` does not compute x; ESCAPE is checked before NULLs.
 - 07:50 UTC (25 Dec) dates: a time zone in a modifier ('+01:00Z') is an error (NULL), what
   goes past the years 0-9999 stays NULL, '24:00' and '…-00:00' as in sqlite3
   (tools/probe_dates.py: 1.4 million answers in six time zones that SQLite 3.45 and
@@ -56,8 +61,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   1,480): first rows that pass a condition, OFFSET by position, many rowids in one pass
   through the tree, conditions while rows are decoded. Fixes: the number after a
   negative first one in INSERT … ON CONFLICT, json_valid(x, 8) of a zero escape.
-- 00:40 UTC (25 Dec) exp/embed_queries-together merged as default (texts of waiting
-  queries in one batch: embed_query_minilm 0.51 -> 0.32 ms, searches by text x1.3).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

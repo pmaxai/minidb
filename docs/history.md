@@ -1749,6 +1749,8 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 00:40 UTC (25 Dec) exp/embed_queries-together merged as default (texts of waiting
+  queries in one batch: embed_query_minilm 0.51 -> 0.32 ms, searches by text x1.3).
 - 00:20 UTC (25 Dec) everyday joins, in memory: the first rows of the table that
   ORDER BY … LIMIT names lead (lead.c), and plain queries take the order of loops by
   real sizes, too (joinown.c, join_sorted): posts with their number of comments, newest

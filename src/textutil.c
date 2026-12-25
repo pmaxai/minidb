@@ -168,7 +168,10 @@ bool like_match(const char *pat, size_t pn, const char *s, size_t sn, uint32_t e
                 i = j;
                 continue;
             }
-            if (esc && pc == esc && q < pn) pc = utf8_next(pat, pn, &q);
+            if (esc && pc == esc) {
+                if (q >= pn) return false; /* (nothing after it to stand for itself) */
+                pc = utf8_next(pat, pn, &q);
+            }
             if (fold(pc) == fold(sc)) {
                 p = q;
                 i = j;

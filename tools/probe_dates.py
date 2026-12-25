@@ -3,16 +3,17 @@
 right, odd and broken ones, against sqlite3, in some time zones (as constants
 and over a table's column). SQLite changed many odd cases from version to
 version (docs/DEVELOPMENT.md, "Which SQLite"): only what the sqlite3 modules
-of this Python and of --old agree on is compared.
-usage: python3 tools/probe_dates.py [--bin BIN] [--seed N] [--n N] [--old /usr/bin/python3]"""
-import argparse, json, os, random, sqlite3, subprocess, sys, time
+of two versions agree on is compared (tools/two_sqlites.py).
+usage: python3 tools/probe_dates.py [--bin BIN] [--seed N] [--n N]"""
+import argparse, os, random, sys, time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import two_sqlites
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--bin", default="./minidb")
 ap.add_argument("--seed", type=int, default=5)
 ap.add_argument("--n", type=int, default=6000)
-ap.add_argument("--old", default="/usr/bin/python3")
-ap.add_argument("--answers", action="store_true", help=argparse.SUPPRESS)
 opt = ap.parse_args()
 r = random.Random(opt.seed)
 ZONES = ["UTC", "America/New_York", "Europe/Berlin", "Asia/Kolkata", "Australia/Lord_Howe", "Pacific/Apia"]
@@ -86,48 +87,16 @@ def call():
     return "%s(%s)" % (f, ", ".join(args))
 
 
-def norm(v):
-    return "%.13e" % (v + 0.0) if isinstance(v, float) else v
-
-
-def answers(stmts):
-    db, out = sqlite3.connect(":memory:"), []
-    for s in stmts:
-        try: out.append([[norm(v) for v in row] for row in db.execute(s).fetchall()])
-        except sqlite3.Error as e: out.append("error")
-    return out
-
-
-if opt.answers:  # (the other Python's part)
-    json.dump(answers(json.load(sys.stdin)), sys.stdout)
-    sys.exit()
-bad = total = same = 0
+bad = 0
 for zone in ZONES:
     os.environ["TZ"] = zone
-    time.tzset()
     stmts = ["SELECT " + call() for _ in range(opt.n // len(ZONES))]
     rows = ["(%d, %s, %s)" % (i, value(), modifier()) for i in range(200)]
-    first = len(stmts)
     stmts += ["CREATE TABLE t(i INTEGER PRIMARY KEY, v, m)", "INSERT INTO t VALUES " + ", ".join(rows)]
     for a in ("date", "time", "datetime", "julianday", "unixepoch"):
-        stmts += ["SELECT i, %s(v), %s(v, m), %s(m) FROM t ORDER BY i" % (a, b, a) for b in ("datetime", "julianday")]
-    out = subprocess.run([opt.bin, "--json"], input=("".join(s + ";\n" for s in stmts)).encode(), capture_output=True).stdout.decode().splitlines()
-    if len(out) != len(stmts): sys.exit("%s: %d answers to %d statements" % (zone, len(out), len(stmts)))
-    refs = answers(stmts)
-    if os.path.exists(opt.old):
-        old = json.loads(subprocess.run([opt.old, __file__, "--answers"], input=json.dumps(stmts), capture_output=True, text=True).stdout)
-    else:
-        old = refs
-    for k, (s, line, ref, ref_old) in enumerate(zip(stmts, out, refs, old)):
-        d = json.loads(line)
-        got = [[norm(v) for v in row] for row in d.get("rows", [])] if d["ok"] else "error"
-        lines = [(s, ref, ref_old, got)] if k < first or "error" in (ref, ref_old, got) else [(s + " -- " + rows[i], *x) for i, x in enumerate(zip(ref, ref_old, got))]
-        for what, new, before, mine in lines:
-            total += 1
-            if new != before: continue
-            same += 1
-            if new == mine: continue
-            bad += 1
-            if bad <= 15: print("%s: %s\n   sqlite3 %s\n   minidb  %s" % (zone, what, str(new)[:200], str(mine)[:200]))
-print("%d answers, %d of them the same in both versions, %d differ" % (total, same, bad))
+        stmts += ["SELECT i, v, m, %s(v), %s(v, m), %s(m) FROM t ORDER BY i" % (a, b, a) for b in ("datetime", "julianday")]
+    print(zone, end=": ", flush=True)
+    time.tzset()
+    bad += two_sqlites.compare(opt.bin, stmts)
+print("%d differ" % bad)
 sys.exit(bad > 0)

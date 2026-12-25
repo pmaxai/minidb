@@ -16,11 +16,12 @@
 /* sqlite3_value_numeric_type: text that is a whole number becomes it;
  * anything else that is not a number gives VT_NULL here (the functions
  * then answer NULL). */
-static Value numeric_arg(EvalCtx *ctx, Value v) {
+static Value numeric_arg(Value v) {
     if (v.type == VT_INT || v.type == VT_REAL) return v;
     if (v.type != VT_TEXT) return v_null();
-    Value n = apply_affinity(ctx->arena, v, AFF_NUMERIC);
-    return n.type == VT_INT || n.type == VT_REAL ? n : v_null();
+    bool whole = false;
+    const Value n = text_to_number(v.u.s, v.n, &whole); /* ('5.0' stays a REAL) */
+    return whole ? n : v_null();
 }
 
 /* sqlite3_result_double: NaN is NULL. */
@@ -30,8 +31,8 @@ static Value real_result(double r) {
 
 typedef double (*Math1)(double);
 
-static bool math1(EvalCtx *ctx, Value a, Value *out, Math1 f) {
-    Value v = numeric_arg(ctx, a);
+static bool math1(Value a, Value *out, Math1 f) {
+    Value v = numeric_arg(a);
     *out = v.type == VT_NULL ? v_null() : real_result(f(v.type == VT_INT ? (double)v.u.i : v.u.r));
     return true;
 }
@@ -40,7 +41,7 @@ static bool math1(EvalCtx *ctx, Value a, Value *out, Math1 f) {
     static double m_##name(double x) { return expr; }                                     \
     static bool fn_##name(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) { \
         UNUSED_ARGS;                                                                        \
-        return math1(ctx, argv[0], out, m_##name);                                          \
+        return math1(argv[0], out, m_##name);                                          \
     }
 
 MATH1(sqrt, sqrt(x))
@@ -62,8 +63,8 @@ MATH1(radians, x * (M_PI / 180.0))
 
 typedef double (*Math2)(double, double);
 
-static bool math2(EvalCtx *ctx, Value a, Value b, Value *out, Math2 f) {
-    Value x = numeric_arg(ctx, a), y = numeric_arg(ctx, b);
+static bool math2(Value a, Value b, Value *out, Math2 f) {
+    Value x = numeric_arg(a), y = numeric_arg(b);
     if (x.type == VT_NULL || y.type == VT_NULL) {
         *out = v_null();
         return true;
@@ -74,17 +75,17 @@ static bool math2(EvalCtx *ctx, Value a, Value b, Value *out, Math2 f) {
 
 static bool fn_pow(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
     UNUSED_ARGS;
-    return math2(ctx, argv[0], argv[1], out, pow);
+    return math2(argv[0], argv[1], out, pow);
 }
 
 static bool fn_atan2(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
     UNUSED_ARGS;
-    return math2(ctx, argv[0], argv[1], out, atan2);
+    return math2(argv[0], argv[1], out, atan2);
 }
 
 static bool fn_mod(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
     UNUSED_ARGS;
-    return math2(ctx, argv[0], argv[1], out, fmod);
+    return math2(argv[0], argv[1], out, fmod);
 }
 
 static bool fn_pi(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
@@ -95,8 +96,8 @@ static bool fn_pi(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *
 }
 
 /* ceil, floor, trunc: integers stay integers. */
-static bool round_fn(EvalCtx *ctx, Value a, Value *out, Math1 f) {
-    Value v = numeric_arg(ctx, a);
+static bool round_fn(Value a, Value *out, Math1 f) {
+    Value v = numeric_arg(a);
     if (v.type == VT_INT) *out = v;
     else if (v.type == VT_REAL) *out = real_result(f(v.u.r));
     else *out = v_null();
@@ -105,24 +106,24 @@ static bool round_fn(EvalCtx *ctx, Value a, Value *out, Math1 f) {
 
 static bool fn_ceil(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
     UNUSED_ARGS;
-    return round_fn(ctx, argv[0], out, ceil);
+    return round_fn(argv[0], out, ceil);
 }
 
 static bool fn_floor(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
     UNUSED_ARGS;
-    return round_fn(ctx, argv[0], out, floor);
+    return round_fn(argv[0], out, floor);
 }
 
 static bool fn_trunc(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
     UNUSED_ARGS;
-    return round_fn(ctx, argv[0], out, trunc);
+    return round_fn(argv[0], out, trunc);
 }
 
 /* log(x) = log10, log(b, x) = ln x / ln b; ln, log10, log2. x ≤ 0 (or a
  * base whose ln is ≤ 0) gives NULL, as SQLite's logFunc. */
-static bool log_fn(EvalCtx *ctx, int argc, Value *argv, Value *out, int kind) {
+static bool log_fn(int argc, Value *argv, Value *out, int kind) {
     *out = v_null();
-    Value v = numeric_arg(ctx, argv[0]);
+    Value v = numeric_arg(argv[0]);
     if (v.type == VT_NULL) return true;
     double x = v.type == VT_INT ? (double)v.u.i : v.u.r;
     if (!(x > 0.0)) return true;
@@ -141,18 +142,18 @@ static bool log_fn(EvalCtx *ctx, int argc, Value *argv, Value *out, int kind) {
 }
 
 static bool fn_log(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
-    (void)call;
-    return log_fn(ctx, argc, argv, out, 10);
+    UNUSED_ARGS;
+    return log_fn(argc, argv, out, 10);
 }
 
 static bool fn_ln(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
-    (void)call;
-    return log_fn(ctx, argc, argv, out, 0);
+    UNUSED_ARGS;
+    return log_fn(argc, argv, out, 0);
 }
 
 static bool fn_log2(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
-    (void)call;
-    return log_fn(ctx, argc, argv, out, 2);
+    UNUSED_ARGS;
+    return log_fn(argc, argv, out, 2);
 }
 
 /* char(c, …): code points to UTF-8 (out of range → U+FFFD). */
@@ -264,7 +265,7 @@ static bool fn_concat_ws(EvalCtx *ctx, const Expr *call, int argc, Value *argv, 
 /* sign(x): -1, 0, +1 for numbers (and numeric text), else NULL. */
 static bool fn_sign(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
     UNUSED_ARGS;
-    Value v = numeric_arg(ctx, argv[0]);
+    Value v = numeric_arg(argv[0]);
     if (v.type == VT_INT) *out = v_int(v.u.i > 0 ? 1 : v.u.i < 0 ? -1 : 0);
     else if (v.type == VT_REAL) *out = v_int(v.u.r > 0 ? 1 : v.u.r < 0 ? -1 : 0);
     else *out = v_null();
@@ -293,8 +294,8 @@ static bool fn_unhex(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Valu
     UNUSED_ARGS;
     *out = v_null();
     if (argv[0].type == VT_NULL || (argc > 1 && argv[1].type == VT_NULL)) return true;
-    Value h = value_to_text(ctx->arena, argv[0]);
-    Value ign = argc > 1 ? value_to_text(ctx->arena, argv[1]) : v_text("", 0);
+    const Value h = value_to_nul(value_to_text(ctx->arena, argv[0]));
+    const Value ign = argc > 1 ? value_to_nul(value_to_text(ctx->arena, argv[1])) : v_text("", 0);
     char *b = arena_alloc_raw(ctx->arena, h.n / 2 + 1);
     size_t nb = 0;
     const unsigned char *z = (const unsigned char *)h.u.s, *end = z + h.n;

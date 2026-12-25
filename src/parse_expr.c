@@ -324,9 +324,11 @@ static Expr *parse_prefix_in(Parser *p) {
         db_error_hint(p->err, "-0x8000000000000000 has no integer value; write -9223372036854775808");
         return NULL;
     }
-    if (op == OP_NEG && a->kind == EX_LITERAL && a->pow63) {
-        a->pow63 = false;
-        a->lit = v_int(INT64_MIN);
+    Expr *num = a;
+    while (num->kind == EX_COLLATE) num = num->a; /* (binds tighter) */
+    if (op == OP_NEG && num->kind == EX_LITERAL && num->pow63) {
+        num->pow63 = false;
+        num->lit = v_int(INT64_MIN);
         a->off = t.off;
         return a;
     }
@@ -335,6 +337,27 @@ static Expr *parse_prefix_in(Parser *p) {
     e->a = a;
     e->end = a->end;
     return e;
+}
+
+static bool has_call(const Expr *e) {
+    if (!e) return false;
+    if (e->kind == EX_FUNC || has_call(e->a) || has_call(e->b) || has_call(e->c)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (has_call(e->args[i])) return true;
+    }
+    return false;
+}
+
+/* x [NOT] IN (): no (yes), whatever x is. As in SQLite x is not computed; a
+ * function in it still has to be one. */
+static Expr *in_nothing(Parser *p, Expr *x, bool neg) {
+    Expr *e = new_expr(p, EX_LITERAL, x->off);
+    e->lit = v_int(neg);
+    e->end = p->prev.off + p->prev.n;
+    if (!has_call(x)) return e;
+    Expr *both = make_binary(p, neg ? OP_OR : OP_AND, e, x);
+    if (both) both->end = p->prev.off + p->prev.n;
+    return both;
 }
 
 /* IN, LIKE/GLOB, BETWEEN after the left operand (and an optional NOT). */
@@ -393,6 +416,7 @@ static Expr *parse_special(Parser *p, Expr *left, bool neg) {
         if (args.len) memcpy(e->args, args.items, sizeof(Expr *) * args.len);
         vec_free(&args);
         if (failed(p)) return NULL;
+        if (!e->nargs) return in_nothing(p, left, neg);
         if ((e->rown = row_width(left))) { /* (a, b) IN ((1, 2), (3, 4)) */
             for (int i = 0; i < e->nargs; i++) {
                 Expr *xs[2] = {left, e->args[i]};

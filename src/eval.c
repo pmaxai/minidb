@@ -588,19 +588,19 @@ static bool eval_between(EvalCtx *ctx, const Expr *e, Value *out) {
 }
 
 bool like_values(EvalCtx *ctx, Value a, Value pat, const Value *escape, bool glob, uint32_t off, Value *out) {
+    uint32_t esc_cp = 0;
+    if (escape && escape->type != VT_NULL) { /* (looked at first: an error also where the answer is NULL) */
+        const Value esc = value_to_nul(value_to_text(ctx->arena, *escape));
+        size_t i = 0;
+        if (esc.n) esc_cp = utf8_next(esc.u.s, esc.n, &i);
+        if (esc.n == 0 || i != esc.n) return db_error(ctx->err, "syntax_error", off, "ESCAPE expression must be a single character");
+    }
     if (a.type == VT_NULL || pat.type == VT_NULL || (escape && escape->type == VT_NULL)) {
         *out = v_null();
         return true;
     }
     a = value_to_text(ctx->arena, a);
     pat = value_to_text(ctx->arena, pat);
-    uint32_t esc_cp = 0;
-    if (escape) {
-        const Value esc = value_to_text(ctx->arena, *escape);
-        size_t i = 0;
-        esc_cp = utf8_next(esc.u.s, esc.n, &i);
-        if (esc.n == 0 || i != esc.n) return db_error(ctx->err, "syntax_error", off, "ESCAPE expression must be a single character");
-    }
     *out = v_int(glob ? glob_match(pat.u.s, pat.n, a.u.s, a.n) : like_match(pat.u.s, pat.n, a.u.s, a.n, esc_cp));
     return true;
 }

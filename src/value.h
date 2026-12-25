@@ -11,6 +11,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "arena.h"
 #include "strbuf.h"
@@ -61,6 +62,12 @@ Value value_copy(Arena *a, Value v);
  * (leading/trailing spaces allowed). Returns VT_INT or VT_REAL.
  * *whole is set to true if the entire text was a well-formed number. */
 Value text_to_number(const char *s, size_t n, bool *whole);
+/* The text up to its first NUL: where SQLite's functions on C strings stop. */
+static inline Value value_to_nul(Value t) {
+    const char *z = t.n ? memchr(t.u.s, 0, t.n) : NULL;
+    if (z) t.n = (uint32_t)(z - t.u.s);
+    return t;
+}
 /* Decimal number at the start of s[0..n) ([+-]digits[.digits][e[+-]digits],
  * also ".5" and "5.") to the nearest double, rounded exactly as strtod
  * rounds it (exact 128-bit fast path, strtod for the rest). Returns the

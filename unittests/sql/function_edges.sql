@@ -1,0 +1,25 @@
+-- functions on zero bytes, odd escapes, IN (), collations of min, max and nullif (where SQLite 3.45 and 3.55 agree)
+SELECT nosuch IN ();
+SELECT nosuch NOT IN ();
+SELECT count(*) IN ();
+SELECT abs(-9223372036854775808) IN ();
+SELECT replace('a'||char(0)||'b', char(0), 'x'), replace('a'||char(0)||'b', 'b', 'x'), instr('a'||char(0)||'b', 'b'), hex(upper('a'||char(0)||'b')), printf('%s|', 'a'||char(0)||'b'), hex('a'||char(0)||'b'), hex(trim('a'||char(0)||' ')), concat('a'||char(0)||'b', 'c');
+SELECT 'a%b' LIKE 'a\%b' ESCAPE '\', 'a' LIKE 'a\' ESCAPE '\', 'a\' LIKE 'a\' ESCAPE '\', 'a\' LIKE '%\' ESCAPE '\', 'ab' LIKE 'a%' ESCAPE '%', 'a%' LIKE 'a%%' ESCAPE '%', 'a_' LIKE 'a__' ESCAPE '_', 'ab' LIKE 'a_' ESCAPE '_';
+SELECT unhex('4142'||char(0)||'zz'), unhex('41 42', ' '), unhex('41', char(0)||'x');
+SELECT quote('a'||char(0)||'b');
+SELECT substr('a'||char(0)||'b', 1), substr('a'||char(0)||'b', 3), substr('a'||char(0)||'b', -1), length(substr('a'||char(0)||'b', 1, 3));
+SELECT ceil('5.0'), typeof(ceil('5.0')), floor(' 7 '), typeof(floor('1e2')), trunc('0x10'), ceil(x'35'), typeof(ceil('9223372036854775808'));
+CREATE TABLE c(a TEXT COLLATE NOCASE, b TEXT, n INTEGER);
+INSERT INTO c VALUES ('b', 'B', 1), ('A', 'b', 2), ('x', 'X', 3);
+SELECT max(a, 'C'), max('C', a), max(b, a), max(a, b), min('a', 'B' COLLATE NOCASE), min('B' COLLATE NOCASE, 'a'), nullif(a, b), nullif(b, a), nullif('B', a), nullif(upper(b), a), max(n, a, 'C'), max(upper('c'), a||'', a) FROM c;
+SELECT max(CAST(a AS TEXT), 'C'), max(+a, 'C'), max(a||'', 'C'), max((SELECT a FROM c LIMIT 1), 'C') FROM c;
+SELECT min(a), max(a), min(b), max(b), max(a||'') FROM c;
+SELECT a FROM c ORDER BY max(a, 'C');
+SELECT iif(a = 'B', 1, 0), CASE a WHEN 'B' THEN 1 ELSE 0 END, CASE 'B' WHEN a THEN 1 ELSE 0 END, a IN ('B'), 'B' IN (a), a BETWEEN 'A' AND 'B' FROM c;
+SELECT instr(a, 'B'), a LIKE 'B', a GLOB 'B', replace(a, 'B', 'z'), a || 'x' = 'BX' FROM c;
+SELECT format('%#5.0e|%#*.0c|%*c|%05c|%.3c|%5.3c|%-5cX|%cX', 1.0, 300, 'ab', 4, 'ä', 'x', 'y', 'z', 'q', '');
+SELECT length(format('%*c', 200, 'x')), length(format('%*s', 200, 'x')), length(format('%*d', 200, 5)), length(format('%*.0c', 200, 'x')), length(format('%.*c', 200, 'x'));
+SELECT json_patch(NULL, '{a'), json_patch('{"a":1}', NULL);
+SELECT like('a', NULL, 'xy');
+SELECT like(0, FALSE, FALSE), -9223372036854775808 COLLATE RTRIM, max('b', upper('c'));
+SELECT round(9007199254740991), round(-4503599627370497), round(4503599627370495.5), round(4503599627370496), round(-0.5), round(2.5);

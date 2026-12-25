@@ -82,20 +82,19 @@ nested too deep", is the older "too many levels of trigger recursion" here.
 Told earlier than in SQLite, on purpose: an index on `date('now')` or
 `'localtime'` is refused when it is made (SQLite: with the first row), an
 unknown collation when it is parsed, and `"Ann"` where no column has the name
-is an error with a hint (SQLite takes it as a text). So the `*diff.py` tools below
-report a few differences with 3.55 (datediff, jsondiff, funcdiff, printfdiff,
-probe_strings, probe_upsert).
+is an error with a hint (SQLite takes it as a text). So the probes of functions (probe_exprs, probe_printf,
+probe_json, probe_dates) ask both through `tools/two_sqlites.py` and compare what
+3.45 and 3.55 agree on; probe_upsert reports a few differences with 3.55.
 
 | Tool | Compares |
 |---|---|
 | `tools/compare.py FILE.sql [--bin B] [--messages]` | the statements of a file vs sqlite3: rows, their order, names of columns, errors (`unittests/sql/all_*.sql` are 560 of them written by hand over the whole of SQL) |
 | `tools/difftest.py [--seeds N]` | random tables and queries vs Python's sqlite3 |
-| `tools/funcdiff.py [SEED]` | random scalar function calls vs sqlite3 |
-| `tools/printfdiff.py [--n N] [--seed S]` | random `printf`/`format` specs and math/char functions vs sqlite3 (diffs Python cannot decode as UTF-8 are not real) |
+| `tools/probe_exprs.py [--bin B] [--seed N] [--n N] [--depth N] [--only TEXT]` | random expressions over every scalar function and operator, on literals and on a table's columns, with odd values (ends of the ranges, texts like numbers, blobs, NULLs, zero bytes): what two SQLite versions agree on (`tools/two_sqlites.py`; in the gate) |
+| `tools/probe_printf.py [--bin B] [--seed N] [--n N]` | random `printf`/`format` formats and arguments, against both versions (in the gate) |
 | `tools/probe_dates.py [--bin B] [--seed N] [--n N]` | date/time functions with odd values, modifiers and formats in six time zones; only the answers that two SQLite versions (this Python's and `/usr/bin/python3`'s) agree on are compared (in the gate) |
-| `tools/datediff.py [--n N] [--seed S]` | random time values and modifiers through the date/time functions vs sqlite3 |
 | `tools/probe_json_skim.py [--n N] [--seed S]` | texts that are nearly JSON (blanks, escapes, repeated keys, characters lost) through `json_extract`, `->`, `->>`, `json_valid` and `json_each` vs sqlite3 |
-| `tools/jsondiff.py [--n N] [--seed S]` | random documents, paths and edits through the JSON functions, `json_each`/`json_tree` (all columns) vs sqlite3 |
+| `tools/probe_json.py [--bin B] [--seed N] [--n N]` | the JSON functions, `json_each` and `json_tree` on random documents (JSON5, broken, escapes, JSONB), paths and edits, against both versions (in the gate) |
 | `tools/row_write_same.py`, `row_write_load.py` | area `row_write`: every test script and random loads written with both methods, files compared byte for byte (in the gate); a bulk load with its COMMIT timed apart |
 | `tools/method_ab.py AREA METHOD METHOD [-n N] [--only NAMES]` | tests/bench.py with two methods of an area in turn |
 | `tools/embed_query_ab.py [-n N] [--models potion,minilm] NAME=BIN[,VAR=VALUE] …` | the timed part of `embed_query_<model>` for several programs or methods in turn, in ms with four digits (tests/bench.py rounds to 0.1) |

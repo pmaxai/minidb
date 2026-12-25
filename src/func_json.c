@@ -504,13 +504,17 @@ static bool fn_json_patch(EvalCtx *ctx, const Expr *call, int argc, Value *argv,
     (void)argc;
     bool n0, n1;
     Jv *target = arg_json(ctx, call, argv[0], &n0);
-    if (!n0 && !target) return false;
-    Jv *patch = arg_json(ctx, call, argv[1], &n1);
-    if (!n1 && !patch) return false;
-    if (n0 || n1) {
+    if (n0) { /* (whatever the patch is) */
         *out = v_null();
         return true;
     }
+    if (!target) return false;
+    Jv *patch = arg_json(ctx, call, argv[1], &n1);
+    if (n1) {
+        *out = v_null();
+        return true;
+    }
+    if (!patch) return false;
     *out = json_result(ctx, call, merge_patch(ctx->arena, target, patch));
     return true;
 }
