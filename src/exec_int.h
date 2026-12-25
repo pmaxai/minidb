@@ -128,6 +128,7 @@ struct Db {
     char *behind;                 /* one with rows that its vector indexes do not have yet, maybe (vectors_idle) */
     size_t loaded_rows;           /* … and how many (vectors_loaded) */
     bool index_built;             /* an index was made that the file does not have (store_save_indexes) */
+    int64_t copies_at;            /* total_changes when the column copies were last made ahead (db_idle) */
     struct IvfFile *ivf_file;     /* what searches of cold tables read last (vec_cold.c), … */
     uint64_t ivf_file_uid;        /* … of the index data with this uid */
     uint64_t new_defs;            /* table_for_def */

@@ -130,6 +130,12 @@ bool colcache_views(Table *t, const int *cols, int n, ColView *out);
  * columns, made now on all cores in one pass over the rows, so that the
  * first filtered search does not wait for them (vclusters.c). */
 void colcache_loaded(Table *t);
+/* Area first_use, method ahead: the copies of t's number and text columns
+ * (8 at most), made on this thread a few blocks at a time while nobody
+ * waits; stop (may be NULL) is asked between them and ends the work when
+ * it says true (what is made stays). True when all are up to date, or will
+ * not be made (too large, no memory). */
+bool colcache_ahead(Table *t, bool (*stop)(void *), void *ud);
 /* colcache_view only when that reads few rows: the copy is up to date,
  * or calls without a change of the table in between have wanted it for an
  * eighth of the rows (then it is brought up to date); false otherwise

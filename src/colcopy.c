@@ -524,3 +524,40 @@ void colcache_loaded(Table *t) {
     cache_build_unlock(cs[0]->cs);
 }
 
+bool colcache_ahead(Table *t, bool (*stop)(void *), void *ud) {
+    enum { MAXC = 8, STEP = 8 }; /* blocks between two looks at the input: 32,768 rows, a millisecond or two */
+    if (!colcache_on() || t->rows.len >= CC_UNDECIDED) return true;
+    int cols[MAXC], n = 0;
+    for (int c = 0; c < t->ncols && n < MAXC; c++) {
+        const Affinity a = t->cols[c].aff;
+        if (c == t->ipk || t->cols[c].vec_dims > 0) continue;
+        if (a == AFF_INTEGER || a == AFF_REAL || a == AFF_NUMERIC || a == AFF_TEXT) cols[n++] = c;
+    }
+    if (!n) return true;
+    ColCache *cs[MAXC];
+    int have = 0;
+    for (int k = 0; k < n; k++) {
+        /* (what is there is brought up to date; a new one needs its memory) */
+        CacheSet *set = cache_peek(t);
+        bool there = false;
+        if (set) {
+            cache_build_lock(set);
+            there = cc_find(set, cols[k]) != NULL;
+            cache_build_unlock(set);
+        }
+        if (!there && mem_full(t->rows.len * 20)) continue;
+        ColCache *c = cc_get(t, cols[k]);
+        if (c) cs[have++] = c;
+    }
+    bool done = true;
+    const size_t nb = cc_nblocks(t->rows.len);
+    for (size_t b = 0; have && b < nb && done; b += STEP) {
+        LoadJob j = {cs, have, t, b, b + STEP < nb ? b + STEP : nb};
+        cache_build_lock(cs[0]->cs);
+        cc_load_run(&j);
+        cache_build_unlock(cs[0]->cs);
+        done = !(stop && b + STEP < nb && stop(ud));
+    }
+    cache_end();
+    return done;
+}
