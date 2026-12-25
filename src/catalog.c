@@ -326,6 +326,11 @@ void table_add_column(Table *t, const char *name, const char *decl_type) {
     Column *c = &t->cols[t->ncols++];
     memset(c, 0, sizeof *c);
     c->name = xstrndup(name, strlen(name));
+    /* (SQLite knows these types as such, and shows them so however they are written) */
+    static const char *const known[] = {"ANY", "BLOB", "INT", "INTEGER", "REAL", "TEXT"};
+    for (size_t i = 0; i < sizeof known / sizeof *known; i++) {
+        if (ascii_casecmp_n(decl_type, strlen(decl_type), known[i], strlen(known[i])) == 0) decl_type = known[i];
+    }
     c->decl_type = xstrndup(decl_type, strlen(decl_type));
     c->aff = affinity_of_type(decl_type);
     c->vec_dims = 0;

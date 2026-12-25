@@ -43,6 +43,21 @@ static bool add_key(Table *t, TableKey *key, uint32_t off, DbError *err) {
     return !other || db_error(err, "syntax_error", off, "conflicting ON CONFLICT clauses specified");
 }
 
+/* A PRIMARY KEY (b, b, a) WITHOUT ROWID is one of (b, a). */
+static void drop_twins(const Table *t, TableKey *key) {
+    int n = 0;
+    for (int j = 0; j < key->n; j++) {
+        bool there = false;
+        for (int i = 0; i < n && !there; i++) there = key->cols[i] == key->cols[j] && key_coll(t, key, i) == key_coll(t, key, j);
+        if (there) continue;
+        key->cols[n] = key->cols[j];
+        if (key->colls) key->colls[n] = key->colls[j];
+        if (key->desc) key->desc[n] = key->desc[j];
+        n++;
+    }
+    key->n = n;
+}
+
 /* The PRIMARY KEY and UNIQUE constraints; *late: the one to add at last. */
 static bool set_keys(Table *t, const CreateTable *c, TableKey *late, DbError *err) {
     bool have_pk = false;
@@ -69,14 +84,19 @@ static bool set_keys(Table *t, const CreateTable *c, TableKey *late, DbError *er
         bool last = false;
         if (kd->primary && t->norowid) {
             for (int j = 0; j < kd->n; j++) t->cols[key.cols[j]].not_null = true;
-            if (kd->n == 1 && kd->desc) key.desc = key_desc_dup(&(bool){true}, 1);
             t->ipk_conflict = kd->conflict;
             if (kd->n == 1 && !kd->desc && ascii_casecmp_n(ty, strlen(ty), "INTEGER", 7) == 0) last = true;
+            if (last) { /* (its COLLATE is forgotten there) */
+                free(key.colls);
+                key.colls = NULL;
+            }
         } else if (kd->primary && kd->n == 1 && !kd->desc && ascii_casecmp_n(ty, strlen(ty), "INTEGER", 7) == 0) {
             t->ipk = key.cols[0]; /* rowid alias: unique through the rowid */
             t->ipk_conflict = kd->conflict;
             table_key_free(&key);
             continue;
+        } else if (kd->primary && c->strict) {
+            for (int j = 0; j < kd->n; j++) t->cols[key.cols[j]].not_null = true;
         }
         if (last) {
             *late = key;
@@ -117,6 +137,9 @@ bool table_set_constraints(Table *t, const CreateTable *c, DbError *err) {
     if (late.n) {
         late.seq = catalog_next_seq();
         if (!add_key(t, &late, c->norowid - 1, err)) return false;
+    }
+    for (size_t k = 0; k < t->keys.len && t->norowid; k++) {
+        if (t->keys.items[k].primary) drop_twins(t, &t->keys.items[k]);
     }
     for (int i = 0; i < c->ncols; i++) {
         if (c->cols[i].autoinc && i != t->ipk) {
@@ -678,6 +701,31 @@ static int null_found(Cons *cs, Value *vals, int c, OnConflict stmt, uint32_t of
     return 0;
 }
 
+/* The generated columns once more. */
+static bool generate_again(Cons *cs, Value *vals, int64_t rowid, uint32_t off, DbError *err) {
+    for (int g = 0; g < cs->ngens; g++) {
+        const int c = cs->gen_order[g];
+        Value v;
+        if (!cons_generated(cs, c, vals, rowid, &v) || !convert_for_column(cs->ctx.arena, cs->t, c, v, &vals[c], err, off)) return false;
+    }
+    return true;
+}
+
+bool cons_key_defaults(Cons *cs, Value *const *rows, size_t n, const TableKey *k, OnConflict stmt, uint32_t off, DbError *err) {
+    if (!cons_nulls_default(cs, rows, n, stmt)) return true;
+    for (size_t r = 0; r < n; r++) {
+        bool other = false;
+        for (int j = 0; j < k->n; j++) {
+            const int c = k->cols[j];
+            if (rows[r][c].type != VT_NULL || cs->gens[c] || !cs->defaults[c] || action_of(stmt, cs->t->cols[c].nn_conflict) != OC_REPLACE) continue;
+            other |= null_found(cs, rows[r], c, stmt, off, err) == 1;
+            if (err->set) return false;
+        }
+        if (other && !generate_again(cs, rows[r], 0, off, err)) return false;
+    }
+    return true;
+}
+
 int cons_row_checks(Cons *cs, Value *vals, int64_t rowid, OnConflict stmt, uint32_t off, DbError *err) {
     Table *t = cs->t;
     bool other = false; /* a value is not what the generated columns were computed from */
@@ -688,11 +736,7 @@ int cons_row_checks(Cons *cs, Value *vals, int64_t rowid, OnConflict stmt, uint3
             if (now != 1) return now;
             other = true;
         }
-        for (int g = 0; g < cs->ngens && other && !gen; g++) {
-            const int c = cs->gen_order[g];
-            Value v;
-            if (!cons_generated(cs, c, vals, rowid, &v) || !convert_for_column(cs->ctx.arena, t, c, v, &vals[c], err, off)) return 0;
-        }
+        if (other && !gen && !generate_again(cs, vals, rowid, off, err)) return 0;
     }
     cs->ctx.row = vals;
     cs->ctx.rowid = rowid;

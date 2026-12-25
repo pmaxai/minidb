@@ -50,7 +50,7 @@ def main():
                 v = "NULL"
             elif r < 0.05:
                 v = "'[" + ",".join("0" for _ in range(d)) + "]'"
-            elif r < 0.052 and rng.random() < 0.3:
+            elif r < 0.052 and rng.random() < 0.3 and n < 1000:  # (makes the INSERT fail)
                 v = "'" + vec(rng, d + 1) + "'"
             else:
                 v = "'" + rng.choice(pool) + "'"

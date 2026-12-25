@@ -37,10 +37,10 @@ static bool bind_def(const IndexDef *d, const SourceList *sl, Arena *a, XKey *k,
         Expr *e = d->exprs[i];
         if (!bind_expr(e, sl, err) || !expr_restricted_ok(e, "index expressions", NO_NONDET | NO_ROWS | NO_ROWID | NO_CLOCK | NO_QUALIFIER, err)) return false;
         expr_pure(e, PURE_INDEX);
-        int c = expr_own_collation(e);
-        k->colls[i] = c >= 0 ? c : COLL_BINARY;
         const Expr *x = e->kind == EX_COLLATE ? e->a : e;
         cols[i] = x->kind == EX_COLUMN && x->depth == 0 ? x->col : -1;
+        /* (as SQLite: one within an expression, a column's or COLLATE's, does not count) */
+        k->colls[i] = e->kind == EX_COLLATE || cols[i] >= 0 ? expr_collation(e) : COLL_BINARY;
         plain = plain && cols[i] >= 0;
     }
     k->cols = plain ? cols : NULL;

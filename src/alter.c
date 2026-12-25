@@ -79,6 +79,8 @@ static bool add_column(Db *db, Table *t, const AlterTable *al, const char *text,
     }
     Value v = apply_affinity(a, dflt, col->aff);
     size_t n = t->rows.len;
+    DbError no = {0};
+    bool fits = !n || cd->gen_sql || convert_for_column(a, t, t->ncols - 1, dflt, &v, &no, 0);
     Value **vals = arena_alloc(a, sizeof(Value *) * (n + 1));
     int64_t *rowids = arena_alloc(a, sizeof(int64_t) * (n + 1));
     for (size_t r = 0; r < n; r++) {
@@ -100,7 +102,11 @@ static bool add_column(Db *db, Table *t, const AlterTable *al, const char *text,
     for (size_t r = 0; ok && cd->gen_sql && r < n; r++) {
         Value g;
         ok = cons_generated(&cs, t->ncols - 1, vals[r], rowids[r], &g);
-        if (ok) vals[r][t->ncols - 1] = apply_affinity(a, g, col->aff);
+        if (ok) fits = convert_for_column(a, t, t->ncols - 1, g, &vals[r][t->ncols - 1], &no, 0) && fits;
+    }
+    if (ok && !fits && col->strict) { /* (as SQLite, which has no more to say) */
+        ok = db_error(err, "check_violation", cd->off, "type mismatch on DEFAULT");
+        db_error_hint(err, "%s is a STRICT table: %s", t->name, no.message);
     }
     if (!ok ||
         !cons_check(&cs, vals, rowids, n, gone, NULL, OC_ABORT, false, false, c->name_off, err)) {

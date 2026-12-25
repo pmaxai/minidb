@@ -1749,6 +1749,9 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 06:10 UTC (25 Dec) exp/index_numbers-idle merged as default (CREATE VECTOR INDEX after a
+  bulk load and a pause: 43 -> 1.4 ms at 200,000 rows). Fix: escapes in the keys of JSON
+  paths and of `->` as in sqlite3.
 - 05:30 UTC (25 Dec) what a change starts, in a process of its own: foreign keys'
   actions, triggers, upserts, UPDATEs of unique columns and commands of keyword tables
   no longer read their tables whole (12-124 -> 0.4-2.8 ms, sqlite3 0.3-4). Fixes: rowids given

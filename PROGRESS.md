@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-25 12:55 UTC
+Updated: 2026-12-25 13:25 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (12:55 UTC 25 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (13:25 UTC 25 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,16 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 13:25 UTC (25 Dec) a third serious fix in search: ORDER BY distance LIMIT with WHERE col
+  IS NOT NULL AND …, without a vector index, let rows through that the rest of WHERE
+  rejects if 512 rows or more had the same distance (or none). tools/probe_vec_topk.py
+  had never searched its large tables (its INSERT failed); it does now, and it and seven
+  other probes are in the gate. tools/probe_schema.py: random schemas with every clause,
+  a process per statement, 60,000 answers, 0 differ now. Fixes from it: PRIMARY KEY columns
+  of STRICT tables are NOT NULL; NULL keys that ON CONFLICT REPLACE gives their DEFAULT were
+  placed wrongly in WITHOUT ROWID tables; an index of an expression compares texts by
+  BINARY unless COLLATE stands outermost; RENAME COLUMN "null" replaced the word NULL in
+  CHECKs and indexes; type mismatch on DEFAULT; details of the PRAGMAs.
 - 12:55 UTC (25 Dec) random everyday queries again: a join with ORDER BY or GROUP BY of
   one of its tables and a LIMIT begins with that table, whatever the plan was (35 -> 0.5 ms),
   SELECT DISTINCT … ORDER BY … LIMIT keeps only the best rows (24 -> 1 ms), conditions,
@@ -68,9 +78,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   around them (17-30 -> 0.2-0.6 ms at 200,000 rows). Fix: an UPDATE of the PRIMARY KEY of
   such a table with a trigger stopped after about 20 rows. tools/small_limits.sh runs five
   more probes with a process per statement against sqlite3.
-- 06:10 UTC (25 Dec) exp/index_numbers-idle merged as default (CREATE VECTOR INDEX after a
-  bulk load and a pause: 43 -> 1.4 ms at 200,000 rows). Fix: escapes in the keys of JSON
-  paths and of `->` as in sqlite3.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

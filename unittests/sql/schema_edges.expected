@@ -1,0 +1,169 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: index 'i4'", "line": 15, "column": 1, "hint": "table y already has a row with the key \"11\", \"A\" of the index i4: CREATE UNIQUE INDEX i4 ON y(m || lower(m), (n))"}}
+{"ok": true, "columns": ["count(*)"], "rows": [[2]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[2]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[2]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["name", "seqno", "cid", "name", "desc", "coll", "key"], "rows": [["i1", 0, -2, null, 0, "BINARY", 1], ["i1", 1, -1, null, 0, "BINARY", 0], ["i2", 0, -2, null, 0, "BINARY", 1], ["i2", 1, -1, null, 0, "BINARY", 0], ["i3", 0, -2, null, 0, "BINARY", 1], ["i3", 1, -1, null, 0, "BINARY", 0], ["i4", 0, -2, null, 0, "BINARY", 1], ["i4", 1, 0, "n", 0, "NOCASE", 1], ["i4", 2, -1, null, 0, "BINARY", 0]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name", "seqno", "cid", "name", "desc", "coll", "key"], "rows": [["i1", 0, 3, "d", 0, "BINARY", 1], ["i1", 1, 2, "c", 1, "BINARY", 0], ["i1", 2, 1, "b", 0, "NOCASE", 0], ["i2", 0, 1, "b", 0, "NOCASE", 1], ["i2", 1, 3, "d", 0, "BINARY", 1], ["i2", 2, 2, "c", 1, "BINARY", 0], ["i3", 0, 1, "b", 0, "BINARY", 1], ["i3", 1, 2, "c", 0, "BINARY", 1], ["i3", 2, 1, "b", 0, "NOCASE", 0], ["i4", 0, -2, null, 0, "BINARY", 1], ["i4", 1, 2, "c", 1, "BINARY", 0], ["i4", 2, 1, "b", 0, "NOCASE", 0], ["i5", 0, -2, null, 0, "BINARY", 1], ["i5", 1, 2, "c", 0, "BINARY", 1], ["i5", 2, 1, "b", 0, "NOCASE", 0], ["i6", 0, 2, "c", 0, "BINARY", 1], ["i6", 1, 1, "b", 0, "NOCASE", 1]]}
+{"ok": true, "columns": ["name", "seqno", "cid", "name"], "rows": [["i1", 0, 3, "d"], ["i2", 0, 1, "b"], ["i2", 1, 3, "d"], ["i3", 0, 1, "b"], ["i3", 1, 2, "c"], ["i4", 0, -2, null], ["i5", 0, -2, null], ["i5", 1, 2, "c"], ["i6", 0, 2, "c"], ["i6", 1, 1, "b"]]}
+{"ok": true, "columns": ["seqno", "cid", "name", "desc", "coll", "key"], "rows": [[0, 2, "c", 1, "BINARY", 1], [1, 1, "b", 0, "NOCASE", 1], [2, 0, "a", 0, "BINARY", 0], [3, 3, "d", 0, "BINARY", 0]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["a", "typeof(a)"], "rows": [["it's", "text"]]}
+{"ok": false, "error": {"code": "primary_key_violation", "message": "UNIQUE constraint failed: t.a", "line": 54, "column": 1, "hint": "table t already has a row with t.a = \"it's\""}}
+{"ok": false, "error": {"code": "syntax_error", "message": "missing datatype for u.b", "line": 55, "column": 1, "hint": "expected one of INT, INTEGER, REAL, TEXT, BLOB and ANY after the column's name: STRICT tables need a type"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "not_null_violation", "message": "NOT NULL constraint failed: u.a", "line": 57, "column": 1, "hint": "column u.a of table u cannot be NULL (value: null)"}}
+{"ok": false, "error": {"code": "not_null_violation", "message": "NOT NULL constraint failed: u.a", "line": 58, "column": 1, "hint": "column u.a of table u cannot be NULL (value: null)"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "not_null_violation", "message": "NOT NULL constraint failed: u.a", "line": 60, "column": 1, "hint": "column u.a of table u cannot be NULL (value: null)"}}
+{"ok": true, "columns": ["cid", "name", "type", "notnull", "dflt_value", "pk"], "rows": [[0, "a", "TEXT", 1, null, 1], [1, "b", "INT", 0, null, 0]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["cid", "name", "type", "notnull", "dflt_value", "pk"], "rows": [[0, "a", "INTEGER", 0, null, 1], [1, "b", "INT", 0, null, 0]]}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "not_null_violation", "message": "NOT NULL constraint failed: w.c", "line": 66, "column": 1, "hint": "column w.c of table w cannot be NULL (value: null)"}}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "not_null_violation", "message": "NOT NULL constraint failed: w.b", "line": 69, "column": 1, "hint": "column w.b of table w cannot be NULL (value: null)"}}
+{"ok": true, "columns": ["a", "b", "c"], "rows": [[1, 2, "q"]]}
+{"ok": true, "columns": ["cid", "name", "type", "notnull", "dflt_value", "pk"], "rows": [[0, "a", "INTEGER", 0, null, 0], [1, "b", "INT", 1, null, 1], [2, "c", "TEXT", 1, "'q'", 2]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["cid", "name", "type", "notnull", "dflt_value", "pk"], "rows": [[0, "a", "", 0, null, 3], [1, "b", "", 0, null, 1], [2, "c", "", 0, null, 0]]}
+{"ok": true, "columns": ["cid", "name", "type", "notnull", "dflt_value", "pk"], "rows": [[0, "a", "", 1, null, 3], [1, "b", "", 1, null, 1], [2, "c", "", 0, null, 0]]}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["seqno", "cid", "name", "desc", "coll", "key"], "rows": [[0, 1, "b", 0, "BINARY", 1], [1, 1, "b", 0, "NOCASE", 1], [2, 0, "a", 0, "BINARY", 1], [3, 2, "c", 0, "BINARY", 0]]}
+{"ok": true, "columns": ["a", "b", "c"], "rows": [[1, "a", 2]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "check_violation", "message": "cannot store REAL value in INTEGER column t.a", "line": 90, "column": 1, "hint": "t is a STRICT table: column a takes INTEGER values (or NULL)"}}
+{"ok": false, "error": {"code": "check_violation", "message": "cannot store REAL value in INTEGER column t.a", "line": 91, "column": 1, "hint": "t is a STRICT table: column a takes INTEGER values (or NULL)"}}
+{"ok": false, "error": {"code": "check_violation", "message": "cannot store REAL value in INTEGER column t.a", "line": 92, "column": 1, "hint": "t is a STRICT table: column a takes INTEGER values (or NULL)"}}
+{"ok": false, "error": {"code": "check_violation", "message": "cannot store REAL value in INTEGER column t.a", "line": 93, "column": 1, "hint": "t is a STRICT table: column a takes INTEGER values (or NULL)"}}
+{"ok": true, "changes": 2}
+{"ok": false, "error": {"code": "check_violation", "message": "cannot store REAL value in INTEGER column t.a", "line": 95, "column": 1, "hint": "t is a STRICT table: column a takes INTEGER values (or NULL)"}}
+{"ok": false, "error": {"code": "check_violation", "message": "cannot store TEXT value in INTEGER column t.a", "line": 96, "column": 1, "hint": "t is a STRICT table: column a takes INTEGER values (or NULL)"}}
+{"ok": false, "error": {"code": "check_violation", "message": "cannot store REAL value in INTEGER column t.a", "line": 97, "column": 1, "hint": "t is a STRICT table: column a takes INTEGER values (or NULL)"}}
+{"ok": true, "columns": ["a", "b", "c", "d"], "rows": [[2, "x", "x", 1], [3, "y", "y", 2]]}
+{"ok": false, "error": {"code": "check_violation", "message": "type mismatch on DEFAULT", "line": 99, "column": 26, "hint": "t is a STRICT table: cannot store TEXT value in BLOB column t.e"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "check_violation", "message": "type mismatch on DEFAULT", "line": 102, "column": 26, "hint": "t is a STRICT table: cannot store TEXT value in INT column t.h"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "check_violation", "message": "type mismatch on DEFAULT", "line": 105, "column": 26, "hint": "t is a STRICT table: cannot store REAL value in INTEGER column t.k"}}
+{"ok": true, "columns": ["a", "b", "c", "d", "f", "g", "i", "j"], "rows": [[2, "x", "x", 1, 5, 5.0, "5", 5], [3, "y", "y", 2, 5, 5.0, "5", 5]]}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "check_violation", "message": "cannot store TEXT value in BLOB column t.l", "line": 109, "column": 1, "hint": "t is a STRICT table: column l takes BLOB values (or NULL)"}}
+{"ok": true, "columns": ["a", "b", "c", "d", "f", "g", "i", "j", "l"], "rows": []}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["d", "x", "e"], "rows": [["é", 3.0, "é!"], ["sp", null, "sp!"], [-4, "1e2", "-4!"]]}
+{"ok": true, "columns": ["d", "x", "e"], "rows": [["sp", null, "sp!"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["d", "x"], "rows": [[1, 1], [5, "n"], [9, 9]]}
+{"ok": true, "columns": ["d", "x"], "rows": [[5, "n"]]}
+{"ok": true, "columns": ["integrity_check"], "rows": [["ok"]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["d", "x"], "rows": [[1, 1], [5, 9]]}
+{"ok": true, "columns": ["integrity_check"], "rows": [["ok"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["d", "e", "f"], "rows": [[1, "a", 1], [5, "b", 4], [5, "m", 2], [6, "m", 5], [9, "z", 3]]}
+{"ok": true, "columns": ["f"], "rows": [[5]]}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["d", "e", "f"], "rows": [[5, "b", 4], [1, "m", 1], [5, "m", 2], [6, "m", 5], [9, "m", 3]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["d", "e", "f"], "rows": [[1, "m", 1], [9, "m", 3], [5, "b", 4], [6, "m", 5], [5, "m", 80]]}
+{"ok": true, "columns": ["integrity_check"], "rows": [["ok"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name", "sql"], "rows": [["t", "CREATE TABLE t(\"x\" INTEGER, b, CHECK (\"x\" IN (1, NULL) OR 1))"], ["i", "CREATE INDEX i ON t(b) WHERE \"x\" > 1 OR b IS NULL"], ["i2", "CREATE INDEX i2 ON t(coalesce(b, NULL, \"x\"))"], ["vv", "CREATE VIEW vv AS SELECT \"x\", NULL FROM t WHERE b IS NOT NULL"], ["tr", "CREATE TRIGGER tr AFTER INSERT ON t BEGIN UPDATE t SET b = NULL WHERE \"x\" IS NULL; END"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name", "sql"], "rows": [["u", "CREATE TABLE u(\"y\" INTEGER, \"current_date\" TEXT, \"current_time\", CHECK (y AND \"y\" <> current_date))"], ["ui", "CREATE INDEX ui ON u(\"y\") WHERE \"y\" OR y"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name", "sql"], "rows": [["u", "CREATE TABLE u(\"y\" INTEGER, \"z\" TEXT, \"current_time\", CHECK (y AND \"y\" <> current_date))"], ["ui", "CREATE INDEX ui ON u(\"y\") WHERE \"y\" OR y"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}

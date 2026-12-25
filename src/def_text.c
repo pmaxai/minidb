@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "lexer.h"
+#include "parse_int.h"
 
 /* Does the token spell name (quotes removed, ASCII case ignored)? */
 static bool spells(const Token *t, const char *name) {
@@ -35,6 +36,12 @@ NamePlace name_place(const char *text, uint32_t at) {
     return place_of(&t);
 }
 
+/* NULL, CURRENT_DATE, IN …: never a column, though one may be called so (then
+ * it stands in quotes). */
+static bool only_keyword(const Token *t) {
+    return t->kind == TK_IDENT && (is_reserved_word(t) || tok_is_kw(t, "CURRENT_DATE") || tok_is_kw(t, "CURRENT_TIME") || tok_is_kw(t, "CURRENT_TIMESTAMP"));
+}
+
 void expr_names(const char *text, uint32_t from, uint32_t to, const char *name, bool table, NamePlaces *out) {
     Lexer lx = lexer_at(text, from);
     Token prev = {0}, t = lexer_next(&lx);
@@ -42,7 +49,7 @@ void expr_names(const char *text, uint32_t from, uint32_t to, const char *name, 
         const Token next = lexer_next(&lx);
         const bool of = tok_is_op(&next, "."), call = t.kind == TK_IDENT && tok_is_op(&next, "(");
         /* (COLLATE's and CAST … AS's names are others) */
-        if (of == table && !call && !tok_is_kw(&prev, "COLLATE") && !tok_is_kw(&prev, "AS") && spells(&t, name)) vec_push(out, place_of(&t));
+        if (of == table && !call && !tok_is_kw(&prev, "COLLATE") && !tok_is_kw(&prev, "AS") && spells(&t, name) && !only_keyword(&t)) vec_push(out, place_of(&t));
         prev = t, t = next;
     }
 }

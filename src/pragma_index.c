@@ -101,6 +101,30 @@ static bool find_ref(Db *db, const char *name, IdxRef *out) {
     return found;
 }
 
+typedef struct XCol {
+    int cid, coll; /* cid -1: the rowid, -2: an expression */
+    bool desc, key;
+} XCol;
+
+/* What an index of a WITHOUT ROWID table holds behind its own columns, in
+ * place of the rowid: the PRIMARY KEY's that are not among them, the index of
+ * the PRIMARY KEY itself all others of the table. Into c from n on; how many
+ * there are then. (made: by CREATE INDEX; SQLite does not note DESC in others.) */
+static int behind_key(const Table *t, bool primary, bool made, XCol *c, int n) {
+    const TableKey *pk = NULL;
+    for (size_t i = 0; i < t->keys.len; i++) {
+        if (t->keys.items[i].primary) pk = &t->keys.items[i];
+    }
+    if (!pk) return n;
+    for (int j = 0; j < (primary ? t->ncols : pk->n); j++) {
+        const XCol x = {primary ? j : pk->cols[j], primary ? 0 : key_coll(t, pk, j), !primary && made && pk->desc && pk->desc[j], false};
+        bool there = primary && t->cols[j].gen_sql && !t->cols[j].gen_stored;
+        for (int i = 0; i < n && !there; i++) there = c[i].cid == x.cid && (primary || c[i].coll == x.coll);
+        if (!there) c[n++] = x;
+    }
+    return n;
+}
+
 /* index_info (seqno, cid, name) / index_xinfo (… desc, coll, key, then
  * the rowid as a last, non-key column). */
 static bool index_info_rows(Db *db, const char *name, bool x, void (*emit)(void *, const Value *), void *ud,
@@ -122,12 +146,13 @@ static bool index_info_rows(Db *db, const char *name, bool x, void (*emit)(void 
     } else if (!xindex_items(db, r.t, r.x, &n, &cids, &colls, &desc, err)) {
         return false;
     }
-    for (int j = 0; j <= n; j++) {
-        if (j == n && !x) break;
-        bool key = j < n;
-        int cid = key ? cids[j] : -1;
-        Value row[6] = {v_int(j), v_int(cid), cid >= 0 ? text(t->cols[cid].name) : v_null(),
-                        v_int(key && desc && desc[j]), text(collation_name(key ? colls[j] : 0)), v_int(key)};
+    XCol *c = arena_alloc(&db->stmt_arena, sizeof *c * (size_t)(n + t->ncols + 1));
+    for (int j = 0; j < n; j++) c[j] = (XCol){cids[j], colls[j], desc && desc[j], true};
+    if (x && t->norowid) n = behind_key(t, r.k && r.k->primary, !r.k || r.k->name, c, n);
+    else if (x) c[n++] = (XCol){-1, 0, false, false};
+    for (int j = 0; j < n; j++) {
+        const Value row[6] = {v_int(j), v_int(c[j].cid), c[j].cid >= 0 ? text(t->cols[c[j].cid].name) : v_null(),
+                              v_int(c[j].desc), text(collation_name(c[j].coll)), v_int(c[j].key)};
         emit(ud, row);
     }
     return true;

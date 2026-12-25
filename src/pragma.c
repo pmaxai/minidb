@@ -265,7 +265,7 @@ bool pragma_table_info_rows(Db *db, const char *name, bool xinfo, void (*emit)(v
         for (size_t k = 0; k < t->keys.len && !pk; k++) {
             const TableKey *key = &t->keys.items[k];
             for (int j = 0; key->primary && j < key->n; j++) {
-                if (key->cols[j] == i) pk = j + 1;
+                if (key->cols[j] == i && !pk) pk = j + 1; /* (PRIMARY KEY (a, a): the first) */
             }
         }
         const char *type = c->decl_type ? c->decl_type : "";
@@ -273,11 +273,14 @@ bool pragma_table_info_rows(Db *db, const char *name, bool xinfo, void (*emit)(v
         if (c->default_sql) { /* (SQLite: DEFAULT (expr) shows expr) */
             size_t n = strlen(c->default_sql), off = 0;
             if (c->default_sql[0] == '(') off = 1; /* (parse_default: then it ends with the ')') */
-            dflt = v_text(c->default_sql + off, (uint32_t)(n - 2 * off));
+            n -= off;
+            while (off && n > off && strchr(" \t\n\f\r", c->default_sql[off])) off++;
+            while (off && n > off && strchr(" \t\n\f\r", c->default_sql[n - 1])) n--;
+            dflt = v_text(c->default_sql + off, (uint32_t)(n - off));
         }
         /* (table_xinfo: hidden 2 = a VIRTUAL generated column, 3 = STORED) */
         Value row[7] = {v_int(cid++), v_text(c->name, (uint32_t)strlen(c->name)), v_text(type, (uint32_t)strlen(type)),
-                        v_int(c->not_null), dflt, v_int(pk), v_int(c->gen_sql ? 2 + c->gen_stored : 0)};
+                        v_int(c->not_null || (t->norowid && pk)), dflt, v_int(pk), v_int(c->gen_sql ? 2 + c->gen_stored : 0)};
         emit(ud, row);
     }
     return true;

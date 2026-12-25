@@ -297,6 +297,7 @@ static bool parse_column_constraint(Parser *p, ColumnDef *cd, Parts *x, ConsKind
         if (!accept_kw(p, "KEY")) return syntax_error(p, "KEY");
         KeyDef k = single_key(p, cd, true);
         if (!accept_kw(p, "ASC")) k.desc = accept_kw(p, "DESC");
+        if (k.desc) *(k.descs = arena_alloc(p->a, sizeof *k.descs)) = true;
         k.conflict = (unsigned char)conflict_clause(p);
         if (accept_kw(p, "AUTOINCREMENT")) cd->autoinc = true;
         vec_push(&x->keys, k);

@@ -596,6 +596,7 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
             if (!convert_for_column(a, t, c, v, &vals[j][c], err, stmt_off)) return false;
         }
     }
+    if (t->norowid && !cons_key_defaults(&cs, vals, n, labels_key(t), oc, stmt_off, err)) return false;
     if (t->norowid && new_labels(t, order, vals, n, changed, a)) {
         rowid_set = cs.rowid_given = changed[t->ncols] = true;
         for (j = 0; j < n; j++) rowids[j] = t->rows.items[order[j]]->rowid;

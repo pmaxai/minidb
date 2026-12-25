@@ -123,7 +123,10 @@ static bool best_joined(JoinTopk *j, Scan *sc, const Select *s, bool *all) {
     Arena *a = ctx->arena;
     if (sc->sl->n == 1) {
         if (!join_topk_best(j, sc, j->late ? j->own : s->where, all)) return false;
-        sc->exact = sc->exact && !j->late;
+        if (j->late) { /* (own holds for these rows; the copies would test it once more, and take it for all of WHERE) */
+            sc->exact = false;
+            sc->cc_n = sc->cc_nlike = 0;
+        }
         return true;
     }
     sc->first = k + 1;

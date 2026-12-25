@@ -324,11 +324,9 @@ static Expr *parse_prefix_in(Parser *p) {
         db_error_hint(p->err, "-0x8000000000000000 has no integer value; write -9223372036854775808");
         return NULL;
     }
-    Expr *num = a;
-    while (num->kind == EX_COLLATE) num = num->a; /* (binds tighter) */
-    if (op == OP_NEG && num->kind == EX_LITERAL && num->pow63) {
-        num->pow63 = false;
-        num->lit = v_int(INT64_MIN);
+    if (op == OP_NEG && a->kind == EX_LITERAL && a->pow63) {
+        a->pow63 = false;
+        a->lit = v_int(INT64_MIN);
         a->off = t.off;
         return a;
     }
@@ -555,7 +553,7 @@ Expr *parse_expr(Parser *p, int min_prec) {
             left = fin(p, parse_special(p, left, neg));
             continue;
         }
-        if (tok_is_kw(&p->tok, "COLLATE")) { /* postfix, tighter than any binary operator */
+        if (min_prec < PREC_UNARY && tok_is_kw(&p->tok, "COLLATE")) { /* postfix, tighter than any binary operator, looser than -x */
             Token ct = p->tok;
             advance(p);
             int coll = p->tok.kind == TK_IDENT || p->tok.kind == TK_QIDENT || p->tok.kind == TK_STRING

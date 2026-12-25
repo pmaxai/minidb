@@ -359,6 +359,9 @@ bool cons_default(Cons *cs, int col, Value *out);
 /* Does a NULL in one of these rows become its column's DEFAULT (NOT NULL
  * with OR REPLACE)? cons_check decides so, after the rows were filled. */
 bool cons_nulls_default(const Cons *cs, Value *const *rows, size_t n, OnConflict stmt);
+/* … those of key k's columns take it now: where the rows of a WITHOUT ROWID
+ * table go depends on them. */
+bool cons_key_defaults(Cons *cs, Value *const *rows, size_t n, const TableKey *k, OnConflict stmt, uint32_t off, DbError *err);
 /* The value of generated column col for a row (vals, rowid), before
  * affinity. Computed in Cons.gen_order, a generated column may read
  * others. */

@@ -280,6 +280,7 @@ static bool find_labels(Db *db, InsertBuf *b, Cons *cs, DbError *err) {
     const TableKey *k = labels_key(t);
     int64_t *labels = arena_alloc(b->a, sizeof *labels * (n + 1));
     const int oc = b->ins->conflict == OC_NONE ? k->conflict : (int)b->ins->conflict;
+    if (!cons_key_defaults(cs, b->rows.items, n, k, b->ins->conflict, b->off, err)) return false;
     if (!labels_find(t, b->rows.items, NULL, n, oc == OC_REPLACE, labels, b->a)) { /* (no number left between two) */
         if (!cold_write_complete(db, t)) return db_error(err, "internal_error", ERR_AT_STATEMENT, "statement failed");
         labels_find(t, b->rows.items, NULL, n, oc == OC_REPLACE, labels, b->a);

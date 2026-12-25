@@ -12,7 +12,7 @@ run() { # BIN PROBE ARGS…
     local out=/tmp/gate.probe.$1 bin=$2 probe=$3
     shift 3
     timeout 300 python3 "tools/$probe" --bin "$bin" --seed "$seed" "$@" > "$out" 2>&1
-    tail -n 1 "$out" | grep -Eq '(^ok$|(^|[^0-9])0 (differ|problems))'
+    tail -n 1 "$out" | grep -Eq '(^ok$|(^|[^0-9])0 (differ|problems|wrong))'
 }
 while read -r args; do
     n=$((n + 1))
@@ -114,5 +114,13 @@ tools/param_shell.py probe_norowid.py --rounds 8
 ./minidb-check probe_rerun.py --n 200 --rows 50
 ./minidb probe_orders.py --rounds 200
 ./minidb-check probe_orders.py --rounds 40
+./minidb probe_vec_topk.py --rows 17000 --rounds 12
+./minidb-check probe_vec_topk.py --rows 1200 --rounds 20
+./minidb-check probe_search_joins.py --rounds 8
+./minidb probe_vec_cold.py --rounds 4
+./minidb probe_schema.py --session --rounds 80
+./minidb-check probe_schema.py --rounds 5
+./minidb probe_distinct.py --rounds 3
+./minidb probe_push.py --rounds 15
 LIST
 [ $bad = 0 ] || exit 1
