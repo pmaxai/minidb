@@ -437,7 +437,7 @@ bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
         if (!ok || !near.again) return ok;
         near.take *= 8;
     }
-    const bool some = sl->n > 1 && s->ngroup && s->norder && limit > 0 && limit < INT64_MAX - offset && !s->distinct && !wins->len;
+    const bool some = sl->n > 1 && s->ngroup && limit > 0 && limit < INT64_MAX - offset && !s->distinct && !wins->len;
     GroupLead lead = {.take = some ? 4 * (limit + offset) + 32 : 0};
     for (;;) {
         const bool ok = grouped(s, sl, rcs, ncols, ref, ctx, wins, limit, offset, sink, NULL, &lead);
@@ -542,31 +542,28 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     for (int i = 0; i < nagg; i++) counts_only = counts_only && kinds[i] == AGG_COUNT_STAR;
     const int64_t counted = counts_only ? cold_counted(&sc, s->where) : -1;
     if (counted >= 0) sc.done = true;
-    if (lead && !lead->part && lead_groups(lead, &sc, s, rcs, ncols, ref, most)) {
-        scan_narrow(&sc, s->where);
-        lead->part = sc.lead && !sc.lead_all;
-    } else if (!near) {
-        scan_narrow(&sc, s->where);
-    }
+    if (lead) lead_groups(lead, &sc, s, rcs, ncols, ref, most);
+    if (!near && !(lead && lead->narrowed)) scan_narrow(&sc, s->where);
+    const bool first = near || (lead && lead->leads); /* only the first rows of a table lead: no other way to scan, and no order */
     /* (a column that is not BINARY: as long as the scan has no order yet) */
     const bool texts = nagg && calls.items[0]->nargs == 1 && calls.items[0]->args[0]->kind == EX_COLUMN && calls.items[0]->args[0]->coll;
-    bool one_end = texts && !wins->len && !near && scan_to_end(&sc, s, calls.items, kinds, nagg, bare);
-    if (!near && !one_end) scan_covering(&sc, s);
-    one_end = one_end || (!wins->len && !near && scan_to_end(&sc, s, calls.items, kinds, nagg, bare));
-    if (!near) group_walk(&sc, s, rcs, ref, kinds, nagg, bare, a);
-    const GroupOrder *order = sc.groups;
-    if (sl->n == 1 && !near && order_shows(s, sl->src[0].t)) {
+    bool one_end = texts && !wins->len && !first && scan_to_end(&sc, s, calls.items, kinds, nagg, bare);
+    if (!first && !one_end) scan_covering(&sc, s);
+    one_end = one_end || (!wins->len && !first && scan_to_end(&sc, s, calls.items, kinds, nagg, bare));
+    if (!first) group_walk(&sc, s, rcs, ref, kinds, nagg, bare, a);
+    const GroupOrder *order = lead && lead->part && !s->norder ? NULL : sc.groups; /* (the first groups by their keys) */
+    if (sl->n == 1 && !first && order_shows(s, sl->src[0].t)) {
         Scan one;
         scan_init(&one, sl, s->from, ctx);
         order = access_row_order(&one, s->where).groups;
         if (sc.planned && walked_back(s, rcs, ref, order)) scan_reverse(&sc);
     }
-    const bool first_groups = !near && !(order && order->odd) && !wins->len && !any_coll && limit > 0 && most < INT64_MAX && groups_first(&sc, s, rcs, ref, most);
-    const bool counts = !wins->len && !near && scan_counts(&sc, s, rcs, ncols, ref, calls.items, kinds, nagg);
+    const bool first_groups = !first && !(order && order->odd) && !wins->len && !any_coll && limit > 0 && most < INT64_MAX && groups_first(&sc, s, rcs, ref, most);
+    const bool counts = !wins->len && !first && scan_counts(&sc, s, rcs, ncols, ref, calls.items, kinds, nagg);
     struct JoinGroups *pre = NULL;
     GroupScan gs = {.sc = &sc, .s = s, .calls = calls.items, .kinds = kinds, .nagg = nagg, .bare_agg = bare_agg, .coll = any_coll ? gcoll : NULL,
-                    .copies = !wins->len && !one_end && !first_groups && !near, .counts = counts, .one_end = one_end, .first = first_groups ? most : 0, .runs = runs_of(&sc, s, false)};
-    if (!near && !wins->len && !first_groups && !counts && sl->n > 1) {
+                    .copies = !wins->len && !one_end && !first_groups && !first, .counts = counts, .one_end = one_end, .first = first_groups ? most : 0, .runs = runs_of(&sc, s, false)};
+    if (!first && !wins->len && !first_groups && !counts && sl->n > 1) {
         gs.pre = pre = join_groups_begin(&sc, s, calls.items, kinds, nagg);
         if (pre) {
             scan_init(&sc, sl, s->from, ctx);

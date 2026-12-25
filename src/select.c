@@ -193,7 +193,22 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
     sc.topk_exact = keep;
     sc.can_stream = !keep && !r->embeds; /* (rows of embed() wait in batches) */
     if (sl->n == 1 && any_desc(s) && ties_by_index(s, rcs, ref, sl->src[0].t)) sc.can_stream = false;
+    sc.sorts = sl->n > 1 && !keep && !r->embeds && !s->distinct && !s->correlated && limit < INT64_MAX - offset;
+    sc.sorts_most = sc.sorts && limit >= 0 ? limit + offset : 0;
+    sc.sorts_by = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
     scan_narrow(&sc, s->where);
+    if (sc.sqlite_ord) {
+        collector_free(&c);
+        return join_sorted(s, r, ctx, &sc, limit, offset, sink);
+    }
+    if (sl->n > 1 && limit > 0 && limit < INT64_MAX - offset && !s->distinct) {
+        const int got = lead_scan(&sc, s, r, limit + offset, &c);
+        if (got) {
+            ok = got > 0 && collector_finish(&c, limit, offset, sink);
+            collector_free(&c);
+            return ok;
+        }
+    }
     scan_covering(&sc, s);
     const int64_t most = limit > INT64_MAX - offset ? INT64_MAX : limit + offset; /* LIMIT 9223372036854775807 OFFSET 3 */
     if (limit >= 0 && !scan_rank_topk(&sc, s, rcs, ref, most)) ok = false;
@@ -456,7 +471,9 @@ static bool select_plain(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t 
     if (limit >= 0 && limit < INT64_MAX - offset) sc.first_rows = limit + offset;
     sc.can_stream = !r->embeds; /* (rows of embed() wait in batches) */
     sc.any_order = s->any_order && limit < 0 && !offset;
+    sc.sorts = r->sl->n > 1 && !r->embeds && !s->correlated && limit < 0;
     scan_narrow(&sc, s->where);
+    if (sc.sqlite_ord && !sc.any_order) return join_sorted(s, r, ctx, &sc, limit, offset, sink);
     scan_covering(&sc, s);
     s->outermost = (short)(1 + (sc.ord ? sc.ord[0] : 0));
     bool ok = true;

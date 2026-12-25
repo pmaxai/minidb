@@ -22,6 +22,7 @@
 | filter_scan | columns: contiguous numeric copies of columns (kind byte + 8-byte number per row, blocks of 4096 rows brought up to date on first read, rows referenced); WHERE's leading `col op number` terms pick the rows of a scan block by block, the vector top-k's WHERE pass and the semi-join level-0 list read them; WHERE still runs on the rows found | default (2026-12-19) | full, 2 alternations vs rows: vec_filter1 0.29/0.21 → 0.047/0.040 s, hybrid 0.90/1.07 → 0.62/0.74 s, the rest within noise; 1M rows `count(*) WHERE a = 7` 21 → 2.3 ms, `WHERE a < 3 AND b > 1000` 26 → 4.1 ms, `LIMIT 3` 0.1 → 0.2 ms | exp/filter_scan-columns |
 | join | index nested loop: per level rowid / column-index lookup from ON (+ WHERE if not LEFT), level 0 rowid ranges (access.c); plain nested loops stay for levels without a usable term (kept; join3 > 60 s without the index loop) | default | quick join3 timeout (>60 s) → 0.020 s (20 q); group_by now runs: 0.032 s | main |
 | join | loop order by the tables' real sizes where the result cannot show the order of the rows (joinown.c, 2026-12-23): own conditions tried on 128 rows, rows per key from the index or equal pairs of a sample, exact counts for what an index finds; taken if thought to cost less than 0.6 of SQLite's order; not for queries that start from 2,000 rows or fewer | default | 300,000 orders, 30,000 customers: count for customers LIKE '%99%' 38 -> 2.3 ms (sqlite3 17), sum for vip customers 18-38 -> 9-11, every 1000th order by city 82 -> 13 | main |
+| join | the first rows of the table a join is ordered by lead (lead.c); the order of loops by real sizes also for plain rows, which are sorted as SQLite's loops give them (2026-12-25) | default | posts with their number of comments ORDER BY created DESC LIMIT 20: 115 -> 0.9 ms (sqlite3 82); comments of posts WHERE views > 9990: 11.5 -> 0.11 (14) | main |
 | join | loop order and access of each table from a model of SQLite's planner (joincost.c, 2026-12-22): costs as 10·log2, best partial orders by level, sorting included; stored subqueries by the rows SQLite expects of them (access_expected, 2026-12-23: GROUP BY 100, DISTINCT an eighth, LIMIT n, UNION the sum), before a million each; replaces scoring every permutation of up to 4 inner tables | default | same order of rows as sqlite3 where SQL leaves it open: 79.5 / 87.6 / 67.0 -> 100 / 99.8 / 100% (probe_row_order); LEFT + INNER joins x3-10 | main |
 | sort | presorted scan: index/rowid order matches ORDER BY → stop after offset+limit rows; scans over position lists prefetch the row pointer 16 and the row block 8 entries ahead | default | quick range 0.45 → 0.04 s; full range (half of them aggregate ~3500 rows found by the index) 0.84/0.98 → 0.32/0.15 s with prefetch (2026-12-19) | main |
 | storage | shared (format 2, 2026-12-21): copy-on-write pages in one mmap, several processes (fcntl locks past 2^61), snapshots = pinned generations, tree entries with row counts and generations (a commit applies only the change log, readers catch up on changed subtrees only), tables read on first use, rows shared between table versions in O(1) (rows.c) | default | full bench alternated with format 1 (2 cores Xeon 2.10 GHz): pk_lookup 0.306 -> 0.221, single_inserts 1.396 -> 1.190 s, vec_index_build 0.27 -> 0.285 s, the rest equal; open of a 1M-row file 2 ms | exp/storage-shared |
@@ -356,9 +357,6 @@ memmove, positions instead of slots because scans read it in order.
   exp/vector_scan-prepared, 2026-12-24): the 40-110 ms that CREATE VECTOR INDEX
   still measures could be done when no input comes after a load (vectors_idle).
   Nobody waits longer then, and the statement is quick if it comes after a pause.
-- join in memory: **the leading table's first rows** (lead.c does it for tables in
-  the file): `GROUP BY u.id ORDER BY u.id LIMIT 10` over a join groups all rows
-  when the tables are in memory.
 - search: **what a search reads every time** (from exp/statements-batched,
   2026-12-23): in a bench block a search takes 160-200 us against 95-137 in
   the engine alone, as the client shares the caches; the largest part that
@@ -3587,7 +3585,12 @@ show an index's order (select.c ties_by_index), and the best k of plain columns 
 of 2 k + 200 rows at a time instead of kept in a heap: rows that come in the opposite
 order (`ORDER BY created DESC, id LIMIT 20` of 200,000 posts written in time order)
 replaced one in the heap each: 58 -> 38 ms (sqlite3 10); other orders as before, 15 ms.
-Still slow: a join ordered by a column without an index that holds all rows.
+When nothing names the rows of a join's tables, a condition on one of them that no index
+serves (`u.name = 'x'`, `p.views > 9990`) finds its rows by a pass through the table that
+keeps none (cold_join.c own_scanned), the smallest table's first, and the others are
+looked up for these; without such a condition the smallest table is read whole first, not
+the first one of FROM. 200,000 posts and comments, 10,000 users: 29 -> 0.8 ms (sqlite3
+0.9), 63 -> 4-6 (14), 70 -> 17 (14), 65 -> 17 (13).
 
 ## vector_scan: prepared (proposal exp/vector_scan-prepared at 599b8cc, reviewed 2026-12-24 18:20 UTC)
 Idea (the explorer's): lists are made by the bulk load since method clusters; what
@@ -3661,3 +3664,36 @@ differ; the outputs of all queries have the same md5.
 Decision: new default; the same bytes, faster everywhere it is used, slower nowhere.
 Not built: the shortest digits in rows too (Ryu, Schubfach): answers a tenth shorter to
 read for the client, but other bytes than now.
+
+## join: rows of tables in memory (2026-12-25 00:00 UTC, main)
+Everyday joins in one session (200,000 posts, 200,000 comments, 10,000 users; the time of
+a query among many of its kind), two steps.
+1. ORDER BY … LIMIT and grouped queries: the first rows of the table it is ordered by lead
+   (lead.c, since the day before for tables in the file), found by its index, its rowids,
+   the copies of its columns or, for texts, a selection. Only where SQLite's loops begin
+   with this table and visit all of it; without ORDER BY a LIMIT of groups by one key.
+   scan_col_topk reads the copies from their better end: rows written in time order
+   replaced one in its heap each (ORDER BY created DESC LIMIT 20: 3.8 -> 1.4 ms).
+2. The order of the loops by the tables' real sizes (joinown.c), so far for aggregates
+   only, now also for the rows themselves if a condition stands on a table inside: the
+   rows are then sorted by ORDER BY and by the rowids of the tables as SQLite's loops
+   have them (join_sorted), which gives the same order. Its costs know now that numeric
+   conditions are tested on column copies (4 ns a row, not 45), and that of a unique key
+   each row has one match at most (skewed keys looked 200 times as frequent).
+
+| Query | before | now | sqlite3 |
+|---|---|---|---|
+| posts with the number of their comments, ORDER BY created DESC LIMIT 20 | 115 ms | 0.9 | 82-137 |
+| the same ORDER BY id DESC | 133 | 0.05 | 0.07 |
+| posts with their users, ORDER BY created DESC LIMIT 20 (no index) | 26-61 | 1.0 | 9-17 |
+| … WHERE u.email LIKE '%777@%' | 23 | 0.3 | 14 |
+| comments of posts WHERE p.views > 9990 | 11.5 | 0.11 | 14 |
+| … ORDER BY c.created DESC LIMIT 10 | 14.5 | 0.06-0.1 | 12 |
+| comments, posts, users WHERE u.name LIKE '%99%' AND p.views < 100 | 16.8 | 0.5 | 20 |
+| posts, tags WHERE t.name LIKE 'tag1%' AND p.views > 9000 ORDER BY p.id LIMIT 20 | 77 | 11 | 330 |
+
+Very short joins cost the same (6-12 us). tools/probe_cold_join.py --memory: 45,000
+queries as sqlite3; without ORDER BY 125 of 7,500 in another order than SQLite's, before
+123. Weakness: how many rows pass is judged from 128 of them; under a LIMIT the usual
+loops look cheap if the sample shows too many, so the own order is taken if it costs no
+more, instead of 0.6 of it.

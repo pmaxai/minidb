@@ -183,9 +183,8 @@ static bool rejects_null(const Expr *w) {
     return w->op != OP_IS && w->op >= OP_EQ && w->op <= OP_GE && (col || w->b->kind == EX_COLUMN);
 }
 
-/* The rows of k by the terms on it alone, as a scan of that table finds
- * them. */
-static bool own_terms(const JoinFill *f, bool lead, Need *need, bool *ok) {
+/* The terms on k alone, as a query of that table has them. */
+static Expr *own_expr(const JoinFill *f) {
     Scan *sc = f->sc;
     Arena *a = sc->ctx->arena;
     const Expr *w[AND_TERMS];
@@ -197,6 +196,15 @@ static bool own_terms(const JoinFill *f, bool lead, Need *need, bool *ok) {
         if (own) *and = (Expr){.kind = EX_BINARY, .op = OP_AND, .a = own, .b = e, .off = e->off};
         own = and;
     }
+    return own;
+}
+
+/* The rows of k by the terms on it alone, as a scan of that table finds
+ * them. */
+static bool own_terms(const JoinFill *f, bool lead, Need *need, bool *ok) {
+    Scan *sc = f->sc;
+    const int k = f->k;
+    const Expr *own = own_expr(f);
     if (!own && !lead) return false;
     Scan *x = access_alone(sc, k);
     if (!lead) {
@@ -225,6 +233,45 @@ static bool own_terms(const JoinFill *f, bool lead, Need *need, bool *ok) {
     if (sc->last_rows) need->from += need->n - most; /* (not all of a range) */
     need->n = most;
     return true;
+}
+
+/* … or, when no index tells them, as a pass through the table finds them
+ * that keeps none of its rows: few, so that they are read by their rowids,
+ * and other tables looked up for them. */
+static bool own_scanned(const JoinFill *f, Need *need) {
+    Scan *sc = f->sc;
+    Db *db = sc->ctx->db;
+    Table *to = sc->sl->src[f->k].t, *t = to->origin;
+    Expr *own = db->plan || to->matched || t->part || !cold_stream_pays(db, t) ? NULL : own_expr(f);
+    if (!own) return false;
+    const uint64_t most = cold_index_most(db, t);
+    Scan *x = access_alone(sc, f->k);
+    Select *q = arena_alloc(sc->ctx->arena, sizeof *q);
+    DbError scratch = {0};
+    q->where = own;
+    x->ctx->sel = q;
+    x->ctx->err = &scratch;
+    x->can_stream = x->any_order = true;
+    cold_charge(t, t->root_rows / 2);
+    VEC(int64_t) ids = {0};
+    uint64_t seen = 0;
+    bool ok = cold_stream_start(x, t, to, 0, t->root_rows), few = true;
+    while (ok && few && scan_next(x, &ok)) {
+        Value v;
+        ok = eval_expr(x->ctx, own, &v);
+        if (ok && value_truth(v) == 1) vec_push(&ids, x->ctx->rowid);
+        few = ids.len <= most && (++seen < 4096 || ids.len <= seen / 8);
+    }
+    cold_stream_end(to);
+    ok = ok && few;
+    if (ok) {
+        int64_t *at = arena_alloc_raw(sc->ctx->arena, sizeof *at * (ids.len + 1));
+        if (ids.len) memcpy(at, ids.items, sizeof *at * ids.len);
+        need->ids = at;
+        need->nids = cold_unique_ids(at, ids.len);
+    }
+    vec_free(&ids);
+    return ok;
 }
 
 /* The rows x's key comes from (j < 0: a constant, *n is 1); false: too
@@ -363,8 +410,20 @@ static bool join_need(const JoinFill *f, const Expr *where, Need *need) {
     return false;
 }
 
-/* Stand-ins are filled as soon as a term names their rows; when none can
- * be, the first one left is read whole. */
+/* The smallest of the tables still open; some: of those whose own terms were
+ * not tried by a scan yet. -1: none. */
+static int smallest(const Scan *sc, const bool *open, const bool *tried) {
+    int least = -1;
+    for (int k = 0; k < sc->sl->n; k++) {
+        if (!open[k] || (tried && (tried[k] || sc->sl->src[k].t->matched))) continue;
+        if (least < 0 || sc->sl->src[k].t->origin->root_rows < sc->sl->src[least].t->origin->root_rows) least = k;
+    }
+    return least;
+}
+
+/* Stand-ins are filled as soon as a term names their rows. When none can be,
+ * a table's own terms may find few by a scan, the smallest table's first;
+ * else the smallest one is read whole. */
 bool cold_fill_join(Scan *sc, const Expr *where) {
     Db *db = sc->ctx->db;
     int n = sc->sl->n, left = 0;
@@ -390,17 +449,18 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
             left--;
         } else {
             sc->lead = 0;
+            if (sc->lead_only) return true;
         }
     }
     for (int k = 0; sc->rj && k < n; k++) { /* RIGHT / FULL JOIN: every row of every item */
         if (open[k] && !cold_give_way(sc, k)) return false;
         if (open[k]) open[k] = false, left--;
     }
+    bool *tried = arena_alloc(sc->ctx->arena, sizeof *tried * (size_t)n);
     while (left) {
-        int got = -1, first = -1;
+        int got = -1;
         for (int k = 0; k < n && got < 0; k++) {
             if (!open[k]) continue;
-            if (first < 0) first = k;
             Table *to = sc->sl->src[k].t, *t = to->origin;
             if (to->matched) {
                 bool ok = true;
@@ -422,7 +482,17 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
             if (!cold_read(db, t, to, &need)) return cold_unreadable(sc);
             got = k;
         }
+        for (int k; got < 0 && (k = smallest(sc, open, tried)) >= 0;) {
+            Table *to = sc->sl->src[k].t, *t = to->origin;
+            const JoinFill f = {sc, where, k, t, open, rows, make};
+            Need need = {0};
+            tried[k] = true;
+            if (make[k].k || make[k].xp || !own_scanned(&f, &need)) continue;
+            if (!cold_read(db, t, to, &need)) return cold_unreadable(sc);
+            got = k;
+        }
         if (got < 0) {
+            const int first = smallest(sc, open, NULL);
             const Table *was = sc->sl->src[first].t;
             if (!cold_give_way(sc, first)) return false;
             const Index *ix = &make[first];

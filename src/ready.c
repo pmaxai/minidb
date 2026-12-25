@@ -284,6 +284,25 @@ bool ready_bind(Select *s, EvalCtx *ctx, ReadySelect *r) {
     return true;
 }
 
+static const Expr *order_expr(const Select *s, const ReadySelect *r, int i) { return r->ref[i] >= 0 ? r->rcs[r->ref[i]].e : s->order[i].e; }
+
+/* ORDER BY n DESC, n: a column that was a term before decides nothing. */
+static void drop_repeated(Select *s, const ReadySelect *r) {
+    int n = 0;
+    for (int i = 0; i < s->norder; i++) {
+        const Expr *e = order_expr(s, r, i);
+        bool known = false;
+        for (int j = 0; j < n && e->kind == EX_COLUMN && !known; j++) {
+            const Expr *x = order_expr(s, r, j);
+            known = x->kind == EX_COLUMN && x->col == e->col && x->depth == e->depth && x->coll == e->coll;
+        }
+        if (known) continue;
+        s->order[n] = s->order[i];
+        r->ref[n++] = r->ref[i];
+    }
+    s->norder = n;
+}
+
 /* Is it an aggregate query, which window functions has it, and which
  * result columns do its ORDER BY terms name? */
 bool ready_kind(Select *s, EvalCtx *ctx, ReadySelect *r) {
@@ -315,6 +334,7 @@ bool ready_kind(Select *s, EvalCtx *ctx, ReadySelect *r) {
     r->ref = arena_alloc(ctx->arena, sizeof(int) * (size_t)(s->norder + 1));
     const BindScope base = {r->sl, NULL, 0, ctx->parent, s};
     const bool ok = resolve_order(s, &base, r->rcs, r->ncols, r->ref, ctx->err);
+    if (ok) drop_repeated(s, r);
     s->order_ref = r->ref;
     return ok;
 }

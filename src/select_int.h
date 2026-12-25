@@ -198,14 +198,23 @@ bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
 /* lead.c: the first rows in ORDER BY's order of a join of tables in the
  * file, into c: 1; 0: not this way (c is empty), -1: an error. */
 int lead_join(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most, Collector *c);
-/* … and of a grouped query, whose groups are each of one row of a table:
- * sc shall begin with take rows of it. False: as ever. */
+/* … of tables in memory: sc is the join's scan, narrowed; if 0, it still is. */
+int lead_scan(Scan *sc, Select *s, const ReadySelect *r, int64_t most, Collector *c);
+/* The rows of join sc, whose loops have an order of their own (Scan.
+ * sqlite_ord): sorted by ORDER BY and then as SQLite's loops give them, by
+ * the rowids of its tables. */
+bool join_sorted(const Select *s, const ReadySelect *r, EvalCtx *ctx, Scan *sc, int64_t limit, int64_t offset, RowSink *sink);
+
+/* lead.c: the same for a grouped query whose groups are each of one row of a
+ * table: sc begins with the first take rows of that. */
 typedef struct GroupLead {
     int64_t take; /* (0: not this way) */
-    bool part;    /* there are more rows than those read; */
-    bool again;   /* … and too few groups came of them */
+    bool narrowed; /* scan_narrow was called; */
+    bool leads;    /* … the scan visits only the first rows of a table in memory; */
+    bool part;     /* … there are more rows than those read; */
+    bool again;    /* … and too few groups came of them */
 } GroupLead;
-bool lead_groups(GroupLead *l, Scan *sc, const Select *s, const ResultCol *rcs, int ncols, const int *ref, int64_t most);
+void lead_groups(GroupLead *l, Scan *sc, const Select *s, const ResultCol *rcs, int ncols, const int *ref, int64_t most);
 
 /* A row kept for window functions: the source row (copied for joins),
  * and the aggregate values of its group (grouped queries). */

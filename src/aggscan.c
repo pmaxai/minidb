@@ -800,11 +800,15 @@ bool scan_col_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     TopKey tk = {false, s->order[0].desc};
     bool nulls_first = s->order[0].nulls == 1 || (s->order[0].nulls == 0 && !tk.desc);
     size_t nnull = 0, nint = 0, nreal = 0;
-    for (size_t x = 0; x < m; x++) {
-        uint8_t kd = v.kind[pos ? pos[x] : x];
-        nnull += kd == 0;
-        nint += kd == 1;
-        nreal += kd == 2;
+    for (size_t x = 0; x < m && !pos; x++) { /* (a loop of its own: SIMD) */
+        nnull += v.kind[x] == 0;
+        nint += v.kind[x] == 1;
+        nreal += v.kind[x] == 2;
+    }
+    for (size_t x = 0; x < m && pos; x++) {
+        nnull += v.kind[pos[x]] == 0;
+        nint += v.kind[pos[x]] == 1;
+        nreal += v.kind[pos[x]] == 2;
     }
     if (nnull + nint + nreal != m || (nint && nreal)) return true; /* (text, blobs or mixed numbers: the sorter) */
     tk.real = nreal > 0;
@@ -817,15 +821,20 @@ bool scan_col_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     }
     /* the want-th best non-NULL key */
     int64_t *h = arena_alloc_raw(sc->ctx->arena, sizeof(int64_t) * (want + 1));
-    size_t nh = 0;
-    for (size_t x = 0; x < m; x++) {
-        size_t p = pos ? pos[x] : x;
+    size_t nh = 0, lo = 0, hi = m - 1;
+    while (lo < hi && !v.kind[pos ? pos[lo] : lo]) lo++;
+    while (hi > lo && !v.kind[pos ? pos[hi] : hi]) hi--;
+    /* (from the better end: ORDER BY time DESC of rows that came in time order
+     * would replace one in the heap for every row) */
+    const bool back = key_better(&tk, v.iv[pos ? pos[hi] : hi], v.iv[pos ? pos[lo] : lo]);
+    for (size_t i = 0; i < m; i++) {
+        const size_t x = back ? m - 1 - i : i, p = pos ? pos[x] : x;
         if (!v.kind[p]) continue;
         int64_t key = v.iv[p];
         if (nh < want) {
             h[nh++] = key;
             if (nh == want) {
-                for (size_t i = want / 2; i-- > 0;) key_down(&tk, h, want, i);
+                for (size_t j = want / 2; j-- > 0;) key_down(&tk, h, want, j);
             }
         } else if (key_better(&tk, key, h[0])) {
             h[0] = key;
