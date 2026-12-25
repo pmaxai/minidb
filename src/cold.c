@@ -38,12 +38,12 @@ uint64_t cold_descent(Db *db, const Table *t) { return bt_descent(db->pager, t->
 
 uint64_t cold_cost(Db *db, const Table *t, const Need *need) {
     const uint64_t one = cold_descent(db, t);
-    return need->ids ? ((uint64_t)need->nids + need->looked + 4) * one : need->n + 4 * one;
+    return need->ids ? ((uint64_t)(need->nids - need->near) + need->looked + 4) * one + (uint64_t)need->near * 2 : need->n + 4 * one;
 }
 
 Table *cold_source(Db *db, Table *t) {
     /* (where its tree is, a commit writes into a version that is in memory) */
-    const bool cold = __atomic_load_n(&t->cold, __ATOMIC_RELAXED);
+    const bool cold = table_cold(t);
     if (!db->pager || (!cold && !preparing(t)) || t->root_rows < COLD_MIN || t->view_sql) return NULL;
     if (!cold && !store_pin_view(db)) return NULL;
     struct ColdTable *c = NULL;
@@ -104,7 +104,7 @@ bool cold_read(Db *db, const Table *t, Table *to, const Need *need) {
     cold_fill_begin(&f, to);
     bool ok = true;
     if (need->ids) {
-        for (int i = 0; i < need->nids && ok; i++) ok = bt_get(db->pager, t->root, need->ids[i], cold_fill_row, &f);
+        ok = bt_get_each(db->pager, t->root, need->ids, (size_t)need->nids, cold_fill_row, &f);
     } else if (need->ends) {
         ok = bt_slice(db->pager, t->root, 0, 1, cold_fill_row, &f) &&
              bt_slice(db->pager, t->root, t->root_rows - 1, 1, cold_fill_row, &f);
@@ -128,13 +128,20 @@ bool cold_find_need(Scan *sc, const Table *t, const Expr *where, Need *need, boo
         if (sc->order_by >= 0) return cold_by_order(sc, t, need);
         need->n = (uint64_t)sc->first_rows < t->root_rows ? (uint64_t)sc->first_rows : t->root_rows;
         need->from = sc->last_rows ? t->root_rows - need->n : 0;
+        if (sc->skip_rows > 0) { /* (OFFSET: the tree knows its rows by position) */
+            const uint64_t skip = (uint64_t)sc->skip_rows < need->n ? (uint64_t)sc->skip_rows : need->n;
+            need->n -= skip;
+            if (!sc->last_rows) need->from += skip;
+            sc->skipped = (int64_t)skip;
+        }
         return true;
     }
     Table *to = sc->sl->src[0].t;
     if (scan_rowid_list(sc, to, where, false, &need->ids, &need->nids)) return true;
     int64_t lo, hi;
     if (!scan_rowid_bounds(sc, to, where, &lo, &hi)) {
-        return cold_by_index(sc, t, where, need) || scan_rowid_list(sc, to, where, true, &need->ids, &need->nids);
+        return cold_by_index(sc, t, where, need) || scan_rowid_list(sc, to, where, true, &need->ids, &need->nids) ||
+               cold_first_rows(sc, t, where, 0, t->root_rows, need);
     }
     if (lo > hi) return true;
     uint64_t end;
@@ -143,6 +150,7 @@ bool cold_find_need(Scan *sc, const Table *t, const Expr *where, Need *need, boo
     if (need->n > 1024) { /* (many: an index may know fewer) */
         Need other = {0};
         if (cold_by_index(sc, t, where, &other) && cold_cost(db, t, &other) < need->n) *need = other;
+        else if (cold_first_rows(sc, t, where, need->from, need->n, &other)) *need = other;
     }
     return true;
 }

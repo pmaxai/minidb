@@ -70,7 +70,7 @@ static bool find_row(Db *db, const char *table, const char *const *names, const 
 
 bool fk_has_parent(Db *db, const Table *parent, const ForeignKey *f, const int *cols, const Value *vals, bool many, bool *yes, DbError *err) {
     Arena *a = &db->stmt_arena;
-    if (__atomic_load_n(&parent->cold, __ATOMIC_RELAXED)) {
+    if (table_cold(parent)) {
         const char **names = arena_alloc(a, sizeof *names * (size_t)f->n);
         int *colls = arena_alloc(a, sizeof *colls * (size_t)f->n);
         Match *hows = arena_alloc(a, sizeof *hows * (size_t)f->n);
@@ -98,7 +98,7 @@ bool fk_has_parent(Db *db, const Table *parent, const ForeignKey *f, const int *
 
 
 bool fk_has_child(Db *db, const Table *child, const ForeignKey *f, const Table *parent, const int *cols, const Value *vals, bool *yes, DbError *err) {
-    Table *in = f->n == 1 && parent && !child->cols[f->cols[0]].coll && fk_is_plain(parent, child, f, cols) && !__atomic_load_n(&child->cold, __ATOMIC_RELAXED)
+    Table *in = f->n == 1 && parent && !child->cols[f->cols[0]].coll && fk_is_plain(parent, child, f, cols) && !table_cold(child)
                     ? db_table(db, child->name) : NULL;
     const uint32_t *pos;
     size_t n;

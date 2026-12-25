@@ -49,7 +49,7 @@ static bool fits(Bulk *k) {
     const Upsert *u = k->u;
     const Insert *ins = k->b->ins;
     Arena *a = k->b->a;
-    if (ins->nups != 1 || ins->conflict != OC_NONE || t->conflicts || t->fts || t->cold || t->partial || t->unsorted || k->db->ret ||
+    if (ins->nups != 1 || ins->conflict != OC_NONE || t->conflicts || t->fts || table_cold(t) || t->partial || t->unsorted || k->db->ret ||
         t->xindexes.len || (u->do_update && !u->ntarget)) {
         return false;
     }
@@ -127,7 +127,8 @@ static Value *updated(Bulk *k, const Value *old, int64_t rowid, size_t r, bool k
 static bool work_out(Bulk *k, long long *changes, int64_t *last) {
     Table *t = k->t;
     const size_t n = k->b->rows.len;
-    int64_t top = table_top_rowid(t); /* the largest rowid so far */
+    int64_t top = table_top_rowid(t); /* the largest rowid so far, */
+    bool none = !t->rows.len && !t->autoinc; /* … or there is none: the first one is, also a negative one */
     for (size_t r = 0; r < n; r++) {
         Value *raw = k->b->rows.items[r], *full = k->full[r];
         int64_t rowid = 0;
@@ -149,7 +150,8 @@ static bool work_out(Bulk *k, long long *changes, int64_t *last) {
         if (!met) {
             k->skip[r] = false;
             newkeys_add(k->keys, r);
-            if (own > top) top = own;
+            if (none || own > top) top = own;
+            none = false;
             ++*changes;
             continue;
         }

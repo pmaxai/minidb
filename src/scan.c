@@ -160,7 +160,7 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
         table_not_there(db, 's', it->name, it->off, ctx->err);
         return NULL;
     }
-    const bool names = cold && cold->cold && db->dry && !cold->view_sql; /* (what the query's names mean needs no rows) */
+    const bool names = cold && table_cold(cold) && db->dry && !cold->view_sql; /* (what the query's names mean needs no rows) */
     if (cold && cold->origin && !names) return cold_write_source(db, cold, ctx->err);
     /* (one that a transaction keeps: the rows that WHERE names, or all) */
     const bool whole = cold && cold->part && !(ctx->sel && ctx->sel->nfrom == 1 && ctx->sel->where && !cold->fts);

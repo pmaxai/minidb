@@ -119,7 +119,7 @@ bool cold_write_more(Db *db, Table *t, const Need *need) {
     cold_fill_begin(&a.f, t);
     bool ok = true;
     if (need->ids) {
-        for (int i = 0; i < need->nids && ok; i++) ok = bt_get(db->pager, t->root, need->ids[i], add_row, &a);
+        ok = bt_get_each(db->pager, t->root, need->ids, (size_t)need->nids, add_row, &a);
     } else {
         ok = bt_slice(db->pager, t->root, need->from, need->n, add_row, &a);
     }
@@ -138,7 +138,7 @@ bool cold_part_rows(Db *db, const Table *t, Table *to, const Need *need) {
     cold_fill_begin(&a.f, to);
     bool ok = true;
     if (need->ids) {
-        for (int i = 0; i < need->nids && ok; i++) ok = bt_get(db->pager, t->root, need->ids[i], add_row, &a);
+        ok = bt_get_each(db->pager, t->root, need->ids, (size_t)need->nids, add_row, &a);
     } else {
         ok = bt_slice(db->pager, t->root, need->from, need->n, add_row, &a);
     }

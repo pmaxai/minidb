@@ -421,6 +421,21 @@ static int smallest(const Scan *sc, const bool *open, const bool *tried) {
     return least;
 }
 
+/* Does an index find few rows of another table than k for the conditions on
+ * it? The join then begins there. */
+static bool begins_elsewhere(Scan *sc, const Expr *where, int k, const bool *open, KeyRows *rows, Index *make) {
+    enum { FEW = 64 };
+    for (int j = 0; j < sc->sl->n; j++) {
+        const Table *to = sc->sl->src[j].t;
+        if (j == k || !open[j] || sc->fills[j] || to->matched) continue;
+        const JoinFill f = {sc, where, j, to->origin, open, rows, make};
+        Need need = {0};
+        bool ok = true;
+        if (own_terms(&f, false, &need, &ok) && ok && (need.ids ? (uint64_t)need.nids : need.n) <= FEW) return true;
+    }
+    return false;
+}
+
 /* Stand-ins are filled as soon as a term names their rows. When none can be,
  * a table's own terms may find few by a scan, the smallest table's first;
  * else the smallest one is read whole. */
@@ -441,7 +456,8 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
         const JoinFill f = {sc, where, k, t, open, rows, make};
         Need need = {0};
         bool ok = true;
-        const bool some = open[k] && !sc->rj && !sc->fills[k] && !to->matched && own_terms(&f, true, &need, &ok);
+        const bool some = open[k] && !sc->rj && !sc->fills[k] && !to->matched && !(sc->lead_more && begins_elsewhere(sc, where, k, open, rows, make)) &&
+                          own_terms(&f, true, &need, &ok);
         if (!ok) return cold_unreadable(sc);
         if (some && cold_charge(t, cold_cost(db, t, &need))) {
             if (!cold_read(db, t, to, &need)) return cold_unreadable(sc);

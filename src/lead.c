@@ -1,6 +1,6 @@
 /* Joins with ORDER BY … LIMIT by a column of one of the tables: the first
  * rows of that table in this order lead, the others are looked up for them;
- * eight times as many while too few come through. All rows that are equal in
+ * four times as many while too few come through. All rows that are equal in
  * the column to the last one are taken, too, so what comes through is what
  * comes first. A table still in the file: cold_join.c reads only these rows
  * (Scan.lead). One in memory of which the join would visit every row: they are
@@ -199,11 +199,12 @@ int lead_join(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most, Colle
     const Expr *e = first_term(s, r->rcs, r->ref);
     const int k = c->keep || r->embeds || !e ? -1 : leader(s, r->sl, e, ctx, most, &col);
     if (k < 0 || !r->sl->src[k].t->origin) return 0;
-    for (int64_t take = 4 * most + 32;; take *= 8) {
+    for (int64_t take = lead_take(most);; take *= 4) {
         Scan sc;
         bool some = false;
         scan_init(&sc, r->sl, s->from, ctx);
         sc.can_stream = sc.lead_only = true;
+        sc.lead_more = take > lead_take(most);
         if (lead_with(&sc, e, s->order[0].desc, k, col, take)) scan_narrow(&sc, s->where);
         if (sc.failed || (sc.lead && !collect_led(&sc, s, c, most, sc.lead_all, &some))) return -1;
         if (some) return 1;
@@ -224,7 +225,7 @@ int lead_scan(Scan *sc, Select *s, const ReadySelect *r, int64_t most, Collector
     if (t->origin || col < 0 || col == t->ncols || col == t->ipk || colidx_of(t, col)) return 0; /* (the join itself comes in this order) */
     const Scan as = *sc;
     bool all, some = false;
-    for (int64_t take = 4 * most + 32; lead_memory(sc, k, e, s->order[0].desc, take, &all); take *= 8) {
+    for (int64_t take = lead_take(most); lead_memory(sc, k, e, s->order[0].desc, take, &all); take *= 4) {
         if (!collect_led(sc, s, c, most, all, &some)) return -1;
         if (some) return 1;
         collector_free(c); /* too few came through the join */
@@ -282,6 +283,7 @@ void lead_groups(GroupLead *l, Scan *sc, const Select *s, const ResultCol *rcs, 
     }
     if (t->origin) {
         if (!lead_with(sc, e, desc, k, col, l->take)) return;
+        sc->lead_more = l->take > lead_take(most);
         scan_narrow(sc, s->where);
         l->narrowed = true;
         l->part = sc->lead && !sc->lead_all;

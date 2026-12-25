@@ -54,7 +54,7 @@ static SubGroups *plan(const EvalCtx *ctx, const Select *sub) {
     for (int i = 0; i < sub->nfrom; i++) {
         const Table *t = sub_table(ctx, sub, i);
         if (!t || (sub->from[i].on && !sub_local(sub->from[i].on))) return g;
-        rows += t->cold ? t->root_rows : t->rows.len;
+        rows += table_cold(t) ? t->root_rows : t->rows.len;
         cold = cold || t->cold;
     }
     if (rows < SUB_GROUPS_ROWS) return g;

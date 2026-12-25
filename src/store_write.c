@@ -24,16 +24,21 @@ uint8_t *store_read_catalog(Pager *p, const PagerView *v, const Branch *b) {
     return NULL;
 }
 
+/* In the server other sessions may have b (hub_commit.c flush makes good
+ * what an object lacks): they look at trees_gen first, and at the list only if
+ * that is b's (branch_trees), so nobody has a list that goes here. */
 void store_set_trees(Branch *b, const DirEntry *e, size_t n, uint64_t gen) {
-    free(b->trees);
-    b->trees = xmalloc(sizeof(DirEntry) * (n + 1));
-    if (n) memcpy(b->trees, e, sizeof(DirEntry) * n);
-    b->ntrees = n;
-    b->trees_gen = gen;
+    DirEntry *new = xmalloc(sizeof(DirEntry) * (n + 1)), *was = b->trees;
+    if (n) memcpy(new, e, sizeof(DirEntry) * n);
+    __atomic_store_n(&b->trees, new, __ATOMIC_RELAXED);
+    __atomic_store_n(&b->ntrees, n, __ATOMIC_RELAXED);
+    __atomic_store_n(&b->trees_gen, gen, __ATOMIC_RELEASE);
+    free(was);
 }
 
 bool store_branch_trees(Pager *p, const PagerView *v, Branch *b) {
-    if (b->trees && b->trees_gen == b->cat_gen) return true;
+    size_t have;
+    if (branch_trees(b, &have)) return true;
     if (!b->cat_root) {
         store_set_trees(b, NULL, 0, b->cat_gen);
         return true;

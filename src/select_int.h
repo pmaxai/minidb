@@ -198,6 +198,8 @@ bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
 /* lead.c: the first rows in ORDER BY's order of a join of tables in the
  * file, into c: 1; 0: not this way (c is empty), -1: an error. */
 int lead_join(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most, Collector *c);
+/* So many rows lead at first (four times as many while too few come through). */
+static inline int64_t lead_take(int64_t most) { return most + most / 2 + 12; }
 /* … of tables in memory: sc is the join's scan, narrowed; if 0, it still is. */
 int lead_scan(Scan *sc, Select *s, const ReadySelect *r, int64_t most, Collector *c);
 /* The rows of join sc, whose loops have an order of their own (Scan.

@@ -84,7 +84,7 @@ Table *sub_table(const EvalCtx *ctx, const Select *sub, int i) {
 /* The stored table that a subquery reads alone, if it is in memory. */
 static Table *only_table(const EvalCtx *ctx, const Select *sub) {
     Table *t = sub->nfrom == 1 ? sub_table(ctx, sub, 0) : NULL;
-    return t && t->cold ? NULL : t;
+    return t && table_cold(t) ? NULL : t;
 }
 
 /* Lookups in an index of t beat hashing all its values while there are
@@ -183,14 +183,14 @@ static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off, bool *later) {
     const Table *own = sub_table(ctx, sub, 0);
     const Table *changing = ((const Db *)ctx->db)->changing;
     bool looks_up = own && (in->col < 0 || in->col == own->ipk || colidx_of(own, in->col));
-    size_t rows = !own ? 0 : own->cold ? own->root_rows : own->rows.len;
+    size_t rows = !own ? 0 : table_cold(own) ? own->root_rows : own->rows.len;
     /* (ns a row: a table in the file is read, or only an index of it) */
-    int each = !own || !own->cold ? 50 : !k.rest && in->col >= 0 && cold_cover_ready(ctx->db, own, in->col) ? 15 : 100;
+    int each = !own || !table_cold(own) ? 50 : !k.rest && in->col >= 0 && cold_cover_ready(ctx->db, own, in->col) ? 15 : 100;
     if (changing && (!own || own == changing)) return false;
     for (int i = 1; i < sub->nfrom; i++) { /* (a join: once for all rows of its tables) */
         const Table *t = sub_table(ctx, sub, i);
         if (changing && (!t || t == changing)) return false;
-        rows += !t ? 0 : t->cold ? t->root_rows : t->rows.len;
+        rows += !t ? 0 : table_cold(t) ? t->root_rows : t->rows.len;
         each = 100;
         looks_up = true;
     }

@@ -27,6 +27,8 @@ static const MethodInfo methods[] = {
     {"filter_scan", "rows", "WHERE terms read each row's values (row blocks)"},
     {"vector_text", "digits", "a vector's numbers as text by integer arithmetic: the digits of a 32-bit float from 128-bit integers, the same bytes as printf writes (\"%.9g\" in a row, the fewest digits that read back in a text); numbers below 1.1e-22 as printf"},
     {"vector_text", "printf", "a vector's numbers written by the C library: one snprintf per number in a row, up to nine snprintf and strtod per number in a text"},
+    {"first_use", "ahead", "what a table's first statements would have to make is there before them: rows appended in rowid order are known to be in order from the first row on, and the column copies of large tables are made when no input has come for 100 ms after rows changed"},
+    {"first_use", "lazy", "the first lookup by rowid reads every row to see whether they are in order, and the first statement that filters or groups by a column makes its copy"},
     {"index_numbers", "idle", "what CREATE VECTOR INDEX of the default method measures on the lists of a bulk load (the estimate's numbers, ivf_rank's slacks) is measured when no input has come for 100 ms after the load; the index, or the first search below recall 1, takes them over"},
     {"index_numbers", "create", "CREATE VECTOR INDEX measures them, or the first search that needs them"},
     {"distance", "scalar_f64", "reference loop in 64-bit floats"},
@@ -67,6 +69,16 @@ const char *default_method(const char *area) {
         if (strcmp(methods[i].area, area) == 0) return methods[i].name;
     }
     return "";
+}
+
+bool first_use_ahead(void) {
+    static int on = -1;
+    int v = __atomic_load_n(&on, __ATOMIC_RELAXED);
+    if (v < 0) {
+        v = strcmp(default_method("first_use"), "lazy") != 0;
+        __atomic_store_n(&on, v, __ATOMIC_RELAXED);
+    }
+    return v;
 }
 
 const char *method_find(const char *area, const char *name) {

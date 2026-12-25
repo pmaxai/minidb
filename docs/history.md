@@ -1749,6 +1749,21 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 13:36 UTC (24 Dec) speed of vector searches as applications write them
+  (tools/probe_vec_shapes.py's queries on 20,000 x 384, 200 of them: 1.0 -> 0.5 s):
+  the nearest for each row of another table by row_number() OVER (PARTITION BY
+  a.id …) as one search per row (nearest.c: 940 -> 40 ms for 200 rows); joins
+  on a distance with conditions on either table (the planner puts the larger
+  table inside: 50 -> 1 ms); conditions on distances last, also on columns of
+  folded subqueries; numbers on rounded scores (score.c); slow conditions
+  tested on the nearest rows first; round() without printf.
+- 12:40 UTC (24 Dec) speed of keyword searches as applications write them
+  (tools/probe_fts_shapes.py's queries on 10,000 documents: 200 of them 2.8-4.1 s
+  -> 0.4 s, sqlite3 2.6): ORDER BY rank LIMIT k with further conditions tests the
+  best rows first (4.8 -> 0.4 ms), count(*) of a MATCH from the postings (3.5 ->
+  0.1 ms), MATCH by a text of an enclosing query or of another table of a join
+  (access.c LP_MATCH: 60 -> 1 ms), snippet() only for the rows of the answer
+  (collect.c: sort keys first), rank in joins from the forward index.
 - 12:10 UTC (24 Dec) keyword search as applications write it: MATCH by the
   table's name when it has an alias, rank / bm25() / highlight() in subqueries
   that run again (both were errors), rank of a LEFT JOIN's missing row is NULL;
@@ -1826,6 +1841,26 @@ search, keyword index from the file, column indexes through writes).
 - 01:55 UTC (24 Dec) proposal merged as default: exp/vector_index-relsample (the
   estimate's sample relative to its lists' means: searches below recall 1
   x1.03-1.09, 200,000 rows now by groups, too).
+
+## Reflection 47
+2026-12-24 19:10 UTC, reflection 47 (same run, 9 commits since the last).
+- Deep checks: full checking run 6388/6388, fuzzer 10 min (7,696 scripts, 0
+  problems), arm64, macOS, all methods: ok. small_limits.sh found a data race
+  under the thread checker (narrow.c read what a commit writes, only for an
+  estimate; since 21 Dec), warnings.sh four variables gcc 12 may warn about, one
+  of them only since a function next to it moved: both fixed.
+- Gains: everyday queries next to sqlite3, in one process and in a process each
+  on a file (day.py, coldj.py in /tmp, now tools/probe_cold_join.py): whatever is
+  10x slower is a hole in a plan, not a slow loop: 20-300 ms -> 0.1-3 ms each.
+- probe_cold_join.py found two wrong answers in its first ten seconds, both older
+  than the step it was written for (LEFT JOIN … WHERE p.x IS NULL in a process of
+  its own). probe_cold.py has LEFT JOINs and IS NULL, but never on the same table.
+- Returning kind of failure: what changed since an index was stored. Rows that
+  count though they lie elsewhere, and indexes that age by pages while the rule
+  counted rows. A probe on a file has to change rows of all pages now and then.
+- Next: 1. the same everyday queries for writes (done) and for the server; 2. the
+  leading table's first rows for joins in memory (done); 3. EXISTS with a join in it
+  over a table in the file (done); 4. `(a, b) IN (SELECT …)` by an index.
 
 ## Reflection 46
 2026-12-24 12:10 UTC, reflection 46 (same run, 22 commits since the last).

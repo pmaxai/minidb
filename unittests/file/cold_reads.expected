@@ -1,0 +1,31 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 9000}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5000}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "status"], "rows": [[17962, "open"], [17922, "open"], [17882, "open"]]}
+{"ok": true, "columns": ["id", "status"], "rows": [[8884, null], [8844, null], [8804, null]]}
+{"ok": true, "columns": ["id", "status"], "rows": []}
+{"ok": true, "columns": ["id", "at"], "rows": [[17962, "2024-09-24"], [17922, "2024-09-22"], [17882, "2024-09-20"], [17842, "2024-09-18"]]}
+{"ok": true, "columns": ["id", "name"], "rows": [[17962, "name 248"], [17922, "name 625"], [17882, "name 5"]]}
+{"ok": true, "columns": ["id"], "rows": [[17962], [17882], [17842]]}
+{"ok": true, "columns": ["id"], "rows": [[1806], [3800], [5794], [7788]]}
+{"ok": true, "columns": ["id"], "rows": [[16002], [16004], [16006]]}
+{"ok": true, "columns": ["id"], "rows": [[4], [2]]}
+{"ok": true, "columns": ["id", "cust", "at", "status", "total"], "rows": [[18000, 837, "2024-09-27", "paid", "text"]]}
+{"ok": true, "columns": ["id", "cust", "at", "status", "total"], "rows": []}
+{"ok": true, "columns": ["id"], "rows": []}
+{"ok": true, "columns": ["count(*)"], "rows": [[10]]}
+{"ok": true, "columns": ["what", "count(*)"], "rows": [["orders", 9000], ["vip", 200], ["all", 5001]]}
+{"ok": true, "columns": ["at", "count(*)", "min(id)"], "rows": [["2024-03-01", 9, 14220], ["2024-03-02", 9, 14238], ["2024-03-03", 9, 14256]]}
+{"ok": true, "columns": ["count(*)", "min(id)", "max(id)"], "rows": [[756, 18, 17996]]}
+{"ok": true, "columns": ["count(*)", "min(id)"], "rows": [[576, 4]]}
+{"ok": true, "columns": ["count(*)", "min(id)"], "rows": [[360, 4]]}
+{"ok": true, "columns": ["count(*)", "min(id)"], "rows": [[180, 6]]}
+{"ok": true, "columns": ["count(*)", "min(id)"], "rows": [[90, 102]]}
+{"ok": true, "columns": ["count(*)", "min(id)"], "rows": [[72, 86]]}
+{"ok": true, "columns": ["count(*)", "min(id)"], "rows": [[693, 4]]}
+{"ok": true, "columns": ["count(*)", "min(id)"], "rows": [[180, 100]]}
+{"ok": true, "columns": ["count(*)", "min(id)"], "rows": [[20, 6754]]}

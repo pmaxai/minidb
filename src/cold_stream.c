@@ -4,6 +4,7 @@
 #include "bigmem.h"
 #include "btree.h"
 #include "codec.h"
+#include "colcache.h"
 #include "cold_cover.h"
 #include "rowmem.h"
 #include "rows.h"
@@ -18,7 +19,7 @@
  * until the statement ends only where the query may keep them, and
  * columns it does not read are not decoded. */
 
-enum { BLOCK = 1024, PAY_CHUNK = 2 << 20 };
+enum { BLOCK = 1024, PAY_CHUNK = 2 << 20, TERMS = 4 };
 enum { COL_UNUSED = 0, COL_READ = 1, COL_KEPT = 2 };
 
 typedef struct PayChunk {
@@ -37,6 +38,9 @@ struct ColdStream {
     PayChunk *pay;       /* … of the statement (bigmem.h) */
     size_t at;
     ColdCover *cover;    /* the columns read come from an index */
+    NumTerm term[TERMS]; /* WHERE's first terms, if they are simple: rows that one of them is */
+    int nterms;          /* … false for do not come */
+    uint8_t *termed;     /* … per column: it is in one */
 };
 
 /* Functions that never return (part of) an argument. */
@@ -100,6 +104,70 @@ static void *value_room(struct ColdStream *st, int c, size_t n) {
     return st->use[c] == COL_KEPT ? pay_alloc(st, n) : arena_alloc_raw(&st->block, n);
 }
 
+/* Is x certainly not true for v, the value of its column? (Values of other
+ * kinds than the constant, and NULLs, are for the evaluator.) */
+static inline bool is_false(const NumTerm *x, const Value *v) {
+    int c;
+    if (v->type == VT_INT && x->k.type == VT_INT) {
+        c = (v->u.i > x->k.u.i) - (v->u.i < x->k.u.i);
+    } else if (x->k.type == VT_NULL) { /* IS (NOT) NULL */
+        return (v->type == VT_NULL) != (x->op == OP_EQ);
+    } else if ((v->type == VT_TEXT && x->k.type == VT_TEXT) ||
+               ((v->type == VT_INT || v->type == VT_REAL) && (x->k.type == VT_INT || x->k.type == VT_REAL))) {
+        c = value_compare(*v, x->k);
+    } else {
+        return false;
+    }
+    switch (x->op) {
+    case OP_EQ: return c != 0;
+    case OP_NE: return c == 0;
+    case OP_LT: return c >= 0;
+    case OP_LE: return c > 0;
+    case OP_GT: return c <= 0;
+    case OP_GE: return c < 0;
+    default: return false;
+    }
+}
+
+/* Column c of row r has its value: can the row still pass? */
+static inline bool passes_still(const struct ColdStream *st, const Row *r, int c) {
+    for (int i = 0; i < st->nterms; i++) {
+        if (st->term[i].col == c && is_false(&st->term[i], &r->vals[c])) return false;
+    }
+    return true;
+}
+
+/* w with `column BETWEEN x AND y` as two comparisons. */
+static const Expr *between_split(Arena *a, const Expr *w) {
+    const bool and = w && w->kind == EX_BINARY && w->op == OP_AND;
+    if (!and && (!w || w->kind != EX_BETWEEN || w->negated || w->a->kind != EX_COLUMN)) return w;
+    Expr *e = arena_alloc(a, sizeof *e);
+    *e = (Expr){.kind = EX_BINARY, .op = OP_AND, .off = w->off};
+    if (and) {
+        e->a = (Expr *)between_split(a, w->a);
+        e->b = (Expr *)between_split(a, w->b);
+        return e;
+    }
+    e->a = arena_alloc(a, sizeof *e);
+    e->b = arena_alloc(a, sizeof *e);
+    *e->a = (Expr){.kind = EX_BINARY, .op = OP_GE, .a = w->a, .b = w->b, .coll = w->coll, .off = w->off};
+    *e->b = (Expr){.kind = EX_BINARY, .op = OP_LE, .a = w->a, .b = w->c, .coll = w->coll, .off = w->off};
+    return e;
+}
+
+/* The leading terms of w that is_false knows. */
+static void simple_terms(struct ColdStream *st, const Scan *sc, const Expr *w, const Table *to) {
+    bool all;
+    st->termed = xcalloc((size_t)to->ncols + 1, 1);
+    const int n = colcache_terms(sc->ctx, between_split(sc->ctx->arena, w), to, st->term, TERMS, &all);
+    while (st->nterms < n) {
+        const NumTerm *x = &st->term[st->nterms];
+        if (x->tree || x->col < 0 || x->col >= to->ncols || x->col == to->ipk || !st->use[x->col]) break;
+        st->termed[x->col] = 1;
+        st->nterms++;
+    }
+}
+
 /* Rows of a block, in rowid order; in_page: data lies in the mapping. */
 static bool stream_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
     struct ColdStream *st = ud;
@@ -112,12 +180,23 @@ static bool stream_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t le
     Dec d = {data, data + len, true};
     for (int c = 0; c < ncols; c++) {
         Value *v = &r->vals[c];
-        memset(v, 0, sizeof *v);
-        if (d.p == d.end) continue; /* NULL */
+        if (d.p == d.end) { /* NULL */
+            memset(v, 0, sizeof *v);
+            if (!st->termed[c] || passes_still(st, r, c)) continue;
+            st->n--;
+            return true;
+        }
         if (!st->use[c]) {
-            dec_skip(&d);
+            memset(v, 0, sizeof *v);
+            dec_pass(&d);
             continue;
         }
+        if (dec_number(&d, v)) {
+            if (!st->termed[c] || passes_still(st, r, c)) continue;
+            st->n--;
+            return true;
+        }
+        memset(v, 0, sizeof *v);
         const uint8_t *f = dec_vector_at(&d, &v->n);
         if (f) {
             v->type = VT_VECTOR;
@@ -131,6 +210,10 @@ static bool stream_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t le
             continue;
         }
         *v = dec_value(&d, &st->block);
+        if (st->termed[c] && d.ok && !passes_still(st, r, c)) {
+            st->n--;
+            return true;
+        }
         if (!in_page && (v->type == VT_TEXT || v->type == VT_BLOB)) {
             char *x = value_room(st, c, v->n + 1);
             memcpy(x, v->u.s, v->n);
@@ -143,11 +226,15 @@ static bool stream_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t le
 /* The next rows from an index's data. */
 static void cover_block(struct ColdStream *st, size_t want) {
     char text[2][8];
-    for (; st->n < want; st->n++) {
+    for (size_t i = 0; i < want; i++) {
         Row *r = (Row *)(void *)(st->rows + st->row_size * st->n);
         r->refs = 1;
         r->chunked = 0;
-        r->rowid = cold_cover_row(st->cover, st->next + st->n, r->vals, text);
+        r->rowid = cold_cover_row(st->cover, st->next + i, r->vals, text);
+        bool pass = true;
+        for (int c = 0; c < st->t->ncols && pass && st->nterms; c++) pass = !st->termed[c] || passes_still(st, r, c);
+        if (!pass) continue;
+        st->n++;
         for (int c = 0; c < st->t->ncols; c++) {
             Value *v = &r->vals[c];
             if (c == st->t->ipk && st->use[c]) *v = v_int(r->rowid);
@@ -159,21 +246,21 @@ static void cover_block(struct ColdStream *st, size_t want) {
     }
 }
 
+/* The next rows; none (to->rows.len 0): there are no more. */
 static bool stream_block(Db *db, Table *to) {
     struct ColdStream *st = to->stream;
     to->rows.len = st->n = 0;
-    arena_reset(&st->block);
-    uint64_t want = st->end - st->next < BLOCK ? st->end - st->next : BLOCK;
-    if (!want) return true;
-    if (st->cover) {
-        cover_block(st, (size_t)want);
+    while (!st->n && st->next < st->end) {
+        arena_reset(&st->block);
+        const uint64_t want = st->end - st->next < BLOCK ? st->end - st->next : BLOCK;
+        if (st->cover) {
+            cover_block(st, (size_t)want);
+        } else {
+            cold_charge(st->t, want);
+            if (!bt_slice(db->pager, st->t->root, st->next, want, stream_row, st)) return false;
+        }
         st->next += want;
-        to->rows.len = st->n;
-        return true;
     }
-    cold_charge(st->t, want);
-    if (!bt_slice(db->pager, st->t->root, st->next, want, stream_row, st) || st->n != want) return false;
-    st->next += want;
     to->rows.len = st->n;
     return true;
 }
@@ -190,6 +277,7 @@ bool cold_stream_start(Scan *sc, Table *t, Table *to, uint64_t from, uint64_t n)
     for (int i = 0; i < s->ngroup; i++) mark_use(s->group[i], st->use, to->ncols, true);
     mark_use(s->having, st->use, to->ncols, true);
     mark_use(s->where, st->use, to->ncols, false);
+    simple_terms(st, sc, s->where, to);
     st->row_size = (sizeof(Row) + sizeof(Value) * (size_t)to->ncols + 15) & ~(size_t)15;
     st->rows = xcalloc(BLOCK, st->row_size);
     arena_init(&st->block, 64 * 1024);
@@ -218,6 +306,7 @@ void cold_stream_end(Table *to) {
     arena_free(&st->block);
     free(st->rows);
     free(st->use);
+    free(st->termed);
     free(st);
 }
 

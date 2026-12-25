@@ -142,7 +142,7 @@ static void copy_file_state(Table *c, Table *t) {
     c->root_gen = t->root_gen;
     c->root_rows = t->root_rows;
     c->mem_gen = __atomic_load_n(&t->mem_gen, __ATOMIC_ACQUIRE);
-    c->cold = __atomic_load_n(&t->cold, __ATOMIC_RELAXED);
+    c->cold = table_cold(t);
     c->def_hash = t->def_hash;
     c->tree = t->tree;
     c->log_from = t->log_from;
@@ -449,6 +449,12 @@ void table_insert_bulk(RowBulk *b, Table *t, const Value *vals, int64_t rowid) {
     uint64_t v0 = t->version;
     bool last = !t->rows.len || t->rows.items[t->rows.len - 1]->rowid < rowid;
     if (!last) table_mark_unsorted(t, t->rows.len);
+    /* (no rows are in rowid order: table_touch_ordered carries that through
+     * the appends, and a lookup by rowid need not read them all to see it) */
+    if (first && first_use_ahead()) {
+        t->ord = true;
+        t->ord_version = t->version;
+    }
     rows_push(t, row_new_bulk(b, t, vals, rowid));
     table_log(t, rowid);
     if (last) table_touch_grown(t, 1);
@@ -462,7 +468,7 @@ void table_insert_bulk(RowBulk *b, Table *t, const Value *vals, int64_t rowid) {
     if ((first && !t->autoinc) || rowid > t->last_rowid) t->last_rowid = rowid;
 }
 
-int64_t table_top_rowid(const Table *t) { return t->rows.len || t->autoinc || t->cold || t->partial ? t->last_rowid : 0; }
+int64_t table_top_rowid(const Table *t) { return t->rows.len || t->autoinc || table_cold(t) || t->partial ? t->last_rowid : 0; }
 
 void table_reset_last_rowid(Table *t) {
     if (t->partial) {

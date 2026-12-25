@@ -31,8 +31,9 @@ static bool on(void) { return strcmp(default_method("vector_scan"), "clusters") 
 void ivf_grow(CacheSet *cs, struct Ivf **slot, const Table *t, int col, bool l2, bool codes) {
     const size_t n = t->rows.len;
     if (*slot && n >= MIN_ROWS && ivf_made_rows(*slot) * 4 <= n) {
-        ivf_free(*slot);
-        *slot = ivf_build(t, col, l2, 0, codes);
+        struct Ivf *new = ivf_build(t, col, l2, 0, codes);
+        cache_retire(cs, *slot);
+        *slot = new;
         if (*slot) ivf_in_set(*slot, cs);
     } else if (*slot && ivf_rows(*slot) + n / 8 < n) {
         ivf_sync(*slot, t, col);
@@ -169,5 +170,5 @@ struct Ivf *vclusters_take(CacheSet *cs, int col, bool l2) {
 void vclusters_give(CacheSet *cs, int col, bool l2, struct Ivf *ix) {
     struct Ivf **slot = l2 || !on() ? NULL : cache_ivf(cs, place(col));
     if (slot && ix && !*slot) *slot = ix;
-    else ivf_free(ix);
+    else cache_retire(cs, ix);
 }

@@ -25,3 +25,4 @@ SELECT sqlite_compileoption_used('ENABLE_FTS5'), sqlite_compileoption_used('THRE
 PRAGMA compile_options;
 PRAGMA collation_list;
 SELECT name, type, narg FROM pragma_function_list WHERE name IN ('jsonb', 'lag', 'count') ORDER BY name, narg;
+SELECT json_valid(x'48615c006e', 8), json_valid(x'285c00', 8), json_valid(x'48615c786e', 8), json_valid(x'49615c786e', 8);

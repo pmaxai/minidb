@@ -174,6 +174,7 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
             sc.first_rows = limit + offset; /* ORDER BY the rowid */
             sc.last_rows = s->order[0].desc;
             sc.order_rowid = true;
+            if (!s->where && !keep) sc.skip_rows = offset;
         } else if (!s->order[0].nulls) {
             const int coll = expr_collation(e);
             while (e->kind == EX_COLLATE) e = e->a;
@@ -209,6 +210,7 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
             return ok;
         }
     }
+    offset -= sc.skipped;
     scan_covering(&sc, s);
     const int64_t most = limit > INT64_MAX - offset ? INT64_MAX : limit + offset; /* LIMIT 9223372036854775807 OFFSET 3 */
     if (limit >= 0 && !scan_rank_topk(&sc, s, rcs, ref, most)) ok = false;
@@ -469,6 +471,7 @@ static bool select_plain(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t 
     Scan sc;
     scan_init(&sc, r->sl, s->from, ctx);
     if (limit >= 0 && limit < INT64_MAX - offset) sc.first_rows = limit + offset;
+    if (r->sl->n == 1 && !s->where) sc.skip_rows = offset;
     sc.can_stream = !r->embeds; /* (rows of embed() wait in batches) */
     sc.any_order = s->any_order && limit < 0 && !offset;
     sc.sorts = r->sl->n > 1 && !r->embeds && !s->correlated && limit < 0;
@@ -480,6 +483,7 @@ static bool select_plain(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t 
     EmbedRows er;
     er_init(&er, r, ctx);
     EmitRow em = {ctx, r->rcs, r->ncols, arena_alloc(ctx->arena, sizeof(Value) * (size_t)(r->ncols + 1)), sink};
+    offset -= sc.skipped;
     if (offset > 0 && (!s->where || sc.exact)) offset -= scan_skip(&sc, offset);
     while (limit != 0 && scan_next(&sc, &ok)) {
         if (s->where && !sc.exact) {
@@ -549,7 +553,7 @@ static bool can_run_again(Db *db, const Select *s, ReadySelect *r) {
             r->funcs = true;
             continue;
         }
-        if (src->lateral || t->fts || t->cold || t->stream || t->origin || t->partial || t->view_sql) return false;
+        if (src->lateral || t->fts || table_cold(t) || t->stream || t->origin || t->partial || t->view_sql) return false;
         if (t != s->from[k].kept && catalog_find(&db->catalog, t->name) != t) return false;
     }
     return true;

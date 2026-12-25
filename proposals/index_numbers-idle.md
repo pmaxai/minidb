@@ -1,6 +1,6 @@
 # Proposal: index_numbers idle
-Status: ready
-Checked at: f69e5cc (main de14f83 merged)
+Status: in progress
+Checked at: - (f69e5cc was checked with main de14f83; main 57ebb27 is merged now and the checks run again)
 Switch: MINIDB_INDEX_NUMBERS=idle (new) | create (what main does); asks to become the default: yes
 
 ## Idea
@@ -157,6 +157,9 @@ At f69e5cc:
   therefore runs both processes with serial statements.
 
 ## Log (newest first)
+2026-12-25 02:45 UTC: main moved to 57ebb27 (first_use ahead merged) while the proposal
+was written; merged it (db_idle: the numbers first, then main's saving of indexes and
+column copies), status back to in progress until the gates and numbers are repeated.
 2026-12-25 02:40 UTC: ready at f69e5cc. Numbers on the quiet machine, both kinds of
 bench runs; gates on and off, the tool on all builds.
 2026-12-25 01:45 UTC: found that bench.py stores the true answers (no pause in later

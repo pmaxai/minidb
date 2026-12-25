@@ -2,7 +2,6 @@
 
 #include <string.h>
 
-enum { TAG_NULL = 0, TAG_INT, TAG_REAL, TAG_TEXT, TAG_BLOB, TAG_VECTOR };
 
 void enc_u8(StrBuf *sb, uint8_t v) { sb_append(sb, (const char *)&v, 1); }
 

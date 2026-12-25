@@ -2,6 +2,7 @@
 #include "commits.h"
 #include "dml.h"
 #include "cacheset.h"
+#include "colcache.h"
 #include "cold.h"
 #include "cold_write.h"
 #include "colindex.h"
@@ -164,7 +165,7 @@ static bool point_select(Db *db, Stmt *st, Output *out, DbError *err, bool *ok) 
     const FromItem *f = &s->from[0];
     if (f->is_func || f->sub || !f->name) return false;
     Table *t = catalog_find(&db->catalog, f->name);
-    if (!t || !__atomic_load_n(&t->cold, __ATOMIC_RELAXED) || t->part || t->fts || t->view_sql) return false;
+    if (!t || !table_cold(t) || t->part || t->fts || t->view_sql) return false;
     for (int i = 0; i < s->ncols; i++) {
         if (!expr_table_free(s->cols[i].e)) return false;
     }
@@ -202,15 +203,36 @@ void db_done(Db *db) {
 /* Input has come (ud: the struct pollfd). */
 static bool input_waits(void *ud) { return poll(ud, 1, 0) != 0; }
 
+/* Area first_use, method ahead: the column copies of the large tables that
+ * are in memory, for the statements to come. False: input came first. */
+static bool copies_ahead(Db *db, bool (*stop)(void *), void *ud) {
+    enum { MIN_ROWS = 32768 }; /* (fewer are copied by their first statement in a millisecond) */
+    const HmEntry *e;
+    for (size_t it = 0; hm_next(&db->catalog.tables, &it, &e);) {
+        Table *t = e->value;
+        if (t->rows.len < MIN_ROWS || table_cold(t) || t->partial || t->part || t->origin || t->stream || t->fts || t->view_sql) continue;
+        if (!colcache_ahead(t, stop, ud)) return false;
+    }
+    return true;
+}
+
 void db_idle(Db *db, int fd) {
     enum { MOMENT = 100 }; /* ms */
     store_idle(db);
-    if (!db->behind && !db->index_built) return;
+    const bool copies = db->copies_at != db->total_changes && !db->hub && !db->reader && first_use_ahead();
+    if (!db->behind && !db->index_built && !copies) return;
     if (db->hub) hub_settle(db);
     struct pollfd p = {.fd = fd, .events = POLLIN};
     if (poll(&p, 1, MOMENT) != 0) return;
     if (db->behind) vectors_idle(db, input_waits, &p);
     if (db->index_built && !db->in_txn && poll(&p, 1, 0) == 0) store_save_indexes(db, input_waits, &p);
+    if (copies && !db->in_txn && poll(&p, 1, 0) == 0) {
+        const int64_t at = db->total_changes;
+        const bool done = copies_ahead(db, input_waits, &p);
+        if (done) db->copies_at = at;
+        const char *trace = getenv("MINIDB_FIRST_USE_TRACE");
+        if (trace && *trace == '1') fprintf(stderr, "minidb: first_use ahead: column copies %s\n", done ? "made" : "left for later: input came");
+    }
 }
 
 void db_close(Db *db) {

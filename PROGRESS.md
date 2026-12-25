@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-25 00:40 UTC
+Updated: 2026-12-25 02:20 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
-Proposals: none waiting (exp/vector_text-digits and exp/embed_queries-together merged as defaults, 24-25 Dec)
-Last run: unfinished: this run is still working (00:40 UTC 25 Dec); everything so far is pushed and passed the gate
+Proposals: none waiting (exp/first_use-ahead merged as default 02:20 UTC 25 Dec; exp/index_numbers-idle in progress)
+Last run: unfinished: this run is still working (02:20 UTC 25 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,15 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 02:20 UTC (25 Dec) exp/first_use-ahead merged as default (column copies made in idle
+  time: group_by 0.078 -> 0.038 s, range 0.028 -> 0.022).
+- 01:50 UTC (25 Dec) three races in the server, one of them a crash (a search reads
+  vector lists that a session frees after a large INSERT: cache_retire), found by the
+  thread checker with more seeds; tools/small_limits.sh keeps reports and takes random
+  seeds. 55 queries on an order database in a process each: 704 -> 600 ms (sqlite3
+  1,480): first rows that pass a condition, OFFSET by position, many rowids in one pass
+  through the tree, conditions while rows are decoded. Fixes: the number after a
+  negative first one in INSERT … ON CONFLICT, json_valid(x, 8) of a zero escape.
 - 00:40 UTC (25 Dec) exp/embed_queries-together merged as default (texts of waiting
   queries in one batch: embed_query_minilm 0.51 -> 0.32 ms, searches by text x1.3).
 - 00:20 UTC (25 Dec) everyday joins, in memory: the first rows of the table that
@@ -81,21 +90,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   text without a tree (jsonskim.c: 110 -> 30 ms for 200,000, sqlite3 55-90),
   json_each per row 62 -> 12. Fixes: NOT INDEXED and INDEXED BY decide the
   order of the rows as in SQLite; `x -> '[0]'` is a path.
-- 13:36 UTC (24 Dec) speed of vector searches as applications write them
-  (tools/probe_vec_shapes.py's queries on 20,000 x 384, 200 of them: 1.0 -> 0.5 s):
-  the nearest for each row of another table by row_number() OVER (PARTITION BY
-  a.id …) as one search per row (nearest.c: 940 -> 40 ms for 200 rows); joins
-  on a distance with conditions on either table (the planner puts the larger
-  table inside: 50 -> 1 ms); conditions on distances last, also on columns of
-  folded subqueries; numbers on rounded scores (score.c); slow conditions
-  tested on the nearest rows first; round() without printf.
-- 12:40 UTC (24 Dec) speed of keyword searches as applications write them
-  (tools/probe_fts_shapes.py's queries on 10,000 documents: 200 of them 2.8-4.1 s
-  -> 0.4 s, sqlite3 2.6): ORDER BY rank LIMIT k with further conditions tests the
-  best rows first (4.8 -> 0.4 ms), count(*) of a MATCH from the postings (3.5 ->
-  0.1 ms), MATCH by a text of an enclosing query or of another table of a join
-  (access.c LP_MATCH: 60 -> 1 ms), snippet() only for the rows of the answer
-  (collect.c: sort keys first), rank in joins from the forward index.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's
@@ -132,21 +126,20 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   follows real SQLite since 2026-12-19, digit for digit since 2026-12-24.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-24 19:10 UTC, reflection 47 (same run, 9 commits since the last).
-- Deep checks: full checking run 6388/6388, fuzzer 10 min (7,696 scripts, 0
-  problems), arm64, macOS, all methods: ok. small_limits.sh found a data race
-  under the thread checker (narrow.c read what a commit writes, only for an
-  estimate; since 21 Dec), warnings.sh four variables gcc 12 may warn about, one
-  of them only since a function next to it moved: both fixed.
-- Gains: everyday queries next to sqlite3, in one process and in a process each
-  on a file (day.py, coldj.py in /tmp, now tools/probe_cold_join.py): whatever is
-  10x slower is a hole in a plan, not a slow loop: 20-300 ms -> 0.1-3 ms each.
-- probe_cold_join.py found two wrong answers in its first ten seconds, both older
-  than the step it was written for (LEFT JOIN … WHERE p.x IS NULL in a process of
-  its own). probe_cold.py has LEFT JOINs and IS NULL, but never on the same table.
-- Returning kind of failure: what changed since an index was stored. Rows that
-  count though they lie elsewhere, and indexes that age by pages while the rule
-  counted rows. A probe on a file has to change rows of all pages now and then.
-- Next: 1. the same everyday queries for writes (done) and for the server; 2. the
-  leading table's first rows for joins in memory (done); 3. EXISTS with a join in it
-  over a table in the file (done); 4. `(a, b) IN (SELECT …)` by an index.
+2026-12-25 01:50 UTC, reflection 48 (same run, 10 commits since the last).
+- Deep checks: full checking run 6388/6388, fuzzer 10 min (7,944 scripts, 0
+  problems), arm64, macOS, 35 methods, warnings: ok. small_limits.sh: three races in
+  the server (fixed); one failure under load was a test's limit of 10 ms.
+- Four bugs that lost or doubled rows in a day, all in code for a process per
+  statement (21-24 Dec), and all found by making a probe wider, not by tests: the
+  probe wrote no NULL into a column with a DEFAULT, deleted no last rows, had no
+  AUTOINCREMENT. A new path needs its probe to make every clause of the statement.
+- A check with one fixed seed proves little: the thread checker had run a dozen
+  times with seed 5 and never met the race that seed 9 and 16 show at once.
+- Gains: a second schema (orders, items) showed at once what the first one no longer
+  did: 20 of 55 queries slower than sqlite3 in a process each, none in memory.
+- Wasted: lead.c for joins in memory was written a day after the one for files,
+  though both choose the same rows: think of both when a plan is new.
+- Next: 1. a third schema (measurements over time, trees, text keys, WITHOUT ROWID);
+  2. EXISTS over many outer rows in a file; 3. foreign keys' actions on stand-ins;
+  4. the server's sessions with the probes that now run on files.

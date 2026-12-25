@@ -5,6 +5,8 @@
 #include "ivf.h"
 #include "vcache.h"
 
+#include <string.h>
+
 /* The sets this thread's statement holds, and those it does without. */
 typedef struct Held {
     CacheSet *cs;
@@ -95,9 +97,18 @@ void cache_end_to(size_t n) {
     while (held.len > n) {
         Held h = held.items[--held.len];
         if (!h.denied) {
+            struct Ivf **old = NULL;
+            size_t nold = 0;
             pthread_mutex_lock(&h.cs->mu);
-            if (--h.cs->holders == 0) pthread_cond_broadcast(&h.cs->free_cv);
+            if (--h.cs->holders == 0) {
+                old = h.cs->retired.items;
+                nold = h.cs->retired.len;
+                memset(&h.cs->retired, 0, sizeof h.cs->retired);
+                pthread_cond_broadcast(&h.cs->free_cv);
+            }
             pthread_mutex_unlock(&h.cs->mu);
+            for (size_t i = 0; i < nold; i++) ivf_free(old[i]);
+            free(old);
         }
         cacheset_release(h.cs);
     }
@@ -116,6 +127,13 @@ struct Ivf **cache_ivf(CacheSet *cs, uint64_t seq) {
     s->seq = seq;
     vec_push(&cs->ivf, s);
     return &s->ivf;
+}
+
+void cache_retire(CacheSet *cs, struct Ivf *ix) {
+    if (!ix) return;
+    pthread_mutex_lock(&cs->mu);
+    vec_push(&cs->retired, ix);
+    pthread_mutex_unlock(&cs->mu);
 }
 
 void cache_searched(Table *t) {
@@ -139,6 +157,8 @@ void cacheset_release(CacheSet *cs) {
         free(cs->ivf.items[i]);
     }
     vec_free(&cs->ivf);
+    for (size_t i = 0; i < cs->retired.len; i++) ivf_free(cs->retired.items[i]);
+    vec_free(&cs->retired);
     pthread_mutex_destroy(&cs->mu);
     pthread_mutex_destroy(&cs->build);
     pthread_cond_destroy(&cs->free_cv);
