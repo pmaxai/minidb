@@ -1,0 +1,9 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6}
+{"ok": true, "columns": ["id", "min(d) OVER w", "max(d) OVER w", "min(n) OVER w", "max(n) OVER w"], "rows": [[1, 1, 1, "a", "a"], [2, 1.0, 1.0, "A", "A"], [3, 1.0, 2, "A", "b"], [4, 1, 2, "A", "B"], [5, 1, 2.0, "a", "B"], [6, 0, 2.0, "A", "B"]]}
+{"ok": true, "columns": ["id", "min(d) OVER w", "max(d) OVER w", "min(n) OVER w", "max(n) OVER w"], "rows": [[1, 0, 2.0, "A", "B"], [2, 0, 2.0, "A", "B"], [3, 0, 2.0, "A", "B"], [4, 0, 2.0, "A", "B"], [5, 0, 2.0, "A", "B"], [6, 0, 2.0, "A", "A"]]}
+{"ok": true, "columns": ["id", "min(d) OVER w", "max(d) OVER w", "min(n) OVER w", "max(n) OVER w"], "rows": [[1, 1.0, 1.0, "A", "A"], [2, 1, 2, "a", "b"], [3, 1.0, 1.0, "A", "B"], [4, 2, 2, "a", "b"], [5, 0, 1, "A", "B"], [6, 2.0, 2.0, "a", "a"]]}
+{"ok": true, "columns": ["id", "min(d) OVER w", "max(d) OVER w", "min(n) OVER w", "max(n) OVER w"], "rows": [[1, 1, 1, "a", "a"], [2, 1, 1, "a", "a"], [3, 1, 2, "a", "b"], [4, 1, 2, "a", "b"], [5, 1, 2, "a", "b"], [6, 0, 2, "a", "b"]]}
+{"ok": true, "columns": ["id", "min(d) FILTER (WHERE id > 1) OVER w", "max(d) FILTER (WHERE d < 2) OVER w"], "rows": [[1, 1.0, 1.0], [2, 1.0, 1.0], [3, 1, 1], [4, 1, 1], [5, 0, 1], [6, 0, 1]]}
+{"ok": true, "columns": ["min(d)", "max(d)", "min(n)", "max(n)"], "rows": [[0, 2, "a", "b"]]}
+{"ok": true, "columns": ["id", "sum(d) OVER (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING)", "sum(d) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING)", "sum(d) OVER (ORDER BY id ROWS BETWEEN 4 FOLLOWING AND UNBOUNDED FOLLOWING)", "count(*) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 3 PRECEDING)"], "rows": [[1, 3.0, null, 2.0, 0], [2, 3.0, 1, 0.0, 0], [3, 3.0, 2.0, null, 0], [4, 2.0, 3.0, null, 0], [5, 0.0, 3.0, null, 0], [6, null, 3.0, null, 0]]}

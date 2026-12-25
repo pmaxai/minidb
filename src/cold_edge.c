@@ -175,7 +175,9 @@ bool cold_entries(ColdLook *l, const KeyPair *p, uint64_t *from, uint64_t *to) {
     const uint64_t few = c->exactly ? 0 : FEW;
     c->exact = false;
     c->one = false;
-    if (!colidx_file_rank(&c->f, p->lo0, false, 0, from) || !colidx_file_rank(&c->f, p->hi0, true, *from, to)) return false;
+    if (!colidx_file_rank(&c->f, p->lo0, false, p->lo0 > l->last ? l->behind : 0, from) || !colidx_file_rank(&c->f, p->hi0, true, *from, to)) return false;
+    l->last = p->hi0;
+    l->behind = *to;
     uint64_t f = *from, e = *to;
     if (f == e) return c->exact = c->one = true;
     bool exact = true;

@@ -44,10 +44,11 @@ def alike(v):
     return v
 
 
-def compare(binary, stmts, skip=None, show=12):
+def compare(binary, stmts, skip=None, show=12, whole=False):
     """Runs the statements in minidb and in both; a row that is the same in both
     versions has to be the same here (an error: some error). skip(statement,
-    answer): not compared. Prints the first differences and a summary, and
+    answer): not compared. whole: only answers that are the same in all rows (in
+others the order of the rows may differ, too). Prints the first differences and a summary, and
     returns their number."""
     out = subprocess.run([binary, "--json"], input="".join(s + ";\n" for s in stmts).encode("utf-8", "surrogatepass"), capture_output=True).stdout.decode("utf-8", "replace").splitlines()
     if len(out) != len(stmts): sys.exit("%d answers to %d statements" % (len(out), len(stmts)))
@@ -59,6 +60,7 @@ def compare(binary, stmts, skip=None, show=12):
             answers = [["error" if isinstance(a, str) else a for a in (new, old, got)]]
         else:
             answers = list(zip(new, old, got))
+        if whole and any(json.dumps(a) != json.dumps(b) for a, b, _ in answers): continue
         said = False
         for a, b, g in answers:
             total += 1

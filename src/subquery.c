@@ -184,8 +184,8 @@ static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off, bool *later) {
     const Table *changing = ((const Db *)ctx->db)->changing;
     bool looks_up = own && (in->col < 0 || in->col == own->ipk || colidx_of(own, in->col));
     size_t rows = !own ? 0 : table_cold(own) ? own->root_rows : own->rows.len;
-    /* (ns a row: a table in the file is read, or only an index of it) */
-    int each = !own || !table_cold(own) ? 50 : !k.rest && in->col >= 0 && cold_cover_ready(ctx->db, own, in->col) ? 15 : 100;
+    /* (ns a row: a table in the file passes by, or only an index of it) */
+    int each = !own || !table_cold(own) ? 50 : !k.rest && in->col >= 0 && cold_cover_ready(ctx->db, own, in->col) ? 10 : 20;
     if (changing && (!own || own == changing)) return false;
     for (int i = 1; i < sub->nfrom; i++) { /* (a join: once for all rows of its tables) */
         const Table *t = sub_table(ctx, sub, i);

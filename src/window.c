@@ -232,8 +232,8 @@ static bool frame_excluded(const WindowSpec *win, const Frames *f, size_t ps, si
 }
 
 /* min or max over frames that move on: the values that can still be the
- * answer wait in a queue, the best at its front (of equals the first for
- * min, the last for max, as from SQLite). */
+ * answer wait in a queue, the best at its front (of equals the last, as from
+ * SQLite: 1 and then 1.0 give 1.0). */
 static bool win_moving_best(EvalCtx *ctx, const Expr *call, bool max, const WinRow *rows, const size_t *idx, size_t ps, size_t pe,
                             const Frames *f, Value *wvals, size_t nw, size_t w) {
     const int coll = expr_collation(call->args[0]);
@@ -248,7 +248,7 @@ static bool win_moving_best(EvalCtx *ctx, const Expr *call, bool max, const WinR
             if (x->type == VT_NULL) continue;
             while (tail > head) {
                 const int c = value_compare_coll(v[q[tail - 1] - ps], *x, coll);
-                if (max ? c > 0 : c <= 0) break;
+                if (max ? c > 0 : c < 0) break;
                 tail--;
             }
             q[tail++] = added;
@@ -280,11 +280,15 @@ static bool win_aggregate(EvalCtx *ctx, const Expr *call, const WindowSpec *win,
     for (size_t j = ps; j < pe; j++) {
         size_t i = j - ps;
         if (back) {
+            for (; win->fstart == FB_FOLLOWING && added < f.fe[i]; added++) { /* (as in SQLite: here new rows come in before old ones go, also those that no frame has) */
+                win_set(ctx, &rows[idx[added]]);
+                if (!agg_step(st, kind, call, ctx)) return false;
+            }
             for (; out < f.fs[i] && out < added; out++) {
                 win_set(ctx, &rows[idx[out]]);
                 if (!agg_unstep(st, kind, call, ctx)) return false;
             }
-            if (out < f.fs[i]) out = added = f.fs[i]; /* (rows between frames were never in one) */
+            if (win->fstart != FB_FOLLOWING && out < f.fs[i]) out = added = f.fs[i]; /* (empty: 1 PRECEDING AND 3 PRECEDING) */
         } else if (!grows) {
             memset(st, 0, sizeof *st);
             added = f.fs[i];

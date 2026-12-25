@@ -1,0 +1,7 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["a"], "rows": [[2]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "only SELECT statements are planned; this one was not run"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["3"], "rows": [[3]]}

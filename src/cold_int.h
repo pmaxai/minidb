@@ -82,6 +82,7 @@ typedef struct ColdLook {
     Value *keep;       /* not NULL: item `from` goes there, in the arena */
     Arena *keep_in;
     uint64_t looked;
+    uint64_t last, behind; /* cold_entries: the last pair's largest prefix, and how many entries are not above it (0: none yet) */
 } ColdLook;
 void cold_look_begin(ColdLook *l, ColdIndex *c);
 void cold_look_end(ColdLook *l);

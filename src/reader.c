@@ -143,12 +143,17 @@ static size_t next_special(const char *s, size_t i, size_t n) {
  * CREATE TRIGGER, which goes on until "; END;"? */
 static bool inside_trigger(const char *text, size_t n) {
     size_t i = 0;
-    while (i < n && (text[i] == ' ' || text[i] == '\n' || text[i] == '\r' || text[i] == '\t')) i++;
-    if (i == n || (text[i] != 'c' && text[i] != 'C' && text[i] != '-' && text[i] != '/' && text[i] != ';')) return false;
+    while (i < n && (text[i] == ' ' || text[i] == '\n' || text[i] == '\r' || text[i] == '\t' || text[i] == '\f')) i++;
+    if (i == n || (text[i] != 'c' && text[i] != 'C' && text[i] != '-' && text[i] != '/' && text[i] != ';' && text[i] != 'e' && text[i] != 'E' && text[i] != '\xEF')) return false;
     Lexer lx;
     lexer_init(&lx, text, n);
     Token t = lexer_next(&lx);
     while (tok_is_op(&t, ";")) t = lexer_next(&lx);
+    if (tok_is_kw(&t, "EXPLAIN")) {
+        t = lexer_next(&lx);
+        if (tok_is_kw(&t, "QUERY")) t = lexer_next(&lx);
+        if (tok_is_kw(&t, "PLAN")) t = lexer_next(&lx);
+    }
     if (!tok_is_kw(&t, "CREATE")) return false;
     t = lexer_next(&lx);
     if (tok_is_kw(&t, "TEMP") || tok_is_kw(&t, "TEMPORARY")) t = lexer_next(&lx);

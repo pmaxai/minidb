@@ -141,6 +141,12 @@ bool colidx_file_rank(const ColIdxFile *f, uint64_t pfx, bool upto, uint64_t aft
         if (!rank_near(f, f->head, pfx, upto, lo, n, pos)) return false;
         if (*pos < lo + n || lo + n == f->n) return true;
         lo += n;
+        for (uint64_t step = NEAR; f->n - lo > step; step *= 4) { /* (not much further on, as a rule) */
+            uint64_t p;
+            if (!blob_read(f->p, f->root, f->head + 8 * (lo + step), 8, &p)) return false;
+            if (p > pfx || (!upto && p == pfx)) return rank(f, f->head, pfx, upto, lo, lo + step, pos);
+            lo += step + 1;
+        }
     }
     return rank(f, f->head, pfx, upto, lo, f->n, pos);
 }

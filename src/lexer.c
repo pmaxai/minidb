@@ -49,6 +49,8 @@ static size_t skip_space_and_comments(const char *s, size_t n, size_t i) {
             i += 2;
             while (i < n && !(s[i] == '*' && i + 1 < n && s[i + 1] == '/')) i++;
             i = i + 2 <= n ? i + 2 : n;
+        } else if (i + 3 <= n && memcmp(s + i, "\xEF\xBB\xBF", 3) == 0) { /* (a byte order mark, as some editors put before a text) */
+            i += 3;
         } else {
             return i;
         }

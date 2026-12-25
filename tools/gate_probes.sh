@@ -41,6 +41,8 @@ done << 'LIST'
 ./minidb probe_dates.py --n 20000
 ./minidb probe_exprs.py --n 20000 --depth 3
 ./minidb probe_json.py --n 10000
+./minidb probe_mixed.py --rounds 12
+./minidb-check probe_mixed.py --rounds 2 --n 300
 ./minidb probe_printf.py --n 10000
 ./minidb-check probe_exprs.py --n 5000
 ./minidb-check probe_json.py --n 3000

@@ -88,7 +88,7 @@ bool bt_row_bytes(Pager *p, PageNo root, uint64_t *bytes);
 static inline uint64_t bt_descent(Pager *p, PageNo root) {
     uint64_t bytes = 0;
     bt_row_bytes(p, root, &bytes);
-    return 1 + 2000 / (100 + bytes * 7 / 10);
+    return 1 + 800 / (100 + bytes * 7 / 10);
 }
 /* As many of a tree's rows are worth looking up one by one. */
 static inline uint64_t bt_worth(Pager *p, PageNo root, uint64_t rows) { return rows / 3 / bt_descent(p, root) + 100; }

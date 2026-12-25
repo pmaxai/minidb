@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-25 08:17 UTC
+Updated: 2026-12-25 09:18 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (08:17 UTC 25 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (09:18 UTC 25 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,13 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 09:18 UTC (25 Dec) in a process of its own: EXISTS over many outer rows reads the inner
+  table once in passing (68 -> 17 ms, sqlite3 11), keys looked up one after the other in a
+  stored index begin where the last one was found (a self-join 41 -> 11 ms), lookups are
+  charged what they cost now. Fixes: min and max over moving frames keep the last of
+  equal values, a REAL that passed through a frame leaves its sum REAL, a CREATE TRIGGER
+  after a form feed was cut at its first ';', a byte order mark is a blank.
+  tools/probe_mixed.py: 3 million rows of random SELECTs over odd values, 0 differ.
 - 08:17 UTC (25 Dec) functions on odd values, against what SQLite 3.45 and 3.55 agree on
   (tools/two_sqlites.py; probe_exprs, probe_printf, probe_json: 2 million answers): min,
   max and nullif compare with the first collation among their arguments; quote, substr,
@@ -54,13 +61,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   actions touch a table with a missing parent is an error as in SQLite, also with no row.
 - 02:20 UTC (25 Dec) exp/first_use-ahead merged as default (column copies made in idle
   time: group_by 0.078 -> 0.038 s, range 0.028 -> 0.022).
-- 01:50 UTC (25 Dec) three races in the server, one of them a crash (a search reads
-  vector lists that a session frees after a large INSERT: cache_retire), found by the
-  thread checker with more seeds; tools/small_limits.sh keeps reports and takes random
-  seeds. 55 queries on an order database in a process each: 704 -> 600 ms (sqlite3
-  1,480): first rows that pass a condition, OFFSET by position, many rowids in one pass
-  through the tree, conditions while rows are decoded. Fixes: the number after a
-  negative first one in INSERT … ON CONFLICT, json_valid(x, 8) of a zero escape.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

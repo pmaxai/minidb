@@ -1749,6 +1749,13 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 01:50 UTC (25 Dec) three races in the server, one of them a crash (a search reads
+  vector lists that a session frees after a large INSERT: cache_retire), found by the
+  thread checker with more seeds; tools/small_limits.sh keeps reports and takes random
+  seeds. 55 queries on an order database in a process each: 704 -> 600 ms (sqlite3
+  1,480): first rows that pass a condition, OFFSET by position, many rowids in one pass
+  through the tree, conditions while rows are decoded. Fixes: the number after a
+  negative first one in INSERT … ON CONFLICT, json_valid(x, 8) of a zero escape.
 - 00:40 UTC (25 Dec) exp/embed_queries-together merged as default (texts of waiting
   queries in one batch: embed_query_minilm 0.51 -> 0.32 ms, searches by text x1.3).
 - 00:20 UTC (25 Dec) everyday joins, in memory: the first rows of the table that
