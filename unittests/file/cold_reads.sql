@@ -35,3 +35,14 @@ SELECT count(*), min(id) FROM o WHERE total IS NOT NULL AND status IS NOT NULL A
 SELECT count(*), min(id) FROM o WHERE total NOT BETWEEN 1 AND 99;
 SELECT count(*), min(id) FROM o WHERE status > 'open' AND total = 'text';
 SELECT count(*), min(id) FROM o WHERE cust <= '5' AND at LIKE '2023%';
+-- process: WITHOUT ROWID, rows in the order of the key; the newest value of each sensor
+CREATE TABLE s(code TEXT PRIMARY KEY, kind INT) WITHOUT ROWID;
+WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 600) INSERT INTO s SELECT 'S' || printf('%04d', i * 7919 % 10007), i % 4 FROM n;
+CREATE TABLE r(sensor TEXT, ts INT, v REAL, PRIMARY KEY (sensor, ts)) WITHOUT ROWID;
+WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 9999) INSERT INTO r SELECT 'S' || printf('%04d', (i % 500 + 1) * 7919 % 10007), i / 500 * 60, i * 37 % 1000 / 10.0 FROM n;
+-- process
+SELECT sensor, max(ts), v FROM r GROUP BY sensor ORDER BY sensor LIMIT 3;
+SELECT sensor, count(*) FROM r GROUP BY sensor LIMIT 2 OFFSET 497;
+SELECT s.code, r.ts, r.v FROM s JOIN r ON r.sensor = s.code AND r.ts = (SELECT max(ts) FROM r x WHERE x.sensor = s.code) WHERE s.kind = 1 ORDER BY s.code LIMIT 3;
+SELECT s.code, r.ts FROM s LEFT JOIN r ON r.sensor = s.code AND r.ts = (SELECT min(ts) FROM r x WHERE x.sensor = s.code AND x.v > 90) ORDER BY s.code DESC LIMIT 4;
+SELECT count(*), sum(r.v) FROM s JOIN r ON r.sensor = s.code AND r.ts = (SELECT max(ts) FROM r x WHERE x.sensor = s.code);

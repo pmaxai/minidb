@@ -3611,9 +3611,19 @@ against 1,503 ms in all), in a process each twenty were. Now:
   decodes, before the columns behind them, and decodes numbers inline: 9-24 -> 7 and 5 ms.
 - `SELECT 'orders', count(*)` counted the rows (10 ms): the tree knows them.
 All 55: 704 -> 600 ms (sqlite3 1,480), and those under a millisecond there stay under one.
+A third one (250,000 measurements WITHOUT ROWID, 80,000 events with JSON, a tree of
+60,000 nodes, 50,000 words; 47 queries, 25 Dec 02:50 UTC): in memory 103 against 426 ms, a
+process each 353 -> 270 (467). New there:
+- The newest value of each sensor, `JOIN r ON r.sensor = s.code AND r.ts = (SELECT max(ts)
+  … WHERE x.sensor = s.code)`: the subquery is a lookup key in the file, too (cold_join.c
+  one_source), 47 -> 4 ms (0.6); with ORDER BY … LIMIT over a small table in memory only its
+  first rows lead (lead.c lead_mixed): 18 -> 0.6 ms (0.3).
+- Rows of a WITHOUT ROWID table are known to come in the order of their key (labels_sorted):
+  the first 20 groups of it 16 -> 1 ms (0.8), a join in memory with ORDER BY its key
+  LIMIT 40 2.8 -> 0.1 (0.1), as one by the index SQLite walks.
 Still slower than sqlite3: EXISTS over 5,000 of 100,000 orders with a condition on the
-items (60 against 10 ms: half in runs, half in making the set), a join ON a correlated
-subquery (16, 2.3), a self-join of items (38, 11).
+items (60 against 10 ms: half in runs, half in making the set), a correlated
+subquery over many rows of an index (the newest order of each customer: 16, 2.3), a self-join of items (38, 11).
 
 ## vector_scan: prepared (proposal exp/vector_scan-prepared at 599b8cc, reviewed 2026-12-24 18:20 UTC)
 Idea (the explorer's): lists are made by the bulk load since method clusters; what

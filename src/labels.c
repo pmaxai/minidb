@@ -26,6 +26,13 @@ bool labels_hold(const Table *t, int c) {
     return false;
 }
 
+int labels_sorted(const Table *t, int *cols, int max) {
+    const TableKey *k = t->norowid ? labels_key(t) : NULL;
+    int n = 0;
+    while (k && n < max && n < k->n && !key_coll(t, k, n) && !(k->desc && k->desc[n])) cols[n] = k->cols[n], n++;
+    return n;
+}
+
 bool labels_forward(const Table *t, const TableKey *k) {
     return t->norowid && !k->name && !k->primary && labels_key(t)->desc;
 }

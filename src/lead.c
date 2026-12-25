@@ -15,6 +15,15 @@
 enum { MOST = 1000, /* rows wanted */
        SMALL = 4096 }; /* (rows that are equal come as SQLite's plan has them up to here: covering.c) */
 
+/* Is column c of t (its number of columns: the rowid) different for each row? */
+static bool unique(const Table *t, int c) {
+    if (c == t->ncols || c == t->ipk) return true;
+    for (size_t i = 0; i < t->keys.len; i++) {
+        if (t->keys.items[i].n == 1 && t->keys.items[i].cols[0] == c && !key_coll(t, &t->keys.items[i], 0)) return true;
+    }
+    return false;
+}
+
 /* The source that leads for the order of e, *col its column; -1: none can. */
 static int leader(const Select *s, const SourceList *sl, const Expr *e, const EvalCtx *ctx, int64_t most, int *col) {
     if (sl->n < 2 || ((const Db *)ctx->db)->plan || most < 1 || most > MOST) return -1;
@@ -22,8 +31,8 @@ static int leader(const Select *s, const SourceList *sl, const Expr *e, const Ev
     const int k = access_src_of_col(sl, e->col);
     if (k < 0 || (k && s->from[k].join == JOIN_LEFT)) return -1;
     const Table *t = sl->src[k].t;
-    if (t->origin ? t->origin->part || t->cold_work : t->gen || t->stream || t->rows.len <= SMALL) return -1;
     *col = access_level_col(sl, k, e);
+    if (t->origin ? t->origin->part || t->cold_work : t->gen || t->stream || (t->rows.len <= SMALL && !(unique(t, *col) && t->rows.len >= 64))) return -1;
     return k;
 }
 
@@ -133,50 +142,90 @@ static bool take_best(First *f, bool *ok) {
     return few;
 }
 
-/* The join sc, narrowed already, is to visit only the first `take` rows of
- * source k by its column e: false if that is no use, sc is as it was then
- * (or sc->failed). *all: these are all there are. */
-static bool lead_memory(Scan *sc, int k, const Expr *e, bool desc, int64_t take, bool *all) {
+/* The first `take` rows of source k by its column e, among those that satisfy
+ * sc's conditions on it alone; false: no use (few rows pass anyway), or not to
+ * be had (*ok: no error). */
+static bool find_first(Scan *sc, int k, const Expr *e, bool desc, int64_t take, First *f, bool *ok) {
     const Table *t = sc->sl->src[k].t;
-    if (sc->done || sc->failed || sc->rj || t->origin || t->stream || (sc->ord ? sc->ord[0] : 0) != k || (sc->fills && sc->fills[k])) return false;
-    if ((uint64_t)take > t->rows.len / 16) return false;
+    Arena *a = sc->ctx->arena;
     const size_t few = (size_t)take * 4;
-    if ((sc->outer && sc->outer->narrowed && sc->outer->ix_n <= few && sc->outer->ix) || (sc->semi_ix && sc->semi_n <= few)) return false;
-    EvalCtx *ctx = sc->ctx;
-    Arena *a = ctx->arena;
-    Source *one = arena_alloc(a, sizeof *one);
-    *one = sc->sl->src[k];
-    one->base = 0;
-    SourceList *list = arena_alloc(a, sizeof *list);
-    *list = (SourceList){.src = one, .n = 1, .width = t->ncols + 1};
-    EvalCtx *oc = arena_alloc(a, sizeof *oc);
-    *oc = *ctx;
-    Scan *o = arena_alloc(a, sizeof *o);
-    First f = {.o = o, .own = access_own_terms(sc, k), .e = access_rebased(a, e, &sc->sl->src[k]), .take = (size_t)take, .most = few + 1024};
-    f.by = (OrderTerm){.e = (Expr *)f.e, .desc = desc};
-    f.ix = arena_alloc_raw(a, sizeof *f.ix * (f.most + 1));
-    const Select q = {.where = (Expr *)f.own, .order = &f.by, .norder = 1};
+    Scan *o = access_alone(sc, k);
+    *f = (First){.o = o, .own = access_own_terms(sc, k), .e = access_rebased(a, e, &sc->sl->src[k]), .take = (size_t)take, .most = few + 1024};
+    f->by = (OrderTerm){.e = (Expr *)f->e, .desc = desc};
+    f->ix = arena_alloc_raw(a, sizeof *f->ix * (f->most + 1));
+    const Select q = {.where = (Expr *)f->own, .order = &f->by, .norder = 1};
     const int ref = -1;
-    scan_init(o, list, &sc->items[k], oc);
-    scan_narrow(o, f.own);
-    if (o->failed || o->done) return false;
+    scan_narrow(o, f->own);
+    if (o->failed || o->done || t->rows.len <= few) return false;
     if (o->narrowed && (o->ix ? o->ix_n : o->end - o->next) <= few) return false; /* (few rows anyway) */
-    bool sorted = presorted_index(&q, list, NULL, &ref, o, oc), ok = true;
+    bool sorted = presorted_index(&q, o->sl, NULL, &ref, o, o->ctx);
     if (!sorted && !scan_col_topk(o, &q, NULL, &ref, take)) return false;
-    sorted = sorted || (!o->ix && presorted_scan(&q, list, NULL, &ref, o, oc));
-    if (!(sorted ? take_sorted(&f, &ok) : take_best(&f, &ok))) {
-        sc->failed = !ok;
-        return false;
-    }
-    Scan *lead = arena_alloc(a, sizeof *lead);
-    scan_init(lead, list, &sc->items[k], oc);
-    lead->ix = f.ix;
-    lead->ix_n = f.n;
+    sorted = sorted || (!o->ix && presorted_scan(&q, o->sl, NULL, &ref, o, o->ctx));
+    return sorted ? take_sorted(f, ok) : take_best(f, ok);
+}
+
+/* … are the rows of the join's outermost table. */
+static void lead_on(Scan *sc, int k, const First *f) {
+    Scan *lead = access_alone(sc, k);
+    lead->ix = f->ix;
+    lead->ix_n = f->n;
     lead->narrowed = lead->exact = true;
     sc->outer = lead;
     sc->by_outer = 0;
     sc->semi = NULL;
     sc->semi_ix = NULL;
+}
+
+/* Is k the outermost table of the narrowed join sc? */
+static bool outermost(const Scan *sc, int k) {
+    const Table *t = sc->sl->src[k].t;
+    return !sc->done && !sc->failed && !sc->rj && !t->origin && !t->stream && (sc->ord ? sc->ord[0] : 0) == k && !(sc->fills && sc->fills[k]);
+}
+
+/* The join sc, narrowed already, is to visit only the first `take` rows of
+ * source k by its column e: false if that is no use, sc is as it was then
+ * (or sc->failed). *all: these are all there are. */
+static bool lead_memory(Scan *sc, int k, const Expr *e, bool desc, int64_t take, bool *all) {
+    if (!outermost(sc, k) || (uint64_t)take > sc->sl->src[k].t->rows.len / 16) return false;
+    const size_t few = (size_t)take * 4;
+    if ((sc->outer && sc->outer->narrowed && sc->outer->ix_n <= few && sc->outer->ix) || (sc->semi_ix && sc->semi_n <= few)) return false;
+    First f;
+    bool ok = true;
+    if (!find_first(sc, k, e, desc, take, &f, &ok)) {
+        sc->failed = !ok;
+        return false;
+    }
+    lead_on(sc, k, &f);
+    *all = f.all;
+    return true;
+}
+
+/* Is a source of the join still in the file? */
+static bool any_cold(const SourceList *sl) {
+    for (int k = 0; k < sl->n; k++) {
+        if (sl->src[k].t->origin && !sl->src[k].t->cold_work) return true;
+    }
+    return false;
+}
+
+/* The same before the join is narrowed, when other tables are still in the
+ * file: what is read of them goes by these rows (Scan.led). */
+static bool lead_mixed(Scan *sc, const Expr *where, int k, const Expr *e, bool desc, int64_t take, bool *all) {
+    if ((uint64_t)take > sc->sl->src[k].t->rows.len / 4 || !bind_unrun(sc->ctx)) return false;
+    access_terms(sc, where);
+    if (!sc->terms || sc->fills[k]) return false;
+    First f;
+    bool ok = true;
+    if (!find_first(sc, k, e, desc, take, &f, &ok)) {
+        sc->failed = !ok;
+        return false;
+    }
+    sc->first = sc->led = k + 1;
+    sc->led_ix = f.ix;
+    sc->led_n = f.n;
+    scan_narrow(sc, where);
+    if (!outermost(sc, k)) return false;
+    lead_on(sc, k, &f);
     *all = f.all;
     return true;
 }
@@ -196,22 +245,32 @@ static bool collect_led(Scan *sc, Select *s, Collector *c, int64_t most, bool al
 
 int lead_join(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most, Collector *c) {
     int col = -1;
+    const SourceList *sl = r->sl;
     const Expr *e = first_term(s, r->rcs, r->ref);
-    const int k = c->keep || r->embeds || !e ? -1 : leader(s, r->sl, e, ctx, most, &col);
-    if (k < 0 || !r->sl->src[k].t->origin) return 0;
+    if (c->keep || r->embeds || !e || !any_cold(sl)) return 0;
+    const int k = leader(s, sl, e, ctx, most, &col);
+    if (k < 0) return 0;
+    const bool mixed = !sl->src[k].t->origin, desc = s->order[0].desc;
     for (int64_t take = lead_take(most);; take *= 4) {
         Scan sc;
-        bool some = false;
-        scan_init(&sc, r->sl, s->from, ctx);
-        sc.can_stream = sc.lead_only = true;
+        bool some = false, all = false;
+        scan_init(&sc, sl, s->from, ctx);
+        sc.can_stream = sc.lead_only = !mixed;
         sc.lead_more = take > lead_take(most);
-        if (lead_with(&sc, e, s->order[0].desc, k, col, take)) scan_narrow(&sc, s->where);
-        if (sc.failed || (sc.lead && !collect_led(&sc, s, c, most, sc.lead_all, &some))) return -1;
+        bool leads;
+        if (mixed) {
+            leads = lead_mixed(&sc, s->where, k, e, desc, take, &all);
+        } else {
+            if (lead_with(&sc, e, desc, k, col, take)) scan_narrow(&sc, s->where);
+            leads = sc.lead;
+            all = sc.lead_all;
+        }
+        if (sc.failed || (leads && !collect_led(&sc, s, c, most, all, &some))) return -1;
         if (some) return 1;
         collector_free(c); /* too few came through the join */
         collector_init(c, s, r->rcs, r->ncols, r->ref, ctx, most, 0);
         cold_unfill(&sc);
-        if (!sc.lead) return 0;
+        if (!leads) return 0;
     }
 }
 

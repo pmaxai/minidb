@@ -6,6 +6,7 @@
 #include "codec.h"
 #include "colcache.h"
 #include "cold_cover.h"
+#include "labels.h"
 #include "rowmem.h"
 #include "rows.h"
 
@@ -289,6 +290,8 @@ bool cold_stream_start(Scan *sc, Table *t, Table *to, uint64_t from, uint64_t n)
         cold_charge(t, n / 8);
         sc->nrun = cold_cover_sorted(st->cover, sc->run_cols);
         plan_note(db, "SCAN %s USING COVERING %s", sc->sl->src[0].name, cold_cover_name(st->cover));
+    } else {
+        sc->nrun = labels_sorted(to, sc->run_cols, 2);
     }
     return stream_block(db, to);
 }

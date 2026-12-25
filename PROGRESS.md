@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-25 02:20 UTC
+Updated: 2026-12-25 03:00 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/first_use-ahead merged as default 02:20 UTC 25 Dec; exp/index_numbers-idle in progress)
-Last run: unfinished: this run is still working (02:20 UTC 25 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (03:00 UTC 25 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,11 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 03:00 UTC (25 Dec) a third schema (measurements WITHOUT ROWID, events, a tree,
+  words; 47 queries) in a process each 353 -> 270 ms (sqlite3 467): the newest value of
+  each sensor (a subquery as the key in ON) 47 -> 4 ms, with LIMIT 0.6; the order of
+  WITHOUT ROWID rows is used by groups and joins. Fix: a DELETE whose foreign keys'
+  actions touch a table with a missing parent is an error as in SQLite, also with no row.
 - 02:20 UTC (25 Dec) exp/first_use-ahead merged as default (column copies made in idle
   time: group_by 0.078 -> 0.038 s, range 0.028 -> 0.022).
 - 01:50 UTC (25 Dec) three races in the server, one of them a crash (a search reads
@@ -83,13 +88,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   and collated indexes 60 -> 0.06 ms; a load of documents 1552 -> 1009 ms.
   Fixes: a window query's WHERE reading two levels out, EXISTS on the table an
   UPDATE changes, max() among equal NOCASE texts. tools/probe_rerun.py.
-- 14:10 UTC (24 Dec) speed of filters: conditions with OR, NOT, IN (a list, a
-  subquery), BETWEEN, IS, coalesce(), % are tested on the column copies, block
-  by block (coltree.c): 200,000 rows 10-17 -> 0.7-2 ms (sqlite3 5-12), vector
-  searches with them 3 -> 0.3 ms; json_extract, ->> and json_valid read the
-  text without a tree (jsonskim.c: 110 -> 30 ms for 200,000, sqlite3 55-90),
-  json_each per row 62 -> 12. Fixes: NOT INDEXED and INDEXED BY decide the
-  order of the rows as in SQLite; `x -> '[0]'` is a path.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's
@@ -140,6 +138,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   did: 20 of 55 queries slower than sqlite3 in a process each, none in memory.
 - Wasted: lead.c for joins in memory was written a day after the one for files,
   though both choose the same rows: think of both when a plan is new.
-- Next: 1. a third schema (measurements over time, trees, text keys, WITHOUT ROWID);
+- Next: 1. a third schema (measurements over time, trees, text keys: done);
   2. EXISTS over many outer rows in a file; 3. foreign keys' actions on stand-ins;
   4. the server's sessions with the probes that now run on files.

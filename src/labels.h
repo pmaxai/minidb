@@ -22,6 +22,10 @@ bool labels_hold(const Table *t, int c);
 /* Does k, a UNIQUE of the table's definition, have rows with equal values in
  * the PRIMARY KEY's order without its DESC? (SQLite's bug bba7b69f98.) */
 bool labels_forward(const Table *t, const TableKey *k);
+/* The first columns of the PRIMARY KEY of a WITHOUT ROWID table by which its
+ * rows are sorted as a plain ORDER BY sorts (ascending, no collation), into
+ * cols, max at most; how many (another table: 0). */
+int labels_sorted(const Table *t, int *cols, int max);
 int labels_compare(const Table *t, const TableKey *k, const Value *x, const Value *y);
 /* Is every row behind the one before it (integrity_check)? */
 bool labels_ok(const Table *t);

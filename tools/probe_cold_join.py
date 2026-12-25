@@ -130,6 +130,13 @@ def query(d):
     r = d.r
     part = r.random()
     limit = f" LIMIT {r.choice([1, 5, 10, 10, 20, 100])}" + (f" OFFSET {r.choice([1, 10, 50])}" if r.random() < 0.2 else "")
+    if r.random() < 0.12: # (the newest one of each: a subquery is the key)
+        a, b = r.choice([("u", "p"), ("p", "c"), ("u", "c")])
+        x, y = LINKS[(b, a)].split(" = ")
+        pick = r.choice([f"SELECT {r.choice(['max', 'min'])}(x.id) FROM {b} x WHERE {'x' + x[1:]} = {y}", f"SELECT x.id FROM {b} x WHERE {'x' + x[1:]} = {y} ORDER BY x.at DESC, x.id LIMIT 1"])
+        where = f" WHERE {condition(d, a)}" if r.random() < 0.5 else ""
+        by = r.choice([f"{a}.id", f"{a}.id DESC", f"{r.choice(ORDERS[a])}, {a}.id"])
+        return f"SELECT {a}.id, {b}.id, {b}.at FROM {a} {r.choice(['JOIN', 'LEFT JOIN'])} {b} ON {b}.id = ({pick}){where} ORDER BY {by}{r.choice([limit, limit, ''])}"
     if part < 0.5:
         frm, names = joined(d)
         where = [condition(d, r.choice(names)) for _ in range(r.choice([0, 0, 1, 1, 2]))]
