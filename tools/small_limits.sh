@@ -22,7 +22,12 @@ build threads "-U_FORTIFY_SOURCE -O1 -g -fsanitize=thread"
 rounds=$((secs * 2))
 for b in fast check; do
     echo "== $b"
-    MINIDB_BIN="$tmp/$b" python3 tests/run.py --bin "$PWD/tools/procs_shell.py" --quick | tail -n 2 # (the check build is too slow for one time limit of stage 15)
+    MINIDB_BIN="$tmp/$b" python3 tests/run.py --bin "$PWD/tools/procs_shell.py" --quick > "$tmp/run.log" 2>&1 || { # (the check build is too slow for one time limit of stage 15)
+        keep=$(mktemp /tmp/small_limits_fail.XXXXXX)
+        cp /tmp/minidb-tests/last-run.log "$keep" # (a failure that comes now and then would be lost)
+        echo "failures: $keep"
+    }
+    tail -n 2 "$tmp/run.log"
     python3 tools/probe_procs.py --bin "$tmp/$b" --rounds "$rounds" --seed "$secs" | tail -n 3
     python3 tools/probe_server.py --bin "$tmp/$b" --clients 8 --seconds "$secs" | tail -n 3
     python3 tools/probe_vec_cold.py --bin "$tmp/$b" --rounds "$secs" --seed 77 | tail -n 3
@@ -41,4 +46,13 @@ for b in fast check; do
     python3 tools/probe_changes.py --bin "$tmp/$b" --rows 400 --steps "$((secs * 40))" --seed "$secs" | tail -n 3
 done
 echo "== threads"
-python3 tools/probe_server.py --bin "$tmp/threads" --clients 12 --seconds "$secs" --seed 5 | tail -n 40
+for seed in 5 $RANDOM $RANDOM; do # (races show now and then: other seeds each time)
+    echo "seed $seed"
+    python3 tools/probe_server.py --bin "$tmp/threads" --clients 12 --seconds "$((secs * 2))" --seed "$seed" > "$tmp/run.log" 2>&1 || {
+        keep=$(mktemp /tmp/small_limits_threads.XXXXXX)
+        cp "$tmp/run.log" "$keep"
+        echo "reports: $keep"
+    }
+    { grep -h "^SUMMARY" "$tmp/run.log" || true; } | sort | uniq -c
+    tail -n 1 "$tmp/run.log" | cut -c 1-200
+done

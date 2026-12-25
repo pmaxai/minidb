@@ -79,6 +79,22 @@ static void verify(Pager *p, const PagerView *v, const BtTree *t, uint64_t since
     CHECK(!bad);
 }
 
+/* Many rowids at once: some there and some not, close to each other or far. */
+static void verify_each(Pager *p, const BtTree *t) {
+    static int64_t ids[N + 40];
+    for (int round = 0; round < 6; round++) {
+        const int64_t lo = rand() % (N + 20) - 5;
+        size_t n = 0;
+        int there = 0;
+        for (int64_t id = lo; id <= N + 20; id += 1 + rand() % (round % 2 ? 3 : 400)) {
+            ids[n++] = id;
+            there += id >= 1 && id <= N && version[id] != 0;
+        }
+        ScanState s = {0};
+        CHECK(bt_get_each(p, t->root, ids, n, visit, &s) && s.bad == 0 && s.count == there);
+    }
+}
+
 static uint8_t *bufs[N];
 static BtChange ch[N];
 
@@ -170,6 +186,7 @@ int main(void) {
         since = v.gen;
         commit(p, &v, &t, n);
         verify(p, &v, &t, since);
+        verify_each(p, &t);
     }
 
     /* delete everything */
@@ -180,6 +197,7 @@ int main(void) {
     }
     commit(p, &v, &t, n);
     CHECK(t.root == 0 && t.rows == 0);
+    verify_each(p, &t);
     pager_close(p);
     pager_view_free(&v);
     for (int i = 0; i < N; i++) free(bufs[i]);

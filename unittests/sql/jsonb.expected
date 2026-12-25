@@ -24,3 +24,4 @@
 {"ok": true, "columns": ["compile_options"], "rows": [["ENABLE_FTS5"], ["ENABLE_MATH_FUNCTIONS"], ["ENABLE_PERCENTILE"], ["THREADSAFE=1"]]}
 {"ok": true, "columns": ["seq", "name"], "rows": [[0, "RTRIM"], [1, "NOCASE"], [2, "BINARY"]]}
 {"ok": true, "columns": ["name", "type", "narg"], "rows": [["count", "w", 0], ["count", "w", 1], ["jsonb", "s", 1], ["lag", "w", 1], ["lag", "w", 2], ["lag", "w", 3]]}
+{"ok": true, "columns": ["json_valid(x'48615c006e', 8)", "json_valid(x'285c00', 8)", "json_valid(x'48615c786e', 8)", "json_valid(x'49615c786e', 8)"], "rows": [[1, 1, 0, 0]]}

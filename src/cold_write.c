@@ -122,7 +122,7 @@ Table *cold_write_begin(Db *db, const Stmt *st) {
     if (!db->pager || db->hub) return NULL;
     const char *name = target_table(db, st);
     Table *t = name ? catalog_find(&db->catalog, name) : NULL;
-    if (!t || !t->cold || t->root_rows < LARGE_TABLE_ROWS || t->view_sql || t->last_rowid == INT64_MAX ||
+    if (!t || !table_cold(t) || t->root_rows < LARGE_TABLE_ROWS || t->view_sql || t->last_rowid == INT64_MAX ||
         t->refs != 1 || (table_changed(t) && !t->part) || t->conflicts || t->norowid || has_triggers(db, t) || !fk_leaves_cold(db, t, st) || !cold_charge(t, db->group.more ? SYNC_ROWS : 0)) {
         return NULL;
     }
@@ -225,11 +225,11 @@ bool cold_write_rows(Table *t, const SourceList *sl, Expr *where, const Expr *as
     bool ok = true;
     Scan sc;
     scan_init(&sc, sl, NULL, ctx);
-    if (!t->origin->cold) whole = true; /* (a subquery had it read) */
+    if (!table_cold(t->origin)) whole = true; /* (a subquery had it read) */
     if (!whole && cold_find_need(&sc, t->origin, where, &need, &ok) && ok && need.n <= t->origin->root_rows / 4 &&
         cold_charge(t->origin, cold_cost(db, t->origin, &need))) {
         ok = fill_need(db, t, &need);
-    } else if (ok && !whole && asked && !need.make.k && !need.make.xp && cold_stream_pays(db, t->origin) && scanned(db, t, &sl->src[0], asked, &need) && t->origin->cold) {
+    } else if (ok && !whole && asked && !need.make.k && !need.make.xp && cold_stream_pays(db, t->origin) && scanned(db, t, &sl->src[0], asked, &need) && table_cold(t->origin)) {
         ok = fill_need(db, t, &need);
     } else if (ok) {
         ok = fill_whole(db, t);
@@ -246,7 +246,7 @@ bool cold_write_ids(Db *db, Table *t, const HashMap *rowids, bool whole, DbError
     const HmEntry *he;
     while (hm_next(rowids, &it, &he)) memcpy(&ids[n++], he->key, sizeof *ids);
     Need need = {.ids = ids, .nids = cold_unique_ids(ids, n)};
-    const bool few = !whole && t->origin->cold && n < t->origin->root_rows && cold_charge(t->origin, n * cold_descent(db, t->origin));
+    const bool few = !whole && table_cold(t->origin) && n < t->origin->root_rows && cold_charge(t->origin, n * cold_descent(db, t->origin));
     if (few ? fill_need(db, t, &need) : fill_whole(db, t)) return true;
     db->load_failed = true;
     return db_error(err, "internal_error", ERR_AT_STATEMENT, "statement failed");
@@ -325,7 +325,7 @@ bool cold_insert_rows(Db *db, Table *t, Value *const *rows, size_t n, int rowid_
     Arena *a = &db->stmt_arena;
     const Table *from = t->origin;
     RowIds ids = {0};
-    bool known = !whole && n < from->root_rows && from->cold, ok = true;
+    bool known = !whole && n < from->root_rows && table_cold(from), ok = true;
     for (size_t r = 0; r < n && known; r++) { /* rowids given that may be taken (larger ones are free) */
         Value v = rowid_col >= 0 ? rows[r][rowid_col] : v_null();
         if (v.type == VT_INT && v.u.i <= from->last_rowid) vec_push(&ids, v.u.i);
@@ -378,7 +378,7 @@ void cold_write_end(Db *db, Table *t, bool ok) {
         db->part_file = NULL;
         return;
     }
-    if (ok && !was->cold) { /* (a subquery had read all its rows, as they were) */
+    if (ok && !table_cold(was)) { /* (a subquery had read all its rows, as they were) */
         Table *again = table_shell(was);
         table_free(was);
         was = again;

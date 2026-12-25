@@ -65,7 +65,10 @@ bool bt_scan(Pager *p, PageNo root, BtVisit fn, void *ud);
 /* Calls fn for the row with this rowid, if the tree has one. False if the
  * tree is damaged. */
 bool bt_get(Pager *p, PageNo root, int64_t rowid, BtVisit fn, void *ud);
-/* The same, if the row's page was written by generation since or before:
+/* The same for n rowids in ascending order, each once: quicker where they
+ * are close to each other. */
+bool bt_get_each(Pager *p, PageNo root, const int64_t *ids, size_t n, BtVisit fn, void *ud);
+/* bt_get, if the row's page was written by generation since or before:
  * the row is then as it was in that generation. */
 bool bt_get_old(Pager *p, PageNo root, int64_t rowid, uint64_t since, BtVisit fn, void *ud);
 

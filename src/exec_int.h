@@ -216,6 +216,14 @@ typedef struct Branch {
     size_t ntrees;
     uint64_t trees_gen;
 } Branch;
+
+/* b's row trees and indexes, *n of them; NULL: not read yet. (Another
+ * session may set them now: trees_gen comes last, store_set_trees.) */
+static inline const struct DirEntry *branch_trees(const Branch *b, size_t *n) {
+    if (__atomic_load_n(&b->trees_gen, __ATOMIC_ACQUIRE) != b->cat_gen) return NULL;
+    *n = __atomic_load_n(&b->ntrees, __ATOMIC_RELAXED);
+    return __atomic_load_n(&b->trees, __ATOMIC_RELAXED);
+}
 void branch_init(Db *db);      /* creates main (current) */
 /* A new empty branch object (not in the list), and freeing one. */
 Branch *branch_new(const char *name, const char *parent);
@@ -587,6 +595,7 @@ typedef struct Scan {
     int64_t lead_rows;
     bool lead_all;      /* … and there were no more */
     bool lead_only;     /* … if that cannot be, read nothing (lead 0 then): the caller has another way */
+    bool lead_more;     /* … fewer did not suffice: not if an index finds few rows of another table for its conditions */
     struct Scan *outer; /* joins: the outermost table's rows, found as a scan of that table alone (access_plan_outer; NULL: paths) */
     struct SemiFilter *semi; /* joins: level-0 rows that may match (access_plan_semi) */
     const uint32_t *semi_ix; /* … listed from column copies: level 0 walks only these (NULL = all) */
@@ -624,6 +633,8 @@ typedef struct Scan {
     /* one source without WHERE: only the first (last) so many rows in rowid
      * order are looked at (-1 = not known); set before scan_narrow */
     int64_t first_rows;
+    int64_t skip_rows;  /* … of which the caller skips the first ones (OFFSET, no WHERE); */
+    int64_t skipped;    /* … so many of those were not read and will not come (after scan_narrow) */
     bool last_rows;
     int order_by;       /* … in the order of this column (-1: rowid order; ties by rowid), */
     int order_coll;     /* … under this collation */

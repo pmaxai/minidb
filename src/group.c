@@ -438,11 +438,11 @@ bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
         near.take *= 8;
     }
     const bool some = sl->n > 1 && s->ngroup && limit > 0 && limit < INT64_MAX - offset && !s->distinct && !wins->len;
-    GroupLead lead = {.take = some ? 4 * (limit + offset) + 32 : 0};
+    GroupLead lead = {.take = some ? lead_take(limit + offset) : 0};
     for (;;) {
         const bool ok = grouped(s, sl, rcs, ncols, ref, ctx, wins, limit, offset, sink, NULL, &lead);
         if (!ok || !lead.again) return ok;
-        lead = (GroupLead){.take = lead.take * 8};
+        lead = (GroupLead){.take = lead.take * 4};
     }
 }
 

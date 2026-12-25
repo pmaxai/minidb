@@ -144,6 +144,8 @@ bool cold_index_ids(const ColdIndex *c, Arena *a, Need *need) {
         need->nids = cold_unique_ids(ids, m);
         need->ids = ids;
         need->looked = c->looked;
+        need->near = 0;
+        for (int i = 1; i < need->nids; i++) need->near += ids[i] - ids[i - 1] <= 16;
     }
     vec_free(&l.ids);
     return ok;
@@ -259,8 +261,28 @@ typedef struct Passing {
     Arena a;
     Value *vals;
     int value;  /* only rows with a value in this column count (min(); -1: all) */
-    uint64_t n; /* rows that do */
+    VEC(int64_t) ids; /* rows that do */
 } Passing;
+
+static void passing_begin(Passing *p, Scan *sc, const Table *t, const Expr *where) {
+    *p = (Passing){.t = t, .where = where, .value = sc->order_nulls ? sc->order_by : -1, .vals = xcalloc((size_t)t->ncols + 1, sizeof(Value))};
+    eval_ctx_for(&p->ctx, sc->ctx->db, NULL, &p->err);
+    arena_init(&p->a, 4096);
+    eval_borrow(&p->ctx, &p->a);
+}
+
+/* found: they are what the scan needs. */
+static void passing_end(Passing *p, Scan *sc, bool found, Need *need) {
+    if (found) {
+        int64_t *ids = arena_alloc_raw(sc->ctx->arena, sizeof *ids * (p->ids.len + 1));
+        if (p->ids.len) memcpy(ids, p->ids.items, sizeof *ids * p->ids.len);
+        need->ids = ids;
+        need->nids = cold_unique_ids(ids, p->ids.len);
+    }
+    vec_free(&p->ids);
+    arena_free(&p->a);
+    free(p->vals);
+}
 
 static bool passes(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
     Passing *p = ud;
@@ -271,36 +293,58 @@ static bool passes(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
     p->ctx.rowid = rowid;
     Value v;
     const bool ok = d.ok && eval_expr(&p->ctx, p->where, &v);
-    p->n += ok && value_truth(v) == 1 && (p->value < 0 || p->vals[p->value].type != VT_NULL);
+    if (ok && value_truth(v) == 1 && (p->value < 0 || p->vals[p->value].type != VT_NULL)) vec_push(&p->ids, rowid);
     arena_reset(&p->a);
     return ok;
 }
 
 /* The entries [from, to) of c are in the order the scan wants (by item i),
- * and WHERE lets some of their rows through: so many of the first ones
- * that enough do. False: there are too few among as many as are worth it. */
+ * and WHERE lets some of their rows through: those among so many of the first
+ * ones that they are enough. False: there are too few among as many as are
+ * worth it. */
 static bool first_passing(Scan *sc, ColdIndex *c, const Expr *where, uint64_t from, uint64_t to, int i, Need *need) {
     const uint64_t k = (uint64_t)sc->first_rows, most = cold_index_most(c->db, c->t) / 2;
-    Passing p = {.t = c->t, .where = where, .value = sc->order_nulls ? sc->order_by : -1, .vals = xcalloc((size_t)c->t->ncols + 1, sizeof(Value))};
-    eval_ctx_for(&p.ctx, c->db, NULL, &p.err);
-    arena_init(&p.a, 4096);
-    eval_borrow(&p.ctx, &p.a);
+    Passing p;
+    passing_begin(&p, sc, c->t, where);
     bool found = false;
     uint64_t looked = 0;
+    Need was = {0}; /* (tested in the round before) */
     for (uint64_t m = k < 16 ? 64 : 4 * k; k && !found && m <= most; m *= 4) {
         Need x = {0};
         if (!cold_index_first(c, sc->ctx->arena, from, to, i, m, sc->last_rows, &x) || !x.nids || (uint64_t)x.nids > most) break;
-        p.n = 0;
-        bool ok = true;
-        for (int j = 0; j < x.nids && ok; j++) ok = bt_get(c->db->pager, c->t->root, x.ids[j], passes, &p);
-        looked += (uint64_t)x.nids;
+        int64_t *new = arena_alloc_raw(sc->ctx->arena, sizeof *new * (size_t)x.nids);
+        size_t nnew = 0;
+        for (int j = 0, w = 0; j < x.nids; j++) { /* (both ascending) */
+            while (w < was.nids && was.ids[w] < x.ids[j]) w++;
+            if (w == was.nids || was.ids[w] != x.ids[j]) new[nnew++] = x.ids[j];
+        }
+        const bool ok = bt_get_each(c->db->pager, c->t->root, new, nnew, passes, &p);
+        looked += nnew;
         if (!ok) break;
-        found = p.n >= k || !x.part;
-        x.looked = c->looked + looked;
-        if (found) *need = x;
+        found = p.ids.len >= k || !x.part;
+        if (found) *need = (Need){.part = x.part, .looked = c->looked + looked};
+        was = x;
     }
-    arena_free(&p.a);
-    free(p.vals);
+    passing_end(&p, sc, found, need);
+    return found;
+}
+
+/* The same in the order of the rowids, among the rows [from, from + n). */
+bool cold_first_rows(Scan *sc, const Table *t, const Expr *where, uint64_t from, uint64_t n, Need *need) {
+    if (sc->first_rows <= 0 || !sc->order_rowid || !cold_plain(where)) return false;
+    const uint64_t k = (uint64_t)sc->first_rows, most = t->root_rows / 4;
+    Passing p;
+    passing_begin(&p, sc, t, where);
+    uint64_t done = 0;
+    bool ok = true, found = false;
+    for (uint64_t m = 4 * k + 64; ok && !found && done < n && done < most; m *= 4) {
+        const uint64_t take = m < n - done ? m : n - done;
+        ok = bt_slice(((Db *)sc->ctx->db)->pager, t->root, sc->last_rows ? from + n - done - take : from + done, take, passes, &p);
+        done += take;
+        found = ok && (p.ids.len >= k || done == n);
+    }
+    if (found) *need = (Need){.part = done < n, .looked = done / 8};
+    passing_end(&p, sc, found, need);
     return found;
 }
 
@@ -402,14 +446,19 @@ bool cold_by_index(Scan *sc, const Table *t, const Expr *where, Need *need) {
             continue;
         }
         c.exactly = sc->first_rows >= 0 && (sc->order_by >= 0 || sc->order_rowid);
-        const bool fewer = cold_index_count(&c, a, pairs, np, have >= 0 ? best.total : most, &total);
+        /* (one range may be of rows that lie close to each other: see below) */
+        const bool fewer = cold_index_count(&c, a, pairs, np, have >= 0 ? best.total : np == 1 && most < t->root_rows / 4 ? t->root_rows / 4 : most, &total);
         if (total > 64 && (have < 0 || best.total / 2 > (uint64_t)sc->first_rows) && first_of_run(sc, &c, &ts, q, need)) return true;
         if (!fewer) continue;
         best = c;
         have = at;
     }
     if ((have < 0 || best.total / 16 > (uint64_t)sc->first_rows + 16) && passing_by_order(sc, t, where, &ts, p, n, need)) return true;
-    if (have >= 0 && cold_index_ids(&best, a, need)) return true;
+    if (have >= 0 && cold_index_ids(&best, a, need)) {
+        if ((uint64_t)(need->nids - need->near) <= most) return true;
+        *need = (Need){.make = need->make}; /* (not worth it) */
+        return false;
+    }
     if (have >= 0 && !need->make.k && !need->make.xp && cold_index_old(&best)) need->make = p[have].ix;
     return false;
 }
@@ -419,7 +468,8 @@ bool cold_by_index(Scan *sc, const Table *t, const Expr *where, Need *need) {
 int64_t cold_counted(Scan *sc, const Expr *where) {
     Db *db = sc->ctx->db;
     Table *to = sc->sl->n == 1 ? sc->sl->src[0].t : NULL, *t = to ? to->origin : NULL;
-    if (!t || !where || sc->done || to->cold_work || to->matched || to->fts || t->part || db->dry || db->plan) return -1;
+    if (!t || sc->done || to->cold_work || to->matched || to->fts || t->part || db->dry || db->plan) return -1;
+    if (!where) return (int64_t)t->root_rows;
     int nxp;
     const XPath *xp = xpaths_of(db, to, &nxp);
     Terms ts;

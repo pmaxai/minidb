@@ -405,6 +405,9 @@ void table_insert(Table *t, const Value *vals);
 void table_insert_rowid(Table *t, const Value *vals, int64_t rowid);
 /* The same with the row in b's chunks (rowmem.h; NULL: a block of its own). */
 void table_insert_bulk(struct RowBulk *b, Table *t, const Value *vals, int64_t rowid);
+/* Are t's rows not read yet? In the server another session may be reading
+ * them right now, so the flag is only read like this. */
+static inline bool table_cold(const Table *t) { return __atomic_load_n(&t->cold, __ATOMIC_ACQUIRE); }
 /* The largest rowid, which the next one is above; 0 if there are no rows
  * (a stand-in for a table in the file may hold none of them). */
 int64_t table_top_rowid(const Table *t);

@@ -109,7 +109,10 @@ static Jv *text_node(BRead *r, BType t, const char *s, size_t n) {
     for (size_t i = 0; i < n; i++) {
         if (s[i] == '"' && t == B_TEXT5) quoted[at++] = '\\'; /* (from a '…', where it stood alone) */
         quoted[at++] = s[i];
-        if (s[i] == '\\' && i + 1 < n) quoted[at++] = s[++i];
+        if (s[i] == '\\' && i + 1 < n) {
+            i++;
+            quoted[at++] = !s[i] && r->strict ? 'n' : s[i]; /* (a zero byte counts as an escape to json_valid(x, 8), as in SQLite; no value is made of it) */
+        }
     }
     quoted[at++] = '"';
     Jv *v = parsed(r, quoted, at, JV_TEXT, t == B_TEXT5);

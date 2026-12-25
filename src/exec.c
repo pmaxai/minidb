@@ -164,7 +164,7 @@ static bool point_select(Db *db, Stmt *st, Output *out, DbError *err, bool *ok) 
     const FromItem *f = &s->from[0];
     if (f->is_func || f->sub || !f->name) return false;
     Table *t = catalog_find(&db->catalog, f->name);
-    if (!t || !__atomic_load_n(&t->cold, __ATOMIC_RELAXED) || t->part || t->fts || t->view_sql) return false;
+    if (!t || !table_cold(t) || t->part || t->fts || t->view_sql) return false;
     for (int i = 0; i < s->ncols; i++) {
         if (!expr_table_free(s->cols[i].e)) return false;
     }

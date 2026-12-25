@@ -393,7 +393,7 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     Value **from_pre = NULL; /* (rows in rowid order: values by position) */
     if (u->from) {
         hm_init(&from_vals, false);
-        bool sorted = !t->unsorted && !t->cold && !t->origin; /* (a stand-in has no rows yet) */
+        bool sorted = !t->unsorted && !table_cold(t) && !t->origin; /* (a stand-in has no rows yet) */
         if (sorted) from_pre = arena_alloc(a, sizeof(Value *) * (t->rows.len + 1));
         bool ok = update_from_values(db, u, t, &from_vals, from_pre, err);
         if (!ok) {

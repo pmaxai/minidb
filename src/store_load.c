@@ -179,7 +179,7 @@ static const Table *branch_base(Db *db, const Table *t) {
         const HmEntry *e;
         while (hm_next(&b->cat.tables, &it, &e)) {
             const Table *x = e->value;
-            if (x->uid != t->uid || x->cold || x->mem_gen < x->root_gen || x->ncols != t->ncols) continue;
+            if (x->uid != t->uid || table_cold(x) || __atomic_load_n(&x->mem_gen, __ATOMIC_ACQUIRE) < x->root_gen || x->ncols != t->ncols) continue;
             if (x->root == t->root) return x;
             best = x;
         }
@@ -203,8 +203,8 @@ bool store_read_rows(Db *db, Table *t) {
     l.vals = xcalloc((size_t)t->ncols + 1, sizeof(Value));
     BtTree tree = {t->root, t->root_gen, t->root_rows};
     BtDelta cb = {.row = load_row, .keep = keep_rows, .ud = &l};
-    uint64_t since = t->cold ? 0 : t->mem_gen;
-    const Table *base = t->cold && t->root ? branch_base(db, t) : NULL;
+    uint64_t since = table_cold(t) ? 0 : t->mem_gen;
+    const Table *base = table_cold(t) && t->root ? branch_base(db, t) : NULL;
     l.all_new = t->rows.len == 0 && !base;
     Shared sh = {db, base};
     if (base) {
@@ -221,7 +221,7 @@ bool store_read_rows(Db *db, Table *t) {
         drop_until(&l, t->rows.len);
         loader_finish(&l);
         if (l.all_new) store_load_indexes(db, t);
-        __atomic_store_n(&t->cold, false, __ATOMIC_RELAXED);
+        __atomic_store_n(&t->cold, false, __ATOMIC_RELEASE);
         __atomic_store_n(&t->mem_gen, db->view.gen, __ATOMIC_RELEASE); /* (last: others wait for it) */
     } else {
         for (size_t k = 0; k < l.patches.len; k++) row_unref(l.patches.items[k].row);

@@ -14,6 +14,7 @@ typedef struct Need {
     uint64_t from, n;
     const int64_t *ids;
     int nids;
+    int near;  /* … so many of them follow another one closely: likely in the same page (bt_get_each) */
     bool part; /* only the first ones in an order (cold_index_first) */
     uint64_t looked; /* rows read to find that out */
     bool ends; /* the first and the last row */
@@ -109,6 +110,9 @@ bool cold_by_index(Scan *sc, const Table *t, const Expr *where, Need *need);
 bool cold_plain(const Expr *e);
 /* Without a WHERE: the first rows in the order the scan asks for. */
 bool cold_by_order(Scan *sc, const Table *t, Need *need);
+/* The first rows in rowid order (Scan.order_rowid) that pass where, among
+ * those at the positions [from, from + n). */
+bool cold_first_rows(Scan *sc, const Table *t, const Expr *where, uint64_t from, uint64_t n, Need *need);
 /* The index ix of a stand-in for t, which is in memory now, is made there
  * (and stored after the statement). */
 void cold_make_index(Db *db, Table *t, const Index *ix);

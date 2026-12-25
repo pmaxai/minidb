@@ -45,6 +45,7 @@ typedef struct CacheSet {
     struct ColCache *colcache;
     struct FtsIndex *fts;
     VEC(IvfSlot *) ivf;
+    VEC(struct Ivf *) retired; /* cache_retire (mu) */
 } CacheSet;
 
 /* t's set for the rest of the statement; NULL = do without. */
@@ -65,6 +66,11 @@ static inline void cache_build_unlock(CacheSet *cs) { pthread_mutex_unlock(&cs->
 /* The place for the data of vector index seq (made if new). Build lock
  * held. Freeing the data of an index that was dropped is left to the set. */
 struct Ivf **cache_ivf(CacheSet *cs, uint64_t seq);
+
+/* ix, which was in one of those places and is replaced or no longer wanted:
+ * others at the same version may be searching it, so it is freed when no
+ * statement holds the set. */
+void cache_retire(CacheSet *cs, struct Ivf *ix);
 
 /* An index in the file served a search in t (CacheSet.searched). */
 void cache_searched(Table *t);

@@ -152,7 +152,7 @@ static Table *next_version(Table *was) {
 /* t, the new definition of the table old, takes over the rows in memory
  * and what was made from them. */
 static void move_rows(Table *old, Table *t) {
-    if (old->ncols != t->ncols || (!store_table_ready(old) && old->refs > 1) || old->cold) return;
+    if (old->ncols != t->ncols || (!store_table_ready(old) && old->refs > 1) || table_cold(old)) return;
     rows_share(old, t);
     t->caches = cacheset_share(old);
     t->version = old->version;
@@ -235,7 +235,8 @@ bool store_load_branch(Pager *p, const PagerView *v, Branch *b) {
     hm_free(&by_uid);
     if (ok) {
         /* (once set they stay: a commit may be reading them) */
-        if (!b->trees || b->trees_gen != b->cat_gen) store_set_trees(b, e, n + ni, b->cat_gen);
+        size_t have;
+        if (!branch_trees(b, &have)) store_set_trees(b, e, n + ni, b->cat_gen);
         b->mem_gen = b->cat_gen;
     } else {
         b->mem_gen = NO_CATALOG;
@@ -388,7 +389,7 @@ void store_idle(Db *db) {
  * by a commit) */
 static bool is_ready(const Table *t) {
     uint64_t root = __atomic_load_n(&t->root_gen, __ATOMIC_ACQUIRE);
-    return __atomic_load_n(&t->mem_gen, __ATOMIC_ACQUIRE) >= root && !__atomic_load_n(&t->cold, __ATOMIC_RELAXED);
+    return __atomic_load_n(&t->mem_gen, __ATOMIC_ACQUIRE) >= root && !table_cold(t);
 }
 
 bool store_table_ready(const Table *t) { return is_ready(t); }
@@ -533,9 +534,10 @@ bool store_commit(Db *db, DbError *err) {
 const DirEntry *store_index(const Db *db, const Table *t, uint64_t seq) {
     if (!db->pager || !t->uid) return NULL;
     const Branch *b = db->hub ? db->hub_branch : current(db);
-    if (!b || !b->trees || b->trees_gen != b->cat_gen) return NULL;
-    for (size_t i = 0; i < b->ntrees; i++) {
-        if (b->trees[i].owner == t->uid && b->trees[i].seq == seq) return &b->trees[i];
+    size_t n = 0;
+    const DirEntry *e = b ? branch_trees(b, &n) : NULL;
+    for (size_t i = 0; e && i < n; i++) {
+        if (e[i].owner == t->uid && e[i].seq == seq) return &e[i];
     }
     return NULL;
 }

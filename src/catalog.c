@@ -142,7 +142,7 @@ static void copy_file_state(Table *c, Table *t) {
     c->root_gen = t->root_gen;
     c->root_rows = t->root_rows;
     c->mem_gen = __atomic_load_n(&t->mem_gen, __ATOMIC_ACQUIRE);
-    c->cold = __atomic_load_n(&t->cold, __ATOMIC_RELAXED);
+    c->cold = table_cold(t);
     c->def_hash = t->def_hash;
     c->tree = t->tree;
     c->log_from = t->log_from;
@@ -462,7 +462,7 @@ void table_insert_bulk(RowBulk *b, Table *t, const Value *vals, int64_t rowid) {
     if ((first && !t->autoinc) || rowid > t->last_rowid) t->last_rowid = rowid;
 }
 
-int64_t table_top_rowid(const Table *t) { return t->rows.len || t->autoinc || t->cold || t->partial ? t->last_rowid : 0; }
+int64_t table_top_rowid(const Table *t) { return t->rows.len || t->autoinc || table_cold(t) || t->partial ? t->last_rowid : 0; }
 
 void table_reset_last_rowid(Table *t) {
     if (t->partial) {

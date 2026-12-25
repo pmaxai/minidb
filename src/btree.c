@@ -407,6 +407,51 @@ bool bt_get_old(Pager *p, PageNo root, int64_t rowid, uint64_t since, BtVisit fn
     return pg == 0;
 }
 
+typedef struct GetEach {
+    BtVisit fn;
+    void *ud;
+} GetEach;
+
+/* The rows ids[0 … n) (ascending) below page pg, whose largest rowid is max. */
+static bool each_of(Pager *p, PageNo pg, const int64_t *ids, size_t n, int64_t max, int depth, const GetEach *g) {
+    const uint8_t *b = depth <= MAX_DEPTH ? pager_page(p, pg) : NULL;
+    if (!b) return false;
+    if (pg_type(b) == PG_INTERIOR) {
+        const size_t cnt = node_count(b);
+        size_t i = child_for(b, cnt, ids[0]);
+        for (; i < cnt && n; i++) {
+            const Entry e = read_entry(b, i);
+            size_t m = 0, hi = n;
+            while (m < hi) { /* those up to e.max */
+                const size_t mid = (m + hi) / 2;
+                if (ids[mid] <= e.max) m = mid + 1;
+                else hi = mid;
+            }
+            if (e.max > max || (m && !each_of(p, e.child, ids, m, e.max, depth + 1, g))) return false;
+            ids += m;
+            n -= m;
+        }
+        return cnt > 0; /* (the others are above every rowid) */
+    }
+    if (pg_type(b) != PG_LEAF) return false;
+    Order order = {0};
+    size_t off = HDR;
+    for (uint32_t i = 0; i < pg_count(b) && n; i++) {
+        Cell c;
+        if (!read_cell(b, off, &c) || !in_order(&order, c.rowid, max)) return false;
+        off += c.size;
+        while (n && ids[0] < c.rowid) ids++, n--; /* (no such row) */
+        if (!n || ids[0] != c.rowid) continue;
+        if (!visit_cell(p, c.bytes, g->fn, g->ud)) return false;
+        ids++, n--;
+    }
+    return !n || !depth; /* (a leaf below others has a row as large as max) */
+}
+
+bool bt_get_each(Pager *p, PageNo root, const int64_t *ids, size_t n, BtVisit fn, void *ud) {
+    return !root || !n || each_of(p, root, ids, n, INT64_MAX, 0, &(GetEach){fn, ud});
+}
+
 bool bt_rank(Pager *p, PageNo root, int64_t rowid, bool upto, uint64_t *n) {
     *n = 0;
     PageNo pg = root;

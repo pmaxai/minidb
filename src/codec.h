@@ -17,6 +17,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 void enc_u8(StrBuf *sb, uint8_t v);
 void enc_u32(StrBuf *sb, uint32_t v);
@@ -46,5 +47,35 @@ void dec_skip(Dec *d);
 /* If a vector is next: its bytes (little-endian floats, as they lie in the
  * input) and dimensions, and passes over it; else NULL. */
 const uint8_t *dec_vector_at(Dec *d, uint32_t *dims);
+
+enum { TAG_NULL = 0, TAG_INT, TAG_REAL, TAG_TEXT, TAG_BLOB, TAG_VECTOR };
+/* The next value if it is a number, into v (else nothing is read): for
+ * loops over many rows. */
+static inline bool dec_number(Dec *d, Value *v) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+    (void)d, (void)v;
+    return false;
+#else
+    if (d->end - d->p < 9) return false;
+    if (*d->p == TAG_INT) {
+        int64_t i;
+        memcpy(&i, d->p + 1, 8);
+        *v = v_int(i);
+    } else if (*d->p == TAG_REAL) {
+        double r;
+        memcpy(&r, d->p + 1, 8);
+        *v = v_real(r);
+    } else {
+        return false;
+    }
+    d->p += 9;
+    return true;
+#endif
+}
+/* dec_skip, quick for a number. */
+static inline void dec_pass(Dec *d) {
+    if (d->end - d->p >= 9 && (*d->p == TAG_INT || *d->p == TAG_REAL)) d->p += 9;
+    else dec_skip(d);
+}
 
 #endif
