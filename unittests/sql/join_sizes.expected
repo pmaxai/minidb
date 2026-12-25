@@ -7,7 +7,7 @@
 {"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SCAN c"], [3, 0, 0, "SEARCH o USING INDEX o_cust (cust=?)"]]}
 {"ok": true, "columns": ["city", "count(*)", "total(o.amount)"], "rows": [["0", 119, 2627.0]]}
 {"ok": true, "columns": ["id", "name", "count(DISTINCT o.amount)"], "rows": [[35, "cust 35", 1], [328, "cust 328", 1], [370, "cust 370", 1], [412, "cust 412", 1], [454, "cust 454", 1], [496, "cust 496", 1]]}
-{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SCAN c"], [3, 0, 0, "SEARCH o USING INDEX o_cust (cust=?)"], [4, 0, 0, "USE HASH TABLE FOR GROUP BY, GROUPS SORTED BY KEY"]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SCAN o"], [3, 0, 0, "SEARCH c USING INTEGER PRIMARY KEY (rowid=?)"], [4, 0, 0, "USE HASH TABLE FOR GROUP BY, GROUPS SORTED BY KEY"]]}
 {"ok": true, "columns": ["count(*)", "count(c.id)"], "rows": [[12, 1]]}
 {"ok": true, "columns": ["count(*)", "count(o.id)"], "rows": [[0, 0]]}
 {"ok": true, "columns": ["city", "group_concat(o.id)"], "rows": [["0", "50,79,129,158,208,237,287,316,395,474,553,582,632,661"]]}

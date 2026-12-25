@@ -1,6 +1,7 @@
 /* The order of a join's loops by the tables' real sizes, for queries whose
  * result does not show the order of the rows: counts, sums, minima and
- * maxima of all rows or of groups. Everywhere else the loops follow
+ * maxima of all rows or of groups; and for the rows themselves when the
+ * caller sorts them (Scan.sorts). Everywhere else the loops follow
  * SQLite's planner (joincost.c), which without statistics takes every table
  * for a million rows: SELECT count(*) FROM o JOIN c ON c.id = o.cust WHERE
  * c.name LIKE '%99%' reads all orders there, here those of the few
@@ -11,6 +12,7 @@
  * estimated from equal values in a sample. */
 #include "functions.h"
 #include "aggregate.h"
+#include "colcache.h"
 #include "colindex.h"
 #include "exec_int.h"
 #include "hashjoin.h"
@@ -23,7 +25,7 @@
 #define OWN_ROWS 4096
 #endif
 
-enum { TABLES = 6, WAYS = 24, SAMPLE = 128, PAIRS = 128, SIZE_CACHED = 16384, FEW = 2000 };
+enum { TABLES = 6, WAYS = 24, SAMPLE = 128, PAIRS = 128, SIZE_CACHED = 16384, FEW = 2000, COPIED = 2048 /* scan_cc.c */ };
 
 /* ---- does the order show? ---- */
 
@@ -202,6 +204,10 @@ static void add_way(Own *o, const Expr *mine, const Expr *key, const Expr *w) {
     const Table *t = sc->sl->src[s].t;
     const double n = o->rows[s];
     Way x = {.src = s, .need = need, .matches = c >= 0 ? own_per_key(t, c, sc->ctx->arena) : n / 100 + 1};
+    /* (of a unique key each row here has one at most: on average so many of
+     * them have the key, if some keys come up often others do not at all) */
+    const int j = key->kind == EX_COLUMN && !key->depth ? access_src_of_col(sc->sl, key->col) : -1;
+    if (j >= 0 && o->rows[j] > 0 && one_row(sc->sl->src[j].t, access_level_col(sc->sl, j, key)) && n / o->rows[j] < x.matches) x.matches = n / o->rows[j];
     const bool rowid = c == t->ncols || (c >= 0 && c == t->ipk);
     if (rowid) {
         x.look = 15 + miss(n);
@@ -216,8 +222,9 @@ static void add_way(Own *o, const Expr *mine, const Expr *key, const Expr *w) {
     o->way[o->nways++] = x;
 }
 
-/* The cost of the loops in the order at[0 .. n). */
-static double cost(const Own *o, const int *at) {
+/* The cost of the loops in the order at[0 .. n), and how many rows come of
+ * them. */
+static double cost(const Own *o, const int *at, double *out_rows) {
     uint32_t placed = 1u << at[0];
     double rows = o->first[at[0]], ns = o->start[at[0]];
     for (int L = 1; L < o->n; L++) {
@@ -237,12 +244,13 @@ static double cost(const Own *o, const int *at) {
         rows = o->sc->fills[s] && out < rows ? rows : out;
         placed |= 1u << s;
     }
+    if (out_rows) *out_rows = rows;
     return ns + rows * 25;
 }
 
 static void try_all(const Own *o, int *at, int L, uint32_t placed, double *least, int *best) {
     if (L == o->n) {
-        const double c = cost(o, at);
+        const double c = cost(o, at, NULL);
         if (c < *least) {
             *least = c;
             memcpy(best, at, sizeof(int) * (size_t)o->n);
@@ -303,6 +311,13 @@ static double found_first(Scan *sc, int s, const Expr *all) {
     return x->ix ? (double)x->ix_n : (double)(x->end - x->next);
 }
 
+/* Does own begin with terms that are tested on the copies of the columns? */
+static bool by_copies(const Scan *sc, const Table *t, const Expr *own) {
+    NumTerm nt[8];
+    bool every;
+    return own && t->rows.len >= COPIED && colcache_on() && colcache_terms(sc->ctx, own, t, nt, 8, &every) > 0;
+}
+
 /* What it takes to read source s first. */
 static void read_first(Own *o, Scan *sc, int s, const Expr *own) {
     const double n = o->rows[s];
@@ -310,7 +325,7 @@ static void read_first(Own *o, Scan *sc, int s, const Expr *own) {
     const double found = found_first(sc, s, all);
     o->first[s] = n * (all == own ? o->pass[s] : passing(sc, sc->sl->src[s].t, all));
     if (found >= 0 && found < o->first[s]) o->first[s] = found;
-    o->start[s] = found >= 0 ? 200 + found * (10 + miss(n)) : n * (all ? 45 : 12);
+    o->start[s] = found >= 0 ? 200 + found * (10 + miss(n)) : n * (!all ? 12 : by_copies(sc, sc->sl->src[s].t, all) ? 4 + 20 * o->first[s] / (n + 1) : 45);
 }
 
 /* Does w bound a rowid or an indexed column by other tables' values? How
@@ -331,11 +346,33 @@ static bool by_range(const Scan *sc, const Expr *w) {
     return false;
 }
 
+/* What the loops ord cost, ns, that give `rows` rows, when only the first ones
+ * by a column of the outermost table are wanted: they stop early, or few of
+ * its rows lead (lead.c). */
+static double first_cost(const Own *o, const int *ord, double ns, double rows) {
+    const Scan *sc = o->sc;
+    const Table *t = sc->sl->src[ord[0]].t;
+    const int c = sc->sorts_most && sc->sorts_by ? access_level_col(sc->sl, ord[0], sc->sorts_by) : -1;
+    if (c < 0) return ns;
+    const bool walks = c == t->ncols || c == t->ipk || colidx_covers(t, c);
+    const double part = (walks ? 1.5 : 8) * (double)sc->sorts_most / (rows > 1 ? rows : 1);
+    return part < 1 ? ns * part + (walks ? 0 : 10 * o->rows[ord[0]]) : ns;
+}
+
 bool own_order(Scan *sc, int *ord) {
     const SourceList *sl = sc->sl;
     const int n = sl->n;
     size_t all = 0;
-    if (n < 2 || n > TABLES || sc->rj || sc->first || !sc->terms || !own_order_free(sc)) return false;
+    if (n < 2 || n > TABLES || sc->rj || sc->first || !sc->terms) return false;
+    const bool free = own_order_free(sc);
+    if (!free) {
+        /* (of large tables equal rows may come in any order: covering.c. The
+         * usual loops stop early or have found few rows unless a condition on
+         * a table inside takes most of them away) */
+        bool inside = false;
+        for (int s = 0; s < n && !inside; s++) inside = s != ord[0] && !sc->fills[s] && access_own_terms(sc, s);
+        if (!sc->sorts || !inside || sl->src[ord[0]].t->rows.len <= 4096) return false;
+    }
     for (int s = 0; s < n; s++) {
         const Table *t = sl->src[s].t;
         if (t->fts || t->stream || t->gen || t->origin || t->partial || sl->src[s].lateral || sc->items[s].indexed_by) return false;
@@ -371,9 +408,21 @@ bool own_order(Scan *sc, int *ord) {
     }
     int at[TABLES], best[TABLES];
     double least = INFINITY;
-    const double now = cost(&o, ord);
+    double rows;
+    double now = cost(&o, ord, &rows);
     try_all(&o, at, 0, 0, &least, best);
-    if (!(least < now * 0.6)) return false;
+    if (!free) {
+        now = first_cost(&o, ord, now, rows);
+        least += rows * 150; /* (what sorting takes) */
+    }
+    /* (with a LIMIT now stands on few rows passing or not, and could be
+     * much more if the sample is wrong; least could not) */
+    if (!(least < now * (!free && sc->sorts_most ? 1 : 0.6))) return false;
+    if (!free) {
+        int *was = arena_alloc(sc->ctx->arena, sizeof *was * (size_t)n);
+        memcpy(was, ord, sizeof *was * (size_t)n);
+        sc->sqlite_ord = was;
+    }
     memcpy(ord, best, sizeof(int) * (size_t)n);
     return true;
 }

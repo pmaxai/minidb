@@ -4,8 +4,9 @@ statement: ORDER BY … LIMIT by one of the tables (its first rows lead, the
 others are looked up), LEFT JOIN, groups, count(*) and other subqueries for
 each row, counts by an index alone. The tables change now and then, so
 that some rows are newer than the stored indexes. Compared with sqlite3.
+With --memory the same in one process and without a file (lead.c).
 
-usage: tools/probe_cold_join.py [--bin ./minidb] [--rounds 8] [--seed 1]
+usage: tools/probe_cold_join.py [--bin ./minidb] [--rounds 8] [--seed 1] [--memory]
 """
 import argparse
 import json
@@ -86,7 +87,8 @@ def condition(d, a):
         return r.choice([f"p.likes > {r.choice([0, 500, 900, 990])}", f"p.uid = {d.one(d.users)}", f"p.kind = '{r.choice('abcd')}'", f"p.at < '2024-{r.randint(1, 12):02d}-10'", f"p.at >= '2024-{r.randint(1, 12):02d}-10'",
                          "p.uid IS NOT NULL", f"p.uid IN ({r.randint(1, 60)}, {r.randint(1, 60)}, {r.randint(1, 60)})", f"p.id > {r.randint(1, d.posts)}", "p.uid IS NULL"])
     if a == "c":
-        return r.choice([f"c.uid = {d.one(d.users)}", f"c.pid = {d.one(d.posts)}", f"c.at > '2024-{r.randint(1, 12):02d}-10'", f"c.id <= {r.randint(1, d.comments)}", "c.pid IS NOT NULL"])
+        return r.choice([f"c.uid = {d.one(d.users)}", f"c.pid = {d.one(d.posts)}", f"c.at > '2024-{r.randint(1, 12):02d}-10'", f"c.id <= {r.randint(1, d.comments)}", "c.pid IS NOT NULL",
+                         f"c.body LIKE '%{r.randint(1, 99)}'", f"c.body = 'text {r.randint(1, d.comments)}'"])
     return r.choice([f"l.tag = {r.randint(0, 41)}", f"l.tag IN ({r.randint(0, 40)}, {r.randint(0, 40)})", f"l.pid = {r.randint(1, d.posts)}"])
 
 
@@ -134,6 +136,8 @@ def query(d):
         if len(where) == 2 and r.random() < 0.2:
             where = [f"({where[0]} OR {where[1]})"]
         cols = [k for a in names for k in KEYS[a]] + [r.choice(ORDERS[r.choice(names)])]
+        if where and r.random() < 0.25: # (all rows, in any order)
+            return f"SELECT {', '.join(cols)} FROM {frm} WHERE {' AND '.join(where)}"
         return f"SELECT {', '.join(cols)} FROM {frm}{' WHERE ' if where else ''}{' AND '.join(where)} ORDER BY {order(d, names)}{limit}"
     if part < 0.65:
         a, b = r.choice([("u", "p"), ("p", "c"), ("u", "c"), ("p", "l")])
@@ -155,6 +159,8 @@ def query(d):
         by = r.choice([f"{a}.id", f"{a}.id", f"{ORDERS[a][1]}, {a}.id"])
         having = r.choice(["", "", "", " HAVING n > 1", f" HAVING {ORDERS[a][0]} > 'B'"])
         first = r.choice(["n DESC, ", "", "", f"{r.choice(ORDERS[a])}{r.choice(['', ' DESC'])}, "])
+        if by == f"{a}.id" and r.random() < 0.2: # (the groups come in the order of their key)
+            return f"SELECT {a}.id, count({KEYS[b][0]}) AS n, {what} FROM {frm}{where} GROUP BY {by}{having}{limit}"
         return f"SELECT {a}.id, count({KEYS[b][0]}) AS n, {what} FROM {frm}{where} GROUP BY {by}{having} ORDER BY {first}{a}.id{r.choice(['', ' DESC'])}{limit}"
     a, b = r.choice([("u", "p"), ("p", "c"), ("p", "l")])
     return f"SELECT {a}.id FROM {a} WHERE {r.choice(['', 'NOT '])}EXISTS (SELECT 1 FROM {b} WHERE {link(r, a, b)} AND {condition(d, b)}) ORDER BY {ORDERS[a][0]}, {a}.id{limit}"
@@ -166,18 +172,34 @@ def main():
     ap.add_argument("--rounds", type=int, default=8)
     ap.add_argument("--steps", type=int, default=60)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--memory", action="store_true")
     a = ap.parse_args()
     binary = os.path.abspath(a.bin)
-    total = bad = 0
+    total = bad = other = 0
     for seed in range(a.seed, a.seed + a.rounds):
         d = Data(random.Random(seed))
         lite = sqlite3.connect(":memory:")
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "x.db")
+            session = subprocess.Popen([binary, "--json"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) if a.memory else None
+
+            def ask(q):
+                """The answer to q: of the session, or of a process on the file."""
+                if session:
+                    session.stdin.write(q + ";\n")
+                    session.stdin.flush()
+                    line = session.stdout.readline()
+                    return json.loads(line).get("rows", line[:300]) if line else f"exit {session.wait()}"
+                p = subprocess.run([binary, "--json", path], input=q + ";", text=True, capture_output=True)
+                return json.loads(p.stdout).get("rows", p.stdout[:300]) if p.returncode == 0 else f"exit {p.returncode} {p.stderr[-300:]}"
 
             def run(sql):
                 for q in sql:
                     lite.execute(q)
+                    if session:
+                        ask(q)
+                if session:
+                    return
                 p = subprocess.run([binary, path], input=";\n".join(sql) + ";", text=True, capture_output=True)
                 if p.returncode:
                     sys.exit(f"seed {seed}: exit {p.returncode}: {p.stderr[-500:]}")
@@ -188,16 +210,21 @@ def main():
                     run([d.change() for _ in range(d.r.choice([1, 5, 40]))])
                 q = query(d)
                 want = [list(x) for x in lite.execute(q).fetchall()]
-                p = subprocess.run([binary, "--json", path], input=q + ";", text=True, capture_output=True)
                 total += 1
-                got = json.loads(p.stdout).get("rows", p.stdout[:300]) if p.returncode == 0 else f"exit {p.returncode} {p.stderr[-300:]}"
-                if "group_concat" in q and p.returncode == 0: # (the order of its rows is not said)
+                got = ask(q)
+                if "group_concat" in q and isinstance(got, list): # (the order of its rows is not said)
                     got, want = ([[",".join(sorted(v.split(","))) if isinstance(v, str) else v for v in x] for x in y] for y in (got, want))
+                if " ORDER BY " not in q and " GROUP BY " not in q and isinstance(got, list):
+                    other += got != want
+                    got, want = (sorted(x, key=repr) for x in (got, want))
                 if got != want:
                     bad += 1
                     print(f"seed {seed}: {q}\n  minidb {str(got)[:300]}\n  sqlite {str(want)[:300]}")
+            if session:
+                session.stdin.close()
+                bad += session.wait() != 0
         lite.close()
-    print(f"{total} processes, {bad} differ")
+    print(f"{total} {'queries' if a.memory else 'processes'}, {bad} differ" + (f" ({other} in another order)" if other else ""))
     return 1 if bad else 0
 
 

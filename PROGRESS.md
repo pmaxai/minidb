@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-24 22:50 UTC
+Updated: 2026-12-25 00:40 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
-Proposals: none waiting (exp/vector_text-digits merged as default 22:50 UTC 24 Dec; exp/embed_queries-together in progress)
-Last run: unfinished: this run is still working (22:50 UTC 24 Dec); everything so far is pushed and passed the gate
+Proposals: none waiting (exp/vector_text-digits and exp/embed_queries-together merged as defaults, 24-25 Dec)
+Last run: unfinished: this run is still working (00:40 UTC 25 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,15 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 00:40 UTC (25 Dec) exp/embed_queries-together merged as default (texts of waiting
+  queries in one batch: embed_query_minilm 0.51 -> 0.32 ms, searches by text x1.3).
+- 00:20 UTC (25 Dec) everyday joins, in memory: the first rows of the table that
+  ORDER BY … LIMIT names lead (lead.c), and plain queries take the order of loops by
+  real sizes, too (joinown.c, join_sorted): posts with their number of comments, newest
+  20: 115 -> 0.9 ms (sqlite3 82); comments of posts with a condition: 11.5 -> 0.11 (14).
+  In a process per query a condition without an index finds its rows by a pass that
+  keeps none (cold_join.c): 29-70 -> 1-17 ms (0.9-14). ORDER BY n DESC, n: a repeated
+  term is dropped. tools/probe_cold_join.py --memory: 45,000 queries as sqlite3.
 - 22:50 UTC (24 Dec) four bugs in statements on tables that were not read yet (a
   process of its own, > 4096 rows): a transaction that deleted the last rows and then
   inserted replaced row 1 (since 21:40 UTC); INSERT OR REPLACE of a NULL that becomes
@@ -138,6 +147,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
 - Returning kind of failure: what changed since an index was stored. Rows that
   count though they lie elsewhere, and indexes that age by pages while the rule
   counted rows. A probe on a file has to change rows of all pages now and then.
-- Next: 1. the same everyday queries for writes and for the server; 2. the leading
-  table's first rows for joins in memory (Ideas); 3. EXISTS with a join in it over
-  a table in the file; 4. `(a, b) IN (SELECT …)` by an index.
+- Next: 1. the same everyday queries for writes (done) and for the server; 2. the
+  leading table's first rows for joins in memory (done); 3. EXISTS with a join in it
+  over a table in the file (done); 4. `(a, b) IN (SELECT …)` by an index.

@@ -42,6 +42,8 @@ done << 'LIST'
 ./minidb probe_cold_cover.py --rounds 2
 ./minidb-check probe_cold_cover.py --rounds 1 --rows 5000
 ./minidb-check probe_vec_huge.py --rounds 4
+./minidb probe_embed_queries.py --rounds 8
+./minidb-check probe_embed_queries.py --rounds 2
 ./minidb probe_first_use.py --rounds 3
 ./minidb-check probe_first_use.py --rounds 1
 ./minidb-check fuzz_file.py --rounds 100

@@ -1,0 +1,9 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 40}
+{"ok": true, "columns": ["id", "n"], "rows": [[2, 4], [7, 4], [12, 4]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "n"], "rows": [[37, 4], [32, 4], [27, 4]]}
+{"ok": true, "columns": ["id", "n"], "rows": [[40, 0], [35, 0], [30, 0]]}
+{"ok": true, "columns": ["id", "m"], "rows": [[2, 4], [7, 4], [12, 4]]}
+{"ok": true, "columns": ["id", "t"], "rows": [[6, "A"], [12, "A"], [18, "A"], [24, "A"], [30, "A"], [36, "A"], [3, "a"], [9, "a"], [15, "a"]]}
+{"ok": true, "columns": ["n", "count(*)"], "rows": [[4, 8], [3, 8]]}
