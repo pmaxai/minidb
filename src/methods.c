@@ -34,6 +34,8 @@ static const MethodInfo methods[] = {
     {"distance", "avx512_f32b", "avx2_f32b with 16 lanes (AVX-512F), blocks of 64; when the processor has AVX-512"},
     {"distance", "avx2_f32b", "AVX2 + FMA; products (cosine) and squared differences (L2) summed in floats over blocks of 32, blocks in doubles; default when the processor has AVX2"},
     {"distance", "neon_f32b", "NEON, summed like avx2_f32b; default on ARM64"},
+    {"embed_queries", "together", "the texts of embed('…') calls in SELECTs that wait in the input together are made in one batch by the first that asks, with the threads that ask meanwhile: a transformer model's weights pass once for all of them; the same vectors"},
+    {"embed_queries", "single", "every statement makes the vector of its own embed() call"},
     {"embed", "bert_amx8", "transformer models with weights and inputs in 8 bits, on AMX tiles; as bert_int8 on processors without them"},
     {"embed", "bert_int8", "the same 8-bit products with the vector instructions (AVX-512 VNNI, AVX2, NEON), attention in f32"},
     {"embed", "bert_amx", "like bert_f32, but the matrix products on AMX tiles in bf16 (sums in f32) when the processor has AMX-BF16, else bert_f32"},

@@ -15,6 +15,8 @@
 
 #include "bert.h"
 #include "bert_pool.h"
+#include "embed_ahead.h"
+#include "embed_int.h"
 #include "threads.h"
 #include "hashmap.h"
 #include "json.h"
@@ -407,6 +409,46 @@ static void embed_transformer(LoadedModel *m, const char *text, size_t n, float 
     normalize_out(m, out);
 }
 
+/* ---- for embed_ahead.c (embed_int.h) ---- */
+
+const Bert *embed_bert(const LoadedModel *m) { return m->bert; }
+size_t embed_model_index(const LoadedModel *m) { return (size_t)(m->info - known->m); }
+size_t embed_info_index(const ModelInfo *info) { return (size_t)(info - known->m); }
+size_t embed_models(void) { return known ? known->n : 0; }
+size_t embed_dims(const LoadedModel *m) { return (size_t)m->info->dims; }
+size_t embed_recent_max(void) { return RECENT_KEY_MAX; }
+void embed_ids(LoadedModel *m, const char *text, size_t n, IdVec *ids) { transformer_ids(m, text, n, ids); }
+void embed_finish(LoadedModel *m, float *vec) { normalize_out(m, vec); }
+
+bool embed_recent_has(const ModelInfo *info, const char *text, size_t n) {
+    LoadedModel *m = __atomic_load_n(&loaded[info - known->m], __ATOMIC_ACQUIRE);
+    if (!m) return false;
+    enter();
+    const bool has = recent_get(m, text, n) != NULL;
+    leave();
+    return has;
+}
+
+void embed_recent_find(LoadedModel *m, char *const *texts, const size_t *lens, size_t n, float *vecs, bool *have) {
+    const size_t bytes = sizeof(float) * (size_t)m->info->dims;
+    enter();
+    for (size_t i = 0; i < n; i++) {
+        const float *seen = recent_get(m, texts[i], lens[i]);
+        have[i] = seen != NULL;
+        if (seen) memcpy((char *)vecs + i * bytes, seen, bytes);
+    }
+    leave();
+}
+
+void embed_recent_keep(LoadedModel *m, char *const *texts, const size_t *lens, size_t n, const float *vecs, const bool *skip) {
+    const size_t dims = (size_t)m->info->dims;
+    enter();
+    for (size_t i = 0; i < n; i++) {
+        if (!skip[i]) recent_put(m, texts[i], lens[i], vecs + i * dims);
+    }
+    leave();
+}
+
 bool embed_text(LoadedModel *m, const char *text, size_t n, float *out, DbError *err, uint32_t off) {
     (void)err;
     (void)off;
@@ -417,6 +459,13 @@ bool embed_text(LoadedModel *m, const char *text, size_t n, float *out, DbError 
     }
     enter();
     const float *seen = recent_get(m, text, n);
+    if (!seen && m->bert && embed_ahead_waiting()) {
+        /* a text that waiting statements were seen to ask for: made with theirs */
+        leave();
+        if (embed_ahead_take(m, text, n, out)) return true;
+        enter();
+        seen = recent_get(m, text, n);
+    }
     if (seen) {
         memcpy(out, seen, sizeof(float) * (size_t)m->info->dims);
     } else if (threads_alone) {
@@ -586,6 +635,7 @@ bool embed_model_matches(const char *name, const char *fp) {
 
 void embed_shutdown(void) {
     embed_prefetch_clear();
+    embed_ahead_clear();
     for (size_t i = 0; known && i < known->n; i++) {
         LoadedModel *m = loaded[i];
         if (!m) continue;
