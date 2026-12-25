@@ -117,8 +117,8 @@ answers; with 3,000 single rows and a pause 28.5 ms (31.7), the same answers.
 - `tools/gate.sh` at 6bdfbd7 (main b7e5bac merged): ok with `idle` (the default on this
   branch) and with MINIDB_INDEX_NUMBERS=create; `tools/index_numbers_same.py` there: 8
   rounds, 3 rounds --file, 2 rounds with the checking build, 0 differ. The first run
-  with `create` stopped at `./minidb-check probe_procs.py --rounds 5 --seed 171026`
-  (several processes on one file, no vectors; the second run passed).
+  with `create` stopped at `./minidb-check probe_procs.py --rounds 5 --seed 171026`,
+  which main b7e5bac alone fails (below); the second run passed.
 
 At 4f5e211 (main 57ebb27 merged; b7e5bac after it changed joins, scans and foreign
 keys, nothing that this branch touches):
@@ -171,9 +171,17 @@ keys, nothing that this branch touches):
   ahead, with no statement running.
 - `db_idle` runs this before main's saving of indexes and first_use's column copies;
   each of the three looks at the input, and a later one does not start once input waits.
-- Seen on main, not from this branch (besides the probe seed under Tests): with the
-  default `statements` method an approximate search answers now and then with another
-  row of the same recall from one run to the next (main de14f83, the bursts of
+
+## Seen on main, not from this branch
+- Three probe seeds that the gate drew fail on main b7e5bac alone, every time:
+  `tools/probe_procs.py --rounds 5 --seed 171026` (round seed 171030, also alone with
+  `--rounds 1 --seed 171030`; fast and checking build: `FAILED: INSERT OR REPLACE INTO
+  t2 VALUES (4409, …` of 800 rows after another session's COMMIT),
+  `tools/probe_cold_write.py --rounds 12 --seed 166835` (round seed 166845, batch 41:
+  the UNIQUE error's hint names another row, `74, 35` cold against `74, 0` warm) and
+  `tools/probe_json_skim.py --n 8000 --seed 169435` (the key written "a\0u0062").
+- With the default `statements` method an approximate search answers now and then with
+  another row of the same recall from one run to the next (main de14f83, the bursts of
   `tools/index_numbers_same.py --seed 113` without MINIDB_STATEMENTS=serial: one
   `LIMIT 50` search at 0.95 after a bulk INSERT and a DELETE, in 4 of 16 runs; with
   MINIDB_STATEMENTS=serial in 0 of 10). The tool therefore runs both processes with
