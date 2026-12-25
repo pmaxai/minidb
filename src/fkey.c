@@ -199,6 +199,53 @@ static bool finds_one(const Table *t, const Expr *w) {
     return c->kind == EX_COLUMN && v->kind == EX_LITERAL && (names_rowid(t, c->name) || (t->ipk >= 0 && same(t->cols[t->ipk].name, c->name)));
 }
 
+/* What an action does to a child: DELETE (set NULL) or UPDATE of these columns. */
+typedef struct FkAct {
+    const Table *child;
+    const bool *set;
+} FkAct;
+
+enum { ACT_LEVELS = 16 };
+
+/* The actions of the foreign keys that refer to t when a statement deletes
+ * from it (set NULL) or sets these columns, in acts; how many. */
+static size_t actions_on(Db *db, const Table *t, const bool *set, FkAct **acts) {
+    struct FkState *s = db->fk;
+    fk_count_refs(db, t);
+    *acts = arena_alloc(&db->stmt_arena, sizeof **acts * (s->refs.len + 1));
+    size_t n = 0;
+    for (size_t i = 0; i < s->refs.len; i++) {
+        const FkRef *r = &s->refs.items[i];
+        const ForeignKey *f = ref_key(r);
+        const int a = fk_action_of(s, f, set != NULL);
+        if (a == FK_NO_ACTION || a == FK_RESTRICT || !r->cols || !any_set(set, r->cols, f->n)) continue;
+        bool *of = NULL;
+        if (set || a != FK_CASCADE) {
+            of = arena_alloc(&db->stmt_arena, (size_t)r->child->ncols + 1);
+            for (int j = 0; j < f->n; j++) of[f->cols[j]] = true;
+        }
+        (*acts)[n++] = (FkAct){r->child, of};
+    }
+    return n;
+}
+
+/* As in SQLite, which prepares the actions' statements with the one that
+ * may start them: the foreign keys that they touch can be checked, too,
+ * whether a row is found or not. */
+static bool actions_ok(Db *db, const Table *t, const bool *set, uint32_t off, int level, DbError *err) {
+    FkAct *acts;
+    const size_t n = level < ACT_LEVELS ? actions_on(db, t, set, &acts) : 0;
+    for (size_t i = 0; i < n; i++) {
+        const FkAct *a = &acts[i];
+        bool any = false;
+        if (a->child == t) continue; /* (its own were looked at) */
+        fk_count_refs(db, a->child);
+        if (a->child->fkeys.len > 1 && !own_ok(db, a->child, a->set, off, &any, err)) return false;
+        if (!actions_ok(db, a->child, a->set, off, level + 1, err)) return false;
+    }
+    return true;
+}
+
 bool fk_plan(Db *db, const Table *t, StmtKind kind, const Update *u, const Expr *where, OnConflict oc, uint32_t off, FkPlan *plan, DbError *err) {
     *plan = FK_NONE;
     if (!fk_on(db) || !t || t->view_sql || t->fts) return true;
@@ -219,6 +266,11 @@ bool fk_plan(Db *db, const Table *t, StmtKind kind, const Update *u, const Expr 
         refs = true;
         itself |= r->child == t;
         acts |= (changes && fk_action_of(s, f, kind == ST_UPDATE) != FK_NO_ACTION) || (replaces && fk_action_of(s, f, false) != FK_NO_ACTION);
+    }
+    if (acts && !s->dropping) {
+        const bool ok = actions_ok(db, t, kind == ST_DELETE || replaces ? NULL : set, off, 0, err);
+        fk_count_refs(db, t);
+        if (!ok) return false;
     }
     if (kind == ST_DELETE) own = false; /* (a child may always go) */
     if (acts) *plan = !replaces && oc != OC_FAIL && kind != ST_INSERT && fk_sets_ok(db, t, kind == ST_UPDATE, finds_one(t, where), s->noting > 0) ? FK_SETS : FK_BY_ROW;

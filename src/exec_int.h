@@ -598,6 +598,9 @@ typedef struct Scan {
     bool lead_all;      /* … and there were no more */
     bool lead_only;     /* … if that cannot be, read nothing (lead 0 then): the caller has another way */
     bool lead_more;     /* … fewer did not suffice: not if an index finds few rows of another table for its conditions */
+    int led;            /* joins: 1 + the source, in memory, of which only the rows led_ix lead (0: none), set before */
+    const uint32_t *led_ix; /* … scan_narrow: tables in the file are read for these only (lead.c) */
+    size_t led_n;
     struct Scan *outer; /* joins: the outermost table's rows, found as a scan of that table alone (access_plan_outer; NULL: paths) */
     struct SemiFilter *semi; /* joins: level-0 rows that may match (access_plan_semi) */
     const uint32_t *semi_ix; /* … listed from column copies: level 0 walks only these (NULL = all) */

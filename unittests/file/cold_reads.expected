@@ -29,3 +29,12 @@
 {"ok": true, "columns": ["count(*)", "min(id)"], "rows": [[693, 4]]}
 {"ok": true, "columns": ["count(*)", "min(id)"], "rows": [[180, 100]]}
 {"ok": true, "columns": ["count(*)", "min(id)"], "rows": [[20, 6754]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 600}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 10000}
+{"ok": true, "columns": ["sensor", "max(ts)", "v"], "rows": [["S0019", 1140, 86.1], ["S0048", 1140, 71.8], ["S0067", 1140, 11.6]]}
+{"ok": true, "columns": ["sensor", "count(*)"], "rows": [["S9949", 20], ["S9978", 20]]}
+{"ok": true, "columns": ["code", "ts", "v"], "rows": [["S0067", 1140, 11.6], ["S0144", 1140, 22.8], ["S0221", 1140, 34.0]]}
+{"ok": true, "columns": ["code", "ts"], "rows": [["S9997", null], ["S9978", null], ["S9968", null], ["S9949", null]]}
+{"ok": true, "columns": ["count(*)", "sum(r.v)"], "rows": [[500, 24875.0]]}

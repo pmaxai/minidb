@@ -16,10 +16,15 @@
  * before it, unless WHERE wants a row of the joined table. */
 
 /* The one source e reads, -1 for none (a constant), -2 for others or a
- * node that is not computed from its row alone. */
+ * node that is not computed from its row alone. (A subquery, bound, tells
+ * what it reads: r.ts = (SELECT max(ts) FROM r x WHERE x.sensor = s.code).) */
 static int one_source(const SourceList *sl, const Expr *e) {
     if (!e || e->konst) return -1;
     if (e->kind == EX_COLUMN) return e->depth == 0 ? access_src_of_col(sl, e->col) : -1;
+    if (e->kind == EX_SUBQUERY && !e->rown && e->sub) {
+        const uint32_t r = access_reads(sl, e); /* (all of them: not known) */
+        return !r ? -1 : r & (r - 1) || sl->n > 31 ? -2 : __builtin_ctz(r);
+    }
     if (e->sub || e->kind == EX_SUBQUERY || e->kind == EX_EXISTS || e->win || e->kind == EX_MATCH ||
         e->kind == EX_FTS_AUX || e->kind == EX_STAR || (e->kind == EX_FUNC && !e->fdef)) {
         return -2;
@@ -155,14 +160,15 @@ static const KeyRows *passing(const JoinFill *f, int j) {
     const Expr *w[AND_TERMS];
     const int n = terms_on(f, j, w);
     k->known = left; /* (also while it is being found out: all rows then) */
-    k->n = t->rows.len;
-    k->row = arena_alloc_raw(sc->ctx->arena, sizeof *k->row * (t->rows.len + 1));
-    if (t->rows.len) memcpy(k->row, t->rows.items, sizeof *k->row * t->rows.len);
-    if (t->rows.len > MOST) return k;
+    const uint32_t *led = sc->led == j + 1 ? sc->led_ix : NULL; /* (only these rows lead) */
+    k->n = led ? sc->led_n : t->rows.len;
+    k->row = arena_alloc_raw(sc->ctx->arena, sizeof *k->row * (k->n + 1));
+    for (size_t i = 0; i < k->n; i++) k->row[i] = t->rows.items[led ? led[i] : i];
+    if (k->n > MOST) return k;
     size_t m = 0;
-    for (size_t i = 0; i < t->rows.len; i++) {
-        scan_fill(sc, j, t->rows.items[i]);
-        if (!ruled_out(f, j, w, n)) k->row[m++] = t->rows.items[i];
+    for (size_t i = 0; i < k->n; i++) {
+        scan_fill(sc, j, k->row[i]);
+        if (!ruled_out(f, j, w, n)) k->row[m++] = k->row[i];
     }
     k->n = m;
     for (int i = 0; i < n; i++) {
@@ -441,6 +447,7 @@ static bool begins_elsewhere(Scan *sc, const Expr *where, int k, const bool *ope
  * else the smallest one is read whole. */
 bool cold_fill_join(Scan *sc, const Expr *where) {
     Db *db = sc->ctx->db;
+    if (!bind_unrun(sc->ctx)) return false;
     int n = sc->sl->n, left = 0;
     bool *open = arena_alloc(sc->ctx->arena, sizeof(bool) * (size_t)n);
     KeyRows *rows = arena_alloc(sc->ctx->arena, sizeof *rows * (size_t)n);

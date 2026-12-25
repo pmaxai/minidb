@@ -1749,6 +1749,13 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 14:10 UTC (24 Dec) speed of filters: conditions with OR, NOT, IN (a list, a
+  subquery), BETWEEN, IS, coalesce(), % are tested on the column copies, block
+  by block (coltree.c): 200,000 rows 10-17 -> 0.7-2 ms (sqlite3 5-12), vector
+  searches with them 3 -> 0.3 ms; json_extract, ->> and json_valid read the
+  text without a tree (jsonskim.c: 110 -> 30 ms for 200,000, sqlite3 55-90),
+  json_each per row 62 -> 12. Fixes: NOT INDEXED and INDEXED BY decide the
+  order of the rows as in SQLite; `x -> '[0]'` is a path.
 - 13:36 UTC (24 Dec) speed of vector searches as applications write them
   (tools/probe_vec_shapes.py's queries on 20,000 x 384, 200 of them: 1.0 -> 0.5 s):
   the nearest for each row of another table by row_number() OVER (PARTITION BY

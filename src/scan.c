@@ -9,6 +9,7 @@
 #include "fts_match.h"
 #include "fts_query.h"
 #include "exec_int.h"
+#include "labels.h"
 #include "rowidset.h"
 #include "rows.h"
 #include "pragma.h"
@@ -626,13 +627,19 @@ static const Row *level_next(Scan *sc, int k) {
 }
 
 bool scan_join_by(Scan *sc, const Expr *e, bool desc, int64_t keep) {
-    if (sc->sl->n < 2 || sc->rj || sc->cover_src >= 0 || sc->started || sc->done || sc->failed) return false;
+    if (sc->sl->n < 2 || sc->rj || sc->started || sc->done || sc->failed) return false;
     const int k = sc->ord ? sc->ord[0] : 0;
     Table *t = sc->sl->src[k].t;
     if (sc->sl->src[k].lateral || t->stream || t->gen) return false;
     const int c = access_level_col(sc->sl, k, e);
     if (c < 0) return false;
-    if (c != t->ncols && c != t->ipk) return keep > 0 && scan_walk_for(sc, k, e, desc, keep);
+    if (sc->cover_src >= 0) { /* (walked along an index as SQLite does: maybe this one) */
+        const TableKey *w = sc->cover_src == k && !(sc->by_key && sc->by_key[k] && sc->by_key[k] != sc->walk) ? sc->walk : NULL;
+        return w && w->cols[0] == c && !e->coll && !key_coll(t, w, 0) && !(w->desc && w->desc[0]) && desc == sc->rev0;
+    }
+    int first; /* (WITHOUT ROWID: the rows are in the order of their key) */
+    const bool sorted = c == t->ncols || c == t->ipk || (!e->coll && labels_sorted(t, &first, 1) && first == c);
+    if (!sorted) return keep > 0 && scan_walk_for(sc, k, e, desc, keep);
     if (!colidx_rowid_ordered(t)) return false;
     for (size_t i = 1; sc->outer && sc->outer->ix && i < sc->outer->ix_n; i++) { /* (an index's rows: of one key, they come by rowid) */
         if (sc->outer->ix[i] < sc->outer->ix[i - 1]) return false;

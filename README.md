@@ -71,29 +71,29 @@ data cluster, see EXPERIMENTS.md). `python3 tools/spec_ratios.py` checks
 these rules on benchmark results.
 
 Latest full-size benchmarks (`python3 tests/bench.py`, three runs one after
-the other at 19:00 UTC on 2026-12-24, lowest to highest, 2 cores, Intel Xeon @
+the other at 02:55 UTC on 2026-12-25, lowest to highest, 2 cores, Intel Xeon @
 2.10GHz with AVX-512, VNNI and AMX, database file; also in
 `perf/results.csv`). The machine is noisy (±25% between runs and hours);
 compare only runs made together.
 
 | Benchmark | Time |
 |---|---|
-| 200,000 × 384 vectors: exact top-10 without an index, 10 queries | 0.001–0.002 s |
-| building the vector index; inserting 10,000 vectors into it | 0.038–0.043 s (the load already clustered them); 0.045–0.119 s (0.04–0.05 s run alone) |
-| top-10 with the index, 100 queries; filter keeps 50% / 1%, 50 queries | 0.007–0.009 s, recall 0.979; 0.003–0.004 / 0.004–0.005 s |
-| 1,000,000 × 384: exact without an index, 50 queries; building the index | 0.009–0.012 s; 0.089–0.11 s |
-| … recall target 0.95: no filter / 10% / 1% / 0.1% kept | 0.005–0.006 / 0.005–0.006 / 0.005–0.007 / 0.004 s, recall 0.97–1 |
-| … target 0.99: no filter / 10% / 1% / 0.1% kept | 0.006–0.008 / 0.005–0.025 / 0.005–0.018 / 0.003–0.007 s, recall 0.998–1 |
-| … exact with the index: no filter / 10% / 1% / 0.1% kept | 0.007–0.026 / 0.005–0.007 / 0.003–0.005 / 0.004–0.005 s |
+| 200,000 × 384 vectors: exact top-10 without an index, 10 queries | 0.002 s |
+| building the vector index; inserting 10,000 vectors into it | 0.038–0.050 s (the load already clustered them); 0.055–0.08 s (0.03–0.05 s run alone; 1.3 s in one run, when the disk stood still) |
+| top-10 with the index, 100 queries; filter keeps 50% / 1%, 50 queries | 0.007–0.010 s, recall 0.979; 0.003–0.004 / 0.005–0.006 s |
+| 1,000,000 × 384: exact without an index, 50 queries; building the index | 0.008–0.013 s; 0.079–0.094 s |
+| … recall target 0.95: no filter / 10% / 1% / 0.1% kept | 0.005–0.006 / 0.005 / 0.004–0.007 / 0.004–0.005 s, recall 0.97–1 |
+| … target 0.99: no filter / 10% / 1% / 0.1% kept | 0.005–0.006 / 0.005 / 0.005 / 0.004 s, recall 0.998–1 |
+| … exact with the index: no filter / 10% / 1% / 0.1% kept | 0.007–0.008 / 0.004 / 0.003 / 0.003–0.005 s |
 | `embed()` of a new short text, minilm / potion | 0.6 ms / 0.1–0.2 ms |
-| 2,000 texts of 100 words into a generated `embed()` column, minilm / potion | 2.6–3.6 s / 0.042–0.044 s |
+| 2,000 texts of 100 words into a generated `embed()` column, minilm / potion | 2.8–3.0 s / 0.041–0.047 s |
 | keyword search, `ORDER BY rank LIMIT 10`, 200 queries over 200,000 documents | 0.016–0.018 s |
-| hybrid search (keyword + vector, rank fusion), 30 queries | 0.015–0.019 s, overlap with the exact result 1.0 |
-| start + first query / start + first `embed()` | 0.002–0.003 s / 0.011–0.013 s |
-| load 1,000,000 rows; 10,000 single-row inserts | 0.49–0.52 s; 0.036–0.043 s (they wait in the input and share syncs) |
-| 50,000 lookups by primary key / by indexed column / prepared | 0.279–0.326 / 0.571–0.679 / 0.212–0.267 s (bound by the client) |
-| 1,000 range and `ORDER BY … LIMIT` queries; 100 joins of three tables; 5 `GROUP BY` over 1,000,000 rows | 0.028–0.046; 0.008–0.009; 0.09–0.115 s |
-| server: a lookup, one client; 8 clients; single-row inserts, one / 8 clients | 44–45 µs; 1.0–1.4 million/s (pipelined); 4,000–6,300 / 12,600–15,600 per second |
+| hybrid search (keyword + vector, rank fusion), 30 queries | 0.015–0.017 s, overlap with the exact result 1.0 |
+| start + first query / start + first `embed()` | 0.002 s / 0.012–0.013 s |
+| load 1,000,000 rows; 10,000 single-row inserts | 0.41–0.47 s; 0.036–0.042 s (they wait in the input and share syncs) |
+| 50,000 lookups by primary key / by indexed column / prepared | 0.244–0.276 / 0.605–0.646 / 0.171–0.255 s (bound by the client) |
+| 1,000 range and `ORDER BY … LIMIT` queries; 100 joins of three tables; 5 `GROUP BY` over 1,000,000 rows | 0.030–0.038; 0.007; 0.042–0.059 s |
+| server: a lookup, one client; 8 clients; single-row inserts, one / 8 clients | 47–56 µs; 1.05–1.17 million/s (pipelined); 3,700–7,000 / 12,000–14,500 per second |
 
 Changing one row of 1,000,000 by its key (`UPDATE`, `INSERT OR REPLACE`,
 upserts) takes 0.02–0.15 ms in memory and about 0.1 ms with its commit to a

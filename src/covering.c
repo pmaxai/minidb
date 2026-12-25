@@ -161,7 +161,7 @@ void scan_covering(Scan *sc, const Select *s) {
         one_table(sc, t, s);
         return;
     }
-    if (k->cols[0] == t->ipk) return;
+    if (k->cols[0] == t->ipk || (t->norowid && k->primary)) return; /* (the rows are in this order) */
     if (!plain_walk(t, k)) sc->cover_ix = key_order(sc->ctx->arena, t, k);
     else if (!colidx_range(t, k->cols[0], NULL, false, NULL, false, sc->ctx->arena, &sc->cover_ix, &sc->cover_n) || sc->cover_n != t->rows.len) return;
     sc->cover_n = t->rows.len;
