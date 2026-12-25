@@ -92,7 +92,8 @@ static bool one_row(const Alike *a, int k) {
 bool reads_large(const SourceList *sl) {
     for (int k = 0; k < sl->n; k++) {
         const Table *t = sl->src[k].t;
-        if ((table_cold(t) ? t->root_rows : t->rows.len) >= LARGE_TABLE_ROWS) return true;
+        const Table *of = t->origin ? t->origin : t; /* (t: what stands in for one in the file) */
+        if ((table_cold(of) ? of->root_rows : of->rows.len) >= LARGE_TABLE_ROWS) return true;
     }
     return false;
 }

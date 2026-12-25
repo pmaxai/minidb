@@ -352,7 +352,8 @@ void access_drop_right(Scan *sc, const Expr *where) {
 /* A LEFT JOIN whose rows of NULLs WHERE or the ON of an inner join drops
  * is an inner join: its table may be looped over first, too. */
 void access_drop_fills(Scan *sc, const Expr *where) {
-    const int n = sc->sl->n;
+    const int n = sc->dropped ? 0 : sc->sl->n;
+    sc->dropped = true;
     for (int k = 1; k < n; k++) {
         if (!sc->fills[k]) continue;
         bool drops = rejects_nulls(sc->sl, k, where);

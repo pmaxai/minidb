@@ -6,6 +6,7 @@
 #include "codec.h"
 #include "colcache.h"
 #include "cold_cover.h"
+#include "coltree.h"
 #include "labels.h"
 #include "rowmem.h"
 #include "rows.h"
@@ -166,16 +167,33 @@ static const Expr *between_split(Arena *a, const Expr *w) {
     return e;
 }
 
-/* The leading terms of w that is_false knows. */
+/* Can computing e for a row not be an error? */
+static bool never_fails(const Expr *e) {
+    if (!e || e->konst) return true;
+    if (e->sub || e->win || (e->kind != EX_COLUMN && e->kind != EX_LITERAL && e->kind != EX_BINARY && e->kind != EX_UNARY && e->kind != EX_BETWEEN && e->kind != EX_IN &&
+                             e->kind != EX_COLLATE && (e->kind != EX_LIKE || e->c))) return false;
+    if (e->op == OP_PTR || e->op == OP_PTR2 || !never_fails(e->a) || !never_fails(e->b) || !never_fails(e->c)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!never_fails(e->args[i])) return false;
+    }
+    return true;
+}
+
+/* The terms of w that is_false knows (up to one that could be an error for a
+ * row that a later one rejects). */
 static void simple_terms(struct ColdStream *st, const Scan *sc, const Expr *w, const Table *to) {
-    bool all;
+    const Expr *t[AND_TERMS];
     st->termed = xcalloc((size_t)to->ncols + 1, 1);
-    const int n = colcache_terms(sc->ctx, between_split(sc->ctx->arena, w), to, st->term, TERMS, &all);
-    while (st->nterms < n) {
-        const NumTerm *x = &st->term[st->nterms];
-        if (x->tree || x->col < 0 || x->col >= to->ncols || x->col == to->ipk || !st->use[x->col]) break;
-        st->termed[x->col] = 1;
-        st->nterms++;
+    const int n = narrow_terms(between_split(sc->ctx->arena, w), t, 0);
+    for (int i = 0; i < n && st->nterms < TERMS; i++) {
+        NumTerm *x = &st->term[st->nterms];
+        *x = (NumTerm){0};
+        if (colcache_term(sc->ctx, t[i], to, x) && !x->tree && x->col >= 0 && x->col < to->ncols && x->col != to->ipk && st->use[x->col]) {
+            st->termed[x->col] = 1;
+            st->nterms++;
+        } else if (!never_fails(t[i])) {
+            return;
+        }
     }
 }
 

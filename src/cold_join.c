@@ -25,6 +25,7 @@ static int one_source(const SourceList *sl, const Expr *e) {
         const uint32_t r = access_reads(sl, e); /* (all of them: not known) */
         return !r ? -1 : r & (r - 1) || sl->n > 31 ? -2 : __builtin_ctz(r);
     }
+    if (e->kind == EX_IN && e->sub && !e->rown && e->sub->ran && !e->sub->correlated) return one_source(sl, e->a); /* (one set for all rows) */
     if (e->sub || e->kind == EX_SUBQUERY || e->kind == EX_EXISTS || e->win || e->kind == EX_MATCH ||
         e->kind == EX_FTS_AUX || e->kind == EX_STAR || (e->kind == EX_FUNC && !e->fdef)) {
         return -2;
@@ -241,20 +242,73 @@ static bool own_terms(const JoinFill *f, bool lead, Need *need, bool *ok) {
     return true;
 }
 
+/* The equality of a column of k with something of another source that is
+ * there, whose rows are the fewest, none that an index could look up; false:
+ * there is none, or they are many. */
+static bool fewest_keys(const JoinFill *f, JoinKey *key) {
+    enum { MOST = 4096 };
+    const Scan *sc = f->sc;
+    size_t least = MOST + 1;
+    for (int i = 0; i < sc->sl->n; i++) { /* (0: WHERE; else as join_need) */
+        if (i && (i < f->k || (i != f->k && sc->items[i].join == JOIN_LEFT))) continue;
+        const Expr *w = i ? sc->items[i].on : f->where;
+        JoinKey x[AND_TERMS];
+        const int n = w ? join_keys(f, w, x) : 0;
+        for (int j = 0; j < n; j++) {
+            if (x[j].col < 0 || x[j].j < 0) continue;
+            const size_t rows = passing(f, x[j].j)->n;
+            if (rows < least) least = rows, *key = x[j];
+        }
+    }
+    return least <= MOST;
+}
+
+/* Their values; false: one fails (the join reports it). */
+static bool key_values(const JoinFill *f, const JoinKey *x, KeyMap *m) {
+    Scan *sc = f->sc;
+    const KeyRows *r = passing(f, x->j);
+    const bool rowid = x->col == f->t->ncols || x->col == f->t->ipk;
+    bool ok = true, fresh;
+    for (size_t i = 0; i < r->n && ok; i++) {
+        Value v;
+        scan_fill(sc, x->j, r->row[i]);
+        ok = key_now(sc->ctx, x, rowid, &v);
+        if (ok && v.type != VT_NULL) keymap_add(m, &v, 1, &fresh);
+    }
+    return ok;
+}
+
 /* … or, when no index tells them, as a pass through the table finds them
  * that keeps none of its rows: few, so that they are read by their rowids,
- * and other tables looked up for them. */
+ * and other tables looked up for them. Also by a column that is equal to one
+ * of a table with few rows. */
 static bool own_scanned(const JoinFill *f, Need *need) {
     Scan *sc = f->sc;
     Db *db = sc->ctx->db;
     Table *to = sc->sl->src[f->k].t, *t = to->origin;
-    Expr *own = db->plan || to->matched || t->part || !cold_stream_pays(db, t) ? NULL : own_expr(f);
-    if (!own) return false;
+    if (db->plan || to->matched || t->part || !cold_stream_pays(db, t)) return false;
+    Expr *own = own_expr(f);
+    JoinKey key = {0};
+    KeyMap keys;
+    const bool keyed = fewest_keys(f, &key);
+    if (!own && !keyed) return false;
+    keymap_init(&keys);
+    const bool known = !keyed || key_values(f, &key, &keys);
+    if (!known || (keyed && !keys.len)) { /* (no key: no row) */
+        keymap_free(&keys);
+        need->ids = arena_alloc(sc->ctx->arena, sizeof *need->ids);
+        return known;
+    }
     const uint64_t most = cold_index_most(db, t);
     Scan *x = access_alone(sc, f->k);
     Select *q = arena_alloc(sc->ctx->arena, sizeof *q);
     DbError scratch = {0};
     q->where = own;
+    if (keyed) { /* (that the column is read) */
+        q->cols = arena_alloc(sc->ctx->arena, sizeof *q->cols);
+        q->cols[0].e = access_rebased(sc->ctx->arena, key.own, &sc->sl->src[f->k]);
+        q->ncols = 1;
+    }
     x->ctx->sel = q;
     x->ctx->err = &scratch;
     x->can_stream = x->any_order = true;
@@ -263,9 +317,15 @@ static bool own_scanned(const JoinFill *f, Need *need) {
     uint64_t seen = 0;
     bool ok = cold_stream_start(x, t, to, 0, t->root_rows), few = true;
     while (ok && few && scan_next(x, &ok)) {
-        Value v;
-        ok = eval_expr(x->ctx, own, &v);
-        if (ok && value_truth(v) == 1) vec_push(&ids, x->ctx->rowid);
+        Value v = v_int(1);
+        ok = !own || eval_expr(x->ctx, own, &v);
+        bool pass = ok && value_truth(v) == 1;
+        if (pass && keyed) {
+            v = key.col == t->ncols ? v_int(x->ctx->rowid) : x->ctx->row[key.col];
+            v = value_coll_key(x->ctx->arena, v, key.coll);
+            pass = v.type != VT_NULL && keymap_find(&keys, &v, 1) != SIZE_MAX;
+        }
+        if (pass) vec_push(&ids, x->ctx->rowid);
         few = ids.len <= most && (++seen < 4096 || ids.len <= seen / 8);
     }
     cold_stream_end(to);
@@ -277,6 +337,7 @@ static bool own_scanned(const JoinFill *f, Need *need) {
         need->nids = cold_unique_ids(at, ids.len);
     }
     vec_free(&ids);
+    keymap_free(&keys);
     return ok;
 }
 
@@ -442,6 +503,17 @@ static bool begins_elsewhere(Scan *sc, const Expr *where, int k, const bool *ope
     return false;
 }
 
+/* Has a table that every row of the result has a row of none that passes the
+ * conditions on it? */
+static bool no_result(const JoinFill *f) {
+    enum { FEW = 1024 }; /* (it is not worth a look at more) */
+    const Scan *sc = f->sc;
+    for (int j = 0; j < sc->sl->n && !sc->rj; j++) {
+        if (!f->open[j] && !sc->fills[j] && !sc->sl->src[j].lateral && sc->sl->src[j].t->rows.len <= FEW && !passing(f, j)->n) return true;
+    }
+    return false;
+}
+
 /* Stand-ins are filled as soon as a term names their rows. When none can be,
  * a table's own terms may find few by a scan, the smallest table's first;
  * else the smallest one is read whole. */
@@ -457,6 +529,7 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
         left += open[k] = to->origin && !to->cold_work;
     }
     access_drop_right(sc, where);
+    if (left && access_reorders(sc)) access_drop_fills(sc, where);
     if (sc->lead) { /* that one first: the others are looked up for its rows */
         const int k = sc->lead - 1;
         Table *to = sc->sl->src[k].t, *t = to->origin;
@@ -482,9 +555,16 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
     bool *tried = arena_alloc(sc->ctx->arena, sizeof *tried * (size_t)n);
     while (left) {
         int got = -1;
+        const bool none = no_result(&(JoinFill){sc, where, 0, NULL, open, rows, make});
         for (int k = 0; k < n && got < 0; k++) {
             if (!open[k]) continue;
             Table *to = sc->sl->src[k].t, *t = to->origin;
+            if (none && !to->matched) {
+                const Need nothing = {.ids = arena_alloc(sc->ctx->arena, sizeof(int64_t))};
+                if (!cold_read(db, t, to, &nothing)) return cold_unreadable(sc);
+                got = k;
+                break;
+            }
             if (to->matched) {
                 bool ok = true;
                 if (!fts_cold_fill(sc, k, t, to, where, &ok) && !(ok && cold_give_way(sc, k))) return ok ? false : cold_unreadable(sc);
@@ -524,6 +604,10 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
         }
         open[got] = false;
         left--;
+        for (int k = 0; k < n; k++) { /* (another pass, by its keys?) */
+            JoinKey key = {0};
+            if (open[k] && tried[k]) tried[k] = !fewest_keys(&(JoinFill){sc, where, k, sc->sl->src[k].t->origin, open, rows, make}, &key) || key.j != got;
+        }
     }
     return true;
 }

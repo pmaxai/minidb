@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-25 13:25 UTC
+Updated: 2026-12-25 14:25 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (13:25 UTC 25 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (14:25 UTC 25 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,12 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 14:25 UTC (25 Dec) random everyday queries on a file, a process each (tools/speed_fuzz.py
+  --file): 28 -> 13 of 250 slower than sqlite3, process start included. A join finds the
+  rows of a large table by the keys of a small one in one pass that keeps none of the
+  others; a table without a row that passes ends the reading of the others; conditions are
+  tested on the bytes of a row wherever they stand in WHERE (9.9 -> 2.7 ms); `id IS NULL`
+  on a column without NULLs reads nothing.
 - 13:25 UTC (25 Dec) a third serious fix in search: ORDER BY distance LIMIT with WHERE col
   IS NOT NULL AND …, without a vector index, let rows through that the rest of WHERE
   rejects if 512 rows or more had the same distance (or none). tools/probe_vec_topk.py
@@ -74,10 +80,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   query's rows, not its first value; columns of subqueries and WITH tables are called as
   written, rowid elsewhere as the INTEGER PRIMARY KEY; `IN main.t`, `IN function(…)`,
   INDEXED BY a missing index with a lookup by key, order of PRAGMA index_list.
-- 06:20 UTC (25 Dec) changes of WITHOUT ROWID tables in a process each read only the rows
-  around them (17-30 -> 0.2-0.6 ms at 200,000 rows). Fix: an UPDATE of the PRIMARY KEY of
-  such a table with a trigger stopped after about 20 rows. tools/small_limits.sh runs five
-  more probes with a process per statement against sqlite3.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

@@ -99,6 +99,8 @@ def main():
     for seed in range(a.seed, a.seed + a.rounds):
         r = random.Random(seed)
         lite = sqlite3.connect(":memory:", isolation_level=None)
+        own = random.Random(-seed)
+        lite.create_function("random", 0, lambda own=own: own.getrandbits(64) - 2**63)  # (the same rows each time)
         tables = setup(r, a.rows or r.randint(5000, 20000))
         for s in tables:
             lite.execute(s)
@@ -124,7 +126,7 @@ def main():
                 want = [list(x) for x in lite.execute(q).fetchall()]
             except sqlite3.Error as e:
                 failed += 1
-                if got["ok"]:
+                if got["ok"] and not ("overflow" in str(e) and " LIMIT " in q):  # (in a group that is not among the first)
                     bad += 1
                     print(f"seed {seed}: {q}\n  minidb {line[:300]}\n  sqlite {e}")
                 continue

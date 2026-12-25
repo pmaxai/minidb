@@ -314,6 +314,13 @@ static bool int_upto(const Value *v, bool strict, int64_t *hi) {
     return true;
 }
 
+/* Does w want NULL in a column that has none (WHERE id IS NULL)? */
+static bool never_null(const Expr *w, const Table *t) {
+    if (w->kind != EX_BINARY || w->op != OP_IS || w->rown || w->b->kind != EX_LITERAL || w->b->bound || w->b->lit.type != VT_NULL) return false;
+    const Expr *e = w->a;
+    return e->kind == EX_COLUMN && !e->depth && (e->col == -1 || e->col == t->ipk || (e->col < t->ncols && t->cols[e->col].not_null));
+}
+
 static bool rowid_bounds(EvalCtx *ctx, Table *t, const Expr *w, int64_t *lo, int64_t *hi) {
     if (!w) return false;
     if (w->kind == EX_BINARY && w->op == OP_AND) {
@@ -324,6 +331,8 @@ static bool rowid_bounds(EvalCtx *ctx, Table *t, const Expr *w, int64_t *lo, int
     RangeTerm r;
     if (rowid_term(w, t, ctx, &l)) {
         h = l;
+    } else if (never_null(w, t)) {
+        l = 1, h = 0;
     } else {
         if (!range_term(w, t, ctx, &r) || r.col >= 0) return false;
         bool null = (r.lo && r.lo->type == VT_NULL) || (r.hi && r.hi->type == VT_NULL);

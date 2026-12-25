@@ -105,7 +105,7 @@ def main():
             if (got["ok"] and got["rows"] == want) or (not got["ok"] and isinstance(want, str)):
                 continue
             rows = got["ok"] and not isinstance(want, str) and (" LIMIT " in q or "concat" in q or sorted(map(repr, got["rows"])) == sorted(map(repr, want)))
-            if not rows and " GROUP BY " in q and "COLLATE NOCASE" in " ".join(make): # (which of 'x' and 'X' a group shows)
+            if not rows and (" GROUP BY " in q or " DISTINCT " in q) and "COLLATE NOCASE" in " ".join(make): # (which of 'x' and 'X' a group shows)
                 rows = got["ok"] and [[str(x).lower() for x in row] for row in got["rows"]] and len(got["rows"]) == len(want)
             wrong += not rows
             other += bool(rows)

@@ -1749,6 +1749,10 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 06:20 UTC (25 Dec) changes of WITHOUT ROWID tables in a process each read only the rows
+  around them (17-30 -> 0.2-0.6 ms at 200,000 rows). Fix: an UPDATE of the PRIMARY KEY of
+  such a table with a trigger stopped after about 20 rows. tools/small_limits.sh runs five
+  more probes with a process per statement against sqlite3.
 - 06:10 UTC (25 Dec) exp/index_numbers-idle merged as default (CREATE VECTOR INDEX after a
   bulk load and a pause: 43 -> 1.4 ms at 200,000 rows). Fix: escapes in the keys of JSON
   paths and of `->` as in sqlite3.

@@ -1,0 +1,24 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["id"], "rows": [[2], [3]]}
+{"ok": true, "columns": ["id"], "rows": [[2], [3]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[null, 5]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[null, 5]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[2, null], [3, null]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[null, 1], [null, 5]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[1, null], [2, null], [3, null]]}
+{"ok": true, "columns": ["count(*)", "max(x)"], "rows": [[0, null]]}
+{"ok": true, "columns": ["count(*)", "max(x)"], "rows": [[0, null]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[1]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[3]]}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM b WHERE b.id IS NULL AND a.x = b.x)"], "rows": [[1, 0], [2, 0], [3, 0]]}
+{"ok": true, "columns": ["id", "id", "id"], "rows": [[2, 2, null], [3, 3, null]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)"], "rows": [[3]]}
+{"ok": true, "columns": ["id", "x", "y"], "rows": []}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["aid", "bid", "bx"], "rows": [[2, null, null], [3, null, null]]}
+{"ok": true, "columns": ["aid", "bid", "bx"], "rows": [[2, null, null], [3, null, null]]}
+{"ok": true, "columns": ["aid", "id", "x", "y"], "rows": [[2, null, null, null], [3, null, null, null]]}

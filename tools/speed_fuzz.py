@@ -5,9 +5,11 @@ or in another minidb: prints the ones that are slower (measured again before),
 and wrong answers. Finds the plans that nobody thought of.
 
     tools/speed_fuzz.py [--bin B] [--seed S] [--rounds N] [--queries N] [--ratio R]
-                        [--against OTHER_MINIDB] [--least MS]
+                        [--against OTHER_MINIDB] [--least MS] [--file]
 
-A query is listed if it takes R times as long as there (default 2.5) and MS
+--file: the tables are in a file, which each query opens anew: a process of
+its own here (without what a process takes that asks for nothing), a new
+connection there. A query is listed if it takes R times as long as there (default 2.5) and MS
 milliseconds (default 3). sqlite3 is stopped after 3 seconds a query."""
 import argparse
 import json
@@ -15,6 +17,7 @@ import os
 import random
 import sqlite3
 import subprocess
+import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -133,6 +136,10 @@ class Minidb:
     def __init__(self, binary):
         self.p = subprocess.Popen([binary, "--json"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
+    def load(self, stmts):
+        for s in stmts:
+            self.ask(s)
+
     def ask(self, q):
         t = time.time()
         self.p.stdin.write(q + ";\n")
@@ -141,10 +148,51 @@ class Minidb:
         return time.time() - t, json.loads(line).get("rows")
 
 
+class MinidbFile:
+    """Each query a process."""
+
+    def __init__(self, binary, folder):
+        self.args, self.idle = [binary, "--json", os.path.join(folder, os.path.basename(binary) + ".mdb")], 0
+
+    def load(self, stmts):
+        subprocess.run(self.args, input=";\n".join(stmts) + ";\n", stdout=subprocess.DEVNULL, text=True)
+        self.idle = min(self.ask("SELECT 1")[0] for _ in range(20))
+
+    def ask(self, q):
+        t = time.time()
+        out = subprocess.run(self.args, input=q + ";\n", capture_output=True, text=True).stdout
+        return max(time.time() - t - self.idle, 1e-6), json.loads(out).get("rows")
+
+
+class SqliteFile:
+    """Each query a connection."""
+
+    def __init__(self, folder):
+        self.path = os.path.join(folder, "x.sqlite")
+
+    def load(self, stmts):
+        d = sqlite3.connect(self.path, isolation_level=None)
+        d.execute("BEGIN")
+        for s in stmts:
+            d.execute(s)
+        d.execute("COMMIT")
+        d.close()
+
+    def ask(self, q):
+        s = Sqlite(self.path)
+        x = s.ask(q)
+        s.d.close()
+        return x
+
+
 class Sqlite:
-    def __init__(self):
-        self.d, self.stop = sqlite3.connect(":memory:"), 0
+    def __init__(self, path=":memory:"):
+        self.d, self.stop = sqlite3.connect(path), 0
         self.d.set_progress_handler(lambda: time.time() > self.stop, 10000)
+
+    def load(self, stmts):
+        for s in stmts:
+            self.d.execute(s)
 
     def ask(self, q):
         t = time.time()
@@ -165,17 +213,22 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", default=os.path.join(ROOT, "minidb"))
     ap.add_argument("--against")
+    ap.add_argument("--file", action="store_true")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--rounds", type=int, default=1)
     ap.add_argument("--queries", type=int, default=250)
     ap.add_argument("--ratio", type=float, default=2.5)
     ap.add_argument("--least", type=float, default=3)
     a = ap.parse_args()
+    folder = tempfile.TemporaryDirectory()
     for seed in range(a.seed, a.seed + a.rounds):
-        ours, other = Minidb(a.bin), Minidb(a.against) if a.against else Sqlite()
-        for s in setup(seed):
-            ours.ask(s)
-            other.ask(s)
+        if a.file:
+            own = [tempfile.mkdtemp(dir=folder.name) for _ in range(2)]
+            ours, other = MinidbFile(a.bin, own[0]), MinidbFile(a.against, own[1]) if a.against else SqliteFile(own[1])
+        else:
+            ours, other = Minidb(a.bin), Minidb(a.against) if a.against else Sqlite()
+        ours.load(setup(seed))
+        other.load(setup(seed))
         qs, total, slower, wrong = Queries(seed), [0, 0], 0, 0
         for _ in range(a.queries):
             q = qs.query()

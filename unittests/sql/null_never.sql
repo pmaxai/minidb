@@ -1,0 +1,25 @@
+-- IS NULL on columns that cannot be NULL, on either side of outer joins
+CREATE TABLE a(id INTEGER PRIMARY KEY, x INT NOT NULL, y INT);
+CREATE TABLE b(id INTEGER PRIMARY KEY, x INT NOT NULL, y INT);
+INSERT INTO a VALUES(1,10,1),(2,20,2),(3,30,NULL);
+INSERT INTO b VALUES(1,10,1),(5,50,NULL);
+SELECT a.id FROM a LEFT JOIN b ON a.id=b.id WHERE b.id IS NULL ORDER BY 1;
+SELECT a.id FROM a LEFT JOIN b ON a.x=b.x WHERE b.x IS NULL ORDER BY 1;
+SELECT a.id,b.id FROM a RIGHT JOIN b ON a.x=b.x WHERE a.x IS NULL ORDER BY 1;
+SELECT a.id,b.id FROM a FULL JOIN b ON a.x=b.x WHERE a.id IS NULL ORDER BY 1;
+SELECT a.id,b.id FROM a FULL JOIN b ON a.x=b.x WHERE b.id IS NULL ORDER BY 1;
+SELECT a.id,b.id FROM a RIGHT JOIN b ON a.x=b.x AND a.id IS NULL ORDER BY 2;
+SELECT a.id,b.id FROM a LEFT JOIN b ON b.id IS NULL ORDER BY 1;
+SELECT count(*), max(x) FROM a WHERE id IS NULL;
+SELECT count(*), max(x) FROM a WHERE x IS NULL;
+SELECT count(*) FROM a WHERE x IS NULL OR y IS NULL;
+SELECT count(*) FROM a WHERE NOT (x IS NULL);
+SELECT id, (SELECT count(*) FROM b WHERE b.id IS NULL AND a.x = b.x) FROM a ORDER BY 1;
+SELECT c.id, a.id, b.id FROM a c LEFT JOIN (a LEFT JOIN b ON a.id=b.id) ON c.id=a.id WHERE b.id IS NULL ORDER BY 1,2;
+DELETE FROM a WHERE id IS NULL;
+SELECT count(*) FROM a;
+UPDATE a SET y=9 WHERE x IS NULL RETURNING *;
+CREATE VIEW v AS SELECT a.id aid, b.id bid, b.x bx FROM a LEFT JOIN b ON a.id=b.id;
+SELECT * FROM v WHERE bid IS NULL ORDER BY aid;
+SELECT * FROM v WHERE bx IS NULL ORDER BY aid;
+SELECT * FROM (SELECT a.id aid, b.* FROM a LEFT JOIN b ON a.id=b.id) WHERE x IS NULL ORDER BY aid;
