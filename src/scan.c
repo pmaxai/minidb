@@ -241,6 +241,7 @@ static Expr *column_ref(Arena *a, const SourceList *sl, int k, int c, uint32_t o
     e->name = sl->src[k].t->cols[c].name;
     e->col = sl->src[k].base + c;
     e->aff = col_cmp_aff(sl->src[k].t, c);
+    e->coll = sl->src[k].t->cols[c].coll;
     if (sl->src[k].used && c != sl->src[k].t->ipk) sl->src[k].used[c] = true;
     return e;
 }
@@ -286,6 +287,8 @@ static bool apply_using(Arena *a, SourceList *sl, FromItem *items, int k, DbErro
         }
         if (!r->hidden) r->hidden = arena_alloc(a, sizeof(bool) * (size_t)(r->t->ncols + 1));
         r->hidden[rc] = true;
+        if (r->from && !r->merged) r->merged = arena_alloc(a, sizeof(bool) * (size_t)(r->t->ncols + 1));
+        for (int c = rc; r->from && it->join != JOIN_RIGHT && it->join != JOIN_FULL && (c = source_column(r, NULL, name, c + 1)) >= 0;) r->merged[c] = true;
         if (it->join == JOIN_RIGHT || it->join == JOIN_FULL) {
             Source *l = &sl->src[lk];
             if (!l->using_k) {
@@ -303,6 +306,7 @@ static bool apply_using(Arena *a, SourceList *sl, FromItem *items, int k, DbErro
         eq->off = it->using_offs[u];
         eq->a = column_ref(a, sl, lk, lc, eq->off);
         eq->b = column_ref(a, sl, k, rc, eq->off);
+        eq->coll = eq->a->coll;
         if (it->on) {
             Expr *and = arena_alloc(a, sizeof(Expr));
             and->kind = EX_BINARY;
@@ -711,6 +715,7 @@ static bool scan_next_join(Scan *sc, bool *ok) {
                 *ok = false;
                 return false;
             }
+            if (sc->early && !sc->fills[k] && !early_where(sc, L)) continue;
             if (sc->items[k].on && (!sc->ord || sc->fills[k])) {
                 const int pass = access_on_passes(sc, k);
                 if (pass < 0) {

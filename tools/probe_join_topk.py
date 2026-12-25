@@ -7,7 +7,7 @@ with the rowids in half of the queries (then the rows must be the same,
 in order); else the sorted keys must be, and the rows as from sqlite3 are
 counted. Exit 1 on a wrong answer.
 
-usage: tools/probe_join_topk.py [--bin B] [--seed S] [--rounds N] [--queries N]"""
+usage: tools/probe_join_topk.py [--bin B] [--seed S] [--rounds N] [--queries N] [--rows N] [--orders N]"""
 import argparse
 import json
 import os
@@ -19,9 +19,9 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def setup(r):
-    n, m = r.choice([1500, 5000, 9000]), r.randint(5, 400)
-    kinds, days = r.randint(1, 30), r.choice([7, 60, 900, 20000])
+def setup(r, rows):
+    n, m = rows or r.choice([1500, 5000, 9000]), r.randint(5, rows or 400)
+    kinds, days = r.randint(1, 30), r.choice([7, 60, 900, 20000] if not rows else [3, 7, 60])
     null = r.choice([0, 0, 0.1, 0.9])
     out = ["CREATE TABLE o (id INTEGER PRIMARY KEY, cust INT, day %s, kind TEXT, amount REAL)" % r.choice(["TEXT", "INT", "REAL"]),
            "CREATE TABLE c (id INTEGER PRIMARY KEY, name TEXT, vip INT)", "CREATE TABLE t (oid INT, tag TEXT)"]
@@ -65,11 +65,13 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--rounds", type=int, default=30)
     ap.add_argument("--queries", type=int, default=60)
+    ap.add_argument("--rows", type=int, default=0, help="rows of the largest table (default: 1500 to 9000)")
+    ap.add_argument("--orders", type=int, default=0, metavar="N", help="shows so many queries whose equal rows come in another order")
     a = ap.parse_args()
     total = wrong = same = open_ones = 0
     for seed in range(a.seed, a.seed + a.rounds):
         r = random.Random(seed)
-        start, days = setup(r)
+        start, days = setup(r, a.rows)
         qs = [query(r, days) for _ in range(a.queries)]
         out = subprocess.run([a.bin, "--json"], input=";\n".join(start + [q[0] for q in qs]) + ";\n", capture_output=True, text=True).stdout.splitlines()[len(start):]
         db = sqlite3.connect(":memory:", isolation_level=None)
@@ -82,6 +84,8 @@ def main():
             if not full:
                 open_ones += 1
                 same += got == want
+                if got != want and open_ones - same <= a.orders:
+                    print("ORDER seed %d: %s\n   %s\n   %s\n   sqlite %s\n   minidb %s" % (seed, q, [s for s in start if "INDEX" in s], [x[3] for x in db.execute("EXPLAIN QUERY PLAN " + q)], str(want)[:400], str(got)[:400]))
             if got is None or (got != want if full else [x[:nkeys] for x in got] != [x[:nkeys] for x in want]):
                 wrong += 1
                 if wrong < 6:

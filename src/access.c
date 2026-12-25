@@ -31,6 +31,7 @@ struct LevelPath {
     int col;                  /* LP_INDEX: column of the level's table */
     const Expr *key;          /* LP_ROWID / LP_INDEX: the other side of the = */
     bool to_num, to_text;     /* convert the key as the comparison does */
+    bool nulls;               /* LP_INDEX: … of an IS: a NULL finds the NULLs */
     const Expr *term;         /* LP_ROWID / LP_INDEX: … of this condition, true for exactly the rows found */
     KeyedLevel *keyed;        /* LP_INDEX: … by several columns instead */
     JoinHash *hash;           /* LP_HASH */
@@ -105,6 +106,12 @@ bool access_key_ok(const SourceList *sl, const int *lvl, int k, const Expr *e) {
     return true;
 }
 
+/* Is w `a = b`, or `a IS b` (two NULLs are equal then) with neither a
+ * constant? */
+bool access_is_equal(const Expr *w) {
+    return w->kind == EX_BINARY && (w->op == OP_EQ || (w->op == OP_IS && !w->a->konst && !w->b->konst));
+}
+
 /* Would `column = key` convert the column's values (affinity col_aff)?
  * Then no index on it can look them up. */
 bool access_conv_col(int col_aff, const Expr *key) {
@@ -133,7 +140,7 @@ static bool auto_index_add(Table *t, int col, int key_aff, bool conv) {
 }
 
 static bool eq_term(const SourceList *sl, const int *lvl, int k, const Expr *w, LevelPath *p) {
-    if (w->kind != EX_BINARY || w->op != OP_EQ) return false;
+    if (!access_is_equal(w)) return false;
     Table *t = sl->src[k].t;
     for (int side = 0; side < 2; side++) {
         const Expr *c = side ? w->b : w->a, *key = side ? w->a : w->b;
@@ -161,6 +168,7 @@ static bool eq_term(const SourceList *sl, const int *lvl, int k, const Expr *w, 
         p->term = w;
         p->to_num = num_aff(fa) && !num_aff(fb);
         p->to_text = fa == AFF_TEXT && fb == -1;
+        p->nulls = w->op == OP_IS;
         return true;
     }
     return false;
@@ -187,7 +195,7 @@ static void hash_term(Scan *sc, int k, const Expr *w, LevelPath *p) {
         hash_term(sc, k, w->b, p);
         return;
     }
-    if (w->kind != EX_BINARY || w->op != OP_EQ || (p->kind == LP_HASH && !p->key->konst)) return;
+    if (!access_is_equal(w) || (p->kind == LP_HASH && !p->key->konst)) return;
     for (int side = 0; side < 2; side++) {
         const Expr *own = side ? w->b : w->a, *key = side ? w->a : w->b;
         if (!access_local_to(sc->sl, k, own) || !access_key_ok(sc->sl, sc->lvl, k, key) || !join_hash_usable(own, key)) continue;
@@ -196,7 +204,7 @@ static void hash_term(Scan *sc, int k, const Expr *w, LevelPath *p) {
         p->kind = LP_HASH;
         p->col = access_level_col(sc->sl, k, own);
         p->key = key;
-        p->hash = join_hash_new(sc->ctx->arena, own, key, w->coll);
+        p->hash = join_hash_new(sc->ctx->arena, own, key, w->coll, w->op == OP_IS);
         return;
     }
 }
@@ -469,7 +477,7 @@ static void find_level_rows(Scan *sc, int k) {
     else if (!eval_quiet(ctx, p->key, &key)) return; /* ON / WHERE reports it */
     if (p->to_num && key.type == VT_TEXT) key = apply_affinity(ctx->arena, key, AFF_NUMERIC);
     else if (p->to_text) key = apply_affinity(ctx->arena, key, AFF_TEXT);
-    if (key.type == VT_NULL) { /* equal to nothing */
+    if (key.type == VT_NULL && !(p->nulls && p->kind == LP_INDEX)) { /* equal to nothing */
         p->mode = LM_LIST;
         p->n = 0;
     } else if (p->kind == LP_ROWID) {
@@ -489,6 +497,21 @@ static void find_level_rows(Scan *sc, int k) {
     sc->unsure &= ~(1ull << (k & 63));
 }
 
+/* … the last one first. */
+static void turn_rows(Scan *sc, LevelPath *p) {
+    if (p->n > p->room) p->sorted = arena_alloc_raw(sc->ctx->arena, sizeof *p->sorted * (p->room = p->n * 2));
+    if (p->list != p->sorted) {
+        for (size_t i = 0; i < p->n; i++) p->sorted[i] = p->list[p->n - 1 - i];
+    } else {
+        for (size_t i = 0, j = p->n - 1; i < j; i++, j--) {
+            const uint32_t was = p->sorted[i];
+            p->sorted[i] = p->sorted[j];
+            p->sorted[j] = was;
+        }
+    }
+    p->list = p->sorted;
+}
+
 void access_level_start(Scan *sc, int k) {
     find_level_rows(sc, k);
     LevelPath *p = &sc->paths[k];
@@ -496,11 +519,13 @@ void access_level_start(Scan *sc, int k) {
     const Table *t = sc->sl->src[k].t;
     if (p->mode == LM_LIST && p->n > 1) {
         order_rows(sc, t, sc->by_key[k], p);
+        if (sc->back_src == 1 + k) turn_rows(sc, p);
     } else if (p->mode == LM_ALL) {
         if (!p->walk) p->walk = key_order(sc->ctx->arena, t, sc->by_key[k]);
         p->mode = LM_LIST;
         p->list = p->walk;
         p->n = t->rows.len;
+        if (sc->back_src == 1 + k) turn_rows(sc, p);
     }
 }
 

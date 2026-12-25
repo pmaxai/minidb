@@ -17,6 +17,9 @@
  * row reports it. */
 #include "exec_int.h"
 #include "functions.h"
+#include "util.h"
+
+#include <string.h>
 
 enum { TERMS = 32, LEVELS = 32, WAKE = 64 };
 
@@ -26,10 +29,13 @@ typedef struct Early {
     int level;  /* loop level after whose row it is tested */
     int item;   /* start: the LEFT JOIN whose level it starts, else 0 */
     int usual;  /* of an inner join's ON: the level where that is tested; else -1 */
+    bool where; /* of WHERE */
     const Expr *alone; /* level 0: as a scan of the outermost table by itself reads it (NULL: it needs the wide row) */
 } Early;
 
 struct EarlyTerms {
+    bool strict;        /* an ON may give an error: WHERE's terms go first at every level, as in SQLite (it gives none then
+                         * for rows that they leave out) */
     Early t[TERMS];
     int n;
     bool failed;        /* one gave an error */
@@ -57,6 +63,22 @@ static bool plain(const Expr *e, bool subs, bool *has_sub) {
     return true;
 }
 
+/* Can e be an error for some row? */
+static bool may_fail(const Expr *e) {
+    static const char *const names[] = {"json", "vec", "embed", "abs"};
+    if (!e || e->konst) return false;
+    if (e->kind == EX_BINARY && (e->op == OP_PTR || e->op == OP_PTR2)) return true;
+    for (size_t i = 0; e->kind == EX_FUNC && i < sizeof names / sizeof *names; i++) {
+        const size_t n = strlen(names[i]);
+        if (strlen(e->name) >= n && ascii_casecmp_n(e->name, n, names[i], n) == 0) return true;
+    }
+    if (may_fail(e->a) || may_fail(e->b) || may_fail(e->c)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (may_fail(e->args[i])) return true;
+    }
+    return false;
+}
+
 static int level_of(const Scan *sc, int src) { return sc->lvl ? sc->lvl[src] : src; }
 
 /* The last loop level whose table e reads (0: none). */
@@ -79,7 +101,8 @@ void early_plan(Scan *sc) {
     const Expr *w;
     int from;
     struct EarlyTerms *et = NULL;
-    bool any = false;
+    bool any = false, strict = false;
+    for (int i = 0; !strict && access_term(sc, i, &w, &from); i++) strict = from && !sc->fills[from] && may_fail(w);
     for (int i = 0; access_term(sc, i, &w, &from); i++) {
         bool sub = false;
         if (!plain(w, true, &sub)) continue;
@@ -91,16 +114,17 @@ void early_plan(Scan *sc) {
         if (!et) {
             et = arena_alloc(sc->ctx->arena, sizeof *et);
             et->look = et->look_on = WAKE;
+            et->strict = strict;
         }
         const int first = sc->ord ? sc->ord[0] : 0;
         const bool alone = !sub && !L && !start && access_local_to(sl, first, w);
-        const Early e = {w, 1u << i, L, start ? from : 0, from && !start ? usual : -1, alone ? access_rebased(sc->ctx->arena, w, &sl->src[first]) : NULL};
+        const Early e = {w, 1u << i, L, start ? from : 0, from && !start ? usual : -1, !from, alone ? access_rebased(sc->ctx->arena, w, &sl->src[first]) : NULL};
         if (sub) {
             et->late[et->nlate++] = e;
         } else {
             et->t[et->n++] = e;
         }
-        any = any || sub || L < usual;
+        any = any || sub || L < usual || (strict && !from);
     }
     if (!any) return;
     et->ctx = arena_alloc(sc->ctx->arena, sizeof *et->ctx);
@@ -143,12 +167,27 @@ bool early_row(Scan *sc, const Row *r) {
     return true;
 }
 
-bool early_pass(Scan *sc, int L) {
+/* The terms of WHERE that level L completes, before its ON. */
+bool early_where(Scan *sc, int L) {
     struct EarlyTerms *et = sc->early;
+    if (!et->strict || !L) return true;
     const uint32_t found = access_held_found(sc);
     for (int i = 0; i < et->n; i++) {
         const Early *e = &et->t[i];
-        if (e->level != L || e->item || e->alone || (found & e->bit)) continue;
+        if (e->level != L || !e->where || (found & e->bit)) continue;
+        if (!holds(sc, sc->ctx, e->w)) return false;
+        passed(sc, e);
+    }
+    return true;
+}
+
+bool early_pass(Scan *sc, int L) {
+    struct EarlyTerms *et = sc->early;
+    const uint32_t found = access_held_found(sc);
+    const bool where = !et->strict || !L || sc->fills[sc->ord ? sc->ord[L] : L]; /* (else early_where has been here) */
+    for (int i = 0; i < et->n; i++) {
+        const Early *e = &et->t[i];
+        if (e->level != L || (e->where && !where) || e->item || e->alone || (found & e->bit)) continue;
         if (!holds(sc, sc->ctx, e->w)) return false;
         passed(sc, e);
     }

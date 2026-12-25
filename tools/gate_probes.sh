@@ -122,5 +122,12 @@ tools/param_shell.py probe_norowid.py --rounds 8
 ./minidb-check probe_schema.py --rounds 5
 ./minidb probe_distinct.py --rounds 3
 ./minidb probe_push.py --rounds 15
+./minidb probe_using.py --rounds 25
+./minidb probe_window_ties.py --rounds 12
+./minidb probe_join_topk.py --rows 80 --rounds 15
+./minidb-check probe_window_ties.py --rounds 2
+./minidb-check probe_using.py --rounds 3
+./minidb around.py --each 8
+./minidb-check around.py --each 2
 LIST
 [ $bad = 0 ] || exit 1

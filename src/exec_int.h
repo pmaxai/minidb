@@ -447,6 +447,7 @@ typedef struct Source {
     int base;
     bool *hidden;     /* per column: the right side of USING (not in *,
                          not for unqualified names); NULL = none */
+    bool *merged;     /* … a bracketed join's further columns of that name: * shows them, but the name alone does not reach them */
     struct FtsMatchCache *match; /* fts5 source: its `t MATCH q` (bm25/rank) */
     const double *rank_w;        /* … FromItem.rank_w */
     const FromItem *lateral; /* a table function run again for each row of the levels before it */
@@ -489,9 +490,9 @@ bool expr_alike(const Expr *x, const Expr *y);
 /* … and both bound, on the same columns, without a random() in it: the same
  * value for the same row (having.c). */
 bool expr_same(const Expr *x, const Expr *y);
-/* Column c's expression, to be bound where its name stands (a query
- * `depth` levels further in than the one that reads the subquery). */
-Expr *flat_column(const Flat *f, int c, uint32_t off, uint32_t end, int depth);
+/* Column c's expression, to be bound where its name `as` (NULL: a *) stands
+ * (a query `depth` levels further in than the one that reads the subquery). */
+Expr *flat_column(const Flat *f, int c, const Expr *as, uint32_t off, uint32_t end, int depth);
 
 typedef struct SourceList {
     Source *src;
@@ -635,6 +636,7 @@ typedef struct Scan {
     const struct TableKey *walk; /* joins: SQLite walks the outermost table in the order of this index (NULL: no index), */
     bool walk_back;     /* … from its end */
     const struct TableKey **by_key; /* joins: the index SQLite reads source k by, whose order the rows have (small tables; NULL: none; joincost.c) */
+    int back_src;       /* joins: 1 + the source, the innermost, that it reads from the end of that index (0: none) */
     const struct GroupOrder *groups; /* joins: the order of GROUP BY's groups if it is the loops' */
     bool by_rowids;     /* joins: SQLite reads the outermost table by its rowids */
     bool planned;       /* one source: the rows come in the order SQLite plans (covering.c) */
@@ -872,6 +874,7 @@ void access_plan_join(Scan *sc, const Expr *where);
  * windows. lvl: loop level of each source (NULL: FROM order). */
 bool access_key_ok(const SourceList *sl, const int *lvl, int k, const Expr *e);
 bool access_conv_col(int col_aff, const Expr *key);
+bool access_is_equal(const Expr *w);
 int access_expr_aff(const Expr *e); /* its affinity in comparisons (-1: none) */
 int access_level_col(const SourceList *sl, int k, const Expr *e); /* the column of source k it is (ncols: the rowid), else -1 */
 /* joincost.c, before access_plan_join: which LEFT JOINs may give rows of
@@ -966,6 +969,7 @@ void ahead_fetch(Scan *sc);
 const Expr *access_rowid_key(const Scan *sc, int k);
 bool early_row(Scan *sc, const Row *r);
 bool early_pass(Scan *sc, int L);
+bool early_where(Scan *sc, int L); /* … WHERE's terms before the ON of level L, if that can be an error */
 bool early_start(Scan *sc, int k);
 bool early_look(Scan *sc);
 /* A row of level L is tested on the ONs there: the same for their terms. */

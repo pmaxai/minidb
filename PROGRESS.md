@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-25 14:25 UTC
+Updated: 2026-12-25 17:15 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (14:25 UTC 25 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (17:15 UTC 25 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,18 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 17:15 UTC (25 Dec) tools/around.py, new: thousands of queries around every query of the
+  public tests (in WITH, FROM, views, with groups, windows, joins with itself …) vs sqlite3;
+  a million statements, and what it led to (tools/probe_using.py, probe_window_ties.py).
+  Wrong answers fixed: JOIN … USING and NATURAL JOIN ignored a NOCASE or RTRIM column;
+  row_number, lag, ntile … over GROUP BY numbered equal rows otherwise than SQLite (2% of
+  such queries; groups take their directions from the window done first); json_array(c) and
+  the like of a column c of a subquery, view or window put JSON in where SQLite puts a
+  string, json_array(json_group_array(x) OVER ()) the other way round; a malformed JSON text that a
+  subquery's or the query's own WHERE leaves out was still an error in a join's ON.
+  `a.x IS b.y` finds its partners by index or hash table (30 -> 0.03 s) and in SQLite's
+  order; subqueries and views with USING are merged into the query; equal rows of joins
+  with ORDER BY … DESC come as in SQLite (now all of 11,000 with small tables).
 - 14:25 UTC (25 Dec) random everyday queries on a file, a process each (tools/speed_fuzz.py
   --file): 28 -> 13 of 250 slower than sqlite3, process start included. A join finds the
   rows of a large table by the keys of a small one in one pass that keeps none of the
@@ -75,11 +87,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   goes past the years 0-9999 stays NULL, '24:00' and '…-00:00' as in sqlite3
   (tools/probe_dates.py: 1.4 million answers in six time zones that SQLite 3.45 and
   3.55 agree on, 0 differ). parser.c, parse_expr.c, jsonv.c and func_date.c are split.
-- 06:40 UTC (25 Dec) 700 hand-written statements over the whole of SQL and every keyword as
-  a name in 32 places against sqlite3 (names of columns too): `x IN ((SELECT …))` is the
-  query's rows, not its first value; columns of subqueries and WITH tables are called as
-  written, rowid elsewhere as the INTEGER PRIMARY KEY; `IN main.t`, `IN function(…)`,
-  INDEXED BY a missing index with a lookup by key, order of PRAGMA index_list.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

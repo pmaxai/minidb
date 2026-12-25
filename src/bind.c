@@ -63,7 +63,7 @@ int source_column(const Source *s, const char *table, const char *name, int at) 
         return c >= 0 && !table && s->hidden && s->hidden[c] ? -1 : c;
     }
     for (int c = at; c < s->t->ncols; c++) {
-        if (table ? !s->from[c] || !same_name(s->from[c], table) : s->hidden[c]) continue;
+        if (table ? !s->from[c] || !same_name(s->from[c], table) : s->hidden[c] || (s->merged && s->merged[c])) continue;
         if (s->kind[c] == NEST_ROWID ? is_rowid_name(name) : same_name(s->t->cols[c].name, name)) return c;
     }
     return -1;
@@ -286,7 +286,7 @@ static bool bind_column(Expr *e, const BindScope *sc, DbError *err) {
     int r = lookup(sc->sl, e, &k, &c, err);
     if (r < 0) return false;
     if (r > 0 && sc->sl->src[k].flat) {
-        *e = *flat_column(sc->sl->src[k].flat, c, e->off, e->end, 0);
+        *e = *flat_column(sc->sl->src[k].flat, c, e, e->off, e->end, 0);
         return bind_scoped(e, sc, err);
     }
     if (r > 0) {
@@ -307,7 +307,7 @@ static bool bind_column(Expr *e, const BindScope *sc, DbError *err) {
         if (r == 0) continue;
         const SourceList *sl = o->scope;
         if (sl->src[k].flat) {
-            *e = *flat_column(sl->src[k].flat, c, e->off, e->end, depth);
+            *e = *flat_column(sl->src[k].flat, c, e, e->off, e->end, depth);
             return bind_scoped(e, sc, err);
         }
         e->depth = depth;

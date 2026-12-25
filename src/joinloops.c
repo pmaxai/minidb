@@ -320,7 +320,7 @@ void jc_source_loops(Plan *p, int s) {
     }
     for (int i = 0; i < p->nt && !tied; i++) { /* (no lookup in SQLite, but a hash table here, hashjoin.h: before scanning again and again) */
         const Term *x = &p->t[i];
-        for (int side = 0; side < 2 && x->w->kind == EX_BINARY && x->w->op == OP_EQ && !x->derived && jc_for_source(p, x, s); side++) {
+        for (int side = 0; side < 2 && access_is_equal(x->w) && !x->derived && jc_for_source(p, x, s); side++) {
             const Expr *own = side ? x->w->b : x->w->a, *key = side ? x->w->a : x->w->b;
             const uint32_t need = access_reads(sc->sl, key);
             if (access_reads(sc->sl, own) != 1u << s || !need || (need >> s & 1) || !join_hash_usable(own, key)) continue;

@@ -160,7 +160,7 @@ def fast_form(r, work, ref):
 def plain_form(work):
     lines = []
     for i, (sql, params, many) in enumerate(work):
-        req = {"sql": f"{sql} /*{i}*/"}
+        req = {"sql": f"/*{i}*/ {sql}"}
         if params is not None:
             req["params"] = params
         if many is not None:

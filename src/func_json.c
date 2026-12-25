@@ -126,6 +126,11 @@ bool json_is_marked(Value v) {
     return false;
 }
 
+Value json_plain(Arena *a, Value v) {
+    if (!marks_n || !json_is_marked(v)) return v;
+    return v_text(arena_strndup(a, v.u.s, v.n), v.n);
+}
+
 void json_free_marks(void) {
     free(marks);
     vec_free(&marks_log);
@@ -624,7 +629,7 @@ bool json_agg_append(EvalCtx *ctx, StrBuf *sb, bool object, Value v, Value val, 
     if (object) {
         Value k = value_to_text(ctx->arena, v);
         sb_putc(sb, '"');
-        if (k.type == VT_TEXT) jv_escape(sb, k.u.s, k.n);
+        if (k.type == VT_TEXT) k = value_to_nul(k), jv_escape(sb, k.u.s, k.n);
         sb_puts(sb, "\":");
         v = val;
     }

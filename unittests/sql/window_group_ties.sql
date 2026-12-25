@@ -1,0 +1,21 @@
+-- equal rows under window functions come as in SQLite: groups take the directions of the window done first, the last new one; ranks have frames of their own
+CREATE TABLE w (id INTEGER PRIMARY KEY, g TEXT, s INT, n TEXT);
+INSERT INTO w VALUES (1,'a',1,'lost'),(2,'b',2,'order'),(3,'c',2,'parcel'),(4,'a',3,'x'),(5,'b',1,'lost'),(6,'c',3,'order'),(7,'a',2,'parcel'),(8,'b',3,'x'),(9,'c',1,'y'),(10,'a',2,'y'),(11,NULL,2,'z'),(12,NULL,NULL,'z');
+SELECT n, count(*), row_number() OVER (ORDER BY count(*) DESC) FROM w GROUP BY n;
+SELECT n, count(*), rank() OVER (ORDER BY count(*) DESC) FROM w GROUP BY n;
+SELECT n, count(*), row_number() OVER (ORDER BY count(*)) FROM w GROUP BY n;
+SELECT n, row_number() OVER () FROM w GROUP BY n ORDER BY n DESC;
+SELECT g, s, count(*), row_number() OVER (ORDER BY count(*) DESC) FROM w GROUP BY g, s;
+SELECT g, s, count(*), row_number() OVER (PARTITION BY g ORDER BY count(*) DESC) FROM w GROUP BY g, s;
+SELECT g, s, lag(s) OVER (ORDER BY count(*) DESC, s DESC) FROM w GROUP BY g, s;
+SELECT n, sum(s), sum(count(*)) OVER (), count(*) OVER (ORDER BY sum(s) DESC), row_number() OVER () FROM w GROUP BY n;
+SELECT n, max(s), lag(n) OVER (), ntile(2) OVER (ORDER BY max(s) DESC) FROM w GROUP BY n;
+SELECT g, s, dense_rank() OVER (ORDER BY s DESC), ntile(2) OVER (PARTITION BY g), ntile(2) OVER (ORDER BY s DESC) FROM w GROUP BY g, s;
+SELECT id, row_number() OVER (ORDER BY s), ntile(3) OVER (ORDER BY g DESC), row_number() OVER (ORDER BY s) FROM w;
+SELECT id, rank() OVER (ORDER BY s DESC), lag(id) OVER (ORDER BY g), sum(id) OVER (ORDER BY s DESC) FROM w;
+CREATE INDEX w_n ON w (n, s);
+SELECT n, count(*), row_number() OVER (ORDER BY count(*) DESC) FROM w GROUP BY n;
+SELECT n, sum(s), group_concat(n) OVER (ORDER BY sum(s) DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM w GROUP BY n;
+CREATE INDEX w_g ON w (g DESC);
+SELECT g, count(*), row_number() OVER (ORDER BY count(*) DESC) FROM w GROUP BY g;
+SELECT g, count(*), row_number() OVER (ORDER BY count(*)) FROM w GROUP BY g;

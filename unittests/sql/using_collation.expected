@@ -1,0 +1,21 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["id", "id"], "rows": [[1, 1], [2, 2]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[1, 1], [2, 2]]}
+{"ok": true, "columns": ["id", "id"], "rows": []}
+{"ok": true, "columns": ["id", "id"], "rows": [[1, 1], [2, 2], [3, null]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[1, 1], [2, 2]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[1, 1], [2, 2]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[null, 3], [1, 1], [2, 2], [3, null]]}
+{"ok": true, "columns": ["p", "p", "p"], "rows": [["U", "U", "u"], ["v", "v", "V"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["p", "count(*)"], "rows": [["U", 1], ["v", 1]]}
+{"ok": true, "columns": ["id", "p", "id:1"], "rows": [[1, "U", 1]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["quote(p)"], "rows": [["'x   '"], ["'u '"]]}
+{"ok": true, "columns": ["quote(p)"], "rows": []}
+{"ok": true, "columns": ["count(*)"], "rows": [[2]]}
+{"ok": true, "columns": ["id", "p", "p", "id", "p"], "rows": [[2, "v", "V", 2, "v"], [3, "x ", "x", 3, "x "]]}

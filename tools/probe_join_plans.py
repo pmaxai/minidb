@@ -65,7 +65,7 @@ def setup(r, mixed, big):
     return out
 
 
-def query(r, left):
+def query(r, left, same=0.0):
     path = ["c", "o", "i", "p"]
     n = r.choice([2, 2, 2, 3, 3, 4])
     first = r.randint(0, 4 - n)
@@ -82,6 +82,8 @@ def query(r, left):
         on = ons[min(x, x + 1 if x + 1 in seen else x - 1)]
         if r.random() < 0.3:
             on = " = ".join(reversed(on.split(" = ")))
+        if r.random() < same:
+            on = on.replace(" = ", " IS ")
         if comma:
             sql += ", " + ts[x]
             extra.append(on)
@@ -122,6 +124,7 @@ def main():
     ap.add_argument("--rounds", type=int, default=4)
     ap.add_argument("--queries", type=int, default=500)
     ap.add_argument("--left", type=float, default=0.3)
+    ap.add_argument("--is", dest="same", type=float, default=0.1, help="share of ON conditions with IS")
     ap.add_argument("--mixed", action="store_true")
     ap.add_argument("--big", action="store_true")
     ap.add_argument("--plans", action="store_true", help="list the plans that differ")
@@ -131,7 +134,7 @@ def main():
     for seed in range(a.seed, a.seed + a.rounds):
         r = random.Random(seed)
         start = setup(r, a.mixed, a.big)
-        qs = [query(r, a.left) for _ in range(a.queries)]
+        qs = [query(r, a.left, a.same) for _ in range(a.queries)]
         script = start + [x for q in qs for x in ("EXPLAIN QUERY PLAN " + q, q)]
         out = subprocess.run([a.bin, "--json"], input=";\n".join(script) + ";\n", capture_output=True, text=True).stdout.splitlines()[len(start):]
         db = sqlite3.connect(":memory:", isolation_level=None)

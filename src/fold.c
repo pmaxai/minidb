@@ -46,6 +46,7 @@ typedef struct Reach {
     const Table *t;      /* a table, number at, or … */
     int at;
     const Folded *sub;   /* … a folded query */
+    bool *hidden;        /* JOIN … USING: columns that a table before has, too: only `name.` reaches them (or NULL) */
 } Reach;
 
 static bool same(const char *a, const char *b) { return ascii_casecmp_n(a, strlen(a), b, strlen(b)) == 0; }
@@ -60,18 +61,46 @@ typedef struct Taking {
 
 static Expr *take(const Taking *t, const Expr *e, int height);
 
+/* Can its value be the text of a JSON function? */
+static bool gives_json(const Expr *e) {
+    if (!e) return false;
+    if ((e->kind == EX_BINARY && e->op == OP_PTR) || (e->kind == EX_FUNC && strlen(e->name) > 4 && ascii_casecmp_n(e->name, 4, "json", 4) == 0) ||
+        (e->kind == EX_FUNC && same(e->name, "json"))) return true;
+    if (gives_json(e->a) || gives_json(e->b) || gives_json(e->c)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (gives_json(e->args[i])) return true;
+    }
+    return false;
+}
+
+/* e, a folded subquery's column that `as` names, as it is there: a function
+ * that puts JSON together sees a text, whatever made it. */
+static Expr *as_column(Arena *a, const Expr *as, Expr *e) {
+    if (!e || !as->json_arg || !gives_json(e)) return e;
+    Expr *plain = arena_alloc(a, sizeof *plain);
+    plain->kind = EX_UNARY;
+    plain->op = OP_PLAIN;
+    plain->a = e;
+    return plain;
+}
+
+/* The column of r that a name reaches, or -1. */
+static int reach_column(const Reach *r, const char *name) {
+    if (r->t) return table_find_column(r->t, name);
+    for (int c = 0; c < r->sub->ncols; c++) {
+        if (same(r->sub->names[c], name)) return c;
+    }
+    return -1;
+}
+
 static Expr *take_column(const Taking *t, const Expr *e, int height) {
     const Reach *hit = NULL;
     int col = -1;
     for (int i = 0; i < t->nr; i++) {
         const Reach *r = &t->r[i];
         if (e->table && (!r->name || !same(r->name, e->table))) continue;
-        int c = -1;
-        if (r->t) c = table_find_column(r->t, e->name);
-        for (int j = 0; r->sub && j < r->sub->ncols && c < 0; j++) {
-            if (same(r->sub->names[j], e->name)) c = j;
-        }
-        if (c < 0) continue;
+        const int c = reach_column(r, e->name);
+        if (c < 0 || (!e->table && r->hidden && r->hidden[c])) continue;
         if (hit) return NULL; /* ambiguous */
         hit = r;
         col = c;
@@ -86,7 +115,7 @@ static Expr *take_column(const Taking *t, const Expr *e, int height) {
     if (!hit) return NULL;
     if (hit->sub) {
         const Taking all = {t->f, NULL, 0};
-        return take(&all, hit->sub->cols[col], height);
+        return as_column(t->f->a, e, take(&all, hit->sub->cols[col], height));
     }
     Expr *c = arena_alloc(t->f->a, sizeof *c);
     c->kind = EX_COLUMN;
@@ -177,10 +206,11 @@ static void no_number(Expr *e) {
     if (e->kind == EX_LITERAL) e->bound = true;
 }
 
-Expr *flat_column(const Flat *f, int c, uint32_t off, uint32_t end, int depth) {
+Expr *flat_column(const Flat *f, int c, const Expr *as, uint32_t off, uint32_t end, int depth) {
     Fold one = {NULL, f->a, 0};
     const Taking all = {&one, NULL, 0};
     Expr *e = take(&all, f->cols[c], 0);
+    if (as) e = as_column(f->a, as, e);
     placed(e, off, end, depth); /* (errors point at the name; the subquery may be another text: a view's) */
     e->as = f->names[c];
     no_number(e);
@@ -215,7 +245,7 @@ typedef struct Named {
 static bool find_named(Fold *f, const FromItem *it, size_t scope, Named *n) {
     memset(n, 0, sizeof *n);
     n->scope = scope;
-    if (it->is_func || it->natural || it->nusing || it->join == JOIN_RIGHT || it->join == JOIN_FULL) return false;
+    if (it->is_func || it->join == JOIN_RIGHT || it->join == JOIN_FULL) return false;
     if (it->sub) {
         n->q = it->sub;
         return true;
@@ -260,8 +290,9 @@ static bool plain_columns(const Folded *q) {
 static bool fold_query(Fold *f, const Named *n, int level, Folded *out);
 
 /* The items of a query's FROM put where item `it` stands, after the nat
- * ones before it: joined as it was, on its condition `on`. False if a LEFT
- * JOIN cannot take them so. */
+ * ones before it: joined as it was, on its condition `on`. Its WHERE is
+ * tested first, as in SQLite (an error in another condition does not come up
+ * for rows it leaves out). False if a LEFT JOIN cannot take them so. */
 static bool splice(Fold *f, const FromItem *it, Folded *sub, int nat, Expr *on, FromItem *to, Expr **where) {
     const bool left = it->join == JOIN_LEFT && nat;
     if (left && (sub->nitems != 1 || !plain_columns(sub))) return false; /* (its row of NULLs has NULL for every column) */
@@ -271,10 +302,10 @@ static bool splice(Fold *f, const FromItem *it, Folded *sub, int nat, Expr *on, 
     to[0].join = it->join;
     to[0].comma = it->comma;
     if (sub->nitems == 1) {
-        to[0].on = left ? both(f->a, on, sub->where) : on;
-        if (!left) *where = both(f->a, *where, sub->where);
+        to[0].on = left ? both(f->a, sub->where, on) : on;
+        if (!left) *where = both(f->a, sub->where, *where);
     } else {
-        *where = both(f->a, both(f->a, *where, on), sub->where);
+        *where = both(f->a, both(f->a, sub->where, *where), on);
     }
     return true;
 }
@@ -313,6 +344,46 @@ static bool foldable(const Select *q) {
            q->nfrom > 0 && q->nfrom <= ITEMS;
 }
 
+/* Column c of r. */
+static Expr *reached(Fold *f, const Reach *r, int c) {
+    const Taking all = {f, NULL, 0};
+    if (r->sub) return take(&all, r->sub->cols[c], 0);
+    Expr *e = arena_alloc(f->a, sizeof *e);
+    e->kind = EX_COLUMN;
+    e->name = r->t->cols[c].name;
+    e->star = c + 1;
+    e->star_src = r->at;
+    return e;
+}
+
+/* NATURAL JOIN and JOIN … USING of item j: the columns are equal, and its own
+ * ones hidden (scan.c apply_using). NULL if something is wrong with it, else
+ * the condition and `on`. */
+static bool using_too(Fold *f, const FromItem *it, Reach *r, int j, Expr **on) {
+    Reach *own = &r[j];
+    const int ncols = own->t ? own->t->ncols : own->sub->ncols;
+    if (it->natural || it->nusing) own->hidden = arena_alloc(f->a, sizeof(bool) * (size_t)(ncols + 1));
+    for (int u = 0; u < (it->natural ? ncols : it->nusing); u++) {
+        const char *name = !it->natural ? it->using_cols[u] : own->t ? own->t->cols[u].name : own->sub->names[u];
+        const int c = reach_column(own, name);
+        int left = -1, lc = -1;
+        for (int i = 0; i < j && left < 0; i++) {
+            lc = reach_column(&r[i], name);
+            if (lc >= 0 && !(r[i].hidden && r[i].hidden[lc])) left = i;
+        }
+        if (it->natural && left < 0) continue;
+        if (c < 0 || left < 0 || own->hidden[c]) return false;
+        own->hidden[c] = true;
+        Expr *eq = arena_alloc(f->a, sizeof *eq);
+        eq->kind = EX_BINARY;
+        eq->op = OP_EQ;
+        eq->off = it->natural || !it->using_offs ? it->off : it->using_offs[u];
+        if (!(eq->a = reached(f, &r[left], lc)) || !(eq->b = reached(f, own, c))) return false;
+        *on = both(f->a, *on, eq);
+    }
+    return true;
+}
+
 static bool fold_query(Fold *f, const Named *n, int level, Folded *out) {
     const Select *q = n->q;
     memset(out, 0, sizeof *out);
@@ -346,16 +417,16 @@ static bool fold_query(Fold *f, const Named *n, int level, Folded *out) {
             Expr *on = NULL;
             const bool ok = splice(f, it, &moved, at, NULL, &out->items[at], &out->where);
             if (!ok) return false;
-            if (it->on && !(on = take(&in, it->on, 0))) return false;
+            if ((it->on && !(on = take(&in, it->on, 0))) || !using_too(f, it, r, j, &on)) return false;
             FromItem *first = &out->items[at];
-            if (sub->nitems == 1) first->on = both(f->a, on, first->on);
+            if (sub->nitems == 1) first->on = both(f->a, first->on, on);
             else out->where = both(f->a, out->where, on);
             out->nitems += sub->nitems;
         } else {
             FromItem *x = &out->items[out->nitems++];
             *x = (FromItem){.name = named.t->name, .off = it->off, .alias = it->alias, .join = it->join, .comma = it->comma, .real = true,
                             .indexed_by = it->indexed_by, .indexed_by_off = it->indexed_by_off};
-            if (it->on && !(x->on = take(&in, it->on, 0))) return false;
+            if ((it->on && !(x->on = take(&in, it->on, 0))) || !using_too(f, it, r, j, &x->on)) return false;
         }
     }
     if (q->where) {
@@ -389,16 +460,8 @@ static bool fold_query(Fold *f, const Named *n, int level, Folded *out) {
             if (rc->e->table && !(r[j].name && same(r[j].name, rc->e->table))) continue;
             found = true;
             for (int c = 0; c < (r[j].t ? r[j].t->ncols : r[j].sub->ncols); c++) {
-                Expr *e;
-                if (r[j].t) {
-                    e = arena_alloc(f->a, sizeof *e);
-                    e->kind = EX_COLUMN;
-                    e->name = r[j].t->cols[c].name;
-                    e->star = c + 1;
-                    e->star_src = r[j].at;
-                } else {
-                    e = take(&all, r[j].sub->cols[c], 0);
-                }
+                if (!rc->e->table && r[j].hidden && r[j].hidden[c]) continue;
+                Expr *e = reached(f, &r[j], c);
                 if (!e || !show(f, out, r[j].t ? r[j].t->cols[c].name : r[j].sub->names[c], e, cap, n->cols)) return false;
             }
         }
@@ -428,13 +491,33 @@ static bool fold_query(Fold *f, const Named *n, int level, Folded *out) {
 
 /* ---- the query that reads them ---- */
 
+/* Are all aggregates in e count(), min() or max(), to which the order of the
+ * rows is all one (SQLite's SQLITE_FUNC_ANYORDER)? */
+static bool any_order(const Expr *e) {
+    if (!e) return true;
+    if (e->kind == EX_FUNC && !e->win) {
+        const AggKind k = aggregate_kind(e);
+        if (k != AGG_NONE && k != AGG_COUNT && k != AGG_COUNT_STAR && k != AGG_MIN && k != AGG_MAX) return false;
+    }
+    if (!any_order(e->a) || !any_order(e->b) || !any_order(e->c)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!any_order(e->args[i])) return false;
+    }
+    return true;
+}
+
 /* May q drop or take over the ORDER BY of the only thing it reads? */
 static bool order_goes(const Select *q, bool joined) {
-    if (q->ngroup || q->having || q->nwin) return false;
+    if (q->nwin || !any_order(q->having)) return false;
+    bool agg = q->ngroup || q->having;
     for (int i = 0; i < q->ncols; i++) {
-        if (agg_find(q->cols[i].e) || has_window(q->cols[i].e)) return false;
+        if (has_window(q->cols[i].e) || !any_order(q->cols[i].e)) return false;
+        agg = agg || agg_find(q->cols[i].e);
     }
-    return joined || q->norder || !q->distinct;
+    for (int i = 0; i < q->norder; i++) {
+        if (has_window(q->order[i].e) || !any_order(q->order[i].e)) return false;
+    }
+    return joined || q->norder || (!agg && !q->distinct);
 }
 
 void fold_from(Db *db, Select *s, Arena *a) {

@@ -1,0 +1,33 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["json_group_array(c1)"], "rows": [["[\"{\\\"b\\\":[1,2]}\",\"{}\",\"{}\"]"]]}
+{"ok": true, "columns": ["json_group_array(c1)"], "rows": [["[\"{}\"]"]]}
+{"ok": true, "columns": ["json_group_array(c1)"], "rows": [["[\"{}\"]"]]}
+{"ok": true, "columns": ["json_group_array(c1)", "json_group_object(coalesce(c1,'x'), c1)"], "rows": [["[\"{}\"]", "{\"{}\":\"{}\"}"]]}
+{"ok": true, "columns": ["json_group_array(c1)", "count(c1)"], "rows": [["[\"{}\"]", 1]]}
+{"ok": true, "columns": ["json_group_array(c1)", "count(c1)"], "rows": [["[\"{\\\"b\\\":[1,2]}\",\"{}\",\"{}\"]", 3]]}
+{"ok": true, "columns": ["json_group_object(coalesce(c1,'x'), c1)"], "rows": [["{\"{\\\"b\\\":[1,2]}\":\"{\\\"b\\\":[1,2]}\",\"{}\":\"{}\",\"{}\":\"{}\"}"]]}
+{"ok": true, "columns": ["json_group_object('x', c1)"], "rows": [["{\"x\":\"{\\\"b\\\":[1,2]}\",\"x\":\"{}\",\"x\":\"{}\"}"]]}
+{"ok": true, "columns": ["json_group_array(c1)", "json_group_array(c1)"], "rows": [["[\"{\\\"b\\\":[1,2]}\",\"{}\",\"{}\"]", "[\"{\\\"b\\\":[1,2]}\",\"{}\",\"{}\"]"]]}
+{"ok": true, "columns": ["json_group_array(c1)", "max(c1)"], "rows": [["[\"{\\\"b\\\":[1,2]}\",\"{}\",\"{}\"]", "{}"]]}
+{"ok": true, "columns": ["json_array(c1, c1)"], "rows": [["[\"{\\\"b\\\":[1,2]}\",\"{\\\"b\\\":[1,2]}\"]"], ["[\"{}\",\"{}\"]"], ["[\"{}\",\"{}\"]"]]}
+{"ok": true, "columns": ["json_array(c1, coalesce(c1,'x'))"], "rows": [["[\"{\\\"b\\\":[1,2]}\",\"{\\\"b\\\":[1,2]}\"]"], ["[\"{}\",\"{}\"]"], ["[\"{}\",\"{}\"]"]]}
+{"ok": true, "columns": ["json_group_array(json_remove(doc,'$.a'))", "json_group_object(coalesce(json_remove(doc,'$.a'),'x'), json_remove(doc,'$.a'))"], "rows": [["[{\"b\":[1,2]},{},{}]", "{\"{\\\"b\\\":[1,2]}\":{\"b\":[1,2]},\"{}\":{},\"{}\":{}}"]]}
+{"ok": true, "columns": ["json_group_array(json_remove(doc,'$.a'))", "count(json_remove(doc,'$.a'))"], "rows": [["[{\"b\":[1,2]},{},{}]", 3]]}
+{"ok": true, "columns": ["json_group_array(json_remove(doc,'$.a'))", "json_group_array(json_remove(doc,'$.a'))"], "rows": [["[{\"b\":[1,2]},{},{}]", "[{\"b\":[1,2]},{},{}]"]]}
+{"ok": true, "columns": ["json_group_object(id, json_remove(doc,'$.a'))", "json_group_array(json_remove(doc,'$.a'))"], "rows": [["{\"2\":{}}", "[{}]"], ["{\"1\":{\"b\":[1,2]},\"3\":{}}", "[{\"b\":[1,2]},{}]"]]}
+{"ok": true, "columns": ["id%2", "json_group_array(json_remove(doc,'$.a'))"], "rows": [[0, "[{}]"], [1, "[{\"b\":[1,2]},{}]"]]}
+{"ok": true, "columns": ["json_group_array(json_remove(doc,'$.a'))"], "rows": [["[{\"b\":[1,2]}]"], ["[{},{}]"]]}
+{"ok": true, "columns": ["coalesce(json_remove(doc,'$.a'),'x')", "json_array(coalesce(json_remove(doc,'$.a'),'x'))"], "rows": [["{\"b\":[1,2]}", "[{\"b\":[1,2]}]"], ["{}", "[{}]"], ["{}", "[{}]"]]}
+{"ok": true, "columns": ["json_group_array(coalesce(json_remove(doc,'$.a'),'x'))"], "rows": [["[{\"b\":[1,2]},{},{}]"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["json_array(c)", "json_object('k', k)", "json_set('{}', '$.a', c)", "json_quote(k)"], "rows": [["[\"{\\\"a\\\":1,\\\"b\\\":[1,2]}\"]", "{\"k\":\"[1]\"}", "{\"a\":\"{\\\"a\\\":1,\\\"b\\\":[1,2]}\"}", "\"[1]\""], ["[\"{\\\"a\\\":2}\"]", "{\"k\":\"[2]\"}", "{\"a\":\"{\\\"a\\\":2}\"}", "\"[2]\""], ["[\"{\\\"a\\\":3}\"]", "{\"k\":\"[3]\"}", "{\"a\":\"{\\\"a\\\":3}\"}", "\"[3]\""]]}
+{"ok": true, "columns": ["json_group_array(coalesce(c, 'x'))", "json_group_object(id, CASE WHEN id > 1 THEN c ELSE json('[0]') END)"], "rows": [["[\"{\\\"a\\\":1,\\\"b\\\":[1,2]}\",\"{\\\"a\\\":2}\",\"{\\\"a\\\":3}\"]", "{\"1\":[0],\"2\":\"{\\\"a\\\":2}\",\"3\":\"{\\\"a\\\":3}\"}"]]}
+{"ok": true, "columns": ["json_array(json(c))", "json_array(c -> '$.b')"], "rows": [["[{\"a\":1,\"b\":[1,2]}]", "[[1,2]]"], ["[{\"a\":2}]", "[null]"], ["[{\"a\":3}]", "[null]"]]}
+{"ok": true, "columns": ["x"], "rows": [["[\"{\\\"a\\\":1,\\\"b\\\":[1,2]}\"]"]]}
+{"ok": true, "columns": ["json_array((SELECT c FROM v WHERE id = 1))"], "rows": [["[\"{\\\"a\\\":1,\\\"b\\\":[1,2]}\"]"]]}
+{"ok": true, "columns": ["id", "json_array(first_value(json(doc)) OVER (ORDER BY id))", "json_array(json_group_array(id) OVER (ORDER BY id))"], "rows": [[1, "[\"{\\\"a\\\":1,\\\"b\\\":[1,2]}\"]", "[[1]]"], [2, "[\"{\\\"a\\\":1,\\\"b\\\":[1,2]}\"]", "[[1,2]]"], [3, "[\"{\\\"a\\\":1,\\\"b\\\":[1,2]}\"]", "[[1,2,3]]"]]}
+{"ok": true, "columns": ["id", "json_array(lag(json(doc), 1, json('[]')) OVER (ORDER BY id))"], "rows": [[1, "[\"[]\"]"], [2, "[\"{\\\"a\\\":1,\\\"b\\\":[1,2]}\"]"], [3, "[\"{\\\"a\\\":2}\"]"]]}
+{"ok": true, "columns": ["json_array(trim(json(doc)), substr(json(doc), 1), json(doc))"], "rows": [["[\"{\\\"a\\\":1,\\\"b\\\":[1,2]}\",\"{\\\"a\\\":1,\\\"b\\\":[1,2]}\",{\"a\":1,\"b\":[1,2]}]"], ["[\"{\\\"a\\\":2}\",\"{\\\"a\\\":2}\",{\"a\":2}]"], ["[\"{\\\"a\\\":3}\",\"{\\\"a\\\":3}\",{\"a\":3}]"]]}
+{"ok": true, "columns": ["json_group_array(value)"], "rows": [["[[1],{\"a\":2},3]"]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[3]]}

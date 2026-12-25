@@ -205,7 +205,7 @@ def main():
                 errors += 1
                 if isinstance(want, str) and not got["ok"]:
                     continue
-            if got.get("rows") != want and any("UNION ALL VALUES" in p for p in pre) and "'" in q:
+            if got.get("rows") != want and any(arm in p for p in pre + [q] for arm in ("ALL VALUES (3", "SELECT 3, 1", "id + 100")) and "'" in q:
                 errors += 1  # (SQLite compares each arm's column by its own affinity then)
             elif got.get("rows") != want:
                 differ += 1

@@ -1,0 +1,22 @@
+-- JOIN … USING and NATURAL JOIN compare as the left column does
+CREATE TABLE d(id INT, p TEXT COLLATE NOCASE);
+CREATE TABLE a(id INT, p TEXT);
+INSERT INTO d VALUES(1,'U'),(2,'v'),(3,'x ');
+INSERT INTO a VALUES(1,'u'),(2,'V'),(3,'x');
+SELECT d.id, a.id FROM d JOIN a USING(p);
+SELECT d.id, a.id FROM d NATURAL JOIN a;
+SELECT d.id, a.id FROM a JOIN d USING(p);
+SELECT d.id, a.id FROM d LEFT JOIN a USING(p);
+SELECT d.id, a.id FROM d JOIN a USING(id,p);
+SELECT d.id, a.id FROM d JOIN a ON d.p=a.p;
+SELECT d.id, a.id FROM d FULL JOIN a USING(p) ORDER BY 1,2;
+SELECT p, d.p, a.p FROM d JOIN a USING(p);
+CREATE VIEW v AS SELECT * FROM d JOIN a USING(p);
+SELECT p, count(*) FROM v GROUP BY p;
+SELECT * FROM v WHERE p = 'U';
+CREATE TABLE r(p TEXT COLLATE RTRIM);
+INSERT INTO r VALUES ('x   '), ('u ');
+SELECT quote(p) FROM r JOIN a USING(p);
+SELECT quote(p) FROM a JOIN r USING(p);
+SELECT count(*) FROM d AS x JOIN (a AS y JOIN d AS z ON y.id = z.id) USING (id) WHERE id > 1;
+SELECT * FROM d AS x JOIN (a AS y JOIN d AS z ON y.id = z.id) USING (id) WHERE id > 1;

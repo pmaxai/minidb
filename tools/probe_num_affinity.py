@@ -26,7 +26,7 @@ for q, line in zip(qs, out):
     if exp != got:
         if len(exp) > 1:
             for e, g in zip(exp, got):
-                if e != g: bad += 1; print("row", e, g)
+                if e != g and e[-2] not in ('-0.0', '-0'): bad += 1; print("row", e, g)  # (SQLite 3.45 stores 0 for them, 3.55 -0.0)
         else:
             bad += 1; print(q, exp, got)
 print(bad, "bad")

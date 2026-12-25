@@ -114,7 +114,7 @@ static void expand_source(Arena *a, const SourceList *sl, int k, const char *tab
     VEC(ResultCol) *cols = vcols;
     const Source *src = &sl->src[k];
     for (int c = 0; src->flat && c < src->flat->ncols; c++) {
-        const ResultCol x = {.e = flat_column(src->flat, c, off, off, 0), .text = src->flat->names[c]};
+        const ResultCol x = {.e = flat_column(src->flat, c, NULL, off, off, 0), .text = src->flat->names[c]};
         vec_push(cols, x);
     }
     if (src->flat || src->part) return;

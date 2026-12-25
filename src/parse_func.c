@@ -175,6 +175,39 @@ static bool parse_filter(Parser *p, Expr *e) {
     return true;
 }
 
+static bool named(const char *name, const char *const *names, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        if (ascii_casecmp_n(name, strlen(name), names[i], strlen(names[i])) == 0) return true;
+    }
+    return false;
+}
+
+/* Does the function put its arguments into a JSON value: a text that another
+ * JSON function made as what it stands for, any other text as a string? */
+static bool puts_json(const char *name) {
+    static const char *const names[] = {"json_array", "json_object", "json_group_array", "json_group_object", "json_set", "json_insert", "json_replace", "json_quote",
+                                        "jsonb_array", "jsonb_object", "jsonb_group_array", "jsonb_group_object", "jsonb_set", "jsonb_insert", "jsonb_replace"};
+    return named(name, names, sizeof names / sizeof *names);
+}
+
+/* Notes in the columns and window functions whose value e may be that this
+ * matters there: a column of a subquery has only the text (Expr.json_arg). */
+static void json_arg(Expr *e) {
+    static const char *const same[] = {"coalesce", "ifnull", "iif", "if", "nullif", "min", "max", "likely", "unlikely", "likelihood"};
+    if (e->kind == EX_COLUMN || (e->kind == EX_FUNC && e->win)) {
+        e->json_arg = true;
+    } else if (e->kind == EX_COLLATE || e->kind == EX_CAST || (e->kind == EX_UNARY && e->op == OP_POS)) {
+        json_arg(e->a);
+    } else if (e->kind == EX_CASE) {
+        for (int i = 1; i < e->nargs; i += 2) json_arg(e->args[i]);
+        if (e->b) json_arg(e->b);
+    } else if (e->kind == EX_SUBQUERY && e->sub && e->sub->ncols == 1 && e->sub->cols[0].e) {
+        json_arg(e->sub->cols[0].e);
+    } else if (e->kind == EX_FUNC && named(e->name, same, sizeof same / sizeof *same)) {
+        for (int i = 0; i < e->nargs; i++) json_arg(e->args[i]);
+    }
+}
+
 Expr *parse_function(Parser *p, const Token *name_tok) {
     Expr *e = new_expr(p, EX_FUNC, name_tok->off);
     e->name = tok_name(p, name_tok);
@@ -219,6 +252,8 @@ Expr *parse_function(Parser *p, const Token *name_tok) {
     e->args = arena_alloc(p->a, sizeof(Expr *) * (args.len + 1));
     if (args.len) memcpy(e->args, args.items, sizeof(Expr *) * args.len);
     vec_free(&args);
+    const bool puts = e->nargs && puts_json(e->name);
+    for (int i = 0; i < e->nargs && puts; i++) json_arg(e->args[i]);
     if (tok_is_kw(&p->tok, "FILTER")) { /* (only before "(": else an alias) */
         Lexer ahead = p->lx;
         Token next = lexer_next(&ahead);

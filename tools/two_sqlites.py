@@ -18,7 +18,7 @@ def norm(v):
 
 
 def ask(stmts):
-    db = sqlite3.connect(":memory:", isolation_level=None)
+    db = sqlite3.connect(":memory:", isolation_level=None, cached_statements=0)
     db.text_factory = lambda b: b.decode("utf-8", "replace")
     out = []
     for s in stmts:

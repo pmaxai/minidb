@@ -1,5 +1,6 @@
 #include "eval.h"
 #include "func_json.h"
+#include "aggregate.h"
 #include "fts_match.h"
 #include "catalog.h"
 #include "functions.h"
@@ -665,7 +666,7 @@ bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out) {
     case EX_UNARY: {
         Value a;
         if (!eval_expr(ctx, e->a, &a)) return false;
-        *out = op_unary(e->op, a);
+        *out = e->op == OP_PLAIN ? json_plain(ctx->arena, a) : op_unary(e->op, a);
         return true;
     }
     case EX_BINARY: {
@@ -726,6 +727,11 @@ bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out) {
                 return false;
             }
             *out = ctx->win_vals[e->win_slot - 1];
+            if (e->json_arg) { /* (what it collected itself is JSON, a value of another row only its text) */
+                const AggKind k = aggregate_kind(e);
+                if (k != AGG_JSON_ARRAY && k != AGG_JSON_OBJECT) *out = json_plain(ctx->arena, *out);
+                else if (out->type == VT_TEXT) json_mark(out->u.s);
+            }
             return true;
         }
         if (e->agg || e->agg_out) {

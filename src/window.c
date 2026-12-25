@@ -2,7 +2,7 @@
  * cume_dist, ntile, lag/lead, first/last/nth_value, aggregates over
  * frames): see select_int.h. All rows passing WHERE are kept (table rows
  * by pointer, join rows copied). As in SQLite, windows are done from the
- * last to the first, each a stable sort (PARTITION BY, ORDER BY) of the
+ * last to the first (functions of the same one together), each a stable sort (PARTITION BY, ORDER BY) of the
  * order the previous one left (at first arrival order); the numbers are
  * written per row, and the rows go through the usual collector in the
  * final order (the first window's) with ctx->win_vals set. */
@@ -33,6 +33,56 @@ int window_kind(const Expr *call) {
         if (ascii_casecmp_n(name, strlen(name), names[i], strlen(names[i])) == 0) return i;
     }
     return aggregate_kind(call) != AGG_NONE ? WK_AGG : WK_ROW_NUMBER;
+}
+
+/* The frame of a window function: a number for each kind. The ranks and the
+ * like have one of their own in SQLite, whatever the window says. */
+static int frame_of(const Expr *call) {
+    enum { UP = FB_UNBOUNDED_PRECEDING, ROW = FB_CURRENT, END = FB_UNBOUNDED_FOLLOWING };
+    const WindowSpec *w = call->win;
+    int frame = w->frame ? w->frame : FR_RANGE, start = w->frame ? w->fstart : UP, end = w->frame ? w->fend : ROW, exclude = w->exclude;
+    switch (window_kind(call)) {
+    case WK_ROW_NUMBER: case WK_LAG: frame = FR_ROWS, start = UP, end = ROW; break;
+    case WK_RANK: case WK_DENSE_RANK: frame = FR_RANGE, start = UP, end = ROW; break;
+    case WK_PERCENT_RANK: frame = FR_GROUPS, start = ROW, end = END; break;
+    case WK_CUME_DIST: frame = FR_GROUPS, start = FB_FOLLOWING, end = END; break;
+    case WK_NTILE: frame = FR_ROWS, start = ROW, end = END; break;
+    case WK_LEAD: frame = FR_ROWS, start = UP, end = END; break;
+    default: break;
+    }
+    return ((frame * 8 + start) * 8 + end) * 8 + exclude;
+}
+
+/* Are the windows of two calls one for SQLite (sqlite3WindowCompare)? */
+static bool same_window(const Expr *a, const Expr *b) {
+    const WindowSpec *x = a->win, *y = b->win;
+    if (x->npart != y->npart || x->norder != y->norder || frame_of(a) != frame_of(b) || !x->fstart_n != !y->fstart_n || !x->fend_n != !y->fend_n) return false;
+    if ((x->fstart_n && !expr_alike(x->fstart_n, y->fstart_n)) || (x->fend_n && !expr_alike(x->fend_n, y->fend_n))) return false;
+    for (int i = 0; i < x->npart; i++) {
+        if (!expr_alike(x->part[i], y->part[i])) return false;
+    }
+    for (int i = 0; i < x->norder; i++) {
+        if (x->order[i].desc != y->order[i].desc || x->order[i].nulls != y->order[i].nulls || !expr_alike(x->order[i].e, y->order[i].e)) return false;
+    }
+    return true;
+}
+
+const WindowSpec *window_first(const ExprList *wins, size_t *seq, bool *again) {
+    size_t n = 0;
+    const WindowSpec *first = NULL;
+    for (size_t w = wins->len; w-- > 0;) {
+        const WindowSpec *win = wins->items[w]->win;
+        bool known = false;
+        for (size_t i = 0; i < w && !known; i++) known = same_window(wins->items[i], wins->items[w]);
+        if (known) continue;
+        if (!first) first = win;
+        for (size_t i = w; seq && i < wins->len; i++) {
+            if (i > w && !same_window(wins->items[i], wins->items[w])) continue;
+            again[n] = i > w;
+            seq[n++] = i;
+        }
+    }
+    return first;
 }
 
 /* One input row of the window step: a scan row, or a group (agg set). */
@@ -361,11 +411,15 @@ bool window_finish(Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
     const Value **keys = arena_alloc_raw(a, sizeof(Value *) * (n + 1));
     size_t *ord = arena_alloc_raw(a, sizeof(size_t) * (n + 1)), *pos = arena_alloc_raw(a, sizeof(size_t) * (n + 1));
     for (size_t r = 0; r < n; r++) ord[r] = pos[r] = r;
-    for (size_t w = nw; ok && w-- > 0;) {
+    size_t *seq = arena_alloc_raw(a, sizeof(size_t) * nw);
+    bool *again = arena_alloc_raw(a, sizeof(bool) * nw);
+    window_first(wins, seq, again);
+    for (size_t q = 0; ok && q < nw; q++) {
+        const size_t w = seq[q];
         const WindowSpec *win = wins->items[w]->win;
         int nk = win->npart + win->norder;
         const OrderTerm *terms = window_terms(win, a);
-        for (size_t r = 0; ok && r < n; r++) {
+        for (size_t r = 0; ok && r < n && !again[q]; r++) {
             win_set(ctx, &rows[r]);
             Value *k = arena_alloc_raw(a, sizeof(Value) * (size_t)(nk + 1));
             for (int i = 0; ok && i < nk; i++) ok = eval_expr(ctx, terms[i].e, &k[i]);
@@ -373,7 +427,7 @@ bool window_finish(Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
             idx[r] = ord[r];
         }
         if (!ok) break;
-        win_sort(idx, n, keys, terms, nk);
+        if (!again[q]) win_sort(idx, n, keys, terms, nk);
         const Expr *call = wins->items[w];
         int kind = window_kind(call);
         SortSpec part = {terms, win->npart}, peers = {terms + win->npart, win->norder};
@@ -438,7 +492,7 @@ bool window_finish(Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
             }
         }
         if (!ok) break;
-        for (size_t i = 0; i < n; i++) {
+        for (size_t i = 0; i < n && !again[q]; i++) {
             ord[i] = idx[i];
             pos[idx[i]] = i;
         }
@@ -480,7 +534,7 @@ bool select_windowed(Select *s, const SourceList *sl, ResultCol *rcs, int ncols,
         }
     }
     Scan sc;
-    const WindowSpec *w = wins->items[wins->len - 1]->win; /* (done first) */
+    const WindowSpec *w = window_first(wins, NULL, NULL);
     scan_to_sort(&sc, s, sl, ctx, window_terms(w, ctx->arena), w->npart + w->norder);
     while (ok && rows.len < enough && scan_next(&sc, &ok)) {
         bool keep = true;

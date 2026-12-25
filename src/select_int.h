@@ -252,6 +252,10 @@ bool select_windowed(Select *s, const SourceList *sl, ResultCol *rcs, int ncols,
 enum { WK_ROW_NUMBER, WK_RANK, WK_DENSE_RANK, WK_PERCENT_RANK, WK_CUME_DIST, WK_NTILE, WK_LAG, WK_LEAD,
        WK_FIRST_VALUE, WK_LAST_VALUE, WK_NTH_VALUE, WK_AGG };
 int window_kind(const Expr *call);
+/* The window that is done first: the last one that no function before it has.
+ * seq, again (or NULL): the functions in the order they are done, and which
+ * of them have the window of the one before. */
+const WindowSpec *window_first(const ExprList *wins, size_t *seq, bool *again);
 
 /* pinvec.c: in the distances of a bound query, a query vector that is the
  * same for every row of this run (a scalar subquery's, an enclosing

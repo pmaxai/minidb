@@ -27,6 +27,7 @@ bool join_hash_usable(const Expr *own, const Expr *key) { return !own->konst && 
 struct JoinHash {
     const Expr *own, *key;
     int coll;
+    bool nulls;             /* own IS key: NULLs are equal, too */
     int rounds;             /* begun without the table */
     bool built, unusable;
     size_t mask;
@@ -35,11 +36,12 @@ struct JoinHash {
     const uint32_t *order;  /* … or in the order of this list (NULL: table order) */
 };
 
-JoinHash *join_hash_new(Arena *a, const Expr *own, const Expr *key, int coll) {
+JoinHash *join_hash_new(Arena *a, const Expr *own, const Expr *key, int coll, bool nulls) {
     JoinHash *h = arena_alloc(a, sizeof *h);
     h->own = own;
     h->key = key;
     h->coll = coll;
+    h->nulls = nulls;
     return h;
 }
 
@@ -51,6 +53,12 @@ static bool eval_quiet(EvalCtx *ctx, const Expr *e, Value *v) {
     const bool ok = eval_expr(ctx, e, v);
     ctx->err = saved;
     return ok;
+}
+
+/* v's hash; false: it is equal to nothing. */
+static bool key_hash(EvalCtx *ctx, const JoinHash *h, Value v, uint64_t *x) {
+    *x = 0x9e3779b97f4a7c15u;
+    return equal_hash(ctx, h->own, h->key, v, h->coll, x) || h->nulls;
 }
 
 /* Two passes over the hashes: the buckets' sizes, then their rows. */
@@ -83,7 +91,7 @@ static bool build(Scan *sc, int k, JoinHash *h) {
             ok = eval_quiet(ctx, h->own, &v);
         }
         uint64_t x = 0;
-        const bool some = ok && equal_hash(ctx, h->own, h->key, v, h->coll, &x);
+        const bool some = ok && key_hash(ctx, h, v, &x);
         ctx->arena = arena;
         at[i] = some ? (uint32_t)(x & h->mask) : UINT32_MAX;
         if (some) h->start[at[i] + 1]++;
@@ -118,7 +126,7 @@ bool join_hash_rows(Scan *sc, int k, JoinHash *h, const uint32_t **pos, size_t *
     uint64_t x;
     *n = 0;
     if (!eval_quiet(sc->ctx, h->key, &v)) return false; /* ON / WHERE reports it */
-    if (!equal_hash(sc->ctx, h->own, h->key, v, h->coll, &x)) return true;
+    if (!key_hash(sc->ctx, h, v, &x)) return true;
     const size_t b = x & h->mask;
     *pos = h->pos + h->start[b];
     *n = h->start[b + 1] - h->start[b];

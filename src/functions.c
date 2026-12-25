@@ -217,7 +217,7 @@ static bool fn_substr(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Val
         b0 = utf8_offset(x.u.s, x.n, (size_t)p1);
         b1 = b0 + utf8_offset(x.u.s + b0, x.n - b0, (size_t)p2);
     }
-    *out = blob ? v_blob(x.u.s + b0, (uint32_t)(b1 - b0)) : v_text(x.u.s + b0, (uint32_t)(b1 - b0));
+    *out = blob ? v_blob(x.u.s + b0, (uint32_t)(b1 - b0)) : json_plain(ctx->arena, v_text(x.u.s + b0, (uint32_t)(b1 - b0)));
     return true;
 }
 
@@ -249,7 +249,7 @@ static bool do_trim(EvalCtx *ctx, int argc, Value *argv, Value *out, int mode) {
         if (!in) break;
         end = cs;
     }
-    *out = v_text(x.u.s + start, (uint32_t)(end - start));
+    *out = json_plain(ctx->arena, v_text(x.u.s + start, (uint32_t)(end - start)));
     return true;
 }
 

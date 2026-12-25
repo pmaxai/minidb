@@ -43,11 +43,12 @@ static bool one_value(const Plan *p, int s, int i, uint32_t before) {
 
 /* How many leading wanted terms the loops at[0..n) give in order (-1: all
  * so far, and what later loops add decides); *back: with the first table
- * walked backwards. each: as far as the rows of one value of an IN list go. */
-static int sorted_by(const Plan *p, const unsigned char *at, int n, bool each, bool *back, GroupOrder *g) {
+ * walked backwards. before: tables that have a row already. each: as far as
+ * the rows of one value of an IN list go. */
+static int sorted_by(const Plan *p, const unsigned char *at, int n, uint32_t before, bool each, bool *back, GroupOrder *g) {
     const Wanted *w = &p->want;
     const uint32_t all = (1u << w->n) - 1;
-    uint32_t sat = 0, before = 0, fixed = 0;
+    uint32_t sat = 0, fixed = 0;
     bool distinct = true; /* no two rows so far alike in the terms so far */
     for (int L = 0; L < n && distinct && sat != all; L++) {
         const Loop *l = &p->l[at[L]];
@@ -139,7 +140,7 @@ static bool search(const Plan *p, int rows, int again, Path *best) {
                 x.placed |= 1u << l->src;
                 x.unsorted = jc_sum(jc_sum(l->setup, l->run + x.rows), x.unsorted);
                 x.rows += l->out;
-                if (x.sorted < 0) x.sorted = sorted_by(p, x.loop, L + 1, false, &x.turned, NULL);
+                if (x.sorted < 0) x.sorted = sorted_by(p, x.loop, L + 1, 0, false, &x.turned, NULL);
                 x.cost = x.unsorted;
                 if (x.sorted >= 0 && x.sorted < nwant) x.cost = jc_sum(x.unsorted, sort_cost(&p->want, rows, x.sorted)) + 3;
                 else x.unsorted -= 2;
@@ -361,7 +362,7 @@ static const GroupOrder *group_order(const Plan *p, const Path *best, Arena *a) 
     g->term = arena_alloc(a, sizeof *g->term * (size_t)q->ngroup);
     g->desc = arena_alloc(a, sizeof *g->desc * (size_t)q->ngroup);
     bool back;
-    sorted_by(p, best->loop, p->n, false, &back, g);
+    sorted_by(p, best->loop, p->n, 0, false, &back, g);
     for (int i = 0; i < q->ngroup; i++) { /* (one value, or one for each group so far) */
         bool there = false;
         for (int j = 0; j < g->n; j++) there |= g->term[j] == i;
@@ -381,12 +382,22 @@ static const Loop *cheapest_scan(const Plan *p, const Loop *l) {
     return best;
 }
 
+/* Does the loop go through all of an index but its NULLs (x IS NOT NULL)? */
+static bool but_nulls(const Plan *p, const Loop *l) {
+    for (int i = 0; i < p->nt; i++) {
+        const Handle *h = l->terms >> i & 1 ? jc_handle(&p->t[i], l->src, l->key->cols[0]) : NULL;
+        if (h && !(h->null && h->how == H_ABOVE)) return false;
+    }
+    return l->ranges;
+}
+
 static void plan_order(Scan *sc, const Expr *where) {
     const SourceList *sl = sc->sl;
     const int n = sl->n;
     sc->lvl = sc->ord = NULL;
     sc->autos = NULL;
     sc->by_key = NULL;
+    sc->back_src = 0;
     sc->groups = NULL;
     sc->by_rowids = false;
     sc->walk = NULL;
@@ -408,7 +419,7 @@ static void plan_order(Scan *sc, const Expr *where) {
     sc->by_rowids = p->l[best.loop[0]].order == BY_ROWID && !best.turned;
     sc->autos = arena_alloc(a, sizeof *sc->autos * (size_t)n);
     const Loop *first = &p->l[best.loop[0]];
-    if (first->order == BY_INDEX && !first->finds && !first->ranges) {
+    if (first->order == BY_INDEX && !first->finds && (!first->ranges || but_nulls(p, first))) {
         sc->walk = first->key;
         sc->walk_back = best.turned && !p->want.any; /* (not for DISTINCT, SQLite) */
     }
@@ -433,6 +444,12 @@ static void plan_order(Scan *sc, const Expr *where) {
             sc->by_key[l->src] = l->key;
         }
     }
+    /* ORDER BY that the last loop alone gives: SQLite sorts all the same, but
+     * goes through that loop's rows in its direction (equal ones show it) */
+    const Loop *last = &p->l[best.loop[n - 1]];
+    bool back = false;
+    if (sc->by_key && sc->by_key[last->src] && best.sorted <= 0 && p->want.n && !p->want.any &&
+        sorted_by(p, &best.loop[n - 1], 1, placed & ~(1u << last->src), false, &back, NULL) == p->want.n && back) sc->back_src = 1 + last->src;
     if (!moved) return;
     sc->ord = ord;
     sc->lvl = lvl;
@@ -468,7 +485,7 @@ RowOrder access_row_order(Scan *sc, const Expr *where) {
         /* rows to be sorted that would come sorted for each value of an IN
          * list are read as if they were not to be */
         bool back = false;
-        if (best.sorted <= 0 && p.want.n && !p.want.any && l->order == BY_INDEX && sorted_by(&p, best.loop, 1, true, &back, NULL) == p.want.n) o.back = back;
+        if (best.sorted <= 0 && p.want.n && !p.want.any && l->order == BY_INDEX && sorted_by(&p, best.loop, 1, 0, true, &back, NULL) == p.want.n) o.back = back;
         o.finds = l->finds || l->ranges;
         o.covers = l->order == BY_INDEX && !o.finds && jc_covered(&sc->sl->src[0], l->key);
         o.groups = group_order(&p, &best, a);
@@ -521,6 +538,7 @@ static void take_plan(Scan *sc, const Scan *from) {
     sc->walk_back = from->walk_back;
     sc->autos = from->autos;
     sc->by_key = from->by_key;
+    sc->back_src = from->back_src;
     sc->groups = from->groups;
     sc->by_rowids = from->by_rowids;
     sc->terms = from->terms;

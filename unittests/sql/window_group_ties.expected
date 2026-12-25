@@ -1,0 +1,20 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 12}
+{"ok": true, "columns": ["n", "count(*)", "row_number() OVER (ORDER BY count(*) DESC)"], "rows": [["z", 2, 1], ["y", 2, 2], ["x", 2, 3], ["parcel", 2, 4], ["order", 2, 5], ["lost", 2, 6]]}
+{"ok": true, "columns": ["n", "count(*)", "rank() OVER (ORDER BY count(*) DESC)"], "rows": [["z", 2, 1], ["y", 2, 1], ["x", 2, 1], ["parcel", 2, 1], ["order", 2, 1], ["lost", 2, 1]]}
+{"ok": true, "columns": ["n", "count(*)", "row_number() OVER (ORDER BY count(*))"], "rows": [["lost", 2, 1], ["order", 2, 2], ["parcel", 2, 3], ["x", 2, 4], ["y", 2, 5], ["z", 2, 6]]}
+{"ok": true, "columns": ["n", "row_number() OVER ()"], "rows": [["z", 6], ["y", 5], ["x", 4], ["parcel", 3], ["order", 2], ["lost", 1]]}
+{"ok": true, "columns": ["g", "s", "count(*)", "row_number() OVER (ORDER BY count(*) DESC)"], "rows": [["a", 2, 2, 1], [null, null, 1, 2], [null, 2, 1, 3], ["a", 1, 1, 4], ["a", 3, 1, 5], ["b", 1, 1, 6], ["b", 2, 1, 7], ["b", 3, 1, 8], ["c", 1, 1, 9], ["c", 2, 1, 10], ["c", 3, 1, 11]]}
+{"ok": true, "columns": ["g", "s", "count(*)", "row_number() OVER (PARTITION BY g ORDER BY count(*) DESC)"], "rows": [[null, 2, 1, 1], [null, null, 1, 2], ["a", 2, 2, 1], ["a", 3, 1, 2], ["a", 1, 1, 3], ["b", 3, 1, 1], ["b", 2, 1, 2], ["b", 1, 1, 3], ["c", 3, 1, 1], ["c", 2, 1, 2], ["c", 1, 1, 3]]}
+{"ok": true, "columns": ["g", "s", "lag(s) OVER (ORDER BY count(*) DESC, s DESC)"], "rows": [["a", 2, null], ["c", 3, 2], ["b", 3, 3], ["a", 3, 3], ["c", 2, 3], ["b", 2, 2], [null, 2, 2], ["c", 1, 2], ["b", 1, 1], ["a", 1, 1], [null, null, 1]]}
+{"ok": true, "columns": ["n", "sum(s)", "sum(count(*)) OVER ()", "count(*) OVER (ORDER BY sum(s) DESC)", "row_number() OVER ()"], "rows": [["x", 6, 12, 1, 4], ["order", 5, 12, 2, 2], ["parcel", 4, 12, 3, 3], ["y", 3, 12, 4, 5], ["lost", 2, 12, 6, 1], ["z", 2, 12, 6, 6]]}
+{"ok": true, "columns": ["n", "max(s)", "lag(n) OVER ()", "ntile(2) OVER (ORDER BY max(s) DESC)"], "rows": [["x", 3, null, 1], ["order", 3, "x", 1], ["z", 2, "order", 1], ["y", 2, "z", 2], ["parcel", 2, "y", 2], ["lost", 1, "parcel", 2]]}
+{"ok": true, "columns": ["g", "s", "dense_rank() OVER (ORDER BY s DESC)", "ntile(2) OVER (PARTITION BY g)", "ntile(2) OVER (ORDER BY s DESC)"], "rows": [["a", 3, 1, 1, 1], ["b", 3, 1, 1, 1], ["c", 3, 1, 1, 1], [null, 2, 2, 1, 1], ["a", 2, 2, 1, 1], ["b", 2, 2, 1, 1], ["c", 2, 2, 1, 2], ["a", 1, 3, 2, 2], ["b", 1, 3, 2, 2], ["c", 1, 3, 2, 2], [null, null, 4, 2, 2]]}
+{"ok": true, "columns": ["id", "row_number() OVER (ORDER BY s)", "ntile(3) OVER (ORDER BY g DESC)", "row_number() OVER (ORDER BY s)"], "rows": [[12, 1, 3, 1], [9, 2, 1, 2], [5, 3, 2, 3], [1, 4, 2, 4], [3, 5, 1, 5], [2, 6, 1, 6], [7, 7, 3, 7], [10, 8, 3, 8], [11, 9, 3, 9], [6, 10, 1, 10], [8, 11, 2, 11], [4, 12, 2, 12]]}
+{"ok": true, "columns": ["id", "rank() OVER (ORDER BY s DESC)", "lag(id) OVER (ORDER BY g)", "sum(id) OVER (ORDER BY s DESC)"], "rows": [[4, 1, 1, 18], [8, 1, 5, 18], [6, 1, 3, 18], [11, 4, null, 51], [7, 4, 4, 51], [10, 4, 7, 51], [2, 4, 10, 51], [3, 4, 8, 51], [1, 9, 12, 66], [5, 9, 2, 66], [9, 9, 6, 66], [12, 12, 11, 78]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["n", "count(*)", "row_number() OVER (ORDER BY count(*) DESC)"], "rows": [["lost", 2, 1], ["order", 2, 2], ["parcel", 2, 3], ["x", 2, 4], ["y", 2, 5], ["z", 2, 6]]}
+{"ok": true, "columns": ["n", "sum(s)", "group_concat(n) OVER (ORDER BY sum(s) DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"], "rows": [["x", 6, "x"], ["order", 5, "x,order"], ["parcel", 4, "x,order,parcel"], ["y", 3, "x,order,parcel,y"], ["lost", 2, "x,order,parcel,y,lost"], ["z", 2, "x,order,parcel,y,lost,z"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["g", "count(*)", "row_number() OVER (ORDER BY count(*) DESC)"], "rows": [["a", 4, 1], ["c", 3, 2], ["b", 3, 3], [null, 2, 4]]}
+{"ok": true, "columns": ["g", "count(*)", "row_number() OVER (ORDER BY count(*))"], "rows": [[null, 2, 1], ["c", 3, 2], ["b", 3, 3], ["a", 4, 4]]}

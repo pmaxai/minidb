@@ -84,14 +84,16 @@ static bool other_affinity(const Expr *col, const Expr *value) {
 static void find_handles(const Plan *p, Term *t) {
     const SourceList *sl = p->sc->sl;
     const Expr *w = t->w;
-    if (w->kind == EX_BINARY && (w->op == OP_EQ || (w->op >= OP_LT && w->op <= OP_GE))) {
+    const bool eq = access_is_equal(w);
+    if (eq || (w->kind == EX_BINARY && w->op >= OP_LT && w->op <= OP_GE)) {
         if (has_sub(w->a) || has_sub(w->b)) return;
         const uint32_t ra = reads(sl, w->a), rb = reads(sl, w->b);
         const bool less = w->op == OP_LT || w->op == OP_LE;
-        add_handle(p, t, &t->h[0], w->a, w->op == OP_EQ ? H_EQ : less ? H_BELOW : H_ABOVE, rb, w->a->kind == EX_COLUMN && access_conv_col(w->a->aff, w->b));
-        add_handle(p, t, &t->h[1], w->b, w->op == OP_EQ ? H_EQ : less ? H_ABOVE : H_BELOW, ra, w->b->kind == EX_COLUMN && access_conv_col(w->b->aff, w->a));
+        add_handle(p, t, &t->h[0], w->a, eq ? H_EQ : less ? H_BELOW : H_ABOVE, rb, w->a->kind == EX_COLUMN && access_conv_col(w->a->aff, w->b));
+        add_handle(p, t, &t->h[1], w->b, eq ? H_EQ : less ? H_ABOVE : H_BELOW, ra, w->b->kind == EX_COLUMN && access_conv_col(w->b->aff, w->a));
         t->h[0].other = other_affinity(w->a, w->b);
         t->h[1].other = other_affinity(w->b, w->a);
+        t->h[0].is = t->h[1].is = eq && w->op == OP_IS;
     } else if (w->kind == EX_BINARY && (jc_is_null(w) || (w->op == OP_IS && w->b->konst && !w->b->truefalse && !has_sub(w->b)))) {
         const bool null = jc_is_null(w);
         add_handle(p, t, &t->h[0], w->a, w->op == OP_IS ? H_EQ : H_ABOVE, 0, !null && w->a->kind == EX_COLUMN && access_conv_col(w->a->aff, w->b));

@@ -141,20 +141,21 @@ static bool group_by_index(const Select *s, const SourceList *sl, Arena *a) {
  * the rows in the order of an index that keeps the groups together, whose
  * order they have then (o). Its sorter takes the directions from as many
  * terms of ORDER BY: ties of `GROUP BY k ORDER BY count(*) DESC` come last
- * k first. */
+ * k first. With window functions, the window that is done first takes the
+ * place of ORDER BY. */
 static const Value *group_key(const void *ud, uint32_t at) { return ((const Group *)ud)[at].key; }
 
-static void sort_groups(GroupScan *g, const GroupOrder *o) {
+static void sort_groups(GroupScan *g, const GroupOrder *o, const WindowSpec *w) {
     const size_t n = g->groups.len;
     const Select *s = g->s;
     const int nkeys = s->ngroup;
     bool *desc = NULL;
     int *coll = NULL;
-    if (o ? o->odd : s->norder == nkeys) {
+    if (o ? o->odd : (w ? w->npart + w->norder : s->norder) == nkeys) {
         desc = xmalloc(sizeof *desc * (size_t)nkeys);
         coll = xmalloc(sizeof *coll * (size_t)nkeys);
         for (int i = 0; i < nkeys; i++) {
-            desc[i] = o ? o->desc[i] : s->order[i].desc;
+            desc[i] = o ? o->desc[i] : !w ? s->order[i].desc : i >= w->npart && w->order[i - w->npart].desc;
             coll[i] = g->coll ? g->coll[o ? o->term[i] : i] : 0;
         }
     }
@@ -286,9 +287,10 @@ static bool walked_back(const Select *s, const ResultCol *rcs, const int *ref, c
 }
 
 /* Can the order of the rows make the groups' order another one than that of
- * the GROUP BY terms, or make ORDER BY's directions count for it? */
-static bool order_shows(const Select *s, const Table *t) {
-    if (s->ngroup > 1 || (s->ngroup && s->norder == 1)) return true;
+ * the GROUP BY terms, or make the directions of ORDER BY (norder terms, or a
+ * window's) count for it? */
+static bool order_shows(const Select *s, const Table *t, int norder) {
+    if (s->ngroup > 1 || (s->ngroup && norder == 1)) return true;
     for (size_t k = 0; s->ngroup && k < t->indexes.len; k++) {
         if (t->indexes.items[k].desc) return true;
     }
@@ -552,11 +554,12 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     one_end = one_end || (!wins->len && !first && scan_to_end(&sc, s, calls.items, kinds, nagg, bare));
     if (!first) group_walk(&sc, s, rcs, ref, kinds, nagg, bare, a);
     const GroupOrder *order = lead && lead->part && !s->norder ? NULL : sc.groups; /* (the first groups by their keys) */
-    if (sl->n == 1 && !first && order_shows(s, sl->src[0].t)) {
+    const WindowSpec *first_win = wins->len ? window_first(wins, NULL, NULL) : NULL;
+    if (sl->n == 1 && !first && order_shows(s, sl->src[0].t, first_win ? first_win->npart + first_win->norder : s->norder)) {
         Scan one;
         scan_init(&one, sl, s->from, ctx);
         order = access_row_order(&one, s->where).groups;
-        if (sc.planned && walked_back(s, rcs, ref, order)) scan_reverse(&sc);
+        if (sc.planned && !first_win && walked_back(s, rcs, ref, order)) scan_reverse(&sc);
     }
     const bool first_groups = !first && !(order && order->odd) && !wins->len && !any_coll && limit > 0 && most < INT64_MAX && groups_first(&sc, s, rcs, ref, most);
     const bool counts = !wins->len && !first && scan_counts(&sc, s, rcs, ncols, ref, calls.items, kinds, nagg);
@@ -586,7 +589,7 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     }
     if (s->ngroup && !first_groups) plan_note(ctx->db, "USE HASH TABLE FOR GROUP BY, GROUPS SORTED BY KEY");
     if (ok && s->ngroup && gs.groups.len > 1) {
-        sort_groups(&gs, order);
+        sort_groups(&gs, order, first_win);
     }
     if (ok && s->ngroup == 0 && gs.groups.len == 0 && !((Db *)ctx->db)->dry) {
         Group ng = {0};

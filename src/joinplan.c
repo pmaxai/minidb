@@ -122,7 +122,7 @@ static bool plain_col(const Expr *e) { return e && e->kind == EX_COLUMN && e->de
 /* col = col between two tables, whose values then compare alike with any
  * constant: the same affinity, or both numeric ones, no collation. */
 static bool equal_cols(const SourceList *sl, const Expr *w) {
-    if (w->kind != EX_BINARY || w->op != OP_EQ || w->coll || !plain_col(w->a) || !plain_col(w->b)) return false;
+    if (!access_is_equal(w) || w->coll || !plain_col(w->a) || !plain_col(w->b)) return false;
     if (w->a->aff != w->b->aff && !(num_aff(w->a->aff) && num_aff(w->b->aff))) return false;
     return access_src_of_col(sl, w->a->col) != access_src_of_col(sl, w->b->col);
 }

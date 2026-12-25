@@ -1,0 +1,29 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "changes": 7}
+{"ok": true, "columns": ["n", "w"], "rows": [["r", "a"], ["r", "m"], ["r", "z"], ["p", "c"], ["p", "u"], ["o", "a"], ["o", "m"], ["o", "z"]]}
+{"ok": true, "columns": ["n", "w"], "rows": [["r", "a"], ["r", "m"], ["r", "z"], ["q", "b"], ["q", "k"], ["p", "c"], ["p", "u"], ["o", "a"], ["o", "m"], ["o", "z"]]}
+{"ok": true, "columns": ["n", "w"], "rows": [["r", "a"], ["r", "m"], ["r", "z"], ["q", "b"], ["q", "k"], ["p", "c"], ["p", "u"], ["o", "a"], ["o", "m"], ["o", "z"]]}
+{"ok": true, "columns": ["n", "w"], "rows": [["r", "a"], ["r", "m"], ["r", "z"], ["q", "b"], ["q", "k"], ["p", "c"], ["p", "u"], ["o", "a"], ["o", "m"], ["o", "z"]]}
+{"ok": true, "columns": ["n", "w"], "rows": [["o", "z"], ["r", "z"], ["q", "k"], ["o", "m"], ["r", "m"], ["p", "u"], ["p", "c"]]}
+{"ok": true, "columns": ["n", "k", "w"], "rows": [["r", 1, "a"], ["r", 1, "m"], ["r", 1, "z"], ["q", null, "b"], ["q", null, "k"], ["p", 2, "c"], ["p", 2, "u"], ["o", 1, "a"], ["o", 1, "m"], ["o", 1, "z"]]}
+{"ok": true, "columns": ["n", "rowid"], "rows": [["r", 1], ["r", 2], ["r", 4], ["q", 3], ["q", 7], ["p", 5], ["p", 6], ["o", 1], ["o", 2], ["o", 4]]}
+{"ok": true, "columns": ["n", "group_concat(b.w)"], "rows": [["o", "a,m,z"], ["p", "c,u"], ["q", "b,k"], ["r", "a,m,z"]]}
+{"ok": true, "columns": ["n", "w"], "rows": [["r", "a"], ["r", "m"], ["r", "z"], ["q", "b"], ["q", "k"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["n", "w"], "rows": [["r", "z"], ["r", "a"], ["r", "m"], ["q", "k"], ["q", "b"], ["p", "u"], ["p", "c"], ["o", "z"], ["o", "a"], ["o", "m"]]}
+{"ok": true, "columns": ["n", "w"], "rows": [["q", "k"], ["q", "b"]]}
+{"ok": true, "columns": ["n", "w"], "rows": [["r", "z"], ["o", "z"], ["r", "a"], ["o", "a"], ["r", "m"], ["o", "m"]]}
+{"ok": true, "columns": ["n", "(SELECT group_concat(w) FROM b WHERE b.k IS a.k)"], "rows": [["r", "z,a,m"], ["q", "k,b"], ["p", "u,c"], ["o", "z,a,m"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3000}
+{"ok": true, "columns": ["count(*)", "sum(x.id * y.id)"], "rows": [[13770, 31301035500]]}
+{"ok": true, "columns": ["count(*)", "sum(x.id * y.id)"], "rows": [[18726, 42634339200]]}
+{"ok": true, "columns": ["count(*)", "sum(x.id * y.id)"], "rows": [[2970, 1529500500]]}
+{"ok": true, "columns": ["count(*)", "sum(x.id)"], "rows": [[34, 53436]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)", "sum(x.id * y.id)"], "rows": [[13770, 31301035500]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[2306]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[900]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[13770]]}

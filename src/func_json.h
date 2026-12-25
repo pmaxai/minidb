@@ -30,6 +30,8 @@ size_t json_marks_made(void);
 void json_marks_drop(size_t since, bool (*gone)(void *ud, const char *p), void *ud);
 /* v was made by a JSON function (SQLite's JSON subtype). */
 bool json_is_marked(Value v);
+/* v as a text that no JSON function made (a copy, if one did). */
+Value json_plain(Arena *a, Value v);
 /* left -> right (sql = false: JSON text) and left ->> right (SQL value). */
 bool json_arrow(EvalCtx *ctx, const Expr *e, Value left, Value right, bool sql, Value *out);
 /* json_group_array / json_group_object: one element into sb (count = the
