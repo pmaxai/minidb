@@ -125,6 +125,6 @@ const char *ix_conditions(const Table *t, const Terms *ts, const Pick *p, Arena 
 /* The rows that one of the sides of an OR in ts (of WHERE's other terms,
  * too) lets through, each by an index: ascending positions. most: give up
  * past so many. *how: EXPLAIN's text (NULL: nobody asks). */
-bool ix_find_or(Scan *sc, Table *t, const Terms *ts, size_t most, Found *f, const char **how);
+bool ix_find_or(Scan *sc, Table *t, const Terms *ts, size_t most, Found *f, const char **how, bool *tested);
 
 #endif

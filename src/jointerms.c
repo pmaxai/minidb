@@ -169,6 +169,98 @@ void jc_add_terms(Plan *p, const Expr *w, int outer, bool derived) {
     find_handles(p, t);
 }
 
+static bool is_or(const Expr *w) { return w->kind == EX_BINARY && w->op == OP_OR; }
+
+/* The column and the value of w, `column = value`, NULL: something else. */
+static const Expr *equal_column(const Expr *w, const Expr **value) {
+    if (w->kind != EX_BINARY || w->op != OP_EQ) return NULL;
+    for (int side = 0; side < 2; side++) {
+        const Expr *c = bare(side ? w->b : w->a);
+        *value = side ? w->a : w->b;
+        if (c->kind == EX_COLUMN && !c->depth && (*value)->konst) return c;
+    }
+    return NULL;
+}
+
+/* The number of sides of w, if they are all equalities of column c of
+ * collation coll; else 0. */
+static int equal_sides(const Expr *w, const Expr *c, int coll) {
+    const Expr *value;
+    if (is_or(w)) {
+        const int l = equal_sides(w->a, c, coll), r = l ? equal_sides(w->b, c, coll) : 0;
+        return r ? l + r : 0;
+    }
+    const Expr *own = equal_column(w, &value);
+    return own && own->col == c->col && w->coll == coll;
+}
+
+static bool compares(const Expr *w) { return w->kind == EX_BINARY && (w->op == OP_EQ || (w->op >= OP_LT && w->op <= OP_GE)); }
+
+static void add_derived(Plan *p, const Expr *w) {
+    if (p->nt == TERMS) return;
+    Term *t = &p->t[p->nt++];
+    *t = (Term){.w = w, .reads = reads(p->sc->sl, w), .derived = true};
+    find_handles(p, t);
+}
+
+/* What two sides have in common: the same comparison (a = 1 AND … OR a = 1
+ * AND …), or one that both allow (a < 1 OR a = 1: a <= 1). */
+static void in_both(Plan *p, const Expr *x, const Expr *y) {
+    if (x->kind == EX_BINARY && x->op == OP_AND) {
+        in_both(p, x->a, y);
+        in_both(p, x->b, y);
+    } else if (y->kind == EX_BINARY && y->op == OP_AND) {
+        in_both(p, x, y->a);
+        in_both(p, x, y->b);
+    } else if (compares(x) && compares(y) && x->coll == y->coll && expr_alike(x->a, y->a) && expr_alike(x->b, y->b)) {
+        const bool lx = x->op == OP_LT || x->op == OP_LE, ly = y->op == OP_LT || y->op == OP_LE, ex = x->op == OP_EQ, ey = y->op == OP_EQ;
+        if (x->op == y->op) {
+            add_derived(p, x);
+        } else if (ex || ey || lx == ly) {
+            Expr *w = arena_alloc(p->sc->ctx->arena, sizeof *w);
+            *w = *x;
+            w->op = (ex ? ly : lx) ? OP_LE : OP_GE;
+            add_derived(p, w);
+        }
+    }
+}
+
+/* (a, b) IN (…): each column has one of so many values. */
+static void in_columns(Plan *p, const Expr *w) {
+    if (w->negated || w->a->kind != EX_ROW || (w->sub && (w->sub->correlated || w->sub->compound || w->sub->nwin))) return;
+    for (int i = 0; i < w->a->nargs && p->nt < TERMS; i++) {
+        const Expr *c = w->a->args[i];
+        Term *t = &p->t[p->nt];
+        *t = (Term){.w = w, .reads = reads(p->sc->sl, w->a), .derived = true};
+        add_handle(p, t, &t->h[0], c, H_IN, 0, false);
+        if (!t->h[0].how) continue;
+        t->h[0].many = 46;
+        t->h[0].coll = expr_collation(c);
+        p->nt++;
+    }
+}
+
+void jc_more_terms(Plan *p) {
+    const int own = p->nt;
+    for (int i = 0; i < own; i++) {
+        const Expr *w = p->t[i].w, *first = w, *value;
+        if (p->t[i].derived || p->t[i].outer) continue;
+        if (w->kind == EX_IN && w->rown) in_columns(p, w);
+        if (!is_or(w)) continue;
+        while (is_or(first)) first = first->a;
+        const Expr *c = equal_column(first, &value);
+        const int n = c ? equal_sides(w, c, first->coll) : 0;
+        if (n && p->nt < TERMS) { /* (x = 1 OR x = 2: x IN (1, 2)) */
+            add_derived(p, first);
+            Term *t = &p->t[p->nt - 1];
+            for (int h = 0; h < 2; h++) {
+                if (t->h[h].how == H_EQ) t->h[h].how = H_IN, t->h[h].many = jc_l((uint64_t)n), t->h[h].autos = false;
+            }
+        }
+        if (!is_or(w->a) && !is_or(w->b)) in_both(p, w->a, w->b);
+    }
+}
+
 /* May the condition find rows of source s? */
 bool jc_for_source(const Plan *p, const Term *t, int s) {
     return (t->reads >> s & 1) && (p->sc->fills[s] ? t->outer == s : !t->outer);

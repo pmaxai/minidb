@@ -171,11 +171,12 @@ bool scan_pick(Scan *sc, Table *t, const Expr *where) {
     if (best < 0 || (f.n > 64 && !page)) { /* (an OR whose sides all have an index) */
         const size_t most = best < 0 ? t->rows.len / 4 : f.n / 4;
         Found g;
-        if (ix_find_or(sc, t, &ts, most, &g, &how)) {
+        bool tested;
+        if (ix_find_or(sc, t, &ts, most, &g, &how, &tested)) {
             static const int rowids[1];
             read_index(sc, t, &(Index){0}, g.pos, g.n, 0);
             sc->ix_key = rowids; /* (no columns: by rowid, if the table is) */
-            sc->exact = false;
+            sc->exact = tested;
             sc->picked = colidx_rowid_ordered(t);
             if (!sc->picked) sc->ix_key = NULL;
             plan_note(db, "SEARCH %s USING %s", sc->sl->src[0].name, how);

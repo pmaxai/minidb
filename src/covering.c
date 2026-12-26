@@ -105,11 +105,15 @@ static void one_table(Scan *sc, Table *t, const Select *s) {
     if (sc->xp && sc->xp->x && sc->ix && (o.how == ROWS_BY_ROWID || !o.finds)) return; /* (an index on an expression found them, which that knows nothing of) */
     sc->picked = false; /* (this index is to stay: scan_order_index) */
     sc->planned = true;
+    if (o.how == ROWS_BY_SIDES) {
+        if (o.sides) scan_by_sides(sc, s, o.sides);
+        return;
+    }
     if (o.how == ROWS_BY_ROWID || o.key->cols[0] == t->ipk) {
         if (sc->ix) scan_by_rowid(sc); /* (backwards: presorted_scan) */
         return;
     }
-    const bool plain = plain_walk(t, o.key);
+    const bool plain = plain_walk(t, o.key), walked = !sc->narrowed;
     if (plain && !o.finds && sc->narrowed && n * 16 > t->rows.len) { /* (in that order from the start: a LIMIT may stop early) */
         sc->ix = NULL;
         sc->ix_n = sc->next = 0;
@@ -135,7 +139,7 @@ static void one_table(Scan *sc, Table *t, const Select *s) {
         scan_by_key(sc, o.key);
     }
     if (o.back) scan_reverse(sc);
-    if (!o.finds) sc->order_col = o.key->cols[0]; /* (for EXPLAIN) */
+    if (!o.finds || walked) sc->order_col = o.key->cols[0]; /* (for EXPLAIN) */
     sc->covering = o.covers;
 }
 

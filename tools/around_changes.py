@@ -10,7 +10,7 @@ the same tables in other ways.
 
 Only what SQLite 3.45 and this Python's SQLite agree on counts. About one
 statement in 100,000 differs because INSERT … SELECT reads its rows in another
-order (an OR over several indexes, a LIKE '%…' with a partial index), which
+order (a LIKE '%…' with a partial index), which
 shows in the rowids and in what OR REPLACE leaves.
 
 usage: tools/around_changes.py [--bin ./minidb] [--seed 1] [--rounds 1]

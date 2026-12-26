@@ -63,6 +63,15 @@ static void add_loop(Plan *p, Loop l) {
         if (t->eq && drop < (t->small ? 10 : 20)) drop = t->small ? 10 : 20;
     }
     if (l.out > p->rows[l.src] - drop && !l.autos) l.out = p->rows[l.src] - drop;
+    if (!p->side) {
+        jc_add_loop(p, l);
+    } else if (l.terms && !l.autos && (p->side_run < 0 || l.run <= p->side_run)) {
+        if (p->side_run < 0 || l.out < p->side_out) p->side_out = l.out;
+        p->side_run = l.run;
+    }
+}
+
+void jc_add_loop(Plan *p, Loop l) {
     int kept = p->nl;
     while (kept > 0 && p->l[kept - 1].src == l.src) kept--;
     rate(p, &l, kept);
@@ -118,7 +127,10 @@ static void index_loops(Plan *p, Loop l, bool covers, int at, int many) {
         if (!h || (k && !last && h->coll != key_coll(t, k, l.neq) && !(h->null && h->how == H_EQ))) continue;
         const bool range = h->how < H_EQ;
         if (last && !range) continue; /* (the rowid itself finds the row) */
-        const int in = h->how == H_IN ? h->many : 0;
+        int in = h->how == H_IN ? h->many : 0;
+        for (int j = 0; j < p->nt && in && p->t[i].w->rown; j++) { /* (a, b) IN (…): one list */
+            if ((l.terms >> j & 1) && p->t[j].w == p->t[i].w) in = 0;
+        }
         Loop m = l;
         m.need |= h->need;
         m.terms |= 1ull << i;
@@ -366,5 +378,6 @@ void jc_source_loops(Plan *p, int s) {
         }
         index_loops(p, l, covers, at, 0);
     }
+    jc_side_loops(p, s);
     if (!found) add_loop(p, (Loop){.src = s, .need = before, .run = rows + 16, .out = rows, .order = BY_ROWID}); /* (another table's index: an error in SQLite) */
 }

@@ -1770,6 +1770,11 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 00:49 UTC (26 Dec) speed (300,000 rows, before -> after): behind the columns of an index comes the
+  rowid, so `b.cust = a.cust AND b.id > a.id` reads only those rows, in lookups, joins and correlated
+  subqueries, as SQLite's plan does (the next row by id 1758 -> 594 ms, count of later rows 1703 ->
+  458, NOT EXISTS 697 -> 280); ORDER BY text, date or computed value LIMIT 10 8.8 -> 1 (topkeys.c); joins on
+  long texts with an index 520 -> 125 (a hash table instead, access.c hash_long_texts).
 - 00:08 UTC (26 Dec) tools/few_rows.sh, new: the tests, around probes and gate probes on programs
   that do from 4 rows on what others do from hundreds or thousands (`ROWS_FROM(n)`, util.h): what
   would go wrong in large tables alone shows in the tests' small ones (3 seeds, 0 differ now). Wrong

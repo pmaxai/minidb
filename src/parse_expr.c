@@ -348,6 +348,28 @@ static bool has_call(const Expr *e) {
     return false;
 }
 
+/* e, (a, b) IN ((1, 2), (3, 4), …) with many rows of literals, as IN (VALUES
+ * (1, 2), …), which SQLite makes of all: the rows are hashed once. */
+static void rows_as_values(Parser *p, Expr *e) {
+    if (e->nargs < 16) return;
+    for (int i = 0; i < e->nargs; i++) {
+        const Expr *r = e->args[i];
+        if (r->kind != EX_ROW) return;
+        for (int j = 0; j < r->nargs; j++) {
+            if (r->args[j]->kind != EX_LITERAL) return;
+        }
+    }
+    Select *s = arena_alloc(p->a, sizeof *s);
+    s->off = e->args[0]->off;
+    s->nvalues = e->nargs;
+    s->values_len = e->args[0]->nargs;
+    s->values = arena_alloc(p->a, sizeof *s->values * (size_t)(e->nargs + 1));
+    for (int i = 0; i < e->nargs; i++) s->values[i] = e->args[i]->args;
+    e->sub = s;
+    e->nargs = 0;
+    e->args = NULL;
+}
+
 /* x [NOT] IN (): no (yes), whatever x is. As in SQLite x is not computed; a
  * function in it still has to be one. */
 static Expr *in_nothing(Parser *p, Expr *x, bool neg) {
@@ -423,6 +445,7 @@ static Expr *parse_special(Parser *p, Expr *left, bool neg) {
                 Expr *xs[2] = {left, e->args[i]};
                 if (row_operands(p, xs, 2, e->args[i]->off) < 0) return NULL;
             }
+            rows_as_values(p, e);
         }
     } else if (tok_is_kw(&t, "LIKE") || tok_is_kw(&t, "GLOB")) {
         advance(p);

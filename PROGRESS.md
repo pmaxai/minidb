@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-26 08:20 UTC
+Updated: 2026-12-26 08:49 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (08:20 UTC 26 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (08:49 UTC 26 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,11 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 08:49 UTC (26 Dec) small tables give the rows of an OR over several indexes in SQLite's order (its MULTI-INDEX OR: side by side,
+  joinsides.c; what follows from ORs and lists of row values in the model of its planner: jointerms.c): of 24,000 random
+  conditions 2 differ (before: two of three with such an OR). Speed: ORs of more than 256 sides 237 -> 0.5 ms, each side tests
+  its own rows (300 cities 211 -> 1.6 ms), 10,000 pairs in `(a, b) IN (…)` 18 s -> 41 ms. `tools/probe_or_order.py`,
+  unittests or_sides.
 - 08:20 UTC (26 Dec) json_object(), json_array() and the json_group_… aggregates write their text at once (jsonput.c) instead of
   building a tree, and texts are marked as JSON only where the parser cannot see who reads them: 60,000 nested objects
   68 -> 19 ms (SQLite 21), json_group_array(json_object(…)) 47 -> 13. Sets of app-like queries (forum, bank, shop: 150
@@ -64,11 +69,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   its lookups leave open (self join by id 38 -> 23 ms). tools/probe_sub_ranges.py, new. Wrong answers
   fixed: conditions on a UNION, INTERSECT or EXCEPT went into its selects although a column under CAST or
   + had a collation (SQLite does not then); a IN (SELECT …) on a UNION ALL is tested in each select, too.
-- 00:49 UTC (26 Dec) speed (300,000 rows, before -> after): behind the columns of an index comes the
-  rowid, so `b.cust = a.cust AND b.id > a.id` reads only those rows, in lookups, joins and correlated
-  subqueries, as SQLite's plan does (the next row by id 1758 -> 594 ms, count of later rows 1703 ->
-  458, NOT EXISTS 697 -> 280); ORDER BY text, date or computed value LIMIT 10 8.8 -> 1 (topkeys.c); joins on
-  long texts with an index 520 -> 125 (a hash table instead, access.c hash_long_texts).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

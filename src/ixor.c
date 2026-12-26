@@ -7,19 +7,29 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { SIDES = 256, SHOWN = 4 };
+enum { SIDES = 1 << 20, SHOWN = 4 };
 
 typedef struct Sides {
-    const Expr *w[SIDES];
-    int n;
+    Arena *a;
+    const Expr **w;
+    int n, cap;
 } Sides;
+
+static bool add_side(Sides *s, const Expr *e) {
+    if (s->n == SIDES) return false;
+    if (s->n == s->cap) {
+        const int cap = s->cap ? s->cap * 4 : 16;
+        s->w = arena_realloc(s->a, s->w, sizeof *s->w * (size_t)s->cap, sizeof *s->w * (size_t)cap);
+        s->cap = cap;
+    }
+    s->w[s->n++] = e;
+    return true;
+}
 
 /* The sides of an OR; false: too many. */
 static bool or_sides(const Expr *e, Sides *s) {
     if (e->kind == EX_BINARY && e->op == OP_OR) return or_sides(e->a, s) && or_sides(e->b, s);
-    if (s->n == SIDES) return false;
-    s->w[s->n++] = e;
-    return true;
+    return add_side(s, e);
 }
 
 static Expr *binary(Arena *a, OpKind op, Expr *l, Expr *r) {
@@ -37,17 +47,20 @@ static Expr *binary(Arena *a, OpKind op, Expr *l, Expr *r) {
  * something else. (Values without an affinity of their own compare as with
  * the =.) */
 static bool row_sides(Arena *a, const Expr *w, Sides *s) {
-    if (w->kind != EX_IN || !w->rown || w->negated || w->sub || w->a->kind != EX_ROW || w->nargs < 1) return false;
-    for (int i = 0; i < w->nargs; i++) {
-        const Expr *r = w->args[i];
-        if (r->kind != EX_ROW || r->nargs != w->rown || s->n == SIDES) return false;
+    if (w->kind != EX_IN || !w->rown || w->negated || w->a->kind != EX_ROW) return false;
+    const Select *q = w->sub; /* (IN (VALUES (1, 2), …) is a query, which is not bound yet: literals only) */
+    if (q ? !q->values || q->compound || q->next || q->norder || q->limit || q->values_len != w->rown : w->nargs < 1) return false;
+    for (int i = 0; i < (q ? q->nvalues : w->nargs); i++) {
+        const Expr *r = q ? NULL : w->args[i];
+        if (r && (r->kind != EX_ROW || r->nargs != w->rown)) return false;
         Expr *all = NULL;
         for (int j = 0; j < w->rown; j++) {
-            if (!r->args[j]->konst || expr_affinity_of(r->args[j]) != -1) return false;
-            Expr *eq = binary(a, OP_EQ, w->a->args[j], r->args[j]);
+            Expr *x = r ? r->args[j] : q->values[i][j];
+            if (r ? !x->konst || expr_affinity_of(x) != -1 : x->kind != EX_LITERAL) return false;
+            Expr *eq = binary(a, OP_EQ, w->a->args[j], x);
             all = all ? binary(a, OP_AND, all, eq) : eq;
         }
-        s->w[s->n++] = all;
+        if (!add_side(s, all)) return false;
     }
     return true;
 }
@@ -84,6 +97,25 @@ static size_t ascending(Arena *a, Rows *r, size_t rows) {
     return n;
 }
 
+/* Leaves out the rows from r->pos[was] on that side w itself does not let
+ * through; false: a condition fails (whoever tests WHERE reports it). */
+static bool passing(EvalCtx *ctx, const Table *t, const Expr *w, Rows *r, size_t was) {
+    EvalCtx in = *ctx;
+    DbError scratch = {0};
+    in.err = &scratch;
+    size_t n = was;
+    for (size_t i = was; i < r->n; i++) {
+        const Row *row = t->rows.items[r->pos[i]];
+        Value v;
+        in.row = row->vals;
+        in.rowid = row->rowid;
+        if (!eval_expr(&in, w, &v)) return false;
+        if (value_truth(v) == 1) r->pos[n++] = r->pos[i];
+    }
+    r->n = n;
+    return true;
+}
+
 /* The rows that side w (with the other terms of WHERE) lets through, by the
  * index that promises the fewest; false if none can be used now. f NULL:
  * is there one at all? */
@@ -117,7 +149,7 @@ static bool find_side(Scan *sc, Table *t, const Expr *w, const Terms *ts, int bu
     return false;
 }
 
-bool ix_find_or(Scan *sc, Table *t, const Terms *ts, size_t most, Found *f, const char **how) {
+bool ix_find_or(Scan *sc, Table *t, const Terms *ts, size_t most, Found *f, const char **how, bool *tested) {
     EvalCtx *ctx = sc->ctx;
     int nxp = -1;
     const XPath *xp = NULL;
@@ -125,8 +157,7 @@ bool ix_find_or(Scan *sc, Table *t, const Terms *ts, size_t most, Found *f, cons
         const Expr *w = ts->t[i].w;
         const bool list = w->kind == EX_IN && w->rown;
         if (!list && !(w->kind == EX_BINARY && w->op == OP_OR)) continue;
-        Sides *s = arena_alloc_raw(ctx->arena, sizeof *s);
-        s->n = 0;
+        Sides sides = {.a = ctx->arena}, *s = &sides;
         if (!(list ? row_sides(ctx->arena, w, s) : or_sides(w, s))) continue;
         if (nxp < 0) xp = xpaths_of(ctx->db, t, &nxp);
         const Db *db = ctx->db;
@@ -134,10 +165,15 @@ bool ix_find_or(Scan *sc, Table *t, const Terms *ts, size_t most, Found *f, cons
         Rows r = {0};
         bool ok = true;
         for (int k = 0; k < (list ? 1 : s->n) && ok; k++) ok = find_side(sc, t, s->w[k], ts, i, xp, nxp, NULL, NULL);
+        size_t found = 0;
+        *tested = !list && ts->n == 1; /* (then WHERE holds for each row found; a scan would test all sides for each row) */
+        const size_t so_many = *tested && s->n > 4 ? most * (size_t)s->n / 4 : most;
         for (int k = 0; k < s->n && ok; k++) {
             Found g;
-            ok = find_side(sc, t, s->w[k], ts, i, xp, nxp, &g, db && db->plan && k < SHOWN ? &text : NULL) && r.n + g.n <= most;
+            const size_t was = r.n;
+            ok = find_side(sc, t, s->w[k], ts, i, xp, nxp, &g, db && db->plan && k < SHOWN ? &text : NULL) && (found += g.n) <= so_many;
             if (ok) add_rows(ctx->arena, &r, &g);
+            if (ok && *tested) ok = passing(ctx, t, s->w[k], &r, was);
         }
         const char *line = ok ? arena_strndup(ctx->arena, sb_cstr(&text), text.len) : "";
         sb_free(&text);

@@ -63,7 +63,7 @@ typedef struct Term {
     bool derived;   /* follows from others (access_derive) */
 } Term;
 
-typedef enum { BY_NOTHING, BY_ROWID, BY_INDEX, BY_ONE_ROW } LoopOrder;
+typedef enum { BY_NOTHING, BY_ROWID, BY_INDEX, BY_ONE_ROW, BY_SIDES } LoopOrder;
 
 typedef struct Loop {
     int src;
@@ -81,6 +81,7 @@ typedef struct Loop {
     bool nulls;            /* … but one of its first columns is found by IS */
     int sort;              /* the index's number, if what is to be sorted has a column of it, or 0 */
     int width;             /* L of its entries' */
+    const Expr *sides;     /* BY_SIDES: the OR */
     bool covers;           /* … which hold all the query needs of the table */
 } Loop;
 
@@ -114,6 +115,8 @@ typedef struct Plan {
     Wanted want;
     int rows[PLANNED]; /* L: the rows of each table (a stored subquery's by what it does, all others N_ROWS) */
     bool raw;          /* conditions that no loop uses drop no rows */
+    bool side;         /* a side of an OR (joinsides.c): of the ways that find rows only the cheapest counts, */
+    int side_run, side_out; /* … L (-1: none yet) */
     bool own;          /* the order of the rows does not show: no need to follow each of SQLite's guesses */
 } Plan;
 
@@ -123,6 +126,8 @@ typedef struct Plan {
 int jc_column(const SourceList *sl, int s, const Expr *e);
 /* The conditions in w's AND chain (outer: a LEFT JOIN's ON). */
 void jc_add_terms(Plan *p, const Expr *w, int outer, bool derived);
+/* What follows from the ORs and the lists of row values among them, as SQLite sees it (after all others). */
+void jc_more_terms(Plan *p);
 /* May the condition find rows of source s? */
 bool jc_for_source(const Plan *p, const Term *t, int s);
 /* How t finds rows of source s by column c and an index on it, or NULL. */
@@ -148,5 +153,9 @@ int jc_wanted_column(const Plan *p, int s, int i);
 bool jc_covered(const Source *s, const TableKey *k);
 /* Adds the loops over source s to the plan. */
 void jc_source_loops(Plan *p, int s);
+/* … one, if no other is better. */
+void jc_add_loop(Plan *p, Loop l);
+/* joinsides.c: … and those by all sides of an OR. */
+void jc_side_loops(Plan *p, int s);
 
 #endif

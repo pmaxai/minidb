@@ -38,6 +38,8 @@ done << 'LIST'
 ./minidb probe_sub_ranges.py --rounds 8
 ./minidb-check probe_sub_ranges.py --rounds 2 --seed 50
 ./minidb probe_sub_joins.py --rounds 8
+./minidb probe_or_order.py --rounds 80
+./minidb-check probe_or_order.py --rounds 15
 ./minidb probe_fold_subs.py --rounds 40
 ./minidb-check probe_fold_subs.py --rounds 10
 ./minidb-check probe_sub_joins.py --rounds 2 --rows 4500 --seed 50

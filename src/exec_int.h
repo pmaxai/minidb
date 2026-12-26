@@ -949,14 +949,18 @@ typedef struct GroupOrder { /* the order of groups without ORDER BY that come fr
     bool odd;   /* not simply by all terms, ascending */
 } GroupOrder;
 typedef struct RowOrder {
-    enum { ROWS_AS_THEY_ARE, ROWS_BY_ROWID, ROWS_BY_INDEX } how; /* (the first: not known) */
+    enum { ROWS_AS_THEY_ARE, ROWS_BY_ROWID, ROWS_BY_INDEX, ROWS_BY_SIDES } how; /* (the first: not known) */
     const struct TableKey *key;
     bool back;
     bool finds;  /* the key finds rows for WHERE (else it is walked) */
     bool covers; /* … walked, and holds all that is read */
     const GroupOrder *groups; /* GROUP BY: rows come sorted by it (NULL: SQLite sorts them) */
+    const Expr *sides; /* ROWS_BY_SIDES: the OR (joinsides.c) */
 } RowOrder;
 RowOrder access_row_order(Scan *sc, const Expr *where);
+/* joinsides.c: … the rows of sc, a scan of one table, side by side of that OR.
+ * False: a condition fails. */
+bool scan_by_sides(Scan *sc, const struct Select *s, const Expr *sides);
 /* joinplan.c: may the loops run in any order (no RIGHT or FULL JOIN, no
  * item that reads those before it)? */
 bool access_reorders(const Scan *sc);

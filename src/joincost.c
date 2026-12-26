@@ -321,7 +321,7 @@ static void plan_init(Plan *p, const Scan *sc, const Expr *where) {
     p->sc = sc;
     p->n = sc->sl->n;
     p->nt = p->nl = p->want.n = 0;
-    p->want.any = p->want.group = p->want.cut = p->raw = false;
+    p->want.any = p->want.group = p->want.cut = p->raw = p->side = false;
     p->own = p->n > 1 && own_order_free(sc);
     for (int k = 0; k < p->n; k++) {
         const Table *t = sc->sl->src[k].t;
@@ -330,6 +330,7 @@ static void plan_init(Plan *p, const Scan *sc, const Expr *where) {
     jc_add_terms(p, where, 0, false);
     for (int j = 1; j < p->n; j++) jc_add_terms(p, sc->items[j].on, sc->fills[j] ? j : 0, false);
     jc_add_terms(p, sc->derived, 0, true);
+    if (p->n == 1) jc_more_terms(p);
     find_wanted(p);
     for (int k = 0; k < p->n; k++) jc_source_loops(p, k);
     for (int i = 0; sc->first && i < p->nl; i++) { /* (that one before all others) */
@@ -470,12 +471,16 @@ struct JoinPlan {
     RowOrder one; /* one table: how its rows come */
 };
 
+static bool has_or(const Expr *w) {
+    return w && w->kind == EX_BINARY && (w->op == OP_OR || (w->op == OP_AND && (has_or(w->a) || has_or(w->b))));
+}
+
 RowOrder access_row_order(Scan *sc, const Expr *where) {
     static bool none[1];
-    RowOrder o = {ROWS_AS_THEY_ARE, NULL, false, false, false, NULL};
+    RowOrder o = {ROWS_AS_THEY_ARE, NULL, false, false, false, NULL, NULL};
     const Table *t = sc->sl->src[0].t;
     Select *q = sc->ctx->sel;
-    if (!t->indexes.len && !t->keys.len && !(q && q->ngroup)) return o;
+    if (!t->indexes.len && !t->keys.len && !(q && q->ngroup) && !has_or(where)) return o;
     if (q && q->plan && q->plan->where == where && q->from == sc->items) return q->plan->one;
     if (!bind_subqueries(sc)) return o;
     const bool keep = q && q->correlated && q->from == sc->items;
@@ -486,8 +491,9 @@ RowOrder access_row_order(Scan *sc, const Expr *where) {
     plan_init(&p, sc, where);
     if (plan_best(&p, &best)) {
         const Loop *l = &p.l[best.loop[0]];
-        o.how = l->order == BY_INDEX ? ROWS_BY_INDEX : l->order == BY_ROWID ? ROWS_BY_ROWID : ROWS_AS_THEY_ARE;
+        o.how = l->order == BY_INDEX ? ROWS_BY_INDEX : l->order == BY_ROWID ? ROWS_BY_ROWID : l->order == BY_SIDES ? ROWS_BY_SIDES : ROWS_AS_THEY_ARE;
         o.key = l->key;
+        o.sides = l->sides;
         o.back = best.turned && !p.want.any;
         /* rows to be sorted that would come sorted for each value of an IN
          * list are read as if they were not to be */
