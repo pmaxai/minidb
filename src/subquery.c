@@ -413,7 +413,7 @@ static bool subquery_values(EvalCtx *ctx, const Expr *e, size_t max, const Value
     }
     if (e->kind == EX_SUBQUERY && sub->ran && sub_groups_find(ctx, e, vals, n)) return true;
     if ((e->kind == EX_SUBQUERY || (e->kind == EX_EXISTS && sub->xstate < 0)) && sub->ran && sub_ranges_find(ctx, e, vals, n)) return true;
-    if (e->kind == EX_SUBQUERY && sub->ready && !e->rown && !e->setrow) {
+    if (sub->ready && !e->rown && !e->setrow && (e->kind == EX_SUBQUERY || (e->kind == EX_EXISTS && sub->xstate < 0))) {
         const int done = sub_lookup(ctx, e, vals, n);
         if (done) return done > 0;
     }

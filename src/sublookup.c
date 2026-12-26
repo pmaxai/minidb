@@ -4,10 +4,11 @@
 #include "functions.h"
 #include "narrow_int.h"
 #include "select_int.h"
+#include "util.h"
 
 #include <string.h>
 
-enum { TERMS = 16, KEYS = 8, CALLS = 8 };
+enum { TERMS = 16, KEYS = 8, CALLS = 8, SIDES = 16 };
 
 typedef struct SubLookup {
     bool ok;
@@ -25,6 +26,10 @@ typedef struct SubLookup {
     bool desc[CALLS];
     int nby;
     bool one_way;            /* there is but one index for it: the rows come in the order of SQLite's */
+    struct SubLookup *side;  /* … nside of them find the rows, those of an OR (which is among rest) */
+    int nside, any;          /* (any: which of rest) */
+    uint32_t *rows;          /* … these, room for so many */
+    size_t room;
 } SubLookup;
 
 enum { INNER = 1, OUTER = 2, OTHER = 4 };
@@ -156,6 +161,31 @@ static bool order_by(SubLookup *l, const Select *sub, const ReadySelect *r) {
     return l->nby > 0;
 }
 
+/* No equality finds the rows, but one of the terms is an OR (or a list)
+ * whose sides all have one. */
+static bool by_sides(const EvalCtx *ctx, SubLookup *l) {
+    for (int i = 0; i < l->nrest && !l->nside; i++) {
+        const Expr *w = l->rest[i], *at[SIDES];
+        if (w->kind != EX_IN && !(w->kind == EX_BINARY && w->op == OP_OR)) continue;
+        const int n = or_sides_of(eval_kept(ctx), w, at, 0, SIDES);
+        l->any = i;
+        if (n < 2 || n > SIDES) continue;
+        l->side = arena_alloc(eval_kept(ctx), sizeof *l->side * (size_t)n);
+        for (l->nside = 0; l->nside < n; l->nside++) {
+            SubLookup *s = &l->side[l->nside];
+            Equal q[TERMS];
+            int nq = 0;
+            bool unique;
+            s->t = l->t;
+            if (!terms(s, (Expr *)at[l->nside], q, &nq) || !nq) break;
+            choose(s, q, nq, &unique);
+            if (!s->nkey) break;
+        }
+        if (l->nside < n) l->nside = 0;
+    }
+    return l->nside > 0;
+}
+
 static SubLookup *plan(const EvalCtx *ctx, const Expr *e) {
     const Select *sub = e->sub;
     SubLookup *l = arena_alloc(eval_kept(ctx), sizeof *l);
@@ -168,9 +198,9 @@ static SubLookup *plan(const EvalCtx *ctx, const Expr *e) {
     Equal q[TERMS];
     int nq = 0;
     bool unique;
-    if (!terms(l, sub->where, q, &nq) || !nq) return l;
+    if (!terms(l, sub->where, q, &nq)) return l;
     choose(l, q, nq, &unique);
-    if (!l->nkey) return l;
+    if (!l->nkey && !by_sides(ctx, l)) return l;
     if (e->kind == EX_EXISTS) {
         if (r->grouped) return l;
         l->res = NULL;
@@ -186,8 +216,36 @@ static SubLookup *plan(const EvalCtx *ctx, const Expr *e) {
     return l;
 }
 
+static bool find(EvalCtx *in, SubLookup *l, const uint32_t **pos, size_t *from, size_t *n);
+
+/* … those of all sides, each once. */
+static bool find_sides(EvalCtx *in, SubLookup *l, const uint32_t **pos, size_t *from, size_t *n) {
+    size_t all = 0;
+    *from = 0;
+    for (int i = 0; i < l->nside; i++) {
+        const uint32_t *at;
+        size_t first, m;
+        if (!find(in, &l->side[i], &at, &first, &m)) return false;
+        if (all + m > l->room) {
+            uint32_t *rows = arena_alloc_raw(eval_kept(in), sizeof *rows * 2 * (all + m));
+            if (all) memcpy(rows, l->rows, sizeof *rows * all);
+            l->rows = rows;
+            l->room = 2 * (all + m);
+        }
+        for (size_t j = 0; j < m; j++) l->rows[all++] = at ? at[j] : (uint32_t)(first + j);
+    }
+    u32_sort(l->rows, all);
+    *n = 0;
+    for (size_t i = 0; i < all; i++) {
+        if (!i || l->rows[i] != l->rows[*n - 1]) l->rows[(*n)++] = l->rows[i];
+    }
+    *pos = l->rows;
+    return true;
+}
+
 /* The rows for the current row outside, by position: *pos, or from *from on. */
-static bool find(EvalCtx *in, const SubLookup *l, const uint32_t **pos, size_t *from, size_t *n) {
+static bool find(EvalCtx *in, SubLookup *l, const uint32_t **pos, size_t *from, size_t *n) {
+    if (l->nside) return find_sides(in, l, pos, from, n);
     Value v[KEYS];
     *pos = NULL;
     *from = *n = 0;
@@ -213,7 +271,38 @@ static int before(const SubLookup *l, const Row *r, const Row *best) {
     return 0;
 }
 
+/* Does the row in in->row pass l's terms (but number `but`)? -1: an error. */
+static int passes(EvalCtx *in, const SubLookup *l, int but) {
+    Value v;
+    for (int j = 0; j < l->nrest; j++) {
+        if (j == but) continue;
+        if (!eval_expr(in, l->rest[j], &v)) return -1;
+        if (value_truth(v) != 1) return 0;
+    }
+    return 1;
+}
+
+/* EXISTS: 1 if a side finds a row, 0 if not, -1 an error, 2 it cannot be told so. */
+static int side_exists(EvalCtx *in, SubLookup *l, size_t *looked) {
+    for (int i = 0; i < l->nside; i++) {
+        const uint32_t *pos;
+        size_t from, n;
+        if (!find(in, &l->side[i], &pos, &from, &n)) return 2;
+        for (size_t j = 0; j < n; j++) {
+            const Row *r = l->t->rows.items[pos ? pos[j] : from + j];
+            in->row = r->vals;
+            in->rowid = r->rowid;
+            int ok = passes(in, &l->side[i], -1);
+            if (ok == 1) ok = passes(in, l, l->any);
+            ++*looked;
+            if (ok) return ok;
+        }
+    }
+    return 0;
+}
+
 int sub_lookup(EvalCtx *ctx, const Expr *e, const Value **vals, size_t *n) {
+    static const Value one = {.type = VT_INT, .u.i = 1};
     Select *sub = e->sub;
     if (!sub->ready || sub->ready->of != sub) return 0;
     SubLookup *l = sub->lookup;
@@ -221,7 +310,14 @@ int sub_lookup(EvalCtx *ctx, const Expr *e, const Value **vals, size_t *n) {
     if (!l->ok) return 0;
     EvalCtx in = {.arena = ctx->arena, .keep = ctx->keep, .err = ctx->err, .subquery = ctx->subquery, .db = ctx->db, .parent = ctx, .sel = sub, .scope = sub->ready->sl};
     const uint32_t *pos;
-    size_t from, found;
+    size_t from, found = 0;
+    if (l->nside && !l->res) {
+        const int is = side_exists(&in, l, &found);
+        sub->xspent += 200 + 40 * (int64_t)found;
+        *n = is == 1;
+        *vals = &one;
+        return is == 2 ? 0 : is < 0 ? -1 : 1;
+    }
     if (!find(&in, l, &pos, &from, &found)) return 0;
     AggState st[CALLS];
     if (l->ncall) memset(st, 0, sizeof *st * (size_t)l->ncall);
@@ -234,13 +330,9 @@ int sub_lookup(EvalCtx *ctx, const Expr *e, const Value **vals, size_t *n) {
         const Row *r = l->t->rows.items[pos ? pos[i] : from + i];
         in.row = r->vals;
         in.rowid = r->rowid;
-        Value v;
-        int j = 0;
-        for (; j < l->nrest; j++) {
-            if (!eval_expr(&in, l->rest[j], &v)) return -1;
-            if (value_truth(v) != 1) break;
-        }
-        if (j < l->nrest) continue;
+        const int ok = passes(&in, l, -1);
+        if (ok < 0) return -1;
+        if (!ok) continue;
         if (!l->ncall) {
             const int first = best ? before(l, r, best) : 1;
             if (!first) return 0; /* (which of the two is a matter of the way they are found) */
@@ -255,7 +347,6 @@ int sub_lookup(EvalCtx *ctx, const Expr *e, const Value **vals, size_t *n) {
     }
     sub->xspent += 150 + 40 * (int64_t)found; /* (about as many ns) */
     if (!*n) return 1;
-    static const Value one = {.type = VT_INT, .u.i = 1};
     if (!l->res) *vals = &one;
     if (!l->res) return 1;
     if (best) in.row = best->vals, in.rowid = best->rowid;

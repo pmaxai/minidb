@@ -55,19 +55,22 @@ static void rate(const Plan *p, Loop *l, int from) {
  * leaves a quarter of the table at most. */
 static void add_loop(Plan *p, Loop l) {
     const uint32_t there = l.need | 1u << l.src;
+    uint64_t used = l.terms;
     int drop = 0;
+    for (int i = 0; i < p->nt; i++) {
+        if ((l.terms >> i & 1) && p->t[i].of) used |= 1ull << (p->t[i].of - 1);
+    }
     for (int i = 0; i < p->nt && !l.autos && !p->raw; i++) {
         const Term *t = &p->t[i];
-        if (t->derived || !(t->reads >> l.src & 1) || (t->reads & ~there) || (l.terms >> i & 1)) continue;
+        if (t->derived || !(t->reads >> l.src & 1) || (t->reads & ~there) || (used >> i & 1)) continue;
         l.out -= t->lowers;
         if (t->eq && drop < (t->small ? 10 : 20)) drop = t->small ? 10 : 20;
     }
     if (l.out > p->rows[l.src] - drop && !l.autos) l.out = p->rows[l.src] - drop;
     if (!p->side) {
         jc_add_loop(p, l);
-    } else if (l.terms && !l.autos && (p->side_run < 0 || l.run <= p->side_run)) {
-        if (p->side_run < 0 || l.out < p->side_out) p->side_out = l.out;
-        p->side_run = l.run;
+    } else if (l.terms && !l.autos) {
+        jc_cost_add(p->side, l.need, l.run, l.out);
     }
 }
 
@@ -207,11 +210,11 @@ static bool in_index(const SourceList *sl, int s, const TableKey *k, const Expr 
 
 /* Is w = (or <, ...) between two columns? For SQLite that is two conditions,
  * one for each. BETWEEN is three. */
-static int copies(const Expr *w) {
+static int copies(const Plan *p, const Expr *w) {
     if (w->kind == EX_BETWEEN && !w->negated && !w->rown) return 2;
     if (jc_is_null(w) && w->op == OP_ISNOT) return w->a->kind == EX_COLUMN && !w->a->depth; /* (… also x > NULL) */
     if (w->kind != EX_BINARY || !(w->op == OP_EQ || (w->op >= OP_LT && w->op <= OP_GE))) return 0;
-    return w->a->kind == EX_COLUMN && w->b->kind == EX_COLUMN && !w->a->depth && !w->b->depth;
+    return w->a->kind == EX_COLUMN && w->b->kind == EX_COLUMN && !w->a->depth && !w->b->depth && !jc_is_fixed(p, w->b);
 }
 
 /* L of reading the table's rows while index k is walked: the first
@@ -222,9 +225,9 @@ static int walk_rows(const Plan *p, int s, const TableKey *k) {
     for (int i = 0; i < p->nt && !p->t[i].derived; i++) {
         const Expr *w = p->t[i].w;
         if (!in_index(p->sc->sl, s, k, w)) return n;
-        const int by = p->t[i].eq && !(access_reads(p->sc->sl, w->a) & access_reads(p->sc->sl, w->b)) ? 20 : 1;
+        const int by = p->t[i].eq && !(jc_reads(p, w->a) & jc_reads(p, w->b)) ? 20 : 1;
         n -= by;
-        more += copies(w) * by;
+        more += copies(p, w) * by;
     }
     return n - more;
 }
@@ -336,8 +339,8 @@ void jc_source_loops(Plan *p, int s) {
         const Term *x = &p->t[i];
         for (int side = 0; side < 2 && access_is_equal(x->w) && !x->derived && jc_for_source(p, x, s); side++) {
             const Expr *own = side ? x->w->b : x->w->a, *key = side ? x->w->a : x->w->b;
-            const uint32_t need = access_reads(sc->sl, key);
-            if (access_reads(sc->sl, own) != 1u << s || !need || (need >> s & 1) || !join_hash_usable(own, key)) continue;
+            const uint32_t need = jc_reads(p, key);
+            if (jc_reads(p, own) != 1u << s || !need || (need >> s & 1) || !join_hash_usable(own, key)) continue;
             add_loop(p, (Loop){.src = s, .need = before | need, .terms = 1ull << i, .setup = 2 * N_ROWS + 5, .run = jc_sum(halves, 43), .out = 43, .autos = true, .ours = true});
         }
     }

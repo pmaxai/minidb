@@ -475,6 +475,10 @@ INSERT INTO u (email) VALUES ('ann@X.org');
 - Joins by a range (`JOIN e ON e.at >= s.start AND e.at < s.end`, `o.id
   BETWEEN c.id AND c.id + 3`) read only that range, by rowid or through an
   index; with both bounds one is made for the statement if there is none.
+- Joins by an `OR` of such conditions, or by a list (`JOIN msg m ON
+  m.sender = u.id OR m.receiver = u.id`, `u.id IN (m.sender, m.receiver)`),
+  look up each side; so do correlated subqueries on one table. A side
+  without an index gets a hash table.
 - Every other condition of a join is tested as soon as its tables have a
   row, also `LIKE`, `IN`, `OR`, functions and subqueries.
 - `… UNION ALL … ORDER BY day DESC LIMIT 20` reads the first rows of each
@@ -647,7 +651,8 @@ all, rows tested)`, `VECTOR TOP k: int8 bounds kept m of n rows for
 exact distances`,
 `SEARCH t USING INTEGER PRIMARY KEY (rowid=?)` (or `rowid>?`, `rowid<?`),
 `SEARCH t USING INDEX i (col=?)` (`AUTOMATIC INDEX` for automatic ones,
-`AUTOMATIC HASH INDEX` for a join's hash table,
+`AUTOMATIC HASH INDEX` for a join's hash table, `MULTI-INDEX OR (…)` for
+the sides of an `OR`,
 `sqlite_autoindex_t_N` for `PRIMARY KEY`/`UNIQUE` keys, `FOR IN-LIST`
 for `IN` lists and for `IN (SELECT …)` of a subquery that does not read
 the outer row, whose own lines follow), `LEFT-JOIN SEARCH …`, `SEARCH t USING FTS5 POSTINGS

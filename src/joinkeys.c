@@ -142,7 +142,8 @@ static bool values_fit(Scan *sc, Table *t, const KeyedLevel *x) {
     return !more || !xvals_have(t, x->xp, x->n, more);
 }
 
-KeyedLevel *keyed_level_find(Scan *sc, int k, const Expr *where, int col) {
+/* (alone: a condition that is the only one looked at, NULL: all.) */
+static KeyedLevel *find_level(Scan *sc, int k, const Expr *where, const Expr *alone, int col) {
     const SourceList *sl = sc->sl;
     Table *t = sl->src[k].t;
     if (t->auto_index || t->gen || t->stream) return NULL;
@@ -152,9 +153,9 @@ KeyedLevel *keyed_level_find(Scan *sc, int k, const Expr *where, int col) {
     if (!all && !nxp) return NULL;
     Keys ks;
     ks.n = 0;
-    for (int j = 1; j < sl->n; j++) add_keys(sc, k, access_cond(sc, where, k, j), nxp > 0, &ks);
-    add_keys(sc, k, access_cond(sc, where, k, 0), nxp > 0, &ks);
-    if (!sc->fills[k]) add_keys(sc, k, sc->derived, nxp > 0, &ks);
+    for (int j = 1; j < sl->n && !alone; j++) add_keys(sc, k, access_cond(sc, where, k, j), nxp > 0, &ks);
+    add_keys(sc, k, alone ? alone : access_cond(sc, where, k, 0), nxp > 0, &ks);
+    if (!sc->fills[k] && !alone) add_keys(sc, k, sc->derived, nxp > 0, &ks);
     KeyedLevel best = {.k = NULL};
     int score = col < 0 ? 0 : 4; /* (one column alone is found without this) */
     for (size_t i = 0; i < all && ks.n; i++) {
@@ -166,13 +167,17 @@ KeyedLevel *keyed_level_find(Scan *sc, int k, const Expr *where, int col) {
     for (int i = 0; i < nxp && ks.n; i++) {
         KeyedLevel x = {.xp = &xp[i], .nitems = xp[i].n};
         const int s = usage(sc, k, &ks, &x, xp[i].unique);
-        if (s > score && (!xp[i].where || on_implies(sc, k, where, xp[i].where)) && values_fit(sc, t, &x)) best = x, score = s;
+        if (s > score && (!xp[i].where || !alone) && (!xp[i].where || on_implies(sc, k, where, xp[i].where)) && values_fit(sc, t, &x)) best = x, score = s;
     }
     if (!best.n) return NULL;
     KeyedLevel *p = arena_alloc(sc->ctx->arena, sizeof *p);
     *p = best;
     return p;
 }
+
+KeyedLevel *keyed_level_find(Scan *sc, int k, const Expr *where, int col) { return find_level(sc, k, where, NULL, col); }
+
+KeyedLevel *keyed_level_for(Scan *sc, int k, const Expr *w, int col) { return find_level(sc, k, NULL, w, col); }
 
 /* The value of q now; false if it fails (the condition reports it). */
 static bool value_now(Scan *sc, const Key *q, Value *v) {
@@ -232,7 +237,7 @@ static const char *item_name(const Table *t, const KeyedLevel *p, int j) {
     return p->xp->e[j]->kind == EX_COLUMN ? t->cols[p->xp->e[j]->col].name : "<expr>";
 }
 
-void keyed_level_note(Scan *sc, int k, const KeyedLevel *p, const char *outer) {
+void keyed_level_describe(const Scan *sc, int k, const KeyedLevel *p, char *buf, size_t size) {
     const Source *src = &sc->sl->src[k];
     char ix[160];
     if (p->xp && !p->xp->key) snprintf(ix, sizeof ix, "INDEX %s", p->xp->name);
@@ -241,6 +246,12 @@ void keyed_level_note(Scan *sc, int k, const KeyedLevel *p, const char *outer) {
     for (int i = 0; i < p->n; i++) sb_printf(&sb, "%s%s=?", i ? " AND " : "", item_name(src->t, p, i));
     if (p->lo.e) sb_printf(&sb, " AND %s>?", item_name(src->t, p, p->n));
     if (p->hi.e) sb_printf(&sb, " AND %s<?", item_name(src->t, p, p->n));
-    plan_note(sc->ctx->db, "%sSEARCH %s USING %s (%s)", outer, src->name, ix, sb_cstr(&sb));
+    snprintf(buf, size, "%s (%s)", ix, sb_cstr(&sb));
     sb_free(&sb);
+}
+
+void keyed_level_note(Scan *sc, int k, const KeyedLevel *p, const char *outer) {
+    char how[400];
+    keyed_level_describe(sc, k, p, how, sizeof how);
+    plan_note(sc->ctx->db, "%sSEARCH %s USING %s", outer, sc->sl->src[k].name, how);
 }

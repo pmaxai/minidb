@@ -61,6 +61,7 @@ typedef struct Term {
     int lowers;     /* L: the rows by so much, when no loop uses it */
     bool eq, small; /* = with a column on a side; with a constant from -1 to 1 (thought to hold for more rows) */
     bool derived;   /* follows from others (access_derive) */
+    int of;         /* … from that one alone, which a loop that uses this one has used, too (its number + 1, or 0) */
 } Term;
 
 typedef enum { BY_NOTHING, BY_ROWID, BY_INDEX, BY_ONE_ROW, BY_SIDES } LoopOrder;
@@ -101,13 +102,32 @@ typedef struct Path {
     uint32_t placed;
     int cost, unsorted, rows;
     int sorted; /* leading wanted terms the rows come sorted by; -1: all so far, the rest is open */
-    bool turned; /* … if the outermost table is walked backwards */
+    uint32_t turned; /* … if these levels are walked backwards */
     unsigned char loop[PLANNED];
 } Path;
+
+/* The cheapest ways to go through a side, by the tables they need first. */
+typedef struct Costs {
+    int n;
+    struct Cost {
+        uint32_t need;
+        int run, out;
+    } a[3];
+} Costs;
+void jc_cost_add(Costs *c, uint32_t need, int run, int out);
+
+/* Columns that WHERE or an inner join's ON says equal a constant: SQLite puts
+ * the constant in their place wherever else these name them. */
+typedef struct FixedCols {
+    const Expr *at[16]; /* where it says so */
+    int n;
+    bool blob;          /* one has no affinity: such columns only as a side of a comparison */
+} FixedCols;
 
 typedef struct Plan {
     const Scan *sc;
     int n;
+    FixedCols fixed;
     Term t[TERMS];
     int nt;
     Loop l[LOOPS];
@@ -115,8 +135,7 @@ typedef struct Plan {
     Wanted want;
     int rows[PLANNED]; /* L: the rows of each table (a stored subquery's by what it does, all others N_ROWS) */
     bool raw;          /* conditions that no loop uses drop no rows */
-    bool side;         /* a side of an OR (joinsides.c): of the ways that find rows only the cheapest counts, */
-    int side_run, side_out; /* … L (-1: none yet) */
+    struct Costs *side; /* a side of an OR (joinsides.c): only what the ways that find rows cost counts (NULL: no) */
     bool own;          /* the order of the rows does not show: no need to follow each of SQLite's guesses */
 } Plan;
 
@@ -126,6 +145,12 @@ typedef struct Plan {
 int jc_column(const SourceList *sl, int s, const Expr *e);
 /* The conditions in w's AND chain (outer: a LEFT JOIN's ON). */
 void jc_add_terms(Plan *p, const Expr *w, int outer, bool derived);
+/* … Plan.fixed, before all others. */
+void jc_find_fixed(Plan *p, const Expr *w);
+/* The tables whose columns e, in a condition of WHERE or an inner join, names. */
+uint32_t jc_reads(const Plan *p, const Expr *e);
+/* Is e, the right side of a comparison there, a constant in truth? */
+bool jc_is_fixed(const Plan *p, const Expr *e);
 /* What follows from the ORs and the lists of row values among them, as SQLite sees it (after all others). */
 void jc_more_terms(Plan *p);
 /* May the condition find rows of source s? */
@@ -157,5 +182,8 @@ void jc_source_loops(Plan *p, int s);
 void jc_add_loop(Plan *p, Loop l);
 /* joinsides.c: … and those by all sides of an OR. */
 void jc_side_loops(Plan *p, int s);
+/* … how the rows of such a loop inside a join come once the tables `placed`
+ * have a row; NULL: not known. */
+const struct OrOrder *jc_side_order(const Plan *p, const Loop *l, uint32_t placed);
 
 #endif

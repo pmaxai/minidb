@@ -63,6 +63,11 @@ static bool plain(const Expr *e, bool subs, bool *has_sub) {
     return true;
 }
 
+bool early_plain(const Expr *e) {
+    bool sub = false;
+    return plain(e, false, &sub);
+}
+
 /* Can e be an error for some row? */
 static bool may_fail(const Expr *e) {
     static const char *const names[] = {"json", "vec", "embed", "abs"};

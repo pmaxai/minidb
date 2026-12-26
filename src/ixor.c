@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { SIDES = 1 << 20, SHOWN = 4 };
+enum { SIDES = 1 << 20, SHOWN = 4, LISTED = 16 };
 
 typedef struct Sides {
     Arena *a;
@@ -149,6 +149,17 @@ static bool find_side(Scan *sc, Table *t, const Expr *w, const Terms *ts, int bu
     return false;
 }
 
+/* 5 IN (a, b), a and b columns of the table: a = 5 OR b = 5. */
+static bool list_sides(Arena *a, const Expr *w, Sides *s) {
+    if (w->kind != EX_IN || w->rown || w->negated || w->sub || !narrow_fixed(w->a) || w->nargs > LISTED) return false;
+    const Expr *at[LISTED];
+    const int n = or_sides_of(a, w, at, 0, LISTED);
+    for (int i = 0; i < n; i++) {
+        if (!add_side(s, at[i])) return false;
+    }
+    return n > 0;
+}
+
 bool ix_find_or(Scan *sc, Table *t, const Terms *ts, size_t most, Found *f, const char **how, bool *tested) {
     EvalCtx *ctx = sc->ctx;
     int nxp = -1;
@@ -156,9 +167,9 @@ bool ix_find_or(Scan *sc, Table *t, const Terms *ts, size_t most, Found *f, cons
     for (int i = 0; i < ts->n; i++) {
         const Expr *w = ts->t[i].w;
         const bool list = w->kind == EX_IN && w->rown;
-        if (!list && !(w->kind == EX_BINARY && w->op == OP_OR)) continue;
+        if (w->kind != EX_IN && !(w->kind == EX_BINARY && w->op == OP_OR)) continue;
         Sides sides = {.a = ctx->arena}, *s = &sides;
-        if (!(list ? row_sides(ctx->arena, w, s) : or_sides(w, s))) continue;
+        if (!(list ? row_sides(ctx->arena, w, s) : w->kind == EX_IN ? list_sides(ctx->arena, w, s) : or_sides(w, s))) continue;
         if (nxp < 0) xp = xpaths_of(ctx->db, t, &nxp);
         const Db *db = ctx->db;
         StrBuf text = {0};

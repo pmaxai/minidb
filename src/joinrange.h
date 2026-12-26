@@ -8,6 +8,8 @@
 typedef struct RangeLevel RangeLevel;
 /* From ON and WHERE; NULL: none. All memory is the statement's. */
 RangeLevel *range_level_find(Scan *sc, int k, const Expr *where);
+/* … by the condition w alone. */
+RangeLevel *range_level_for(Scan *sc, int k, const Expr *w);
 /* The bits of the terms that hold for every row it finds (Scan.by_paths). */
 uint32_t range_level_bits(const Scan *sc, const RangeLevel *r);
 /* Rowids with a bound on one side only: many rows a round. */

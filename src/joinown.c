@@ -257,6 +257,37 @@ static void add_way(Own *o, const Expr *mine, const Expr *key, const Expr *w) {
     o->way[o->nways++] = x;
 }
 
+/* … by both sides of an OR, all values of a list, or the best of an AND
+ * (joinor.c). False: not all find rows. */
+static bool way_by(Own *o, int s, const Expr *w, Way *sum) {
+    const bool any = w->kind == EX_BINARY && w->op == OP_OR, all = w->kind == EX_BINARY && w->op == OP_AND;
+    if (any || all) {
+        Way x = {.src = s}, y = {.src = s};
+        const bool a = way_by(o, s, w->a, &x), b = way_by(o, s, w->b, &y);
+        if (any ? !(a && b) : !(a || b)) return false;
+        *sum = !b || (all && a && x.matches <= y.matches) ? x : y;
+        if (any) *sum = (Way){.src = s, .need = x.need | y.need, .matches = x.matches + y.matches, .look = x.look + y.look, .setup = x.setup + y.setup};
+        return true;
+    }
+    const bool in = w->kind == EX_IN && !w->negated && !w->rown && !w->sub;
+    if (!in && !(w->kind == EX_BINARY && w->op == OP_EQ && !w->rown)) return false;
+    const int was = o->nways;
+    for (int i = 0; i < (in ? w->nargs : 1); i++) {
+        const Expr *b = in ? w->args[i] : w->b;
+        const Way *best = NULL;
+        o->nways = was;
+        add_way(o, w->a, b, w);
+        add_way(o, b, w->a, w);
+        for (int j = was; j < o->nways; j++) {
+            if (o->way[j].src == s && (!best || o->way[j].matches < best->matches)) best = &o->way[j];
+        }
+        o->nways = was;
+        if (!best) return false;
+        *sum = (Way){.src = s, .need = sum->need | best->need, .matches = sum->matches + best->matches, .look = sum->look + best->look, .setup = sum->setup + best->setup};
+    }
+    return true;
+}
+
 /* The cost of the loops in the order at[0 .. n), and how many rows come of
  * them. */
 static double cost(const Own *o, const int *at, double *out_rows) {
@@ -438,10 +469,17 @@ bool own_order(Scan *sc, int *ord) {
         for (int s = 0; s < n; s++) {
             if (near_level_needs(sc, s, w)) return false; /* (joinloops.c has a way for them) */
         }
-        if (w->kind != EX_BINARY || w->op != OP_EQ || w->konst) continue;
+        const bool sides = w->kind == EX_IN || (w->kind == EX_BINARY && w->op == OP_OR);
+        if (w->konst || (!sides && (w->kind != EX_BINARY || w->op != OP_EQ))) continue;
         const int was = o.nways;
-        add_way(&o, w->a, w->b, w);
-        add_way(&o, w->b, w->a, w);
+        for (int s = 0; s < n && sides; s++) {
+            Way x = {.src = s};
+            if (way_by(&o, s, w, &x) && o.nways < WAYS) o.way[o.nways++] = x;
+        }
+        if (!sides) {
+            add_way(&o, w->a, w->b, w);
+            add_way(&o, w->b, w->a, w);
+        }
         for (int j = was; j < o.nways; j++) { /* (WHERE finds no rows of a LEFT JOIN's table, its ON none of the others) */
             if (sc->fills[from] ? o.way[j].src != from : sc->fills[o.way[j].src]) o.way[j--] = o.way[--o.nways];
         }

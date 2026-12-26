@@ -71,12 +71,13 @@ static void find(Finding *f, const Expr *w) {
     }
 }
 
-RangeLevel *range_level_find(Scan *sc, int k, const Expr *where) {
+/* (alone: a condition that is the only one looked at, NULL: all.) */
+static RangeLevel *find_level(Scan *sc, int k, const Expr *where, const Expr *alone) {
     Table *t = sc->sl->src[k].t;
     if (t->gen || t->stream || t->rows.len < ROWS_FROM(16)) return NULL;
     Finding f = {.sc = sc, .k = k};
-    for (int j = 1; j < sc->sl->n; j++) find(&f, access_cond(sc, where, k, j));
-    find(&f, access_cond(sc, where, k, 0));
+    for (int j = 1; j < sc->sl->n && !alone; j++) find(&f, access_cond(sc, where, k, j));
+    find(&f, alone ? alone : access_cond(sc, where, k, 0));
     int best = -1, most = 0;
     for (int i = 0; i < f.n; i++) {
         RangeLevel *r = &f.at[i];
@@ -94,6 +95,10 @@ RangeLevel *range_level_find(Scan *sc, int k, const Expr *where) {
     }
     return r;
 }
+
+RangeLevel *range_level_find(Scan *sc, int k, const Expr *where) { return find_level(sc, k, where, NULL); }
+
+RangeLevel *range_level_for(Scan *sc, int k, const Expr *w) { return find_level(sc, k, NULL, w); }
 
 static bool whole(const Bound *b, const Expr *term) { return b->key && b->term == term; }
 

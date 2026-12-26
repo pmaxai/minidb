@@ -106,7 +106,7 @@ static void one_table(Scan *sc, Table *t, const Select *s) {
     sc->picked = false; /* (this index is to stay: scan_order_index) */
     sc->planned = true;
     if (o.how == ROWS_BY_SIDES) {
-        if (o.sides) scan_by_sides(sc, s, o.sides);
+        if (o.sides) scan_by_sides(sc, s, o.sides, where_without(sc->ctx->arena, s->where, o.sides));
         return;
     }
     if (o.how == ROWS_BY_ROWID || o.key->cols[0] == t->ipk) {
@@ -148,10 +148,14 @@ void scan_covering(Scan *sc, const Select *s) {
     if (sc->done || sc->failed || !sl->n || s->from != sc->items) return;
     const int src = sc->ord ? sc->ord[0] : 0; /* the outermost table */
     const TableKey *k = sc->walk;
+    if (sl->n > 1 && sc->sides) {
+        join_by_sides(sc, src, s);
+        return;
+    }
     if (sl->n > 1 && sc->by_key && sc->by_key[src]) k = sc->by_key[src];
     if (sl->n > 1 && k && sc->outer && sc->outer->narrowed && sl->src[src].t->rows.len <= SMALL && k->cols[0] != sl->src[src].t->ipk) { /* (found by an index, but in its order) */
         if (!sc->outer->ix || !rows_in_key_order(sl->src[src].t, k, sc->outer->ix, sc->outer->ix_n)) scan_by_key(sc->outer, k);
-        if (k == sc->walk && sc->walk_back) scan_reverse(sc->outer);
+        if (sc->walk_back) scan_reverse(sc->outer);
         return;
     }
     if (sl->n > 1 && sc->by_rowids && sc->outer && sc->outer->ix && sl->src[src].t->rows.len <= SMALL) scan_by_rowid(sc->outer);
@@ -167,7 +171,7 @@ void scan_covering(Scan *sc, const Select *s) {
     else if (!colidx_range(t, k->cols[0], NULL, false, NULL, false, sc->ctx->arena, &sc->cover_ix, &sc->cover_n) || sc->cover_n != t->rows.len) return;
     sc->cover_n = t->rows.len;
     sc->cover_src = src;
-    sc->rev0 = k == sc->walk && sc->walk_back;
+    sc->rev0 = sc->walk_back;
     sc->outer = NULL; /* (it only had terms on column copies) */
     sc->order_col = k->cols[0]; /* (for EXPLAIN) */
     sc->covering = true;

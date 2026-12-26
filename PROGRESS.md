@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-26 08:49 UTC
+Updated: 2026-12-26 09:58 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (08:49 UTC 26 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (09:58 UTC 26 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,7 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 09:58 UTC (26 Dec) Joins by an OR or a list with columns (joinor.c): each side is looked up by its index, the rowid, a hash table or a range (20,000 × 20,000 rows: `u.y = t.b OR u.id = t.u` 20,843 -> 7 ms, LEFT JOIN 22,282 -> 13, `u.x IN (t.a, t.b)` 4,033 -> 3, users/messages by `u.id IN (m.sender, m.receiver)` 593 -> 0.9; sqlite3 8, 13, 4, 42); joinown.c counts such lookups; correlated subqueries on one table, too (sublookup.c: UPDATE with a count 200 -> 0.6 ms, sqlite3 137; EXISTS 44 -> 5). Order of the rows as SQLite's where nothing sorts them: constants put in the place of equal columns (`u.x = t.a WHERE t.a = 2`), lists out of ORs, ORs over several indexes at every level, loops walked backwards at every level: 590 -> 12 of 3,600 random joins in another order. New tools/probe_join_or.py (in the gate), unittests/sql/or_joins.sql.
 - 08:49 UTC (26 Dec) small tables give the rows of an OR over several indexes in SQLite's order (its MULTI-INDEX OR: side by side,
   joinsides.c; what follows from ORs and lists of row values in the model of its planner: jointerms.c): of 24,000 random
   conditions 2 differ (before: two of three with such an OR). Speed: ORs of more than 256 sides 237 -> 0.5 ms, each side tests
@@ -60,15 +61,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   Speed (300,000 rows): WHERE cust > qty * 100 12 -> 2.7 ms (conditions between columns and expressions on
   the column copies, colexpr.c), (a, b) > (x, y) 18 -> 7, upsert of all rows 181 -> 97 (bound once),
   percentiles 59 -> 27 (selection instead of a sort), replace() 29 -> 21, quiet errors no longer clear 1 KB.
-- 01:49 UTC (26 Dec) speed: correlated subqueries with bounds on a value, several equalities, or
-  ORDER BY … LIMIT 1 are answered from one sort of the inner rows (src/subranges.c, new; 200,000 to 300,000
-  rows, before -> after): sum of the last 30 days per row 193 s -> 0.24 s; count of rows with the same two
-  keys 16.8 -> 0.12; EXISTS (… b.item = a.item AND b.day = a.day AND b.id <> a.id) 2.9 -> 0.10; price valid at
-  a day 0.16 -> 0.024. Sums of reals only where every order of adding rounds alike. LEFT JOIN …
-  WHERE b.id IS NULL stops at the first partner (0.85 -> 0.20). WHERE of a join tests only the terms
-  its lookups leave open (self join by id 38 -> 23 ms). tools/probe_sub_ranges.py, new. Wrong answers
-  fixed: conditions on a UNION, INTERSECT or EXCEPT went into its selects although a column under CAST or
-  + had a collation (SQLite does not then); a IN (SELECT …) on a UNION ALL is tested in each select, too.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

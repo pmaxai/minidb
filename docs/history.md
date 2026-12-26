@@ -1770,6 +1770,15 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 01:49 UTC (26 Dec) speed: correlated subqueries with bounds on a value, several equalities, or
+  ORDER BY … LIMIT 1 are answered from one sort of the inner rows (src/subranges.c, new; 200,000 to 300,000
+  rows, before -> after): sum of the last 30 days per row 193 s -> 0.24 s; count of rows with the same two
+  keys 16.8 -> 0.12; EXISTS (… b.item = a.item AND b.day = a.day AND b.id <> a.id) 2.9 -> 0.10; price valid at
+  a day 0.16 -> 0.024. Sums of reals only where every order of adding rounds alike. LEFT JOIN …
+  WHERE b.id IS NULL stops at the first partner (0.85 -> 0.20). WHERE of a join tests only the terms
+  its lookups leave open (self join by id 38 -> 23 ms). tools/probe_sub_ranges.py, new. Wrong answers
+  fixed: conditions on a UNION, INTERSECT or EXCEPT went into its selects although a column under CAST or
+  + had a collation (SQLite does not then); a IN (SELECT …) on a UNION ALL is tested in each select, too.
 - 00:49 UTC (26 Dec) speed (300,000 rows, before -> after): behind the columns of an index comes the
   rowid, so `b.cust = a.cust AND b.id > a.id` reads only those rows, in lookups, joins and correlated
   subqueries, as SQLite's plan does (the next row by id 1758 -> 594 ms, count of later rows 1703 ->

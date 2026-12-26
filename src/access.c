@@ -5,55 +5,21 @@
  *   indexed column = key                → column index (colindex.h), by all
  *                                         its columns there is one for (joinkeys.h)
  *   any other equality                 → a hash table (hashjoin.h)
+ *   an OR of such                      → one after the other (joinor.c)
  * where key is a constant, an outer query's column, or a column of an
  * earlier level. The key is evaluated each time the level restarts and
  * converted as SQLite's comparison affinity converts it. ON and WHERE are
  * still applied to every row, so a path only skips rows that cannot
  * match; when a path can't be used this round, the level is scanned. */
+#include "access_int.h"
 #include "colcache.h"
 #include "colindex.h"
 #include "labels.h"
-#include "exec_int.h"
-#include "hashjoin.h"
-#include "joinkeys.h"
-#include "joinrange.h"
 #include "util.h"
 #include "vecscan.h"
 
 #include <stdint.h>
 #include <string.h>
-
-typedef enum { LP_SCAN, LP_NEAR, LP_MATCH, LP_RANGE, LP_HASH, LP_INDEX, LP_ROWID } PathKind; /* later = preferred */
-typedef enum { LM_ALL, LM_RANGE, LM_LIST } RoundMode;
-
-struct LevelPath {
-    PathKind kind;
-    int col;                  /* LP_INDEX: column of the level's table */
-    const Expr *key;          /* LP_ROWID / LP_INDEX: the other side of the = */
-    bool to_num, to_text;     /* convert the key as the comparison does */
-    bool nulls;               /* LP_INDEX: … of an IS: a NULL finds the NULLs */
-    const Expr *term;         /* LP_ROWID / LP_INDEX: … of this condition, true for exactly the rows found */
-    KeyedLevel *keyed;        /* LP_INDEX: … by several columns instead */
-    JoinHash *hash;           /* LP_HASH */
-    struct LevelPath *other;  /* LP_INDEX: the key is a constant that many rows have: from the third start on by a hash table */
-    RangeLevel *range;        /* LP_RANGE: rows between two values (joinrange.h) */
-    struct NearLevel *near;   /* LP_NEAR: rows near a vector (vecscan.h) */
-    struct MatchLevel *match; /* LP_MATCH: rows that match a text (exec_int.h; term: exactly those) */
-    uint32_t mask;            /* LP_SCAN, LP_NEAR, LP_RANGE by rowids: terms on this table alone (early_own), tested on all its rows when it starts again */
-    int starts;
-    const uint32_t *own;      /* … the rows that pass, nown of them */
-    size_t nown;
-    int *by, nby;             /* SQLite reads the level through an automatic index: rows come in the order of these columns … */
-    uint32_t *order;          /* … made when the level first starts: every row's position */
-    /* candidates of the level's current round */
-    RoundMode mode;
-    size_t from, to;          /* LM_RANGE: row positions [from, to) */
-    const uint32_t *list;     /* LM_LIST: n row positions */
-    size_t n;
-    uint32_t *sorted;         /* … in the order of Scan.by_key: room for them */
-    const uint32_t *walk;     /* … or all rows */
-    size_t room;
-};
 
 static bool num_aff(int a) {
     return a == AFF_NUMERIC || a == AFF_INTEGER || a == AFF_REAL;
@@ -246,9 +212,11 @@ static void plan_ordered(Scan *sc, int k, const bool *keys, const Expr *where, L
     const LevelPath was = *p;
     memset(p, 0, sizeof *p);
     find_hash(sc, k, where, p);
-    if (p->kind == LP_SCAN && t->rows.len >= 16) { /* (no hash table: leave it as it was) */
+    if (p->kind == LP_SCAN && t->rows.len >= 16) { /* (no hash table: leave it as it was, but for an OR) */
+        struct SidesLevel *sides = was.kind == LP_SCAN ? sides_level_find(sc, k) : NULL;
         *p = was;
-        return;
+        if (!sides) return;
+        *p = (LevelPath){.kind = LP_SIDES, .sides = sides};
     }
     p->by = arena_alloc(sc->ctx->arena, sizeof *p->by * (size_t)(t->ncols + 1));
     for (int c = 0; c < t->ncols; c++) p->by[c] = keys[c]; /* (which others are read is known when all is bound) */
@@ -295,19 +263,47 @@ static void make_order(Scan *sc, int k, LevelPath *p) {
     if (p->hash) join_hash_ordered(p->hash, p->order);
 }
 
-/* Does the path look up one constant by an index, and find more rows than it
- * is worth when a distance or a key can find them? */
-static bool many_found(Scan *sc, int k, const LevelPath *p) {
+bool level_path_for(Scan *sc, int k, const Expr *w, LevelPath *p) {
+    memset(p, 0, sizeof *p);
+    find_terms(sc, k, w, p);
+    if (p->kind != LP_ROWID) {
+        KeyedLevel *by = keyed_level_for(sc, k, w, p->kind == LP_INDEX && colidx_of(sc->sl->src[k].t, p->col) ? p->col : -1);
+        if (by) *p = (LevelPath){.kind = LP_INDEX, .keyed = by};
+    }
+    if (p->kind == LP_SCAN) hash_term(sc, k, w, p);
+    if (p->kind == LP_SCAN && (p->range = range_level_for(sc, k, w)) != NULL) p->kind = LP_RANGE;
+    return p->kind != LP_SCAN;
+}
+
+/* The rows found, in ascending order, as p->order has them. */
+static void by_rank(Scan *sc, int k, LevelPath *p) {
+    const size_t rows = sc->sl->src[k].t->rows.len;
+    if (!p->rank) {
+        p->rank = arena_alloc_raw(sc->ctx->arena, sizeof *p->rank * rows);
+        for (size_t i = 0; i < rows; i++) p->rank[p->order[i]] = (uint32_t)i;
+    }
+    if (p->n > p->room) p->sorted = arena_alloc_raw(sc->ctx->arena, sizeof *p->sorted * (p->room = p->n * 2));
+    for (size_t i = 0; i < p->n; i++) p->sorted[i] = p->rank[p->list[i]];
+    u32_sort(p->sorted, p->n);
+    for (size_t i = 0; i < p->n; i++) p->sorted[i] = p->order[p->sorted[i]];
+    p->list = p->sorted;
+}
+
+/* Does the path look up one constant by an index, and find more rows than
+ * `most`: more than it is worth when something else can find them? */
+static bool finds_more(Scan *sc, int k, const LevelPath *p, size_t most) {
     Table *t = sc->sl->src[k].t;
     Value key;
     const uint32_t *rows;
     size_t n;
-    if (p->kind == LP_INDEX && p->keyed) return keyed_level_fixed(p->keyed) && keyed_level_rows(sc, k, p->keyed, &rows, &n) && n > t->rows.len / 16;
+    if (p->kind == LP_INDEX && p->keyed) return keyed_level_fixed(p->keyed) && keyed_level_rows(sc, k, p->keyed, &rows, &n) && n > most;
     if (p->kind != LP_INDEX || !p->key->konst || !eval_quiet(sc->ctx, p->key, &key) || key.type == VT_NULL) return false;
     if (p->to_num && key.type == VT_TEXT) key = apply_affinity(sc->ctx->arena, key, AFF_NUMERIC);
     else if (p->to_text) key = apply_affinity(sc->ctx->arena, key, AFF_TEXT);
-    return colidx_equal(t, p->col, key, sc->ctx->arena, &rows, &n) && n > t->rows.len / 16;
+    return colidx_equal(t, p->col, key, sc->ctx->arena, &rows, &n) && n > most;
 }
+
+static bool many_found(Scan *sc, int k, const LevelPath *p) { return finds_more(sc, k, p, sc->sl->src[k].t->rows.len / 16); }
 
 static bool ends_early(const Scan *sc) { /* (the first rows by a rowid or an index may be all that is asked for) */
     const Expr *e = sc->sorts_by;
@@ -334,6 +330,16 @@ static void hash_long_texts(Scan *sc, int k, const Expr *where, LevelPath *p) {
     LevelPath h = {.kind = LP_SCAN};
     find_hash(sc, k, where, &h);
     if (h.kind == LP_HASH && h.col == p->col && !h.key->konst) *p = h;
+}
+
+enum { FOUND_FEW = 32 /* rows by a constant: to test an OR on them is faster than to look its sides up */ };
+
+/* Do the sides of an OR find far fewer rows than p, an equality beside it? */
+static bool fewer(const Scan *sc, int k, const struct SidesLevel *sides, const LevelPath *p) {
+    const Table *t = sc->sl->src[k].t;
+    if (t->rows.len < LARGE_TABLE_ROWS || p->keyed || p->col < 0 || p->key->konst) return false;
+    const double found = own_per_key(t, p->col, sc->ctx->arena);
+    return found > FOUND_FEW && sides_level_expected(sc, k, sides) * 4 < found;
 }
 
 void access_plan_join(Scan *sc, const Expr *where) {
@@ -366,6 +372,10 @@ void access_plan_join(Scan *sc, const Expr *where) {
             p->kind = LP_MATCH;
             p->term = match_level_term(p->match);
         }
+        if (!p->by && p->kind != LP_ROWID && p->kind != LP_MATCH) {
+            struct SidesLevel *sides = sides_level_find(sc, k);
+            if (sides && ((sc->or_order && sc->or_order[k]) || p->kind == LP_SCAN || finds_more(sc, k, p, FOUND_FEW) || fewer(sc, k, sides, p))) *p = (LevelPath){.kind = LP_SIDES, .sides = sides};
+        }
         if (!p->by && (p->kind == LP_SCAN || many_found(sc, k, p))) {
             struct NearLevel *near = near_level_find(sc, k, where);
             if (near) *p = (LevelPath){.kind = LP_NEAR, .near = near, .mask = early_own(sc, k)};
@@ -373,7 +383,7 @@ void access_plan_join(Scan *sc, const Expr *where) {
         if (p->kind == LP_SCAN && !p->by && (p->range = range_level_find(sc, k, where)) != NULL) p->kind = LP_RANGE;
         const bool many = p->kind == LP_SCAN || (p->kind == LP_RANGE && range_level_one_side(p->range));
         if (many && !sl->src[k].t->gen && !sl->src[k].t->stream) p->mask = early_own(sc, k);
-        any = any || p->kind != LP_SCAN || p->by || p->mask || (sc->by_key && sc->by_key[k]); /* (in the order of an index that holds all it reads) */
+        any = any || p->kind != LP_SCAN || p->by || p->mask || (sc->by_key && sc->by_key[k]) || (sc->backs >> (k & 31) & 1); /* (in the order of an index that holds all it reads) */
     }
     sc->paths = any ? paths : NULL;
     for (int k = 0; k < sl->n; k++) {
@@ -440,8 +450,7 @@ static void own_few(Scan *sc, int k, LevelPath *p, size_t few) {
     if (p->own) sc->by_lists |= p->mask;
 }
 
-static void find_level_rows(Scan *sc, int k) {
-    LevelPath *p = &sc->paths[k];
+void level_path_rows(Scan *sc, int k, LevelPath *p) {
     Table *t = sc->sl->src[k].t;
     EvalCtx *ctx = sc->ctx;
     if (p->other && ++p->starts > 2) {
@@ -467,6 +476,14 @@ static void find_level_rows(Scan *sc, int k) {
     }
     if (p->kind == LP_HASH) {
         if (join_hash_rows(sc, k, p->hash, &p->list, &p->n)) p->mode = LM_LIST;
+        return;
+    }
+    if (p->kind == LP_SIDES) {
+        if (sides_level_rows(sc, k, p->sides, &p->list, &p->n)) {
+            p->mode = LM_LIST;
+            if (p->order && p->n > 1) by_rank(sc, k, p);
+        }
+        sc->unsure &= ~(1ull << (k & 63)); /* (no condition is known to hold: all are tested) */
         return;
     }
     if (p->kind == LP_NEAR) {
@@ -531,21 +548,32 @@ static void turn_rows(Scan *sc, LevelPath *p) {
     p->list = p->sorted;
 }
 
+static const uint32_t *all_rows(Arena *a, size_t n) {
+    uint32_t *pos = arena_alloc_raw(a, sizeof *pos * (n + 1));
+    for (size_t i = 0; i < n; i++) pos[i] = (uint32_t)i;
+    return pos;
+}
+
 void access_level_start(Scan *sc, int k) {
-    find_level_rows(sc, k);
     LevelPath *p = &sc->paths[k];
-    if (!sc->by_key || !sc->by_key[k] || k == (sc->ord ? sc->ord[0] : 0)) return; /* (the outermost one: scan_covering) */
+    level_path_rows(sc, k, p);
+    const TableKey *key = sc->by_key ? sc->by_key[k] : NULL;
+    const bool back = sc->backs >> (k & 31) & 1;
+    if ((!key && !back) || k == (sc->ord ? sc->ord[0] : 0)) return; /* (the outermost one: scan_covering) */
     const Table *t = sc->sl->src[k].t;
     if (p->mode == LM_LIST && p->n > 1) {
-        order_rows(sc, t, sc->by_key[k], p);
-        if (sc->back_src == 1 + k) turn_rows(sc, p);
-    } else if (p->mode == LM_ALL) {
-        if (!p->walk) p->walk = key_order(sc->ctx->arena, t, sc->by_key[k]);
+        if (key) order_rows(sc, t, key, p);
+    } else if (p->mode == LM_ALL || (p->mode == LM_RANGE && p->to - p->from > 1)) {
+        const size_t from = p->mode == LM_ALL ? 0 : p->from, n = p->mode == LM_ALL ? t->rows.len : p->to - p->from;
+        if (!p->walk) p->walk = key ? key_order(sc->ctx->arena, t, key) : all_rows(sc->ctx->arena, t->rows.len);
+        if (key && p->mode == LM_RANGE) return;
         p->mode = LM_LIST;
-        p->list = p->walk;
-        p->n = t->rows.len;
-        if (sc->back_src == 1 + k) turn_rows(sc, p);
+        p->list = p->walk + from;
+        p->n = n;
+    } else {
+        return;
     }
+    if (back) turn_rows(sc, p);
 }
 
 bool access_level_void(const Scan *sc, int k) {
@@ -590,6 +618,16 @@ const Row *access_level_next(Scan *sc, int k) {
     return i < t->rows.len ? t->rows.items[i] : NULL;
 }
 
+void level_path_describe(const Scan *sc, int k, const LevelPath *p, char *buf, size_t size) {
+    const Table *t = sc->sl->src[k].t;
+    char ix[160];
+    if (p->kind == LP_ROWID || (p->kind == LP_HASH && p->col == t->ncols)) snprintf(buf, size, "rowid=?");
+    else if (p->kind == LP_HASH) snprintf(buf, size, "AUTOMATIC HASH INDEX (%s=?)", p->col < 0 ? "expression" : t->cols[p->col].name);
+    else if (p->kind == LP_RANGE) snprintf(buf, size, "a range");
+    else if (p->keyed) keyed_level_describe(sc, k, p->keyed, buf, size);
+    else colidx_describe(t, p->col, ix, sizeof ix), snprintf(buf, size, "%s (%s=?)", ix, t->cols[p->col].name);
+}
+
 void access_plan_note(Scan *sc) {
     const SourceList *sl = sc->sl;
     for (int level = 0; level < sl->n; level++) {
@@ -609,6 +647,8 @@ void access_plan_note(Scan *sc) {
             plan_note(sc->ctx->db, "%sSEARCH %s USING INTEGER PRIMARY KEY (rowid=?)", outer, src->name);
         } else if (p->kind == LP_RANGE) {
             range_level_note(sc, k, p->range, outer);
+        } else if (p->kind == LP_SIDES) {
+            sides_level_note(sc, k, p->sides, outer);
         } else if (p->kind == LP_MATCH) {
             plan_note(sc->ctx->db, "%sSEARCH %s USING FTS5 POSTINGS (MATCH)", outer, src->name);
         } else if (p->kind == LP_NEAR) {

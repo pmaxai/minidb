@@ -654,10 +654,12 @@ typedef struct Scan {
     uint64_t empty;     /* … levels without rows in their current round (early_start) */
     uint64_t none_wanted; /* … LEFT JOINs of which WHERE wants no row that ON lets through (joinearly.c) */
     bool *fills;        /* joins: source k gives a row of NULLs where nothing matches (LEFT JOIN, FULL) */
+    const struct Expr *sides; /* joins: SQLite goes through the outermost table by the sides of this OR (joinsides.c; NULL: another way) */
+    const struct OrOrder **or_order; /* … and source k, one inside, by those of an OR, so (small tables; NULL: none) */
     const struct TableKey *walk; /* joins: SQLite walks the outermost table in the order of this index (NULL: no index), */
-    bool walk_back;     /* … from its end */
+    bool walk_back;     /* … from its end (also through what an index finds) */
     const struct TableKey **by_key; /* joins: the index SQLite reads source k by, whose order the rows have (small tables; NULL: none; joincost.c) */
-    int back_src;       /* joins: 1 + the source, the innermost, that it reads from the end of that index (0: none) */
+    uint32_t backs;     /* joins: the sources, but the outermost, that it reads from the end of that index, or of their rowids */
     const struct GroupOrder *groups; /* joins: the order of GROUP BY's groups if it is the loops' */
     bool by_rowids;     /* joins: SQLite reads the outermost table by its rowids */
     bool planned;       /* one source: the rows come in the order SQLite plans (covering.c) */
@@ -958,9 +960,26 @@ typedef struct RowOrder {
     const Expr *sides; /* ROWS_BY_SIDES: the OR (joinsides.c) */
 } RowOrder;
 RowOrder access_row_order(Scan *sc, const Expr *where);
-/* joinsides.c: … the rows of sc, a scan of one table, side by side of that OR.
- * False: a condition fails. */
-bool scan_by_sides(Scan *sc, const struct Select *s, const Expr *sides);
+/* joinor.c: the sides of w, an OR, a list too with an equality for each of its
+ * values; how many (more than max: too many). */
+int or_sides_of(Arena *a, const Expr *w, const Expr **at, int n, int max);
+/* joinsides.c: … the rows of sc, a scan of one table, side by side of that OR,
+ * which pass rest, too (NULL: nothing). False: a condition fails. */
+bool scan_by_sides(Scan *sc, const struct Select *s, const Expr *sides, const Expr *rest);
+/* WHERE without that OR (NULL: nothing else). */
+const Expr *where_without(Arena *a, const Expr *where, const Expr *sides);
+/* The sides of an OR that finds a join level's rows, as SQLite goes through
+ * them, and the index in whose order it reads those of each (NULL: rowid). */
+typedef struct OrOrder {
+    const Expr *sides;
+    int n;
+    struct {
+        const Expr *w;
+        const struct TableKey *key;
+    } at[];
+} OrOrder;
+/* … for the outermost table k of a join (Scan.sides). */
+void join_by_sides(Scan *sc, int k, const struct Select *s);
 /* joinplan.c: may the loops run in any order (no RIGHT or FULL JOIN, no
  * item that reads those before it)? */
 bool access_reorders(const Scan *sc);
@@ -1021,6 +1040,9 @@ bool early_look(Scan *sc);
 /* A row of level L is tested on the ONs there: the same for their terms. */
 bool early_tests(Scan *sc, int L);
 uint32_t early_own(const Scan *sc, int k);
+/* Is e made of columns, constants, operators and functions that always give
+ * the same for the same arguments, without subqueries? */
+bool early_plain(const Expr *e);
 const uint32_t *early_list(Scan *sc, int k, uint32_t terms, const uint32_t *order, size_t *n);
 int access_on_passes(Scan *sc, int item);
 /* … for joins that are all inner: a.x = b.y and b.y < 5 give a.x < 5 (Scan.derived). */
