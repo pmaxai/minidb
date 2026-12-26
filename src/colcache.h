@@ -1,7 +1,8 @@
-/* Contiguous copies of numeric columns for filters (area filter_scan,
- * method columns): per row a kind (NULL, integer, real, other) and the
- * number, 9 bytes, so `col op number` terms test a table by reading one
- * small array instead of every row block. Built on first use and kept in
+/* Contiguous copies of columns for filters (area filter_scan, method
+ * columns): per row a kind (NULL, integer, real, text, other) and the
+ * number, or the start of the text, so `col op constant` terms test a
+ * table by reading one or two small arrays instead of every row block.
+ * The values of expressions are kept the same way (computed.h). Built on first use and kept in
  * the table's cache set; rows are matched by position and Row
  * pointer, and each cache holds a reference on its rows (a freed address
  * could come back as another row).
@@ -19,18 +20,28 @@
 #include "ast.h"
 #include "catalog.h"
 
+/* A text by its first 16 bytes: two big-endian numbers, zero-padded, whose
+ * order is the texts' (memcmp); a text of at most 16 bytes that does not
+ * end in a NUL is known by them (whole, then h is 0; one: the first is
+ * enough). Of others h is a hash of parts of the text: texts that differ in
+ * it are not equal. */
+typedef struct TextKey {
+    uint64_t a, b;
+    uint32_t h;
+    bool whole, one;
+} TextKey;
+
 /* `column op constant number` (op = < <= > >= = <>), as vecscan's WHERE
  * fast path and colcache_filter test it: a NULL value fails, a stored
  * value that is not a number is undecided. For colcache_filter also
  * (colcache_terms with texts): a text constant, compared through the
- * texts' first 8 bytes (undecided when those are equal and one of the
- * texts is longer), and IS (OP_EQ) / IS NOT (OP_NE) NULL (k is NULL). */
+ * texts' keys (undecided when those are equal and one of the texts is
+ * longer), and IS (OP_EQ) / IS NOT (OP_NE) NULL (k is NULL). */
 typedef struct NumTerm {
     int col;
     OpKind op;
     Value k;
-    uint64_t prefix; /* a text's first 8 bytes (text_prefix) */
-    bool whole;      /* … and they are all of it (text_whole) */
+    TextKey key; /* a text's */
     const struct ColTree *tree; /* not NULL: a condition of several terms instead (coltree.h) */
 } NumTerm;
 
@@ -58,10 +69,11 @@ size_t colcache_filter_at(Table *t, const NumTerm *nt, int n, const uint32_t *po
 struct ColCache;
 typedef struct ColTest {
     const uint8_t *kind; /* with iv; NULL: every value is an integer */
-    const int64_t *iv;
+    const int64_t *iv, *i2;
+    const uint32_t *th;
     const int8_t *i8;    /* … that fits here (else NULL), as does the constant */
     const int16_t *i16;
-    bool long_text;      /* a text among them is longer than its prefix */
+    bool exact;          /* the texts with the constant's key are all equal to it */
     struct ColCache *of[6]; /* term.tree's columns (TREE_COLS) */
     NumTerm term;
 } ColTest;
@@ -82,11 +94,14 @@ size_t colcache_pass(const ColTests *c, const uint32_t *pos, size_t m, uint32_t 
 
 /* The leading `column op constant` terms of WHERE's AND chain, and those
  * that a tree holds (OR, IN, NOT, BETWEEN …: coltree.h), in the
- * order they are evaluated (at most max); *all: every term is one. A row
+ * order they are evaluated (at most max); *all: every term is one. Other
+ * expressions than columns count once their values have copies (computed.h);
+ * rows: how many rows w is about to be tested for if they have not (0: that
+ * is not known, or few). A row
  * whose leading terms are false never evaluates the rest (AND stops), so
  * skipping it skips nothing; with NULL the rest still runs. */
 struct EvalCtx;
-int colcache_terms(struct EvalCtx *ctx, const Expr *w, const Table *t, NumTerm *out, int max, bool *all);
+int colcache_terms(struct EvalCtx *ctx, const Expr *w, const Table *t, size_t rows, NumTerm *out, int max, bool *all);
 /* The rows at pos (colcache_filter's output) that WHERE keeps: undecided
  * ones are tested in full, *m = how many are left. False on an error
  * (ctx->err is not set). */
@@ -110,8 +125,16 @@ static inline uint64_t text_prefix(const char *s, uint32_t n) {
 #endif
 }
 
-/* The prefix tells the text from every other one of at most 8 bytes. */
-static inline bool text_whole(const char *s, uint32_t n) { return n <= 8 && (n == 0 || s[n - 1] != 0); }
+static inline TextKey text_key(const char *s, uint32_t n) {
+    const bool ends = n == 0 || s[n - 1] != 0;
+    TextKey k = {text_prefix(s, n), n > 8 ? text_prefix(s + 8, n - 8) : 0, 0, ends && n <= 16, ends && n <= 8};
+    if (k.whole) return k;
+    uint64_t h = n; /* (up to 64 bytes from the 17th on, and the last 32: enough for paths and URLs) */
+    for (uint32_t i = 16; i < n && i < 80; i += 8) h = (h ^ text_prefix(s + i, n - i)) * 0x9e3779b97f4a7c15ull, h ^= h >> 32;
+    for (uint32_t i = n > 112 ? n - 32 : n; i < n; i += 8) h = (h ^ text_prefix(s + i, n - i)) * 0x9e3779b97f4a7c15ull, h ^= h >> 32;
+    k.h = (uint32_t)h | 1;
+    return k;
+}
 
 typedef struct ColView {
     const uint8_t *kind;
@@ -182,5 +205,6 @@ bool colcache_view_fresh(Table *t, int col, ColView *v);
 
 struct ColCache;
 void colcache_free_all(struct ColCache *first); /* (a set's list) */
+struct ColCache *colcache_joined(struct ColCache *c, struct ColCache *rest); /* (one with the copy c in front) */
 
 #endif

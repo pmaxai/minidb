@@ -11,7 +11,13 @@
 #include "narrow_int.h"
 
 #if defined(__x86_64__)
+#include <immintrin.h>
 #define AVX2 __attribute__((target("avx2")))
+#ifdef __clang__
+#define AVX512 __attribute__((target("avx512f,avx512bw,avx512vl,avx512dq")))
+#else
+#define AVX512 __attribute__((target("avx512f,avx512bw,avx512vl,avx512dq,prefer-vector-width=512")))
+#endif
 #define HAVE_X86 1
 #endif
 #define INLINE static inline __attribute__((always_inline))
@@ -25,8 +31,7 @@ typedef struct TreeList {
     const uint64_t *bits;   /* … as bits from ints[0] on, if they lie close together (NULL: not) */
     int nreal;
     const double *reals;    /* ascending */
-    const uint64_t *texts;  /* the prefixes, ascending */
-    const bool *whole;      /* … which are all of their text */
+    const TextKey *texts;   /* ascending */
     bool null;              /* a NULL is among them: no other value is known to be none of them */
     bool none;              /* there are no values at all */
 } TreeList;
@@ -68,7 +73,7 @@ static int slot_of(Build *b, int col) {
     return x->ncols++;
 }
 
-static bool own_column(const Build *b, const Expr *e) { return e->kind == EX_COLUMN && e->depth == 0 && e->col >= 0 && e->col < b->t->ncols; }
+static bool own_column(const Build *b, const Expr *e) { return is_copy_column(b->t, e); }
 
 static const TreeNode *leaf(Build *b, NumTerm t, int64_t mod) {
     const int slot = slot_of(b, t.col);
@@ -102,13 +107,10 @@ static int by_real(const void *a, const void *b) {
     const double x = *(const double *)a, y = *(const double *)b;
     return (x > y) - (x < y);
 }
-typedef struct Prefix {
-    uint64_t p;
-    bool whole;
-} Prefix;
-static int by_prefix(const void *a, const void *b) {
-    const uint64_t x = ((const Prefix *)a)->p, y = ((const Prefix *)b)->p;
-    return (x > y) - (x < y);
+static int by_key(const void *a, const void *b) {
+    const TextKey *x = a, *y = b;
+    if (x->a != y->a) return x->a > y->a ? 1 : -1;
+    return x->b != y->b ? (x->b > y->b ? 1 : -1) : (x->h > y->h) - (x->h < y->h);
 }
 
 /* v is an integer, as an INTEGER or a REAL without a fraction. */
@@ -124,7 +126,7 @@ static const TreeNode *list_term(Build *b, const Expr *w) {
     if (!own_column(b, w->a) || w->coll || w->rown) return NULL;
     Value *v;
     int n;
-    if (!narrow_in_list(ctx, w, col_cmp_aff(b->t, w->a->col), INT32_MAX / 2, &v, &n)) return NULL;
+    if (!narrow_in_list(ctx, w, column_cmp_aff(b->t, w->a), INT32_MAX / 2, &v, &n)) return NULL;
     const int slot = slot_of(b, w->a->col);
     TreeNode *x = slot < 0 ? NULL : node_new(b, TN_LIST);
     if (!x) return NULL;
@@ -132,34 +134,31 @@ static const TreeNode *list_term(Build *b, const Expr *w) {
     TreeList *l = &x->list;
     int64_t *ints = arena_alloc_raw(a, sizeof *ints * ((size_t)n + 1));
     double *reals = arena_alloc_raw(a, sizeof *reals * ((size_t)n + 1));
-    Prefix *texts = arena_alloc_raw(a, sizeof *texts * ((size_t)n + 1));
+    TextKey *texts = arena_alloc_raw(a, sizeof *texts * ((size_t)n + 1));
     for (int i = 0; i < n; i++) {
         if (v[i].type == VT_INT || v[i].type == VT_REAL) {
             if (whole_number(v[i], &ints[l->nint])) l->nint++;
             else reals[l->nreal++] = v[i].u.r;
         } else if (v[i].type == VT_TEXT) {
-            texts[l->ntext++] = (Prefix){text_prefix(v[i].u.s, v[i].n), text_whole(v[i].u.s, v[i].n)};
+            texts[l->ntext++] = text_key(v[i].u.s, v[i].n);
         } /* (others: the copies leave such values undecided) */
     }
     ints_sort(ints, (size_t)l->nint);
     qsort(reals, (size_t)l->nreal, sizeof *reals, by_real);
-    qsort(texts, (size_t)l->ntext, sizeof *texts, by_prefix);
-    uint64_t *p = arena_alloc_raw(a, sizeof *p * ((size_t)l->ntext + 1));
-    bool *whole = arena_alloc_raw(a, (size_t)l->ntext + 1);
+    qsort(texts, (size_t)l->ntext, sizeof *texts, by_key);
     int m = 0;
-    for (int i = 0; i < l->ntext; i++) { /* (each once; one that is not whole leaves its prefix undecided) */
-        if (m && p[m - 1] == texts[i].p) {
-            whole[m - 1] = whole[m - 1] && texts[i].whole;
-            continue;
+    for (int i = 0; i < l->ntext; i++) { /* (each once; one that is not whole leaves its key undecided) */
+        if (m && by_key(&texts[m - 1], &texts[i]) == 0) {
+            texts[m - 1].whole = texts[m - 1].whole && texts[i].whole;
+            texts[m - 1].one = texts[m - 1].one && texts[i].one;
+        } else {
+            texts[m++] = texts[i];
         }
-        p[m] = texts[i].p;
-        whole[m++] = texts[i].whole;
     }
     l->ntext = m;
     l->ints = ints;
     l->reals = reals;
-    l->texts = p;
-    l->whole = whole;
+    l->texts = texts;
     const uint64_t span = l->nint ? (uint64_t)ints[l->nint - 1] - (uint64_t)ints[0] : 0;
     if (l->nint > LIST_FEW && span < BITS_MOST && span < (uint64_t)l->nint * 4096) {
         uint64_t *bits = arena_alloc(a, (size_t)(span / 64 + 1) * 8);
@@ -215,7 +214,7 @@ static const TreeNode *coalesce_term(Build *b, const Expr *w) {
     one.a = f->args[1];
     if (!eval_quiet(b->ctx, w->b, &k) || !eval_quiet(b->ctx, &one, &x)) return NULL;
     /* (the function's value has no affinity, the column has) */
-    const bool text = col_cmp_aff(b->t, c->col) == AFF_TEXT;
+    const bool text = column_cmp_aff(b->t, c) == AFF_TEXT;
     if (text ? k.type != VT_TEXT : k.type != VT_INT && k.type != VT_REAL) return NULL;
     one.a = (Expr *)c;
     NumTerm t;
@@ -272,7 +271,7 @@ static const TreeNode *node_of(Build *b, const Expr *w) {
         return n && w->negated ? not_of(b, n) : n;
     }
     if (own_column(b, w)) { /* (a truth value) */
-        if (col_cmp_aff(b->t, w->col) == AFF_TEXT) return NULL;
+        if (column_cmp_aff(b->t, w) == AFF_TEXT) return NULL;
         return leaf(b, (NumTerm){.col = w->col, .op = OP_NE, .k = v_int(0)}, 0);
     }
     NumTerm t;
@@ -288,6 +287,23 @@ const ColTree *coltree_of(EvalCtx *ctx, const Expr *w, const Table *t) {
     x->root = node_of(&b, w);
     return x->root ? x : NULL;
 }
+
+static bool node_key(const ColTree *x, const TreeNode *n, TermKey *k) {
+    const int64_t kind[2] = {n->kind, n->mod};
+    if (!key_add(k, kind, sizeof kind)) return false;
+    if (n->kind == TN_TERM) return term_key(&n->t, k);
+    if (n->kind != TN_LIST) return node_key(x, n->a, k) && (!n->b || node_key(x, n->b, k));
+    const TreeList *l = &n->list;
+    const int64_t head[6] = {x->cols[n->slot], l->nint, l->nreal, l->ntext, l->null, l->none};
+    for (int i = 0; i < l->ntext; i++) {
+        if (!l->texts[i].whole) return false;
+        const uint64_t two[2] = {l->texts[i].a, l->texts[i].b};
+        if (!key_add(k, two, sizeof two)) return false;
+    }
+    return key_add(k, head, sizeof head) && key_add(k, l->ints, sizeof *l->ints * (size_t)l->nint) && key_add(k, l->reals, sizeof *l->reals * (size_t)l->nreal);
+}
+
+bool coltree_key(const ColTree *x, TermKey *k) { return node_key(x, x->root, k); }
 
 /* ---- one row ---- */
 
@@ -314,14 +330,17 @@ static Value number_at(uint8_t kind, int64_t iv) {
 static int term_at(const TreeNode *n, const ColCache *c, size_t i) {
     const NumTerm *t = &n->t;
     const uint8_t k = c->kind[i];
-    if (t->k.type == VT_NULL) return (k == 0) == (t->op == OP_EQ);
+    if (t->k.type == VT_NULL) return k == CC_UNKNOWN ? -1 : (k == 0) == (t->op == OP_EQ);
     if (k == 0) return ROW_NULL;
     if (n->mod) return k == 1 ? op_holds(t->op, value_compare(v_int(c->iv[i] % n->mod), t->k)) : -1;
     if (t->k.type == VT_TEXT) {
         if (k != 4) return -1;
-        const uint64_t p = (uint64_t)c->iv[i];
-        if (p != t->prefix) return op_holds(t->op, p < t->prefix ? -1 : 1);
-        return t->whole && !has_long_text(c) ? op_holds(t->op, 0) : -1;
+        if (t->op == OP_EQ || t->op == OP_NE) {
+            const int same = text_equals(c, i, &t->key);
+            return same < 0 ? -1 : same == (t->op == OP_EQ);
+        }
+        const int side = text_against(c, i, &t->key);
+        return side == 2 ? -1 : op_holds(t->op, side);
     }
     return k >= 3 ? -1 : op_holds(t->op, value_compare(number_at(k, c->iv[i]), t->k));
 }
@@ -346,16 +365,17 @@ static int list_at(const TreeNode *n, const ColCache *c, size_t i) {
     const uint8_t k = c->kind[i];
     if (l->none) return 0;
     if (k == 0) return ROW_NULL;
-    if (k == 3) return -1;
+    if (k == 3 || k == CC_UNKNOWN) return -1;
     if (k == 4) {
-        const uint64_t p = (uint64_t)c->iv[i];
+        const TextKey x = {.a = (uint64_t)c->iv[i], .b = c->i2 ? (uint64_t)c->i2[i] : 0, .h = c->i2 ? c->th[i] : 0};
         int lo = 0, hi = l->ntext;
         while (lo < hi) {
             const int mid = (lo + hi) / 2;
-            if (l->texts[mid] < p) lo = mid + 1;
+            if (by_key(&l->texts[mid], &x) < 0) lo = mid + 1;
             else hi = mid;
         }
-        if (lo < l->ntext && l->texts[lo] == p) return l->whole[lo] && !has_long_text(c) ? 1 : -1;
+        const int same = lo < l->ntext ? text_equals(c, i, &l->texts[lo]) : 0;
+        if (same) return same;
     } else {
         const Value v = number_at(k, c->iv[i]);
         int64_t x;
@@ -439,11 +459,12 @@ INLINE void only_kind(const uint8_t *restrict kind, size_t n, uint8_t want, Mask
     }
 }
 
-INLINE void texts_against(const uint8_t *restrict kind, const uint64_t *restrict v, size_t n, const NumTerm *t, bool exact, Masks *restrict m) {
+INLINE void texts_against(const uint8_t *restrict kind, const uint64_t *restrict v, const uint64_t *restrict w, const uint32_t *restrict h, size_t n, const NumTerm *t, bool exact, Masks *restrict m) {
     const uint8_t less = op_holds(t->op, -1), more = op_holds(t->op, 1), same = exact && op_holds(t->op, 0), open = !exact;
-    const uint64_t k = t->prefix;
+    const uint64_t a = t->key.a, b = t->key.b;
     for (size_t i = 0; i < n; i++) {
-        const uint8_t text = kind[i] == 4, lt = v[i] < k, eq = v[i] == k, gt = v[i] > k;
+        const uint64_t x = w ? w[i] : b;
+        const uint8_t text = kind[i] == 4, eq = (v[i] == a) & (x == b) & (!h || h[i] == t->key.h), lt = (v[i] < a) | ((v[i] == a) & (x < b)), gt = (lt | eq) ^ 1;
         const uint8_t yes = (uint8_t)((lt & less) | (gt & more) | (eq & same)), left = eq & open;
         m->t[i] = text & yes;
         m->u[i] = (uint8_t)((text & left) | ((kind[i] != 0) & (text ^ 1)));
@@ -503,12 +524,15 @@ INLINE void term_block(const TreeNode *n, const ColCache *c, size_t lo, size_t r
     if (t->k.type == VT_NULL) {
         const uint8_t is = t->op == OP_EQ;
         for (size_t i = 0; i < rows; i++) {
-            m->t[i] = (uint8_t)((kind[i] == 0) ^ is ^ 1);
-            m->f[i] = m->t[i] ^ 1;
-            m->u[i] = 0;
+            const uint8_t open = kind[i] == CC_UNKNOWN;
+            m->t[i] = (uint8_t)(((kind[i] == 0) ^ is ^ 1) & (open ^ 1));
+            m->f[i] = (uint8_t)((m->t[i] | open) ^ 1);
+            m->u[i] = open;
         }
     } else if (t->k.type == VT_TEXT) {
-        texts_against(kind, (const uint64_t *)iv, rows, t, t->whole && !has_long_text(c), m);
+        const uint64_t *second = c->i2 ? (const uint64_t *)c->i2 + lo : NULL;
+        if (second && (t->op == OP_EQ || t->op == OP_NE)) texts_against(kind, (const uint64_t *)iv, second, c->th + lo, rows, t, t->key.whole, m);
+        else texts_against(kind, (const uint64_t *)iv, second, NULL, rows, t, texts_exact(c, &t->key), m);
     } else if (n->mod && as_int(t->k, &k)) {
         int64_t rest[CC_B];
         remainders(iv, rows, n->mod, rest);
@@ -532,63 +556,103 @@ INLINE void term_block(const TreeNode *n, const ColCache *c, size_t lo, size_t r
     }
 }
 
+/* Which of n integers (kind 1; all: they are all of it) the list has. */
+INLINE void ints_listed(const TreeList *l, const uint8_t *restrict kind, const int64_t *restrict iv, const int16_t *restrict shorts, bool all, size_t n, uint8_t *restrict yes) {
+    memset(yes, 0, n);
+    if (l->bits) {
+        const uint64_t least = (uint64_t)l->ints[0], span = (uint64_t)l->ints[l->nint - 1] - least;
+        for (size_t i = 0; i < n; i++) {
+            const uint64_t at = (uint64_t)iv[i] - least;
+            yes[i] = at <= span && (l->bits[at / 64] >> (at % 64) & 1);
+        }
+    } else if (l->nint <= LIST_FEW) {
+        for (int j = 0; j < l->nint; j++) {
+            const int64_t x = l->ints[j];
+            if (shorts && x >= INT16_MIN && x <= INT16_MAX) {
+                const int16_t k = (int16_t)x;
+                for (size_t i = 0; i < n; i++) yes[i] |= shorts[i] == k;
+            } else if (!shorts) {
+                for (size_t i = 0; i < n; i++) yes[i] |= iv[i] == x;
+            }
+        }
+    } else {
+        for (size_t i = 0; i < n; i++) yes[i] = has_int(l, iv[i]);
+    }
+    for (size_t i = 0; i < n && !all; i++) yes[i] &= kind[i] == 1;
+}
+
+INLINE void reals_listed(const double *k, int nk, const uint8_t *restrict kind, const int64_t *restrict iv, size_t n, uint8_t *restrict yes) {
+    memset(yes, 0, n);
+    for (int j = 0; j < nk; j++) {
+        const double x = k[j];
+        for (size_t i = 0; i < n; i++) {
+            double v;
+            memcpy(&v, iv + i, sizeof v);
+            yes[i] |= v == x;
+        }
+    }
+    for (size_t i = 0; i < n; i++) yes[i] &= kind[i] == 2;
+}
+
+/* Which texts the list has: in t those it has, in u those to be looked at. */
+INLINE void texts_listed(const TreeList *l, const ColCache *c, size_t lo, size_t n, Masks *m) {
+    const uint64_t *restrict v = (const uint64_t *)c->iv + lo, *restrict w = c->i2 ? (const uint64_t *)c->i2 + lo : NULL;
+    const uint32_t *restrict h = c->i2 ? c->th + lo : NULL;
+    memset(m->t, 0, n);
+    memset(m->u, 0, n);
+    for (int j = 0; j < l->ntext; j++) {
+        const uint64_t a = l->texts[j].a, b = l->texts[j].b;
+        const uint32_t also = l->texts[j].h;
+        uint8_t *restrict to = (w ? l->texts[j].whole : texts_exact(c, &l->texts[j])) ? m->t : m->u;
+        if (w) {
+            for (size_t i = 0; i < n; i++) to[i] |= (v[i] == a) & (w[i] == b) & (h[i] == also);
+        } else {
+            for (size_t i = 0; i < n; i++) to[i] |= v[i] == a;
+        }
+    }
+    const uint8_t *restrict kind = c->kind + lo;
+    for (size_t i = 0; i < n; i++) m->t[i] &= kind[i] == 4;
+    for (size_t i = 0; i < n; i++) m->u[i] &= kind[i] == 4;
+}
+
 INLINE void list_block(const TreeNode *n, const ColCache *c, size_t lo, size_t rows, Masks *m) {
     const TreeList *l = &n->list;
     const uint8_t *restrict kind = c->kind + lo;
     const int64_t *restrict iv = c->iv + lo;
-    const bool ints = c->bnonint[lo / CC_B] == 0;
+    const size_t b = lo / CC_B;
     const uint8_t rest = !l->null; /* (one that is none of them: false, or NULL) */
-    if (l->none || !(ints || kind[0] == 4)) {
+    double reals[LIST_FEW];
+    int nreal = 0;
+    size_t first = 0;
+    while (first < rows && kind[first] == 0) first++;
+    uint8_t main = first < rows ? kind[first] : 1; /* the kind of most values: all rows at once, others one by one */
+    if (main == 2 && l->nint + l->nreal <= LIST_FEW) {
+        for (int j = 0; j < l->nreal; j++) reals[nreal++] = l->reals[j];
+        for (int j = 0; j < l->nint && main; j++) main = as_real(v_int(l->ints[j]), &reals[nreal++]) ? 2 : 0;
+    } else if (main == 2 || (main == 4 && l->ntext > LIST_FEW) || main == 3 || main == CC_UNKNOWN) {
+        main = 0;
+    }
+    if (l->none || !main) {
         rows_one_by_one(n, c, lo, rows, 0, m);
         return;
     }
-    if (ints) {
-        memset(m->t, 0, rows);
+    if (main == 4) {
+        texts_listed(l, c, lo, rows, m);
+    } else {
         memset(m->u, 0, rows);
-        if (l->bits) {
-            const uint64_t least = (uint64_t)l->ints[0], span = (uint64_t)l->ints[l->nint - 1] - least;
-            for (size_t i = 0; i < rows; i++) {
-                const uint64_t at = (uint64_t)iv[i] - least;
-                m->t[i] = at <= span && (l->bits[at / 64] >> (at % 64) & 1);
-            }
-        } else if (l->nint <= LIST_FEW) {
-            const bool shorts = c->bmed[lo / CC_B];
-            for (int j = 0; j < l->nint; j++) {
-                const int64_t x = l->ints[j];
-                if (shorts && x >= INT16_MIN && x <= INT16_MAX) {
-                    const int16_t *restrict v = c->i16 + lo, k = (int16_t)x;
-                    for (size_t i = 0; i < rows; i++) m->t[i] |= v[i] == k;
-                } else if (!shorts) {
-                    for (size_t i = 0; i < rows; i++) m->t[i] |= iv[i] == x;
-                }
-            }
-        } else {
-            for (size_t i = 0; i < rows; i++) m->t[i] = has_int(l, iv[i]);
-        }
+        if (main == 1) ints_listed(l, kind, iv, c->bmed[b] ? c->i16 + lo : NULL, c->bnonint[b] == 0, rows, m->t);
+        else reals_listed(reals, nreal, kind, iv, rows, m->t);
+    }
+    if (main == 1 && c->bnonint[b] == 0) {
         for (size_t i = 0; i < rows; i++) m->f[i] = (m->t[i] ^ 1) & rest;
         return;
     }
-    if (l->ntext > LIST_FEW) {
-        rows_one_by_one(n, c, lo, rows, 0, m);
-        return;
+    uint8_t others = 0;
+    for (size_t i = 0; i < rows; i++) m->f[i] = (uint8_t)((m->t[i] ^ 1) & (m->u[i] ^ 1) & (kind[i] == main) & rest);
+    for (size_t i = 0; i < rows; i++) others |= (kind[i] != 0) & (kind[i] != main);
+    for (uint8_t k = 1; others && k <= CC_UNKNOWN; k++) {
+        if (k != main) rows_one_by_one(n, c, lo, rows, k, m);
     }
-    memset(m->t, 0, rows);
-    memset(m->u, 0, rows);
-    const bool longer = has_long_text(c);
-    for (int j = 0; j < l->ntext; j++) {
-        const uint64_t p = l->texts[j];
-        uint8_t *restrict to = l->whole[j] && !longer ? m->t : m->u;
-        for (size_t i = 0; i < rows; i++) to[i] |= (uint64_t)iv[i] == p;
-    }
-    bool others = false;
-    for (size_t i = 0; i < rows; i++) {
-        const uint8_t is = kind[i] == 4;
-        m->t[i] &= is;
-        m->u[i] &= is;
-        m->f[i] = (uint8_t)((m->t[i] ^ 1) & (m->u[i] ^ 1) & is & rest);
-        others |= (kind[i] != 0) & (is ^ 1);
-    }
-    for (uint8_t k = 1; others && k < 4; k++) rows_one_by_one(n, c, lo, rows, k, m);
 }
 
 _Static_assert(sizeof((ColTest *)0)->of / sizeof(struct ColCache *) == TREE_COLS, "ColTest.of holds a tree's columns");
@@ -603,7 +667,15 @@ AVX2 static void leaf_avx2(const TreeNode *n, const ColCache *c, size_t lo, size
     if (n->kind == TN_TERM) term_block(n, c, lo, rows, m);
     else list_block(n, c, lo, rows, m);
 }
-static LeafFn leaf_fn(void) { return __builtin_cpu_supports("avx2") ? leaf_avx2 : leaf_plain; }
+AVX512 static void leaf_avx512(const TreeNode *n, const ColCache *c, size_t lo, size_t rows, Masks *m) {
+    if (n->kind == TN_TERM) term_block(n, c, lo, rows, m);
+    else list_block(n, c, lo, rows, m);
+}
+static bool has_avx512(void) { return __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("avx512dq"); }
+static LeafFn leaf_fn(void) {
+    if (has_avx512()) return leaf_avx512;
+    return __builtin_cpu_supports("avx2") ? leaf_avx2 : leaf_plain;
+}
 #else
 static LeafFn leaf_fn(void) { return leaf_plain; }
 #endif
@@ -636,6 +708,43 @@ static void node_block(const TreeNode *n, ColCache *const *cs, size_t lo, size_t
     }
 }
 
+/* The rows lo … that are true or undecided. */
+typedef size_t (*PickFn)(const Masks *m, size_t lo, size_t rows, uint32_t *out);
+INLINE size_t pick_from(const Masks *m, size_t from, size_t lo, size_t rows, uint32_t *out) {
+    size_t o = 0;
+    for (size_t at = from; at < rows; at += 8) {
+        uint64_t t = 0, u = 0;
+        const size_t n = rows - at < 8 ? rows - at : 8;
+        memcpy(&t, m->t + at, n);
+        memcpy(&u, m->u + at, n);
+        if (!(t | u)) continue;
+        for (size_t i = at; i < at + n; i++) {
+            out[o] = (uint32_t)(lo + i) | (m->u[i] ? CC_UNDECIDED : 0);
+            o += m->t[i] | m->u[i];
+        }
+    }
+    return o;
+}
+static size_t pick_plain(const Masks *m, size_t lo, size_t rows, uint32_t *out) { return pick_from(m, 0, lo, rows, out); }
+#ifdef HAVE_X86
+AVX512 static size_t pick_avx512(const Masks *m, size_t lo, size_t rows, uint32_t *out) {
+    const __m512i step = _mm512_set1_epi32(16), flag = _mm512_set1_epi32((int)CC_UNDECIDED);
+    __m512i at = _mm512_add_epi32(_mm512_set1_epi32((int)lo), _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15));
+    size_t o = 0, i = 0;
+    for (; i + 16 <= rows; i += 16, at = _mm512_add_epi32(at, step)) {
+        const __m128i t = _mm_loadu_si128((const __m128i *)(m->t + i)), u = _mm_loadu_si128((const __m128i *)(m->u + i));
+        const __mmask16 open = _mm_test_epi8_mask(u, u), any = open | _mm_test_epi8_mask(t, t);
+        if (!any) continue;
+        _mm512_storeu_si512(out + o, _mm512_maskz_compress_epi32(any, _mm512_mask_or_epi32(at, open, at, flag)));
+        o += (size_t)__builtin_popcount(any);
+    }
+    return o + pick_from(m, i, lo, rows, out + o);
+}
+static PickFn pick_fn(void) { return has_avx512() ? pick_avx512 : pick_plain; }
+#else
+static PickFn pick_fn(void) { return pick_plain; }
+#endif
+
 size_t coltree_filter(const ColTree *x, ColCache *const *cs, size_t lo, size_t hi, bool nulls, uint32_t *out) {
     Masks m;
     const size_t rows = hi - lo;
@@ -643,19 +752,7 @@ size_t coltree_filter(const ColTree *x, ColCache *const *cs, size_t lo, size_t h
     if (nulls) { /* (neither true nor false: to be looked at) */
         for (size_t i = 0; i < rows; i++) m.u[i] = (uint8_t)((m.t[i] | m.f[i]) ^ 1);
     }
-    size_t o = 0;
-    for (size_t at = 0; at < rows; at += 8) {
-        uint64_t t = 0, u = 0;
-        const size_t n = rows - at < 8 ? rows - at : 8;
-        memcpy(&t, m.t + at, n);
-        memcpy(&u, m.u + at, n);
-        if (!(t | u)) continue;
-        for (size_t i = at; i < at + n; i++) {
-            out[o] = (uint32_t)(lo + i) | (m.u[i] ? CC_UNDECIDED : 0);
-            o += m.t[i] | m.u[i];
-        }
-    }
-    return o;
+    return pick_fn()(&m, lo, rows, out);
 }
 
 bool coltree_masks(const ColTree *x, ColCache *const *cs, size_t lo, size_t rows, uint8_t *yes, uint8_t *no, uint8_t *open) {

@@ -254,6 +254,10 @@ static bool many_kept(EvalCtx *ctx, const Table *t, IndexFilter *f) {
     return kept * n >= (size_t)MANY * 500;
 }
 
+/* The i-th row of a sample of n: spread over all, but in no step that a
+ * condition such as id % 100 = 7 could go along with. */
+static uint32_t sample_at(size_t i, size_t n) { return (uint32_t)(((uint64_t)(uint32_t)(i * 2654435761u) * n) >> 32); }
+
 /* With a filter, an index search tests about 1/share times as many rows to
  * find k that pass; where they are asked one by one, the filter-first scan
  * below is faster from below ~5% kept (estimated on 128 rows spread over
@@ -268,7 +272,7 @@ static bool index_pays(EvalCtx *ctx, Table *t, int col, int metric, const Expr *
     if (colcache_on() && vindex_find(ctx->db, t, col, metric == 1, &name, &method) &&
         (vector_recall() < 1 ? strcmp(method, "ivf_est") == 0 || strcmp(method, "ivf_rank") == 0
                              : strncmp(method, "ivf", 3) == 0)) {
-        f->n = colcache_terms(ctx, where, t, f->nt, 8, &f->all);
+        f->n = colcache_terms(ctx, where, t, 0, f->nt, 8, &f->all);
         if (f->n && colcache_worth(t, f->nt, f->n, 0)) filter_copies(t, f);
     }
     if (f->tests && f->all) return many_kept(ctx, t, f);
@@ -280,7 +284,7 @@ static bool index_pays(EvalCtx *ctx, Table *t, int col, int metric, const Expr *
     bool ok = true;
     for (size_t i = 0; i < SAMPLE && ok; i++) {
         bool err = false;
-        kept += keep_row(&kc, (uint32_t)(i * n / SAMPLE), &err);
+        kept += keep_row(&kc, sample_at(i, n), &err);
         ok = !err;
     }
     ctx->row = row0;
@@ -319,14 +323,14 @@ bool scan_vec_late(Scan *sc, const Expr *where, const Expr *e, const Expr **own,
     const Expr *rest = without_not_null(ctx, where, col, &gone);
     if (!rest) return false;
     NumTerm nt[8];
-    if (colcache_on()) (void)colcache_terms(ctx, rest, t, nt, 8, &all);
+    if (colcache_on()) (void)colcache_terms(ctx, rest, t, 0, nt, 8, &all);
     if (all) return false; /* (quick to test) */
     KeepCtx kc = {ctx, t, rest, 0};
     const Value *row0 = ctx->row;
     const int64_t rowid0 = ctx->rowid;
     size_t kept = 0;
     bool err = false;
-    for (size_t i = 0; i < SAMPLE && !err; i++) kept += keep_row(&kc, (uint32_t)(i * t->rows.len / SAMPLE), &err);
+    for (size_t i = 0; i < SAMPLE && !err; i++) kept += keep_row(&kc, sample_at(i, t->rows.len), &err);
     ctx->row = row0;
     ctx->rowid = rowid0;
     *share = (double)kept / SAMPLE;
@@ -417,7 +421,7 @@ static bool vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int 
          * copies too, before each member's int8 bound (made here only once
          * the index was chosen, so the choice stays as it was) */
         if (where && !f.tests && colcache_on() && vector_recall() >= 1 && indexed && strncmp(how_found, "ivf", 3) == 0) {
-            f.n = colcache_terms(ctx, where, src->t, f.nt, 8, &f.all);
+            f.n = colcache_terms(ctx, where, src->t, 0, f.nt, 8, &f.all);
             if (f.n && colcache_worth(src->t, f.nt, f.n, 0)) filter_copies(src->t, &f);
         }
         KeepCtx kc = {ctx, t, where, f.asked};
@@ -488,7 +492,7 @@ static bool vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int 
     /* filter_scan columns: the terms read contiguous column copies; only
      * rows those cannot decide, or other terms, get WHERE in full */
     bool all_num = false;
-    const int ncc = where && !sc->ix && colcache_on() ? colcache_terms(ctx, where, t, nt, 8, &all_num) : 0;
+    const int ncc = where && !sc->ix && colcache_on() ? colcache_terms(ctx, where, t, n, nt, 8, &all_num) : 0;
     size_t cm = ncc ? colcache_filter(src->t, nt, ncc, first, first + n, !all_num, pos) : (size_t)-1;
     if (cm == (size_t)-1 && where && !num_terms(ctx, where, t, nt, &nnum, 8)) nnum = 0;
     if (cm != (size_t)-1) {

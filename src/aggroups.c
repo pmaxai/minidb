@@ -4,6 +4,7 @@
 #include <stdlib.h>
 
 #include "aggstep.h"
+#include "computed.h"
 #include "groupkeys.h"
 
 /* GROUP BY's key from the copy of column col: the value (op 0), or
@@ -77,7 +78,7 @@ static bool agg_pass_any(const Pass *p, AggKind kind, int i, bool track, Expr *c
 }
 
 /* The value of key k in row at. */
-static Value key_value(const GroupKey *k, const Table *t, size_t at) {
+static Value key_value(const GroupKey *k, const Table *t, size_t at, Arena *a) {
     switch (k->v.kind[at]) {
     case 0: return v_null();
     case 1: return v_int(group_key_int(k, k->v.iv[at]));
@@ -86,7 +87,13 @@ static Value key_value(const GroupKey *k, const Table *t, size_t at) {
         memcpy(&d, &k->v.iv[at], sizeof d);
         return v_real(d);
     }
-    default: return t->rows.items[at]->vals[k->col];
+    default: {
+        if (k->col < COMPUTED) return t->rows.items[at]->vals[k->col];
+        char *s = arena_alloc(a, 9); /* (a text that its key has all of) */
+        uint32_t n = 0;
+        for (uint64_t p = (uint64_t)k->v.iv[at]; n < 8 && p; p <<= 8) s[n++] = (char)(p >> 56);
+        return v_text(s, n);
+    }
     }
 }
 
@@ -127,7 +134,7 @@ bool group_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggK
     for (size_t j = 0; j < g.n; j++) {
         const size_t at = ix ? ix[lo + g.first[j]] : lo + g.first[j];
         out->row[j] = at;
-        for (int k = 0; k < nk; k++) out->keys[j * (size_t)nk + (size_t)k] = key_value(&key[k], t, at);
+        for (int k = 0; k < nk; k++) out->keys[j * (size_t)nk + (size_t)k] = key_value(&key[k], t, at, a);
     }
     const Pass p = {.t = t, .ix = ix, .lo = lo, .m = m, .of = g.of, .states = out->states, .nagg = nagg, .row = out->row, .ctx = sc->ctx};
     for (int i = 0; i < nagg && *ok; i++) {

@@ -4,6 +4,7 @@
 #include "aggstep.h"
 #include "colcache.h"
 #include "colexpr.h"
+#include "computed.h"
 #include "colindex.h"
 #include "exec_int.h"
 
@@ -43,6 +44,13 @@ static inline __attribute__((always_inline)) void prefetch_copies(const ColView 
     }
 }
 
+static bool keys_told(const Table *t, const int *kcols, int nk) {
+    for (int k = 0; k < nk; k++) {
+        if (!computed_keys_told(t, kcols[k])) return false;
+    }
+    return true;
+}
+
 /* The checks both copy paths share: one table scanned in scan_next's
  * order without a WHERE left to test (or one the copies decide: *ixp
  * lists its rows), simple aggregates (cols: their
@@ -50,7 +58,7 @@ static inline __attribute__((always_inline)) void prefetch_copies(const ColView 
  * the nk key columns kcols too (into kviews), and the rows
  * as lo … hi (positions, or indexes into *ixp). */
 bool agg_copy_setup(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, int *cols,
-                       ColView *view, const int *kcols, int nk, ColView *kviews, const uint32_t **ixp, size_t *lo,
+                       ColView *view, int *kcols, int nk, ColView *kviews, const uint32_t **ixp, size_t *lo,
                        size_t *hi, OrdView *ord, bool *ordered) {
     const SourceList *sl = sc->sl;
     if (sl->n != 1 || nagg > AGG_COPIES_MAX || !colcache_on()) return false;
@@ -73,8 +81,12 @@ bool agg_copy_setup(Scan *sc, const Select *s, Expr *const *calls, const AggKind
     for (int k = 0; k < nk; k++) {
         if (kcols[k] >= 0) continue;
         kmade[k] = t->rows.len < AGG_COPIES_MIN_ROWS * 8 ? NULL : colexpr_of(sc->ctx, s->group[k], t);
-        if (!kmade[k] || kmade[k]->text != -1) return false;
-        any_made = true;
+        if (kmade[k] && kmade[k]->text == -1) {
+            any_made = true;
+            continue;
+        }
+        kmade[k] = NULL;
+        if (t->rows.len < AGG_COPIES_MIN_ROWS * 8 || (kcols[k] = computed_key(sc->ctx, s->group[k], t)) < 0) return false;
     }
     /* the rows scan_next would yield, in its order */
     *ixp = sc->ix;
@@ -118,7 +130,7 @@ bool agg_copy_setup(Scan *sc, const Select *s, Expr *const *calls, const AggKind
             if (slot[k] >= 0) view[slot[k]] = got[k];
             else kviews[-1 - slot[k]] = got[k];
         }
-        return true;
+        return keys_told(t, kcols, nk);
     }
     bool all = true;
     if (ord && !any_made && *ixp && *ixp == sc->ix) { /* a slice of a column index: in that index's order, if it is worth that now */
@@ -141,7 +153,7 @@ bool agg_copy_setup(Scan *sc, const Select *s, Expr *const *calls, const AggKind
     for (int k = 0; k < nk; k++) {
         if (!kmade[k] && !colcache_view_cheap(t, kcols[k], *hi - *lo, &kviews[k])) all = false;
     }
-    return all;
+    return all && keys_told(t, kcols, nk);
 }
 
 /* A block of integers without NULLs into a sum that they cannot make
@@ -330,7 +342,7 @@ bool scan_col_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     if (s->where) {
         NumTerm nt[8];
         bool every;
-        int nk = colcache_terms(sc->ctx, s->where, t, nt, 8, &every);
+        int nk = colcache_terms(sc->ctx, s->where, t, t->rows.len, nt, 8, &every);
         if (nk <= 0 || !every) return true;
         uint32_t *fp = arena_alloc_raw(sc->ctx->arena, sizeof(uint32_t) * (n + 1));
         m = colcache_filter(t, nt, nk, 0, n, false, fp);

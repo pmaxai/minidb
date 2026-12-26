@@ -181,7 +181,7 @@ static bool keys_view(Scan *sc, const Expr *e, Table *t, size_t rows, TopKeys *w
 static bool filtered(Scan *sc, Expr *where, Table *t, const uint32_t **ix, size_t *hi) {
     NumTerm nt[8];
     bool every;
-    const int n = colcache_terms(sc->ctx, where, t, nt, 8, &every);
+    const int n = colcache_terms(sc->ctx, where, t, 0, nt, 8, &every);
     if (n <= 0 || !every) return false;
     uint32_t *pos = arena_alloc_raw(sc->ctx->arena, sizeof(uint32_t) * (t->rows.len + 1));
     size_t m = colcache_filter(t, nt, n, 0, t->rows.len, false, pos);

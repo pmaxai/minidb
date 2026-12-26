@@ -2,6 +2,26 @@
 
 Older reflections from PROGRESS.md, newest first.
 
+## Reflection 50
+2026-12-25 18:20 UTC, reflection 50 (same run, 13 commits since the last).
+- Deep checks: full checking run 6388/6388, fuzzer 10 min (7,890 scripts, 0 problems),
+  small_limits.sh (one limit of 10 ms missed on a loaded machine), every probe that is not
+  in the gate once in two builds: ok, but for what probes themselves had wrong.
+- Gains: queries put around the queries of the public tests (tools/around.py) found more
+  in four hours than 500,000 random ones: USING without the column's collation, equal rows
+  under windows over groups, JSON through subqueries, a LIMIT that SQLite takes out of a
+  subquery, joins by IS (30 -> 0.03 s). Random tables had been the same few shapes.
+- What keeps coming back: SQLite's merging of subqueries decides answers, not only speed
+  (which rows a LIMIT keeps, the order of equal rows, JSON or text). src/fold.c now follows
+  its rules for LIMIT, ORDER BY, USING; not for DISTINCT, groups and table functions.
+- Wasted: ~40 min in gates stopped by probes whose own allowances were too narrow
+  (probe_push, probe_join_shapes): a new probe first runs with 10 random seeds.
+- Speed: nothing slower than on 24 Dec (alternating runs; tools/bench_reps.py for the
+  searches of 3-5 ms); group_by 0.08 -> 0.044 s, embed_docs_minilm 2.9 -> 2.7.
+- Next: 1. the same idea for changes: statements of the public tests on tables with extra
+  indexes and triggers that do nothing; 2. top-k of groups when ORDER BY = GROUP BY; 3. the
+  server under changes of the schema; 4. ADD COLUMN … DEFAULT without writing rows.
+
 ## Reflection 49
 2026-12-25 07:45 UTC, reflection 49 (same run, 10 commits since the last).
 - Deep checks: full checking run 6388/6388, fuzzer 10 min (8,252 scripts, 0

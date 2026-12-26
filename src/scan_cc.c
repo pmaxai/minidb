@@ -69,7 +69,7 @@ void scan_cc_prepare(Scan *sc, const Table *t, const Expr *where) {
     }
     NumTerm *nt = arena_alloc(sc->ctx->arena, sizeof(NumTerm) * CC_TERMS);
     bool all;
-    const int n = colcache_terms(sc->ctx, where, t, nt, CC_TERMS, &all);
+    const int n = colcache_terms(sc->ctx, where, t, sc->ix ? sc->ix_n : t->rows.len, nt, CC_TERMS, &all);
     LikeTerm *like = NULL;
     const ColExpr **expr = NULL;
     int nlike = 0, nexpr = 0;

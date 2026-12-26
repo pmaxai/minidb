@@ -62,7 +62,7 @@ def change(r, rows, customers, step):
         ["UPDATE o SET amount = amount + 1 WHERE cust = %d" % r.randrange(customers)],
         ["UPDATE o SET status = 'late' WHERE id = %d" % some, "UPDATE c SET vip = 1 - vip WHERE id < 5"],
         ["DELETE FROM o WHERE id = %d" % some, "DELETE FROM p WHERE rowid = %d" % r.randint(1, rows // 3)],
-        ["INSERT INTO o VALUES " + ", ".join(order(r, rows + 100 * step + j, customers) for j in range(20)),
+        ["INSERT INTO o VALUES " + ", ".join(order(r, rows + 100 * (step + 1) + j, customers) for j in range(20)),
          "INSERT INTO p VALUES ('cust 3', '7', 7)"],
         ["INSERT INTO f (body, more) VALUES ('%s', '%s')" % (words(r, 9), words(r, 2)), "DELETE FROM f WHERE rowid = %d" % r.randint(1, rows // 3),
          "UPDATE f SET body = '%s' WHERE rowid = %d" % (words(r, 7), r.randint(1, rows // 3))],
@@ -102,6 +102,16 @@ def queries(r, rows, customers):
         f"SELECT note FROM o WHERE id = {b}",
         "SELECT count(DISTINCT note), count(DISTINCT cust) FROM o",
         "SELECT count(*) FROM o WHERE note LIKE '%7'",
+        # (the values of expressions get copies, more of them than are kept: computed.c)
+        f"SELECT count(*), sum(id) FROM o WHERE substr(day, 6, 2) = '{b % 12 + 1:02d}'",
+        "SELECT substr(day, 1, 7), count(*), sum(id) FROM o GROUP BY 1 ORDER BY 1 LIMIT 12",
+        "SELECT count(*) FROM o WHERE upper(status) = 'OPEN' AND length(note) > 5",
+        f"SELECT count(*), max(length(note)) FROM o WHERE abs(cust - {a}) < 10",
+        "SELECT CAST(amount / 10 AS INT), count(*) FROM o GROUP BY 1 ORDER BY 1",
+        "SELECT sum(length(note)), sum(CASE WHEN status || 'x' = 'openx' THEN 1 ELSE 0 END) FROM o",
+        "SELECT id FROM o ORDER BY round(amount) DESC, id LIMIT 6",
+        f"SELECT count(*) FROM o WHERE replace(day, '-', '') > '{day.replace('-', '')}'",
+        "SELECT hex(status), count(*) FROM o GROUP BY 1 ORDER BY 1",
     ]
     r.shuffle(out)
     return out

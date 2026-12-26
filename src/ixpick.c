@@ -60,10 +60,22 @@ static bool all_exact(const Terms *ts, const Pick *p) {
     return ts->all && (p->used & exact) == (1u << ts->n) - 1;
 }
 
+/* … the positions pos, which ascend. */
+static void read_rows(Scan *sc, Table *t, const uint32_t *pos, size_t n) {
+    static const int rowids[1];
+    read_index(sc, t, &(Index){0}, pos, n, 0);
+    sc->ix_key = colidx_rowid_ordered(t) ? rowids : NULL; /* (no columns: by rowid, if the table is) */
+}
+
 /* The scan reads what p found. */
 static void take(Scan *sc, Table *t, const Terms *ts, const Pick *p, const Found *f, size_t plan_at) {
     const bool again = sc->picked;
-    if (f->pos) {
+    if (f->pos && p->ix.automatic && p->in >= 0 && t->rows.len < LARGE_TABLE_ROWS) { /* (SQLite has no such index: the order of its scan) */
+        uint32_t *pos = arena_alloc_raw(sc->ctx->arena, sizeof *pos * (f->n + 1));
+        memcpy(pos, f->pos, sizeof *pos * f->n);
+        u32_sort(pos, f->n);
+        read_rows(sc, t, pos, f->n);
+    } else if (f->pos) {
         read_index(sc, t, &p->ix, f->pos, f->n, p->in >= 0 ? p->in : p->n);
     } else {
         read_index(sc, t, &(Index){0}, NULL, 0, 0);
@@ -173,12 +185,9 @@ bool scan_pick(Scan *sc, Table *t, const Expr *where) {
         Found g;
         bool tested;
         if (ix_find_or(sc, t, &ts, most, &g, &how, &tested)) {
-            static const int rowids[1];
-            read_index(sc, t, &(Index){0}, g.pos, g.n, 0);
-            sc->ix_key = rowids; /* (no columns: by rowid, if the table is) */
+            read_rows(sc, t, g.pos, g.n);
             sc->exact = tested;
-            sc->picked = colidx_rowid_ordered(t);
-            if (!sc->picked) sc->ix_key = NULL;
+            sc->picked = sc->ix_key != NULL;
             plan_note(db, "SEARCH %s USING %s", sc->sl->src[0].name, how);
             sc->note_at = db && db->plan ? db->plan->len - 1 : 0;
             return true;

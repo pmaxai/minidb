@@ -1,0 +1,52 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6000}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[1500, 4498500]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[1440, 4320000]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[1500, 4500000]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[0, null]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[0, null]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[0, null]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[100, 297700]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[100, 297800]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[100, 297900]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[0, null]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[66, 195525]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[132, 395802]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[721, 2174154]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[1578, 4726605]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[66, 195525]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[66, 195525]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[66, 195591]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[2877]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[2877]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[2877]]}
+{"ok": true, "columns": ["m", "count(*)", "sum(json_extract(meta, '$.w'))"], "rows": [["2024-01", 189, 8711], ["2024-02", 176, 8609], ["2024-03", 189, 9135]]}
+{"ok": true, "columns": ["m", "count(*)", "sum(json_extract(meta, '$.w'))"], "rows": [["2024-01", 189, 8711], ["2024-02", 176, 8609], ["2024-03", 189, 9135]]}
+{"ok": true, "columns": ["m", "count(*)", "sum(json_extract(meta, '$.w'))"], "rows": [["2024-01", 189, 8711], ["2024-02", 176, 8609], ["2024-03", 189, 9135]]}
+{"ok": true, "columns": ["w", "id"], "rows": [[96, 61], [96, 158], [96, 255]]}
+{"ok": true, "columns": ["w", "id"], "rows": [[96, 61], [96, 158], [96, 255]]}
+{"ok": true, "columns": ["w", "id"], "rows": [[96, 61], [96, 158], [96, 255]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 12}
+{"ok": true, "columns": ["count(*)", "sum(id)", "max(json_extract(meta, '$.w'))"], "rows": [[12, 33036, 1000]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)", "sum(id)", "max(json_extract(meta, '$.w'))"], "rows": [[0, null, null]]}
+{"ok": true, "changes": 857}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[1287, 3862858]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[86, 260495]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[67, 202525]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[1286, 3862853]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "malformed JSON", "line": 41, "column": 30, "hint": "expected JSON text such as '{\"a\": 1}' or '[1, 2]'"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "malformed JSON", "line": 42, "column": 30, "hint": "expected JSON text such as '{\"a\": 1}' or '[1, 2]'"}}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[1286, 3862853]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[1286, 3862853]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[587]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[587]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[587]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}

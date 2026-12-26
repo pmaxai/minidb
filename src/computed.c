@@ -1,0 +1,350 @@
+/* Copies of expressions' values: see computed.h. */
+#include "computed.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "colcache_int.h"
+#include "bigmem.h"
+#include "exec_int.h"
+#include "func_json.h"
+#include "functions.h"
+#include "methods.h"
+#include "util.h"
+
+struct ComputedRun {
+    Arena keep, values; /* the tree and what it keeps; a value and what it took */
+    ArenaMark start;
+    EvalCtx ctx;
+    DbError err;
+    Expr *e;
+};
+
+struct Computed {
+    ComputedRun *run;
+    uint64_t hash;
+    uint64_t used; /* CacheSet.computed_uses then */
+    /* Of its values so far (atomic): there was one that is neither a number
+     * nor NULL; and one that is no text of at most 8 bytes either */
+    bool others, longer;
+};
+
+/* ---- which expressions ---- */
+
+/* Is e's value that of its columns alone, and cheap to have again? *costly:
+ * something in it takes longer than arithmetic. */
+static bool suits(const Expr *e, const Table *t, bool *costly) {
+    if (!e) return true;
+    if (e->sub || e->win || e->agg || e->agg_filter || e->nagg_order || e->clock) return false;
+    switch (e->kind) {
+    case EX_LITERAL: return e->lit.type != VT_VECTOR && ((e->lit.type != VT_TEXT && e->lit.type != VT_BLOB) || e->lit.n <= 256);
+    case EX_COLUMN: return e->depth == 0 && e->col >= 0 && e->col < t->ncols && t->cols[e->col].vec_dims <= 0;
+    case EX_FUNC:
+        if (!e->fdef || e->fdef->nondet || e->star_arg || strncmp(e->fdef->name, "vec", 3) == 0 || strcmp(e->fdef->name, "embed") == 0) return false;
+        *costly = true;
+        break;
+    case EX_LIKE: case EX_CAST: case EX_CASE: *costly = true; break;
+    case EX_BINARY: *costly = *costly || e->op == OP_CONCAT || e->op == OP_PTR || e->op == OP_PTR2; break;
+    case EX_UNARY: case EX_COLLATE: case EX_BETWEEN: case EX_IN: case EX_ROW: case EX_ROWCMP: break;
+    default: return false;
+    }
+    if (!suits(e->a, t, costly) || !suits(e->b, t, costly) || !suits(e->c, t, costly)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!suits(e->args[i], t, costly)) return false;
+    }
+    return true;
+}
+
+static bool reads_column(const Expr *e) {
+    if (!e || e->konst) return false;
+    if (e->kind == EX_COLUMN || reads_column(e->a) || reads_column(e->b) || reads_column(e->c)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (reads_column(e->args[i])) return true;
+    }
+    return false;
+}
+
+/* ---- the same expression ---- */
+
+static bool same_literal(const Value *x, const Value *y) {
+    if (x->type != y->type) return false;
+    switch (x->type) {
+    case VT_NULL: return true;
+    case VT_INT: return x->u.i == y->u.i;
+    case VT_REAL: return memcmp(&x->u.r, &y->u.r, sizeof x->u.r) == 0;
+    default: return x->n == y->n && (!x->n || memcmp(x->u.s, y->u.s, x->n) == 0);
+    }
+}
+
+static bool same_expr(const Expr *x, const Expr *y) {
+    if (!x || !y) return x == y;
+    if (x->kind != y->kind || x->op != y->op || x->negated != y->negated || x->glob != y->glob || x->cast_aff != y->cast_aff || x->nargs != y->nargs || x->distinct != y->distinct ||
+        x->rown != y->rown || x->col != y->col || x->aff != y->aff || x->coll != y->coll || x->coll_lo != y->coll_lo || x->coll_hi != y->coll_hi || x->fdef != y->fdef) return false;
+    if (x->kind == EX_LITERAL && !same_literal(&x->lit, &y->lit)) return false;
+    if (!same_expr(x->a, y->a) || !same_expr(x->b, y->b) || !same_expr(x->c, y->c)) return false;
+    for (int i = 0; i < x->nargs; i++) {
+        if (!same_expr(x->args[i], y->args[i])) return false;
+    }
+    return true;
+}
+
+static uint64_t mix(uint64_t h, uint64_t x) { return (h ^ x) * 0x9e3779b97f4a7c15ull ^ (h >> 29); }
+
+static uint64_t hash_expr(uint64_t h, const Expr *e) {
+    if (!e) return mix(h, 7);
+    h = mix(mix(mix(h, (uint64_t)e->kind << 16 | (uint64_t)e->op << 1 | e->negated), (uint64_t)(uint32_t)e->col), (uint64_t)(uintptr_t)e->fdef);
+    if (e->kind == EX_LITERAL) {
+        if (e->lit.type == VT_TEXT || e->lit.type == VT_BLOB) {
+            for (uint32_t i = 0; i < e->lit.n; i++) h = mix(h, (uint8_t)e->lit.u.s[i]);
+        } else if (e->lit.type != VT_NULL) {
+            uint64_t x;
+            memcpy(&x, &e->lit.u, sizeof x);
+            h = mix(h, x);
+        }
+        h = mix(h, e->lit.type);
+    }
+    h = hash_expr(hash_expr(hash_expr(h, e->a), e->b), e->c);
+    for (int i = 0; i < e->nargs; i++) h = hash_expr(h, e->args[i]);
+    return h;
+}
+
+/* ---- working it out ---- */
+
+/* A bound tree (that suits) in an arena that outlives its statement. */
+static Expr *tree_copy(Arena *a, const Expr *e) {
+    if (!e) return NULL;
+    Expr *o = arena_alloc(a, sizeof *o);
+    *o = *e;
+    if (e->kind == EX_LITERAL) o->lit = value_copy(a, e->lit);
+    o->name = e->name ? arena_strndup(a, e->name, strlen(e->name)) : NULL;
+    o->table = o->as = NULL;
+    o->a = tree_copy(a, e->a);
+    o->b = tree_copy(a, e->b);
+    o->c = tree_copy(a, e->c);
+    o->args = arena_alloc(a, sizeof *o->args * ((size_t)e->nargs + 1));
+    for (int i = 0; i < e->nargs; i++) o->args[i] = tree_copy(a, e->args[i]);
+    o->cache = e->cache ? &o->cache_store : NULL;
+    o->cache_store = (struct ExprCache){0};
+    o->in = e->in ? arena_alloc(a, sizeof *o->in) : NULL;
+    if (e->kind == EX_FUNC) o->pure = PURE_INDEX; /* ('now' is an error) */
+    return o;
+}
+
+static ComputedRun *run_new(const Expr *e) {
+    ComputedRun *r = xcalloc(1, sizeof *r);
+    arena_init(&r->keep, 0);
+    arena_init(&r->values, 0);
+    arena_alloc(&r->values, 16); /* (a block that stays) */
+    r->start = arena_mark(&r->values);
+    r->e = tree_copy(&r->keep, e);
+    r->e->json_own = true;
+    r->ctx = (EvalCtx){.arena = &r->values, .keep = &r->keep, .err = &r->err};
+    return r;
+}
+
+ComputedRun *computed_run(const Computed *x) { return run_new(x->run->e); }
+
+void computed_run_free(ComputedRun *r) {
+    if (!r) return;
+    arena_free(&r->keep);
+    arena_free(&r->values);
+    free(r);
+}
+
+static bool any_mark(void *ud, const char *p) {
+    (void)ud, (void)p;
+    return true;
+}
+
+bool computed_value(Computed *x, ComputedRun *r, const Row *row, Value *v) {
+    if (!r) r = x->run;
+    const size_t marks = json_marks_made();
+    arena_release(&r->values, r->start);
+    r->ctx.row = row->vals;
+    r->ctx.rowid = row->rowid;
+    const bool ok = eval_quiet(&r->ctx, r->e, v);
+    if (json_marks_made() != marks) json_marks_drop(marks, any_mark, NULL);
+    if (!ok || (v->type != VT_NULL && v->type != VT_INT && v->type != VT_REAL)) {
+        __atomic_store_n(&x->others, true, __ATOMIC_RELAXED);
+        if (!ok || v->type != VT_TEXT || !text_key(v->u.s, v->n).one) __atomic_store_n(&x->longer, true, __ATOMIC_RELAXED);
+    }
+    return ok;
+}
+
+void computed_free(Computed *x) {
+    if (!x) return;
+    computed_run_free(x->run);
+    free(x);
+}
+
+/* ---- the table's copies ---- */
+
+/* Expressions that were worked out without a copy, and for how many rows. */
+enum { SEEN = 32 };
+typedef struct ComputedSeen {
+    uint64_t hash;
+    double before, rows; /* until the run of a query that saw it last, and with that one */
+    const Db *db;
+    uint64_t run;
+} ComputedSeen;
+
+static ColCache *copy_of(CacheSet *cs, uint64_t hash, const Expr *e) {
+    for (ColCache *c = cs->colcache; c; c = c->next) {
+        if (c->of && c->of->hash == hash && same_expr(c->of->run->e, e)) return c;
+    }
+    return NULL;
+}
+
+/* Is it time to have one? (It was worked out for the table's rows before.) */
+static bool wanted(CacheSet *cs, const Table *t, const Db *db, uint64_t hash, size_t rows) {
+    if (!cs->computed_seen) cs->computed_seen = xcalloc(SEEN, sizeof *cs->computed_seen);
+    ComputedSeen *s = cs->computed_seen;
+    int i = 0;
+    while (i < SEEN && s[i].hash != hash) i++;
+    ComputedSeen now = i < SEEN ? s[i] : (ComputedSeen){.hash = hash};
+    if (i == SEEN || now.db != db || now.run != db->runs) { /* (a query may ask in several places) */
+        now.before = now.rows;
+        now.db = db;
+        now.run = db->runs;
+    }
+    if (now.rows < now.before + (double)rows) now.rows = now.before + (double)rows;
+    const bool yes = now.before * 2 >= (double)t->rows.len;
+    memmove(s + 1, s, sizeof *s * (size_t)(i < SEEN ? i : SEEN - 1)); /* (the latest first) */
+    s[0] = now;
+    return yes;
+}
+
+/* It fails for each of a few rows ('now', malformed JSON): no copy. */
+static bool always_fails(Computed *x, const Table *t) {
+    enum { TRY = 8 };
+    for (size_t i = 0; i < TRY; i++) {
+        Value v;
+        if (computed_value(x, NULL, t->rows.items[i * t->rows.len / TRY], &v)) return false;
+    }
+    return true;
+}
+
+static ColCache *copy_new(CacheSet *cs, const Table *t, uint64_t hash, const Expr *e) {
+    if (mem_full(t->rows.len * 20)) return NULL;
+    Computed *x = xcalloc(1, sizeof *x);
+    x->run = run_new(e);
+    x->hash = hash;
+    if (always_fails(x, t)) {
+        computed_free(x);
+        return NULL;
+    }
+    int n = 0;
+    ColCache **oldest = NULL;
+    for (ColCache **p = &cs->colcache; *p; p = &(*p)->next) {
+        if (!(*p)->of) continue;
+        n++;
+        if (!oldest || (*p)->of->used < (*oldest)->of->used) oldest = p;
+    }
+    if (n >= MOST_COMPUTED) { /* (others may be reading it) */
+        ColCache *gone = *oldest;
+        *oldest = gone->next;
+        cache_retire_copy(cs, gone);
+    }
+    ColCache *c = cc_new(cs, t, COMPUTED + cs->ncomputed++);
+    c->of = x;
+    return c;
+}
+
+static bool has_vectors(const Table *t) {
+    for (int c = 0; c < t->ncols; c++) {
+        if (t->cols[c].vec_dims > 0) return true;
+    }
+    return false;
+}
+
+typedef struct Swap {
+    EvalCtx *ctx;
+    const Table *t;
+    CacheSet *cs;
+    size_t rows;
+    bool numbers; /* only copies of numbers and NULLs are of use, */
+    bool keys;    /* … of texts that their first 8 bytes tell, too */
+} Swap;
+
+/* The column that stands for e's values, or NULL. */
+static Expr *column_for(const Swap *s, const Expr *e) {
+    bool costly = false;
+    if (e->rown > 1 && e->kind != EX_IN && e->kind != EX_ROWCMP) return NULL;
+    if (!suits(e, s->t, &costly) || !reads_column(e)) return NULL;
+    const uint64_t hash = hash_expr(1, e);
+    cache_build_lock(s->cs);
+    ColCache *c = copy_of(s->cs, hash, e);
+    if (!c && s->rows && (costly || has_vectors(s->t)) && wanted(s->cs, s->t, s->ctx->db, hash, s->rows)) c = copy_new(s->cs, s->t, hash, e);
+    if (c) c->of->used = ++s->cs->computed_uses;
+    if (c && ((s->numbers && __atomic_load_n(&c->of->others, __ATOMIC_RELAXED)) || (s->keys && __atomic_load_n(&c->of->longer, __ATOMIC_RELAXED)))) c = NULL;
+    const int col = c ? c->col : -1;
+    cache_build_unlock(s->cs);
+    if (col < 0) return NULL;
+    Expr *o = arena_alloc(s->ctx->arena, sizeof *o);
+    *o = (Expr){.kind = EX_COLUMN, .off = e->off, .end = e->end, .name = "", .col = col, .aff = expr_affinity_of(e), .coll = e->coll, .bound = true};
+    return o;
+}
+
+static Expr *with(const Swap *s, const Expr *w, Expr *a, Expr *b) {
+    if (!a || (w->b && !b)) return NULL;
+    Expr *o = arena_alloc(s->ctx->arena, sizeof *o);
+    *o = *w;
+    o->a = a;
+    o->b = b;
+    return o;
+}
+
+static bool compares(const Expr *w) { return w->kind == EX_BINARY && (w->op == OP_EQ || w->op == OP_NE || w->op == OP_IS || w->op == OP_ISNOT || (w->op >= OP_LT && w->op <= OP_GE)); }
+
+/* An operand of a comparison with something fixed. */
+static Expr *operand(const Swap *s, const Expr *e) { return is_copy_column(s->t, e) || expr_fixed(e) ? (Expr *)e : column_for(s, e); }
+
+static Expr *swapped(const Swap *s, const Expr *w) {
+    if (w->konst || is_copy_column(s->t, w)) return (Expr *)w;
+    if (w->kind == EX_BINARY && (w->op == OP_AND || w->op == OP_OR)) {
+        Expr *a = swapped(s, w->a);
+        return with(s, w, a, a ? swapped(s, w->b) : NULL);
+    }
+    if (w->kind == EX_UNARY && w->op == OP_NOT) return with(s, w, swapped(s, w->a), NULL);
+    const bool fixed = w->kind == EX_IN || (w->kind == EX_BETWEEN && expr_fixed(w->b) && expr_fixed(w->c)) || (compares(w) && (expr_fixed(w->a) || expr_fixed(w->b)));
+    if (fixed && !w->rown && !w->coll) {
+        Expr *a = operand(s, w->a);
+        return with(s, w, a, w->b && a && compares(w) ? operand(s, w->b) : w->b);
+    }
+    return column_for(s, w);
+}
+
+static bool may_have(EvalCtx *ctx, const Table *t, size_t rows, Swap *s) {
+    enum { FEW = ROWS_FROM(1024) };
+    static _Thread_local int on = -1;
+    if (on < 0) on = strcmp(default_method("filter_scan"), "columns") == 0;
+    if (!on || t->rows.len < FEW || t->gen || t->stream || t->origin || !ctx->db) return false;
+    CacheSet *cs = rows ? cache_use(t) : cache_peek(t);
+    *s = (Swap){.ctx = ctx, .t = t, .cs = cs, .rows = rows};
+    return cs && (rows || cs->ncomputed);
+}
+
+Expr *computed_term(EvalCtx *ctx, const Expr *w, const Table *t, size_t rows) {
+    Swap s;
+    return may_have(ctx, t, rows, &s) ? swapped(&s, w) : NULL;
+}
+
+Expr *computed_numbers(EvalCtx *ctx, const Expr *e, const Table *t) {
+    Swap s;
+    if (!may_have(ctx, t, t->rows.len, &s)) return NULL;
+    s.numbers = true;
+    return column_for(&s, e);
+}
+
+int computed_key(EvalCtx *ctx, const Expr *e, const Table *t) {
+    Swap s;
+    if (expr_collation(e) || !may_have(ctx, t, t->rows.len, &s)) return -1;
+    s.keys = true;
+    const Expr *c = column_for(&s, e);
+    return c ? c->col : -1;
+}
+
+bool computed_keys_told(const Table *t, int col) {
+    const ColCache *c = col < COMPUTED ? NULL : cc_find(cache_use(t), col);
+    return col < COMPUTED || (c && !__atomic_load_n(&c->of->longer, __ATOMIC_RELAXED));
+}

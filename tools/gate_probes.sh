@@ -46,6 +46,8 @@ done << 'LIST'
 ./minidb-check probe_window_lead.py --rounds 6
 ./minidb probe_vec_forms.py
 ./minidb probe_exists_in.py --rounds 4
+./minidb probe_computed.py --rounds 12
+./minidb-check probe_computed.py --rounds 2
 ./minidb-check probe_exists_in.py --rounds 1 --rows 4200
 ./minidb probe_fold_subs.py --rounds 40
 ./minidb-check probe_fold_subs.py --rounds 10

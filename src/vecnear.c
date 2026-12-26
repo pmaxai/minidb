@@ -190,7 +190,7 @@ void scan_vec_below(Scan *sc, const Expr *where) {
     size_t m = 0, o;
     NumTerm nt[8];
     bool all;
-    const int nnum = colcache_on() ? colcache_terms(ctx, where, t, nt, 8, &all) : 0;
+    const int nnum = colcache_on() ? colcache_terms(ctx, where, t, n, nt, 8, &all) : 0;
     if (nnum && colcache_worth(t, nt, nnum, 0)) {
         pos = arena_alloc_raw(ctx->arena, sizeof *pos * (n + 1));
         m = colcache_filter(t, nt, nnum, 0, n, false, pos);

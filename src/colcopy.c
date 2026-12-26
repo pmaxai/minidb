@@ -13,7 +13,7 @@
 
 bool colcache_on(void) {
     static _Thread_local int on = -1;
-    if (on < 0) on = strcmp(default_method("filter_scan"), "columns") == 0;
+    if (on < 0) on = strcmp(default_method("filter_scan"), "rows") != 0;
     return on == 1;
 }
 
@@ -27,6 +27,10 @@ static void cc_resize(ColCache *c, size_t n) {
     if (c->gap) memmove(c->a - c->gap, c->a, sizeof *c->a * c->n); \
     c->a = mem_realloc(c->a ? c->a - c->gap : NULL, sizeof *c->a * cap);
     ROW_ARRAYS(GROW)
+    if (c->has_texts) {
+        GROW(i2)
+        GROW(th)
+    }
 #undef GROW
     if (c->gap) had = c->n, c->gap = 0;
     for (size_t i = had; i < cap; i++) c->rows[i] = NULL;
@@ -53,12 +57,18 @@ static void cc_len(ColCache *c, const Table *t) {
     c->n = n;
 }
 
-static void cc_read(ColCache *c, size_t i, Row *r) {
+/* (own: this thread's, for a copy of computed values that several threads fill) */
+static void cc_read(ColCache *c, size_t i, Row *r, ComputedRun *own) {
     row_ref(r);
     if (c->rows[i]) row_unref(c->rows[i]);
     c->rows[i] = r;
-    Value v = r->vals[c->col];
-    if (v.type == VT_NULL) {
+    Value v = r->vals[0];
+    const bool known = !c->of || computed_value(c->of, own, r, &v);
+    if (!c->of) v = r->vals[c->col];
+    if (!known) {
+        c->kind[i] = CC_UNKNOWN;
+        c->iv[i] = 0;
+    } else if (v.type == VT_NULL) {
         c->kind[i] = 0;
         c->iv[i] = 0;
     } else if (v.type == VT_INT) {
@@ -72,8 +82,11 @@ static void cc_read(ColCache *c, size_t i, Row *r) {
         memcpy(&c->iv[i], &v.u.r, sizeof(double));
     } else if (v.type == VT_TEXT) {
         c->kind[i] = 4;
-        c->iv[i] = (int64_t)text_prefix(v.u.s, v.n);
-        if (!text_whole(v.u.s, v.n)) __atomic_store_n(&c->long_text, true, __ATOMIC_RELAXED); /* (several threads fill) */
+        const TextKey k = text_key(v.u.s, v.n);
+        c->iv[i] = (int64_t)k.a;
+        if (c->i2) c->i2[i] = (int64_t)k.b, c->th[i] = k.h;
+        if (!k.one) __atomic_store_n(&c->long_text, true, __ATOMIC_RELAXED); /* (several threads fill) */
+        if (!k.whole) __atomic_store_n(k.b & 0xff ? &c->long_key : &c->nul_key, true, __ATOMIC_RELAXED);
     } else {
         c->kind[i] = 3;
         c->iv[i] = 0;
@@ -108,7 +121,7 @@ static void cc_block_done(ColCache *c, const Table *t, size_t b) {
  * the block's summaries made again if any was (a write elsewhere in the
  * table changes the version, not these rows). (Build lock held, by this
  * thread or the one that started it.) */
-static void cc_block_read(ColCache *c, const Table *t, size_t b) {
+static void cc_block_read(ColCache *c, const Table *t, size_t b, ComputedRun *own) {
     if (c->bver[b] == t->version) return;
     const bool redo = c->bver[b] == UINT64_MAX;
     if (!redo && table_grown_since(t, c->bver[b])) { /* (a block the end was in is marked by cc_len) */
@@ -125,7 +138,7 @@ static void cc_block_read(ColCache *c, const Table *t, size_t b) {
     }
     for (size_t x = 0; x < nc; x++) {
         if (x + 16 < nc) __builtin_prefetch(items[lo + changed[x + 16]]);
-        cc_read(c, lo + changed[x], items[lo + changed[x]]);
+        cc_read(c, lo + changed[x], items[lo + changed[x]], own);
     }
     if (nc || redo) cc_block_done(c, t, b);
     else __atomic_store_n(&c->bver[b], t->version, __ATOMIC_RELEASE);
@@ -134,7 +147,7 @@ static void cc_block_read(ColCache *c, const Table *t, size_t b) {
 void cc_block(ColCache *c, const Table *t, size_t b) {
     if (__atomic_load_n(&c->bver[b], __ATOMIC_ACQUIRE) == t->version) return;
     cache_build_lock(c->cs);
-    cc_block_read(c, t, b);
+    cc_block_read(c, t, b, NULL);
     cache_build_unlock(c->cs);
 }
 
@@ -154,6 +167,10 @@ static void cc_take_out(ColCache *c, const uint32_t *gone, size_t n) {
     } \
     c->a += n;
         ROW_ARRAYS(UP)
+        if (c->i2) {
+            UP(i2)
+            UP(th)
+        }
 #undef UP
         c->gap += n;
         c->cap -= n;
@@ -165,6 +182,10 @@ static void cc_take_out(ColCache *c, const uint32_t *gone, size_t n) {
         at += m; \
     }
         ROW_ARRAYS(DOWN)
+        if (c->i2) {
+            DOWN(i2)
+            DOWN(th)
+        }
 #undef DOWN
         for (size_t k = to; k < c->n; k++) c->rows[k] = NULL; /* (moved, with their references) */
     }
@@ -208,7 +229,7 @@ static bool cc_follow(ColCache *c, const Table *t) {
         for (size_t k = 0; k < d.pos.len; k++) {
             const size_t i = d.pos.items[k], b = i / CC_B;
             if (c->bver[b] == UINT64_MAX) continue; /* (read when it is wanted) */
-            cc_read(c, i, t->rows.items[i]);
+            cc_read(c, i, t->rows.items[i], NULL);
             if (k + 1 == d.pos.len || d.pos.items[k + 1] / CC_B != b) cc_block_done(c, t, b);
         }
 #ifdef __SANITIZE_ADDRESS__
@@ -264,22 +285,27 @@ ColCache *cc_find(CacheSet *cs, int col) {
     return c;
 }
 
-ColCache *cc_new(CacheSet *cs, int col) {
+ColCache *cc_new(CacheSet *cs, const Table *t, int col) {
     ColCache *c = xcalloc(1, sizeof *c);
     c->cs = cs;
     c->col = col;
+    c->has_texts = col >= t->ncols || t->cols[col].aff == AFF_TEXT || t->cols[col].aff == AFF_NONE;
     c->next = cs->colcache;
     cs->colcache = c;
     return c;
 }
 
 ColCache *cc_get(Table *t, int col) {
-    if (col < 0 || col >= t->ncols || t->rows.len >= CC_UNDECIDED) return NULL;
+    if (col < 0 || (col >= t->ncols && col < COMPUTED) || t->rows.len >= CC_UNDECIDED) return NULL;
     CacheSet *cs = cache_use(t);
     if (!cs) return NULL;
     cache_build_lock(cs);
     ColCache *c = cc_find(cs, col);
-    if (!c) c = cc_new(cs, col);
+    if (!c && col >= COMPUTED) { /* (gone since) */
+        cache_build_unlock(cs);
+        return NULL;
+    }
+    if (!c) c = cc_new(cs, t, col);
     if (c->n && c->aligned != t->version && !table_grown_since(t, c->aligned) && !cc_follow(c, t)) cc_close_gaps(c, t);
     c->aligned = t->version;
     cc_len(c, t);
@@ -313,7 +339,7 @@ void colcache_kinds(const ColView *v, const uint32_t *ix, size_t lo, size_t m, s
 
 bool colcache_short_texts(Table *t, int col) {
     const ColCache *c = cc_find(cache_use(t), col);
-    return c && !has_long_text(c);
+    return c && !__atomic_load_n(&c->long_text, __ATOMIC_RELAXED);
 }
 
 bool colcache_view_sorted(Table *t, int col, ColView *v) {
@@ -372,7 +398,7 @@ bool colcache_views(Table *t, const int *cols, int n, ColView *out) {
             }
             Row *r = items[i];
             for (int k = 0; k < nn; k++) {
-                if (need[k]->rows[i] != r) cc_read(need[k], i, r);
+                if (need[k]->rows[i] != r) cc_read(need[k], i, r, NULL);
             }
         }
         for (int k = 0; k < nn; k++) {
@@ -409,7 +435,7 @@ static bool view_fresh(CacheSet *cs, const Table *t, int col, ColView *v) {
 }
 
 bool colcache_view_fresh(Table *t, int col, ColView *v) {
-    if (col < 0 || col >= t->ncols || t->rows.len >= CC_UNDECIDED) return false;
+    if (col < 0 || (col >= t->ncols && col < COMPUTED) || t->rows.len >= CC_UNDECIDED) return false;
     CacheSet *cs = cache_use(t);
     if (!cs) return false;
     cache_build_lock(cs);
@@ -421,18 +447,24 @@ bool colcache_view_fresh(Table *t, int col, ColView *v) {
 static bool view_cheap(CacheSet *cs, Table *t, int col, size_t rows, ColView *v) {
     if (view_fresh(cs, t, col, v)) return true;
     ColCache *c = cc_find(cs, col);
-    if (!c) c = cc_new(cs, col);
+    if (!c && col >= COMPUTED) return false;
+    if (!c) c = cc_new(cs, t, col);
     return cc_pays(&c->want, &c->want_rows, t, rows) && colcache_view(t, col, v);
 }
 
 bool colcache_view_cheap(Table *t, int col, size_t rows, ColView *v) {
-    if (col < 0 || col >= t->ncols || t->rows.len >= CC_UNDECIDED) return false;
+    if (col < 0 || (col >= t->ncols && col < COMPUTED) || t->rows.len >= CC_UNDECIDED) return false;
     CacheSet *cs = cache_use(t);
     if (!cs) return false;
     cache_build_lock(cs);
     bool ok = view_cheap(cs, t, col, rows, v);
     cache_build_unlock(cs);
     return ok;
+}
+
+ColCache *colcache_joined(ColCache *c, ColCache *rest) {
+    c->next = rest;
+    return c;
 }
 
 void colcache_free_all(struct ColCache *first) {
@@ -443,14 +475,17 @@ void colcache_free_all(struct ColCache *first) {
         }
 #define FREE(a) mem_free(c->a ? c->a - c->gap : NULL);
         ROW_ARRAYS(FREE)
+        FREE(i2)
+        FREE(th)
 #undef FREE
         mem_free(c->bver);
         mem_free(c->bnonint);
         mem_free(c->bsmall);
         mem_free(c->bmed);
-        for (int k = 0; c->memo && k < MEMOS; k++) free(c->memo[k].out);
+        for (int k = 0; c->memo && k < MEMOS; k++) free(c->memo[k].out), free(c->memo[k].key);
         free(c->memo);
         ordcopy_free(c);
+        computed_free(c->of);
         free(c);
     }
 }
@@ -467,7 +502,9 @@ typedef struct FillJob {
 
 static void *cc_fill_run(void *arg) {
     FillJob *j = arg;
-    for (size_t b = j->b0; b < j->b1; b++) cc_block_read(j->c, j->t, b);
+    ComputedRun *own = j->c->of ? computed_run(j->c->of) : NULL;
+    for (size_t b = j->b0; b < j->b1; b++) cc_block_read(j->c, j->t, b, own);
+    computed_run_free(own);
     return NULL;
 }
 
@@ -511,7 +548,7 @@ static void *cc_load_run(void *arg) {
         for (size_t i = lo; i < hi; i++) {
             if (i + 24 < hi) __builtin_prefetch(items[i + 24], 1);
             for (int k = 0; k < j->n; k++) {
-                if (j->c[k]->rows[i] != items[i]) cc_read(j->c[k], i, items[i]);
+                if (j->c[k]->rows[i] != items[i]) cc_read(j->c[k], i, items[i], NULL);
             }
         }
         for (int k = 0; k < j->n; k++) cc_block_done(j->c[k], j->t, b);

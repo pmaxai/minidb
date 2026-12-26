@@ -141,7 +141,7 @@ static inline __attribute__((always_inline)) bool step_one(AggState *st, AggKind
  * the nk key columns kcols too (into kviews), and the rows
  * as lo … hi (positions, or indexes into *ixp). */
 bool agg_copy_setup(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, int *cols,
-                    ColView *view, const int *kcols, int nk, ColView *kviews, const uint32_t **ixp, size_t *lo,
+                    ColView *view, int *kcols, int nk, ColView *kviews, const uint32_t **ixp, size_t *lo,
                     size_t *hi, OrdView *ord, bool *ordered);
 
 #endif

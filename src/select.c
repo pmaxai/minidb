@@ -460,6 +460,7 @@ bool run_select(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) 
 }
 
 static bool run_query(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) {
+    db->runs++;
     if (db->rerun == s) return run_again(db, s, sink, err, outer);
     if (s->compound) return run_compound(db, s, sink, err, outer);
     if (s->values) return run_values(db, s, sink, err, outer);

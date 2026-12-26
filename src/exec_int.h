@@ -79,6 +79,7 @@ struct Db {
      * savepoints[0] is level 1: BEGIN's, or the SAVEPOINT that began it) */
     bool in_txn;
     SessionSetting settings[SETTINGS_MOST]; /* pragma_settings.c */
+    uint64_t runs;      /* statements and queries run so far, a subquery each time */
     uint64_t ddl;       /* statements so far that may have changed the schema (or the branch) */
     bool partial;       /* the failed statement (OR FAIL) left changes that stay */
     OnConflict failed;  /* what the broken constraint asked for (FAIL, ROLLBACK …) */

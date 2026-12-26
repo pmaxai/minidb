@@ -98,17 +98,21 @@ void cache_end_to(size_t n) {
         Held h = held.items[--held.len];
         if (!h.denied) {
             struct Ivf **old = NULL;
+            struct ColCache *copies = NULL;
             size_t nold = 0;
             pthread_mutex_lock(&h.cs->mu);
             if (--h.cs->holders == 0) {
                 old = h.cs->retired.items;
                 nold = h.cs->retired.len;
                 memset(&h.cs->retired, 0, sizeof h.cs->retired);
+                copies = h.cs->retired_copies;
+                h.cs->retired_copies = NULL;
                 pthread_cond_broadcast(&h.cs->free_cv);
             }
             pthread_mutex_unlock(&h.cs->mu);
             for (size_t i = 0; i < nold; i++) ivf_free(old[i]);
             free(old);
+            colcache_free_all(copies);
         }
         cacheset_release(h.cs);
     }
@@ -136,6 +140,12 @@ void cache_retire(CacheSet *cs, struct Ivf *ix) {
     pthread_mutex_unlock(&cs->mu);
 }
 
+void cache_retire_copy(CacheSet *cs, struct ColCache *c) {
+    pthread_mutex_lock(&cs->mu);
+    cs->retired_copies = colcache_joined(c, cs->retired_copies);
+    pthread_mutex_unlock(&cs->mu);
+}
+
 void cache_searched(Table *t) {
     CacheSet *cs = set_of(t);
     if (!__atomic_load_n(&cs->searched, __ATOMIC_RELAXED)) __atomic_store_n(&cs->searched, 1, __ATOMIC_RELAXED);
@@ -151,6 +161,8 @@ void cacheset_release(CacheSet *cs) {
     if (!cs || __atomic_sub_fetch(&cs->refs, 1, __ATOMIC_ACQ_REL) > 0) return;
     vcache_free_all(cs->vcache);
     colcache_free_all(cs->colcache);
+    colcache_free_all(cs->retired_copies);
+    free(cs->computed_seen);
     fts_index_free(cs->fts);
     for (size_t i = 0; i < cs->ivf.len; i++) {
         ivf_free(cs->ivf.items[i]->ivf);

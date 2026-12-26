@@ -27,6 +27,7 @@
 #include "threads.h"
 
 struct Ivf;
+struct ColCache;
 
 typedef struct IvfSlot {
     uint64_t seq; /* the vector index's creation number */
@@ -43,9 +44,13 @@ typedef struct CacheSet {
     int searched;           /* there were searches through an index in the file (atomic) */
     struct VCache *vcache;
     struct ColCache *colcache;
+    struct ComputedSeen *computed_seen; /* computed.c: expressions that may be worth a copy, */
+    int ncomputed;                      /* copies of them made so far, */
+    uint64_t computed_uses;             /* … asked for so often */
     struct FtsIndex *fts;
     VEC(IvfSlot *) ivf;
     VEC(struct Ivf *) retired; /* cache_retire (mu) */
+    struct ColCache *retired_copies; /* cache_retire_copy (mu) */
 } CacheSet;
 
 /* t's set for the rest of the statement; NULL = do without. */
@@ -71,6 +76,8 @@ struct Ivf **cache_ivf(CacheSet *cs, uint64_t seq);
  * others at the same version may be searching it, so it is freed when no
  * statement holds the set. */
 void cache_retire(CacheSet *cs, struct Ivf *ix);
+/* The same for a column copy, which is no longer in the set's list. */
+void cache_retire_copy(CacheSet *cs, struct ColCache *c);
 
 /* An index in the file served a search in t (CacheSet.searched). */
 void cache_searched(Table *t);

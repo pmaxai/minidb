@@ -1,0 +1,8 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3000}
+{"ok": true, "changes": 7}
+{"ok": true, "columns": ["c1", "(SELECT count(*) FROM w y WHERE y.c1 IS x.c1)"], "rows": [[112, 15], [13, 15], [125, 15]]}
+{"ok": true, "columns": ["count(DISTINCT c1)", "group_concat(DISTINCT c2)", "sum(c1)"], "rows": [[6, "v17,v49,v98,v130,v147,v179,v228,v260,v309,v341,v358,v390,v439,v471,v520,v552,v569,v601,v650,v682,v731,v763,v780,v812,v861,v893,v942,v974,v991,v1023,v1072,v1104,v1153,v1185,v1202,v1234,v1283,v1315,v1364,v1396,v1413,v1445,v1494,v1526,v1575,v1607,v1624,v1656,v1705,v1737,v1786,v1818,v1835,v1867,v1916,v1948,v1997,v2029,v2046,v2078,v2127,v2159,v2208,v2240,v2257,v2289,v2338,v2370,v2419,v2451,v2468,v2500,v2549,v2581,v2630,v2662,v2679,v2711,v2760,v2792,v2841,v2873,v2890,v2922,v2971", 299]]}
+{"ok": true, "columns": ["k", "v"], "rows": [[5, "v17"], [2, "v49"], [4, "v98"], [1, "v130"], [6, "v147"]]}

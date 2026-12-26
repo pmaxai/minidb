@@ -112,7 +112,7 @@ static int view(CacheSet *cs, Table *t, int col, const uint32_t *slice, size_t r
     }
     if (!ci) return -1;
     ColCache *c = cc_find(cs, col);
-    if (!c) c = cc_new(cs, col);
+    if (!c) c = cc_new(cs, t, col);
     OrdCopy *o = NULL;
     int icol = 0; /* (a number for the index: its columns) */
     for (int j = 0; j < ci->nkey; j++) icol = (int)((unsigned)icol * 1009u + (unsigned)ci->key[j] + 1u);

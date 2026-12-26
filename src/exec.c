@@ -510,6 +510,7 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
                     Output *out) {
     if (db->hub) hub_statement(db, true);
     DbError err = {0};
+    db->runs++;
     datetime_statement_start();
     json_statement_start();
     bool commit_failed = false;

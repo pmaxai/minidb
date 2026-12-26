@@ -107,8 +107,10 @@ static const ExprNode *of_parts(Build *b, const Expr *e) {
     return compared_with(b, e->op, e->a, e->b, e->coll);
 }
 
-static ExprNode *cond_node(Build *b, NodeKind kind, const Expr *w, const ExprNode *l, const ExprNode *r) {
-    const ColTree *c = coltree_of(b->ctx, w, b->t);
+/* computed: over the copies of the values of its expressions. */
+static ExprNode *cond_node(Build *b, NodeKind kind, const Expr *w, bool computed, const ExprNode *l, const ExprNode *r) {
+    const Expr *x = computed ? computed_term(b->ctx, w, b->t, b->t->rows.len) : w;
+    const ColTree *c = x ? coltree_of(b->ctx, x, b->t) : NULL;
     if (!c) return NULL;
     for (int i = 0; i < c->ncols; i++) {
         if (column(b, c->cols[i]) < 0) return NULL;
@@ -120,12 +122,19 @@ static ExprNode *cond_node(Build *b, NodeKind kind, const Expr *w, const ExprNod
     return n;
 }
 
+/* Is e's value that of a condition: 1, 0 or NULL? */
+static bool is_condition(const Expr *e) {
+    if (e->kind == EX_BINARY) return e->op == OP_AND || e->op == OP_OR || (e->op >= OP_EQ && e->op <= OP_GE);
+    return e->kind == EX_BETWEEN || e->kind == EX_IN || e->kind == EX_ROWCMP || (e->kind == EX_UNARY && e->op == OP_NOT);
+}
+
 /* CASE WHEN w THEN l ELSE r END. */
 static const ExprNode *choose(Build *b, const Expr *w, const ExprNode *l, const ExprNode *r) {
-    ExprNode *n = cond_node(b, EN_IF, w, l, r);
+    ExprNode *n = cond_node(b, EN_IF, w, false, l, r);
     if (n) return n;
     const ExprNode *when = of_parts(b, w);
-    n = when ? node(b, EN_CHOOSE, when, l) : NULL;
+    if (!when) return cond_node(b, EN_IF, w, true, l, r);
+    n = node(b, EN_CHOOSE, when, l);
     if (n) n->c = r;
     return n;
 }
@@ -143,7 +152,24 @@ static const ExprNode *case_from(Build *b, const Expr *e, int i) {
     return rest ? choose(b, w, then, rest) : NULL;
 }
 
+static const ExprNode *column_node(Build *b, int col) {
+    const int at = column(b, col);
+    ExprNode *n = at < 0 ? NULL : node(b, EN_COL, NULL, NULL);
+    if (n) n->slot = at;
+    return n;
+}
+
+static const ExprNode *of_nodes(Build *b, const Expr *e);
 static const ExprNode *of(Build *b, const Expr *e) {
+    const ColExpr was = *b->x;
+    const ExprNode *n = of_nodes(b, e);
+    if (n || e->kind == EX_COLUMN) return n;
+    *b->x = was;
+    const Expr *c = computed_numbers(b->ctx, e, b->t); /* (its values may have a copy of their own) */
+    return c ? column_node(b, c->col) : NULL;
+}
+
+static const ExprNode *of_nodes(Build *b, const Expr *e) {
     if (e->sub || e->win || (e->rown && e->kind != EX_ROWCMP)) return NULL;
     if (e->konst) {
         Value v;
@@ -155,11 +181,7 @@ static const ExprNode *of(Build *b, const Expr *e) {
     }
     switch (e->kind) {
     case EX_COLUMN: {
-        if (e->depth || e->col < 0 || e->col >= b->t->ncols) return NULL;
-        const int at = column(b, e->col);
-        ExprNode *n = at < 0 ? NULL : node(b, EN_COL, NULL, NULL);
-        if (n) n->slot = at;
-        return n;
+        return e->depth || e->col < 0 || e->col >= b->t->ncols ? NULL : column_node(b, e->col);
     }
     case EX_UNARY: {
         if (e->op != OP_NEG && e->op != OP_POS) break;
@@ -190,13 +212,14 @@ static const ExprNode *of(Build *b, const Expr *e) {
     }
     default: break;
     }
-    const ExprNode *n = cond_node(b, EN_COND, e, NULL, NULL);
-    return n ? n : of_parts(b, e);
+    const ExprNode *n = cond_node(b, EN_COND, e, false, NULL, NULL);
+    if (!n) n = of_parts(b, e);
+    return n || !is_condition(e) ? n : cond_node(b, EN_COND, e, true, NULL, NULL);
 }
 
 /* Which column's texts can be the node's value: -1 none, -2 several. */
 static int texts_of(const ColExpr *x, const ExprNode *n) {
-    if (n->kind == EN_COL) return x->cols[n->slot];
+    if (n->kind == EN_COL) return x->cols[n->slot] < COMPUTED ? x->cols[n->slot] : -1;
     if (n->kind != EN_IF && n->kind != EN_ELSE && n->kind != EN_CHOOSE) return -1;
     const int a = texts_of(x, n->kind == EN_CHOOSE ? n->c : n->a), b = texts_of(x, n->b);
     return a == -1 || a == b ? b : b == -1 ? a : -2;

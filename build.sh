@@ -17,12 +17,19 @@ LIBS="-lm -lpthread"
 SANITIZE="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
 JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 
-# compile DIR FLAGS: every source file into DIR/<name>.o, on all cores
+# compile DIR FLAGS [MORE]: every source file into DIR/<name>.o, on all cores;
+# MORE: further flags for the files whose time goes into loops over arrays
+# (gcc -O2 makes SIMD code only of loops whose length it knows)
 compile() {
     mkdir -p "$1"
     rm -f "$1"/*.o
-    export CC FLAGS="$2" DIR="$1"
-    ls src/*.c | xargs -P "$JOBS" -I{} sh -c '$CC $FLAGS -c -o "$DIR/$(basename "$1" .c).o" "$1"' _ {}
+    export CC FLAGS="$2" DIR="$1" MORE="$3"
+    ls src/*.c | xargs -P "$JOBS" -I{} sh -c '
+        name=$(basename "$1" .c)
+        case $name in
+        ag* | amx* | bert* | codec | col* | distance | fts* | group* | hash* | inset | ivf* | keysort | labels | mat8* | nearest | ord* | semijoin | topkeys | v[a-e]*) FLAGS="$FLAGS $MORE" ;;
+        esac
+        $CC $FLAGS -c -o "$DIR/$name.o" "$1"' _ {}
 }
 
 case "$1" in
@@ -57,7 +64,7 @@ unit)
         # shellcheck disable=SC2086
         if echo 'int x;' | $CC $COMMON $a -x c -c -o /dev/null - 2>/dev/null; then ARCH=$a; break; fi
     done
-    compile build/fast "$COMMON -O2 $ARCH"
+    compile build/fast "$COMMON -O2 $ARCH" -O3
     # shellcheck disable=SC2086
     $CC -o minidb build/fast/*.o $LIBS
     ;;
@@ -67,7 +74,7 @@ portable)
     aarch64 | arm64) ARCH="-march=armv8-a" ;;
     *) ARCH="" ;;
     esac
-    compile build/portable "$COMMON -O2 $ARCH"
+    compile build/portable "$COMMON -O2 $ARCH" -O3
     # shellcheck disable=SC2086
     $CC -o minidb build/portable/*.o $LIBS
     ;;

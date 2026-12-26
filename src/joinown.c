@@ -382,7 +382,7 @@ static double found_first(Scan *sc, int s, const Expr *all) {
 static bool by_copies(const Scan *sc, const Table *t, const Expr *own) {
     NumTerm nt[8];
     bool every;
-    return own && t->rows.len >= COPIED && colcache_on() && colcache_terms(sc->ctx, own, t, nt, 8, &every) > 0;
+    return own && t->rows.len >= COPIED && colcache_on() && colcache_terms(sc->ctx, own, t, 0, nt, 8, &every) > 0;
 }
 
 /* What it takes to read source s first. */
