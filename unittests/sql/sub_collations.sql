@@ -1,0 +1,15 @@
+CREATE TABLE t (id INTEGER PRIMARY KEY, e TEXT COLLATE NOCASE, f TEXT COLLATE RTRIM, n INT);
+CREATE TABLE s (id INTEGER PRIMARY KEY, b TEXT);
+CREATE TABLE u (n INTEGER PRIMARY KEY, w INT);
+INSERT INTO u VALUES (0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6);
+WITH RECURSIVE g(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM g WHERE i < 30000) INSERT INTO t SELECT i, CASE i % 3 WHEN 0 THEN 'Key' WHEN 1 THEN 'key' ELSE 'KEY' END || (i % 40), 'r' || (i % 30) || CASE i % 7 WHEN 0 THEN ' ' ELSE '' END, i % 7 FROM g;
+WITH RECURSIVE g(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM g WHERE i < 40) INSERT INTO s SELECT i, CASE i % 4 WHEN 0 THEN 'Key' || i WHEN 1 THEN 'key' || i WHEN 2 THEN 'r' || i ELSE 'r' || i || ' ' END FROM g;
+SELECT s.id, s.b, (SELECT count(DISTINCT t.n) || ' ' || min(t.id) FROM t WHERE s.b = t.e) FROM s;
+SELECT s.id, s.b, (SELECT count(DISTINCT t.n) || ' ' || min(t.id) FROM t WHERE t.e = s.b) FROM s;
+SELECT s.id, s.b, (SELECT count(DISTINCT t.n) || ' ' || min(t.id) FROM t WHERE s.b = t.f AND t.n < 5) FROM s;
+SELECT s.id, s.b, (SELECT count(DISTINCT t.id % 100) FROM t JOIN u ON u.n = t.n WHERE s.b = t.f) FROM s;
+SELECT s.id, (SELECT min(t.id) FROM t WHERE t.f COLLATE NOCASE IN ('R2', 'r3', 'r4', 'r17 ') AND s.b = t.e) FROM s;
+SELECT s.id, (SELECT min(t.id) FROM t JOIN u ON u.n = t.n WHERE s.b = t.e AND w > 2) FROM s;
+SELECT count(*), sum(id) FROM s WHERE (SELECT count(DISTINCT n) FROM t WHERE s.b = t.e) > 2 OR (SELECT count(*) FROM t WHERE s.b = t.f) > 3;
+SELECT count(*), sum(id) FROM s WHERE b IN (SELECT e FROM t) OR EXISTS (SELECT 1 FROM t WHERE s.b = t.f);
+SELECT count(*), sum(id) FROM s WHERE EXISTS (SELECT 1 FROM t WHERE s.b = t.e AND n = 3);

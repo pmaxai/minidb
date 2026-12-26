@@ -15,6 +15,7 @@
  * An error in a term tested early is not reported here: the term counts as
  * passed, from then on nothing holds early, and whoever tests the finished
  * row reports it. */
+#include "colindex.h"
 #include "exec_int.h"
 #include "functions.h"
 #include "util.h"
@@ -31,7 +32,18 @@ typedef struct Early {
     int usual;  /* of an inner join's ON: the level where that is tested; else -1 */
     bool where; /* of WHERE */
     const Expr *alone; /* level 0: as a scan of the outermost table by itself reads it (NULL: it needs the wide row) */
+    int own;    /* it takes time and reads only this source, whose rows an inner level may find again and again: what it
+                 * said of each is kept; else -1 */
+    struct Known *known;
 } Early;
+
+/* What a condition said of a table's rows: 0 nothing yet, 1 passed, 2 not. */
+typedef struct Known {
+    int64_t first; /* the rowid at[0] is of */
+    uint64_t n;
+    uint8_t *at;   /* NULL: not worth it so far */
+    uint64_t asked;
+} Known;
 
 struct EarlyTerms {
     bool strict;        /* an ON may give an error: WHERE's terms go first at every level, as in SQLite (it gives none then
@@ -85,6 +97,28 @@ static bool may_fail(const Expr *e) {
 }
 
 bool early_may_fail(const Expr *e) { return may_fail(e); }
+
+/* Does e take longer than a look at what is known of a row? */
+static bool takes_time(const Expr *e) {
+    if (!e || e->konst) return false;
+    if (e->sub || e->kind == EX_LIKE || (e->kind == EX_FUNC && e->fdef) || (e->kind == EX_BINARY && (e->op == OP_PTR || e->op == OP_PTR2 || e->op == OP_CONCAT))) return true;
+    if (takes_time(e->a) || takes_time(e->b) || takes_time(e->c)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (takes_time(e->args[i])) return true;
+    }
+    return false;
+}
+
+/* The only source with a bit in reads, if that is one of the inner levels; else -1. */
+static int only_source(const Scan *sc, uint32_t reads) {
+    if (!reads || (reads & (reads - 1)) || reads == UINT32_MAX) return -1;
+    const int s = __builtin_ctz(reads);
+    const Table *t = s < sc->sl->n ? sc->sl->src[s].t : NULL;
+    return t && (sc->ord ? sc->ord[0] : 0) != s && !t->gen && !t->stream && !sc->sl->src[s].lateral ? s : -1;
+}
+
+static bool sub_reads(const SourceList *sl, const Expr *e, uint32_t *reads);
+static bool runs_again(const Expr *e);
 
 static int level_of(const Scan *sc, int src) { return sc->lvl ? sc->lvl[src] : src; }
 
@@ -163,13 +197,15 @@ void early_plan(Scan *sc) {
         }
         const int first = sc->ord ? sc->ord[0] : 0;
         const bool alone = !sub && !L && !start && access_local_to(sl, first, w);
-        const Early e = {w, 1u << i, L, start ? from : 0, from && !start ? usual : -1, !from, alone ? access_rebased(sc->ctx->arena, w, &sl->src[first]) : NULL};
+        const int own = !from && !sub && L && takes_time(w) ? only_source(sc, access_reads(sl, w)) : -1;
+        const Early e = {w, 1u << i, L, start ? from : 0, from && !start ? usual : -1, !from, alone ? access_rebased(sc->ctx->arena, w, &sl->src[first]) : NULL,
+                         own, own < 0 ? NULL : arena_alloc(sc->ctx->arena, sizeof(Known))};
         if (sub) {
             et->late[et->nlate++] = e;
         } else {
             et->t[et->n++] = e;
         }
-        any = any || sub || L < usual || (strict && !from);
+        any = any || sub || L < usual || (strict && !from) || own >= 0;
     }
     if (!any) return;
     et->ctx = arena_alloc(sc->ctx->arena, sizeof *et->ctx);
@@ -188,6 +224,33 @@ static bool holds(Scan *sc, EvalCtx *ctx, const Expr *w) {
     const bool ok = eval_quiet(ctx, w, &v);
     if (!ok) sc->early->failed = true;
     return !ok || value_truth(v) == 1;
+}
+
+/* The place of row r's answer; NULL: not kept. */
+static uint8_t *answer_of(const Scan *sc, const Early *e, const Row *r) {
+    enum { FEW = 64, SPREAD = 4 };
+    Known *k = e->known;
+    if (!k->at) {
+        Table *t = sc->sl->src[e->own].t;
+        const size_t n = t->rows.len;
+        if (++k->asked < FEW || k->asked * 64 < n || k->n == UINT64_MAX) return NULL;
+        k->first = t->rows.items[0]->rowid;
+        const uint64_t range = (uint64_t)t->rows.items[n - 1]->rowid - (uint64_t)k->first + 1;
+        k->n = colidx_rowid_ordered(t) && range && range <= n * SPREAD + 1024 ? range : UINT64_MAX;
+        if (k->n == UINT64_MAX) return NULL;
+        k->at = arena_alloc(sc->ctx->arena, (size_t)range);
+    }
+    const uint64_t i = (uint64_t)r->rowid - (uint64_t)k->first;
+    return i < k->n ? &k->at[i] : NULL;
+}
+
+/* holds() for e at its level, whose current row is r (NULL: none). */
+static bool holds_now(Scan *sc, const Early *e, const Row *r) {
+    uint8_t *at = e->own >= 0 && r ? answer_of(sc, e, r) : NULL;
+    if (at && *at) return *at == 1;
+    const bool ok = holds(sc, sc->ctx, e->w);
+    if (at && !sc->early->failed) *at = ok ? 1 : 2;
+    return ok;
 }
 
 /* e passed: it holds from now on, as every row of its level is tested. */
@@ -210,27 +273,27 @@ bool early_row(Scan *sc, const Row *r) {
 }
 
 /* The terms of WHERE that level L completes, before its ON. */
-bool early_where(Scan *sc, int L) {
+bool early_where(Scan *sc, int L, const Row *r) {
     struct EarlyTerms *et = sc->early;
     if (!et->strict || !L) return true;
     const uint32_t found = access_held_found(sc);
     for (int i = 0; i < et->n; i++) {
         const Early *e = &et->t[i];
         if (e->level != L || !e->where || (found & e->bit)) continue;
-        if (!holds(sc, sc->ctx, e->w)) return false;
+        if (!holds_now(sc, e, r)) return false;
         passed(sc, e);
     }
     return true;
 }
 
-bool early_pass(Scan *sc, int L) {
+bool early_pass(Scan *sc, int L, const Row *r) {
     struct EarlyTerms *et = sc->early;
     const uint32_t found = access_held_found(sc);
     const bool where = !et->strict || !L || sc->fills[sc->ord ? sc->ord[L] : L]; /* (else early_where has been here) */
     for (int i = 0; i < et->n; i++) {
         const Early *e = &et->t[i];
         if (e->level != L || (e->where && !where) || e->item || e->alone || (found & e->bit)) continue;
-        if (!holds(sc, sc->ctx, e->w)) return false;
+        if (!holds_now(sc, e, r)) return false;
         passed(sc, e);
     }
     et->made[L]++;
@@ -245,6 +308,12 @@ bool early_start(Scan *sc, int k) {
         passed(sc, &et->t[i]);
     }
     return true;
+}
+
+int early_sub_source(const Scan *sc, const Expr *w) {
+    uint32_t reads = 0;
+    if (!runs_again(w) || !sub_reads(sc->sl, w, &reads) || !reads || (reads & (reads - 1))) return -1;
+    return __builtin_ctz(reads);
 }
 
 /* The tables a term with subqueries reads; false: not known (yet). */
@@ -307,9 +376,19 @@ static bool look(Scan *sc) {
         uint32_t reads = 0;
         if (!sub_reads(sc->sl, e.w, &reads)) continue; /* (never) */
         e.level = last_level(sc, reads);
-        if (e.level >= (e.usual < 0 ? last : e.usual)) continue;
         const uint64_t there = e.usual < 0 ? et->made[last] : et->tested[e.usual];
-        if (there < WAKE || !worth(sc, &e, et->made[e.level], there)) {
+        const Db *db = sc->ctx->db;
+        const int own = e.where && e.level && runs_again(e.w) && !(db && db->changing) ? only_source(sc, reads) : -1;
+        const bool often = own >= 0 && there * 4 >= sc->sl->src[own].t->rows.len;
+        if (often) {
+            e.own = own;
+            e.known = arena_alloc(sc->ctx->arena, sizeof *e.known);
+        }
+        if (e.level >= (e.usual < 0 ? last : e.usual) && !often) {
+            if (own >= 0) et->late[m++] = e; /* (rows of a small table may come again and again) */
+            continue;
+        }
+        if (there < WAKE || (!often && !worth(sc, &e, et->made[e.level], there))) {
             et->late[m++] = e; /* (not worth it so far) */
             continue;
         }

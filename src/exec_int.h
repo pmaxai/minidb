@@ -947,9 +947,12 @@ double own_share(Scan *sc, int s);
 double own_passing(const Scan *sc, const Table *t, const Expr *own); /* the share of t's rows that pass own (NULL: all), tried on some */
 double own_per_key(const Table *t, int c, Arena *a);
 bool own_order(Scan *sc, int *ord); /* (also with Scan.sorts) */
+/* About how many rows `t MATCH constant` w finds, at most, by its words' postings (all, if there is no index). */
+double fts_rows_about(EvalCtx *ctx, const Expr *w);
 /* What s's join costs in the best order of its loops, in ns, and how many
- * rows it gives; INFINITY: not known. */
-double own_least(EvalCtx *ctx, const struct Select *s, const SourceList *sl, double *rows);
+ * rows it gives; INFINITY: not known. *matches (may be NULL): what the MATCH
+ * of its keyword table finds. */
+double own_least(EvalCtx *ctx, const struct Select *s, const SourceList *sl, double *rows, double *matches);
 /* joinsort.c: scan_next where the loops have an order of their own that must
  * not show (Scan.resorts): all rows that step gives, sorted as SQLite's
  * loops would find them. */
@@ -1050,12 +1053,14 @@ void ahead_fetch(Scan *sc);
 /* The key by which level k finds its rows by rowid, or NULL. */
 const Expr *access_rowid_key(const Scan *sc, int k);
 bool early_row(Scan *sc, const Row *r);
-bool early_pass(Scan *sc, int L);
-bool early_where(Scan *sc, int L); /* … WHERE's terms before the ON of level L, if that can be an error */
+bool early_pass(Scan *sc, int L, const Row *r); /* (r: the level's row, NULL: none) */
+bool early_where(Scan *sc, int L, const Row *r); /* … WHERE's terms before the ON of level L, if that can be an error */
 bool early_start(Scan *sc, int k);
 bool early_look(Scan *sc);
 /* A row of level L is tested on the ONs there: the same for their terms. */
 bool early_tests(Scan *sc, int L);
+/* The only source that w reads, a condition with a subquery that runs for each of its rows (and has been bound); else -1. */
+int early_sub_source(const Scan *sc, const Expr *w);
 uint32_t early_own(const Scan *sc, int k);
 /* Is e made of columns, constants, operators and functions that always give
  * the same for the same arguments, without subqueries? */

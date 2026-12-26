@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-26 14:13 UTC
+Updated: 2026-12-26 16:23 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (14:13 UTC 26 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (16:23 UTC 26 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,15 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 16:22 UTC (26 Dec) Searches filtered by other tables: a keyword search joined with tables whose conditions leave few rows starts
+  from those rows (40,000 chunks: within one document 6.2 -> 0.15 ms, one owner's documents 6.4 -> 0.28, `rowid IN (SELECT few)`
+  6.2 -> 1.3); a value in a JSON list (`'x' IN (SELECT value FROM json_each(tags))`, EXISTS) is an internal function (jsonhas.c:
+  keyword 42 -> 2.4, count 42 -> 0.9, vector 9 -> 1.6 ms); what a costly condition said of a row is kept in joins (joinearly.c).
+  **Wrong rows fixed**, found by the gate's random seeds: (1) old: a scalar subquery run for all keys at once grouped by the
+  column's collation, not the comparison's (`(SELECT count(DISTINCT n) FROM t WHERE s.b = t.e)`, e NOCASE); (2) since 13:38
+  today: a text column compared with an untyped column of an enclosing query (`x.b > o.d`) took its number for a text.
+  New: tools/probe_search_filters.py, probe_collations.py (both in the gate), probe_affinity_lookup.py with all comparisons,
+  lists, expressions and larger tables (now in the gate). unittests search_filters, sub_collations, untyped_bounds.
 - 14:13 UTC (26 Dec) Copies of expressions' values are made at the first use, on all cores, when most rows need them (JSON filter
   8 -> 4-7 ms the first time, 0.1 then), judged by what the other terms of WHERE leave; terms on columns are tested before
   them wherever they stand. DISTINCT and count(DISTINCT x) from the copies (60,000 rows: 3.4 -> 0.35 ms, per group 7.6 -> 0.9),
@@ -61,12 +70,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   (SQLite 100), window functions 85 -> 0.2, DISTINCT 45 -> 1.5, a LIMIT without ORDER BY 57 -> 0.2 ms; correlated ones, too.
   A correlated join over a large table asked 128 rows about its conditions in every run: 213 -> 50 ms for 20,000 runs. A row
   comparison gives an index range only if its other side reads no column, as in SQLite. unittests join_sorted, row_ranges.
-- 05:40 UTC (26 Dec) correlated subqueries that join large tables loop by the tables' real sizes, too (joinown.c; the first run decides
-  for all): `id NOT IN (SELECT part FROM o JOIN l … JOIN p … WHERE cust = c.id)` for 40 rows 3000 -> 1 ms, ORDER BY … LIMIT 1
-  250 -> 1 ms, report 15 220 -> 1.4 ms (SQLite 33). Equalities whose sample finds no row are estimated by the column's values.
-  Runs of a subquery for all keys at once are given up when they take 5 times as long as the runs before (`sub_run_all`; all
-  pairs of two tables: 29 s and "too much memory" -> 0.8 s); the longest run does not count toward that decision (125 -> 33 ms);
-  an index over rows in its order needs no sort (47 -> 15 ms). `tools/probe_sub_joins.py`, unittests sub_joins.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's
@@ -113,5 +116,5 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   30 lines) tests every such way at once with the probes that are there: cheaper than new probes.
 - Wasted: two gates stopped by random seeds that showed old, rare differences.
 - Speed: nothing slower than on 25 Dec (nine alternating quick runs).
-- Next: 1. the same sets of forms for keyword and hybrid searches; 2. INTERSECT/EXCEPT … LIMIT ended early; 3. DELETE of
-  all rows, INSERT OR REPLACE; 4. groups by long texts from the copies.
+- Next: 1. the same sets of forms for keyword and hybrid searches (done 16:22 UTC); 2. INTERSECT/EXCEPT … LIMIT ended early;
+  3. DELETE of all rows, INSERT OR REPLACE; 4. groups by long texts from the copies.

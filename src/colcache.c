@@ -468,14 +468,15 @@ bool colcache_term(EvalCtx *ctx, const Expr *w, const Table *t, NumTerm *out) {
     if (!is_copy_column(t, c) || !(expr_fixed(k) || answered(k))) return false;
     const int aff = column_cmp_aff(t, c), of_k = expr_affinity_of(k);
     const bool text = aff == AFF_TEXT, number = aff >= AFF_NUMERIC, k_number = of_k >= AFF_NUMERIC;
+    if ((k_number && !number) || (of_k == AFF_TEXT && aff == -1)) return false; /* (the column's side is converted) */
     DbError *saved = ctx->err, scratch = {0};
     ctx->err = &scratch;
     Value v;
     bool ok = eval_expr(ctx, k, &v);
     ctx->err = saved;
     if (!ok) return false;
-    if (number ? v.type == VT_TEXT : text && !k_number) v = apply_affinity(ctx->arena, v, number ? AFF_NUMERIC : AFF_TEXT);
-    if (v.type == VT_TEXT && !w->coll && !number && !k_number) {
+    if (number ? v.type == VT_TEXT : text && of_k == -1) v = apply_affinity(ctx->arena, v, number ? AFF_NUMERIC : AFF_TEXT); /* (not for a column without a type) */
+    if (v.type == VT_TEXT && !w->coll && !number) {
         *out = (NumTerm){.col = c->col, .op = op, .k = v, .key = text_key(v.u.s, v.n)};
         return true;
     }

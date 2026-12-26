@@ -1,7 +1,6 @@
 /* Table-valued functions in FROM: see exec_int.h. */
 #include "exec_int.h"
-#include "jsonskim.h"
-#include "jsonv.h"
+#include "jsonhas.h"
 #include "func_json.h"
 #include "pragma.h"
 #include "rows.h"
@@ -130,25 +129,6 @@ static bool is_each(const FromItem *s, bool *tree, bool *binary) {
     return false;
 }
 
-/* The rows of json_each(doc, path) from the one array or object at the path,
- * without a tree of the rest of the text. False: not so plain (jsonskim.h). */
-static bool each_skimmed(EvalCtx *ctx, Value doc, Value path, EachCtx *ec) {
-    SkimStep step[SKIM_STEPS];
-    Jv at;
-    if (ec->ids || doc.type != VT_TEXT || path.type != VT_TEXT) return false;
-    const int n = json_skim_path(path.u.s, path.n, step);
-    if (n < 1) return false; /* (all of it is read anyway) */
-    const SkimRc rc = json_skim(doc.u.s, doc.n, step, n, &at);
-    if (rc != SKIM_FOUND) return rc == SKIM_NONE;
-    if (at.t != JV_ARRAY && at.t != JV_OBJECT) {
-        each_row(ec, &at, v_null(), 0, -1, path.u.s, path.n, path.u.s, path.n);
-        return true;
-    }
-    const Jv *j = jv_parse(ctx->arena, at.s, at.n, NULL);
-    if (j) jv_each(ctx->arena, j, path.u.s, path.n, ec->paths, each_row, ec);
-    return j != NULL;
-}
-
 /* json_each(json [, path]) / json_tree(json [, path]): one row per
  * element (key, value, type, atom, id, parent, fullkey, path), into t (it has
  * none yet). */
@@ -167,25 +147,10 @@ static bool each_rows(FromItem *s, EvalCtx *ctx, bool tree, bool binary, Table *
         ((!s->lateral && !bind_expr(s->args[1], NULL, err)) || !eval_expr(ctx, s->args[1], &path))) {
         return false;
     }
-    if (doc.type == VT_NULL || path.type == VT_NULL) return true;
     const bool *used = s->lateral ? s->used : NULL; /* (known when all is bound: joins bind their subqueries first) */
     EachCtx ec = {t, ctx, binary, !used || used[4] || used[5], !used || used[6] || used[7]};
-    if (!tree && each_skimmed(ctx, doc, path, &ec)) {
-        for (size_t i = 0; i < t->rows.len; i++) t->rows.items[i]->rowid--;
-        return true;
-    }
-    Jv *j = json_tree_of(ctx, doc);
-    if (!j) {
-        db_error(err, "syntax_error", s->args[0]->off, "malformed JSON");
-        db_error_hint(err, "expected JSON text such as '{\"a\": 1}' or '[1, 2]'");
-        return false;
-    }
-    Value pt = value_to_text(ctx->arena, path);
-    if (jv_walk(ctx->arena, j, pt.u.s, pt.n, tree, each_row, &ec) == JV_PATHERR) {
-        db_error(err, "syntax_error", s->args[1]->off, "bad JSON path: '%.*s'", (int)pt.n, pt.u.s);
-        db_error_hint(err, "a JSON path starts with $, then .key, .\"key\", [index] or [#-n], e.g. '$.a[0]'");
-        return false;
-    }
+    const EachHow how = {.tree = tree, .ids = ec.ids, .paths = ec.paths, .doc_off = s->args[0]->off, .path_off = s->args[s->nargs - 1]->off};
+    if (!json_elements(ctx, doc, path, &how, each_row, &ec)) return false;
     for (size_t i = 0; i < t->rows.len; i++) t->rows.items[i]->rowid--; /* (SQLite counts them from 0) */
     return true;
 }

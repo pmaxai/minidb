@@ -83,12 +83,17 @@ static void run_all(EvalCtx *ctx, const Select *sub, SubGroups *g) {
     Db *db = ctx->db;
     Arena *a = ctx->arena;
     Select *d = sub_without_key(ctx, sub, &g->k);
+    Expr *k = (Expr *)g->k.in;
+    if (expr_collation(k)) { /* (the groups are those of the comparison, not of the column: 'zz' and 'ZZ' are two) */
+        k = arena_alloc(a, sizeof *k);
+        *k = (Expr){.kind = EX_COLLATE, .a = (Expr *)g->k.in, .has_coll = true, .coll = 0, .aff = g->k.in->aff, .off = g->k.in->off};
+    }
     d->cols = arena_alloc(a, sizeof *d->cols * 2);
-    d->cols[0] = (ResultCol){(Expr *)g->k.in, NULL, "k"};
+    d->cols[0] = (ResultCol){k, NULL, "k"};
     d->cols[1] = sub->cols[0];
     d->ncols = 2;
     d->group = arena_alloc(a, sizeof *d->group);
-    d->group[0] = (Expr *)g->k.in;
+    d->group[0] = k;
     d->ngroup = 1;
     if (!g->tried) vec_push(&db->sub_groups, &g->at);
     g->tried = true;

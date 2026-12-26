@@ -714,7 +714,8 @@ number or `'[2]'`), `json_array`,
 `json_error_position` (0 = valid, else the character where it goes wrong),
 `json_group_array`,
 `json_group_object`, and the table functions `json_each`/`json_tree`
-(also next to a table: `FROM t, json_each(t.doc, '$.tags')`). Values made
+(also next to a table: `FROM t, json_each(t.doc, '$.tags')`; as a filter,
+`'red' IN (SELECT value FROM json_each(t.doc, '$.tags'))` is quickest). Values made
 by a JSON function stay JSON inside another one, as in SQLite:
 
 ```

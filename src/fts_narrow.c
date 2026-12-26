@@ -6,9 +6,11 @@
 #include "fts.h"
 #include "fts_cold.h"
 #include "fts_index.h"
+#include "fts_index_int.h"
 #include "fts_match.h"
 #include "fts_query.h"
 
+#include <math.h>
 #include <string.h>
 
 /* A `t MATCH constant` term of an AND chain on this fts5 table. */
@@ -106,6 +108,15 @@ static size_t by_rowid(Scan *sc, Table *t, const Expr *where, uint32_t **pos, si
     if (n <= FEW_FOUND || !scan_rowid_list(sc, t, where, true, &ids, &nids)) return n;
     size_t m = 0;
     int k = 0;
+    if ((size_t)nids * 16 < n) { /* (each looked up) */
+        uint32_t *few = arena_alloc_raw(sc->ctx->arena, sizeof *few * ((size_t)nids + 1));
+        for (; k < nids; k++) {
+            const size_t i = before(t, *pos, n, ids[k]);
+            if (i < n && t->rows.items[(*pos)[i]]->rowid == ids[k]) few[m++] = (*pos)[i];
+        }
+        *pos = few;
+        return m;
+    }
     for (size_t i = 0; i < n && k < nids; i++) {
         const int64_t id = t->rows.items[(*pos)[i]]->rowid;
         while (k < nids && ids[k] < id) k++;
@@ -275,4 +286,48 @@ bool scan_rank_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *
     sc->ix_n = n;
     note_ranked(ctx->db, k, e);
     return true;
+}
+
+/* ---- how many rows ---- */
+
+static double phrase_rows(FtsIndex *ix, const FqPhrase *p, Arena *a) {
+    double least = INFINITY;
+    for (int i = 0; i < p->nterms; i++) {
+        size_t np;
+        double n = 0;
+        if (!p->terms[i].len) continue;
+        Posting *const *x = fts_term_postings(ix, &p->terms[i], &np, a);
+        for (size_t j = 0; j < np; j++) n += x[j]->n;
+        least = n < least ? n : least;
+    }
+    return least;
+}
+
+static double tree_rows(FtsIndex *ix, const FqNode *q, Arena *a) {
+    if (q->kind == FQ_PHRASE) {
+        double least = INFINITY;
+        for (int i = 0; i < q->nphrases; i++) {
+            const double n = phrase_rows(ix, &q->phrases[i], a);
+            least = n < least ? n : least;
+        }
+        return least;
+    }
+    const double l = tree_rows(ix, q->l, a);
+    if (q->kind == FQ_NOT) return l;
+    const double r = tree_rows(ix, q->r, a);
+    return q->kind == FQ_OR ? l + r : l < r ? l : r;
+}
+
+double fts_rows_about(EvalCtx *ctx, const Expr *w) {
+    const Table *t = fts_match_table(w->fts);
+    const double all = (double)t->rows.len;
+    FtsIndex *ix = fts_index_get((Table *)t, ctx->arena);
+    DbError *saved = ctx->err, scratch = {0};
+    Value q;
+    if (!ix || fts_index_is_cold(ix)) return all;
+    ctx->err = &scratch;
+    const FqNode *tree = eval_expr(ctx, w->b, &q) ? fts_match_query(ctx, w->fts, q) : NULL;
+    ctx->err = saved;
+    const double n = tree ? tree_rows(ix, tree, ctx->arena) : all;
+    return n < all ? n : all;
 }

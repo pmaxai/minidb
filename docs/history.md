@@ -1790,6 +1790,12 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 05:40 UTC (26 Dec) correlated subqueries that join large tables loop by the tables' real sizes, too (joinown.c; the first run decides
+  for all): `id NOT IN (SELECT part FROM o JOIN l … JOIN p … WHERE cust = c.id)` for 40 rows 3000 -> 1 ms, ORDER BY … LIMIT 1
+  250 -> 1 ms, report 15 220 -> 1.4 ms (SQLite 33). Equalities whose sample finds no row are estimated by the column's values.
+  Runs of a subquery for all keys at once are given up when they take 5 times as long as the runs before (`sub_run_all`; all
+  pairs of two tables: 29 s and "too much memory" -> 0.8 s); the longest run does not count toward that decision (125 -> 33 ms);
+  an index over rows in its order needs no sort (47 -> 15 ms). `tools/probe_sub_joins.py`, unittests sub_joins.
 - 04:10 UTC (26 Dec) a warehouse-like set of 22 questions (8 tables, 300,000 order lines, scripts not kept)
   agrees with sqlite3 and is 1 to 4000 times as fast, but for one that never ended: a join written in every
   side of an OR, `(a.x = b.y AND …) OR (a.x = b.y AND …)`, tried all pairs; it joins by a.x = b.y now

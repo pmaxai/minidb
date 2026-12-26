@@ -741,7 +741,7 @@ static bool scan_next_join(Scan *sc, bool *ok) {
                 *ok = false;
                 return false;
             }
-            if (sc->early && !sc->fills[k] && !early_where(sc, L)) continue;
+            if (sc->early && !sc->fills[k] && !early_where(sc, L, r)) continue;
             if (sc->items[k].on && (!sc->ord || sc->fills[k])) {
                 const int pass = access_on_passes(sc, k);
                 if (pass < 0) {
@@ -770,7 +770,7 @@ static bool scan_next_join(Scan *sc, bool *ok) {
             }
             if (!pass) continue;
         }
-        if (produced && (sc->early_at >> (L & 63) & 1) && !early_pass(sc, L)) continue;
+        if (produced && (sc->early_at >> (L & 63) & 1) && !early_pass(sc, L, r)) continue;
         if (r && produced && sc->rj && k == n - 1) { /* (a RIGHT / FULL JOIN row that matched) */
             if (!sc->rj_hit) sc->rj_hit = arena_alloc(sc->ctx->arena, sizeof *sc->rj_hit);
             rowid_add(sc->rj_hit, sc->ctx->arena, r->rowid);

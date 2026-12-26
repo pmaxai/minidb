@@ -8,6 +8,7 @@
 #include "textutil.h"
 #include "vector.h"
 #include "util.h"
+#include "jsonhas.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -683,6 +684,7 @@ const FuncDef *find_function(const char *name) {
 }
 
 const FuncDef *check_function(const Expr *e, DbError *err) {
+    if (e->fdef == json_has_def()) return e->fdef; /* (made by us) */
     const FuncDef *f = find_function(e->name);
     for (size_t i = 0; !f && i < sizeof window_only / sizeof *window_only; i++) {
         const char *w = window_only[i].name;

@@ -14,6 +14,7 @@
 #include "aggregate.h"
 #include "fold_int.h"
 #include "functions.h"
+#include "jsonhas.h"
 #include "parser.h"
 #include "astwalk.h"
 #include "select_int.h"
@@ -558,6 +559,7 @@ void fold_idle_order(const Select *q, Select *sub) {
 void fold_from(Db *db, Select *s, Arena *a, const EvalCtx *outer) {
     if (s->fold_tried || name_probe) return; /* (that one collects places in one text) */
     s->fold_tried = true;
+    if (!db->plan) json_has_turn(s, a);
     bool any = false;
     for (int k = 0; k < s->nfrom; k++) {
         const FromItem *it = &s->from[k];

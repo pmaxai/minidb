@@ -47,6 +47,10 @@ done << 'LIST'
 ./minidb probe_vec_forms.py
 ./minidb probe_exists_in.py --rounds 4
 ./minidb probe_computed.py --rounds 12
+./minidb probe_search_filters.py --rounds 5
+./minidb probe_collations.py --rounds 10
+./minidb probe_affinity_lookup.py --rounds 80
+./minidb-check probe_search_filters.py --rounds 1 --queries 40
 ./minidb-check probe_computed.py --rounds 2
 ./minidb-check probe_exists_in.py --rounds 1 --rows 4200
 ./minidb probe_fold_subs.py --rounds 40
