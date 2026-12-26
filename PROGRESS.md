@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-26 05:40 UTC
+Updated: 2026-12-26 06:35 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (05:40 UTC 26 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (06:35 UTC 26 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,11 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 06:35 UTC (26 Dec) joins loop by the tables' real sizes also where the order of the rows shows (joinsort.c: all rows are
+  found first and handed out as SQLite's loops would): `group_concat(name) … o JOIN l JOIN p WHERE cust = 5` 82 -> 0.13 ms
+  (SQLite 100), window functions 85 -> 0.2, DISTINCT 45 -> 1.5, a LIMIT without ORDER BY 57 -> 0.2 ms; correlated ones, too.
+  A correlated join over a large table asked 128 rows about its conditions in every run: 213 -> 50 ms for 20,000 runs. A row
+  comparison gives an index range only if its other side reads no column, as in SQLite. unittests join_sorted, row_ranges.
 - 05:40 UTC (26 Dec) correlated subqueries that join large tables loop by the tables' real sizes, too (joinown.c; the first run decides
   for all): `id NOT IN (SELECT part FROM o JOIN l … JOIN p … WHERE cust = c.id)` for 40 rows 3000 -> 1 ms, ORDER BY … LIMIT 1
   250 -> 1 ms, report 15 220 -> 1.4 ms (SQLite 33). Equalities whose sample finds no row are estimated by the column's values.
@@ -72,17 +77,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   subquery go into its HAVING. Wrong answers fixed: after an UPDATE of keys of a WITHOUT ROWID table
   row by row, INSERT … ON CONFLICT could take a new key for an old one and drop the row;
   rank() OVER (… ROWS n PRECEDING) next to other windows numbered equal rows otherwise.
-- 21:05 UTC (25 Dec) `--tables` for both around probes (the public tests' tables with other types,
-  collations, constraints, keys), tools/probe_union_types.py and tools/around_errors.py (37,000
-  broken statements: does the error fit SQLite's?), new. Wrong answers fixed: WITH RECURSIVE's
-  columns took the affinity of the first select alone (a tree with a TEXT parent and an INTEGER id
-  ended after its root); integers in a REAL column of a compound; a condition on a compound is
-  tested as each select's own column compares, too; UPDATE OR REPLACE of a WITHOUT ROWID key;
-  a LIMIT comes out of a UNION ALL only with equal affinities. Joins read inner tables that
-  an index covers in its order. FROM WHERE …, t.* x and NATURAL without JOIN are syntax errors.
-  tools/probe_recursion.py, new (0 of 80,000 differ): recursion goes by its columns' collations
-  (duplicates, ORDER BY, the steps' joins); a graph walk written `edge e JOIN r` without an index
-  8.7 -> 0.014 s; two reads of the table, aggregates and windows in a step, EXCEPT behind it are errors.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

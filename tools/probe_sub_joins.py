@@ -5,7 +5,9 @@ the outer row's value in WHERE or ON of any of them. Where the order of the
 rows does not show, or they are sorted, the loops go by the tables' real
 sizes (joinown.c), chosen in the first run for all others. Also the same
 joins with constants in place of the outer row's values, and in UPDATE and
-DELETE.
+DELETE. Where the order does show (group_concat, DISTINCT, windows, rows as
+they come: joinsort.c) the values have to be the same, and it is counted how
+often they come as from sqlite3 (for tables this large they need not).
 
   tools/probe_sub_joins.py [--bin ./minidb] [--rounds N] [--queries N] [--rows N] [--seed N]
 """
@@ -105,18 +107,45 @@ def sub(r, kind=None):
         return f"(SELECT group_concat(x) FROM (SELECT {x} AS x FROM {frm} WHERE {where} ORDER BY {x}, {keys}))"
     if k == "scalar":
         return f"(SELECT count(*) + sum({whole()}) FROM {frm} WHERE {where} HAVING count(*) > 2)"
-    e = lambda: r.choice(["count(*)", "count(*)", f"count({v()})", f"sum({whole()})", f"sum({whole()})", f"max({v()})", f"min({v()})", f"avg({whole()})", f"count(DISTINCT {v()})", f"total({whole()})"])
+    end = v().replace("l.note", "lower(l.note)")
+    e = lambda: r.choice(["count(*)", "count(*)", f"count({v()})", f"sum({whole()})", f"sum({whole()})", f"max({end})", f"min({end})", f"avg({whole()})", f"count(DISTINCT {v()})", f"total({whole()})"])
     return f"(SELECT {r.choice([e(), e(), f'coalesce({e()}, 0)', f'{e()} + {e()}'])} FROM {frm} WHERE {where})"
+
+
+def constants(r, s, few):
+    i = r.randint(1, few)
+    for a, b in (("c.id", str(i)), ("c.nk", "7"), ("c.x", f"'{i}'"), ("c.city", "'p3'")):
+        s = s.replace(a, b)
+    return s
+
+
+def shown(r, few):
+    """A query whose result shows the order of the rows."""
+    frm, where, ts = join(r)
+    v = lambda: r.choice([x for x in VALUES[r.choice(ts)] if x != "l.note"])
+    k = r.random()
+    if k < 0.3:
+        return f"SELECT c.id, (SELECT group_concat({v()}) FROM {frm} WHERE {where}) FROM c WHERE c.id < {few} ORDER BY c.id"
+    if k < 0.4:
+        return f"SELECT c.id, (SELECT count(*) FROM (SELECT DISTINCT {v()}, {v()} FROM {frm} WHERE {where})) FROM c WHERE c.id < {few} ORDER BY c.id"
+    if k < 0.55:
+        return constants(r, f"SELECT {v()}, {v()} FROM {frm} WHERE {where}", few)
+    if k < 0.7:
+        return constants(r, f"SELECT DISTINCT {v()}, {v()} FROM {frm} WHERE {where}", few)
+    if k < 0.85 or "l" not in ts:
+        g = v()
+        return constants(r, f"SELECT {g}, group_concat({v()}), count(*) FROM {frm} WHERE {where} GROUP BY {g}", few)
+    return constants(r, f"SELECT {v()}, sum(l.qty) OVER (PARTITION BY {v()}) FROM {frm} WHERE {where}", few)
+
+
+def in_any_order(rows):
+    return sorted(json.dumps([sorted(x.split(",")) if isinstance(x, str) else x for x in row]) for row in rows)
 
 
 def query(r, few):
     k = r.random()
     if k < 0.1:  # the join alone, with constants
-        s = sub(r)
-        i = r.randint(1, few)
-        for a, b in (("c.id", str(i)), ("c.nk", "7"), ("c.x", f"'{i}'"), ("c.city", "'p3'")):
-            s = s.replace(a, b)
-        return "SELECT " + s
+        return "SELECT " + constants(r, sub(r), few)
     if k < 0.4:
         return f"SELECT c.id, {sub(r)} FROM c WHERE c.id < {few} ORDER BY c.id"
     if k < 0.6:
@@ -138,7 +167,7 @@ def main():
     ap.add_argument("--rows", type=int, default=5000)
     ap.add_argument("--seed", type=int, default=1)
     a = ap.parse_args()
-    total = bad = failed = late = 0
+    total = bad = failed = late = orders = alike = 0
     for seed in range(a.seed, a.seed + a.rounds):
         r = random.Random(seed)
         lite = sqlite3.connect(":memory:", isolation_level=None)
@@ -152,31 +181,37 @@ def main():
             lite.execute(s)
         qs, want = [], []
         for _ in range(a.queries):
-            q, end = query(r, 14), time.time() + 2
+            free = r.random() < 0.25
+            q, end = (shown if free else query)(r, 14), time.time() + 2
             lite.set_progress_handler(lambda: time.time() > end, 100000)
             try:
-                want.append([list(x) for x in lite.execute(q).fetchall()])
+                want.append((free, [list(x) for x in lite.execute(q).fetchall()]))
                 qs.append(q)
             except sqlite3.OperationalError as e:
                 if "interrupted" in str(e):
                     late += 1
                 else:
-                    want.append(None)
+                    want.append((free, None))
                     qs.append(q)
         out = subprocess.run([a.bin, "--json"], input=";\n".join(load + qs) + ";\n", capture_output=True, text=True).stdout.splitlines()
         if len(out) != len(load) + len(qs):
             print(f"seed {seed}: {len(out)} answers to {len(load) + len(qs)} statements")
             sys.exit(1)
-        for q, w, line in zip(qs, want, out[len(load):]):
+        for q, (free, w), line in zip(qs, want, out[len(load):]):
             g = json.loads(line)
             total += 1
+            if free and w is not None and g["ok"]:
+                orders += 1
+                alike += g["rows"] == w
+                if in_any_order(g["rows"]) == in_any_order(w):
+                    continue
             if w is None and not g["ok"]:
                 failed += 1
             elif w is None or not g["ok"] or json.dumps(g.get("rows", [])) != json.dumps(w):
                 bad += 1
                 if bad <= 5:
                     print(f"seed {seed}: {q}\n  minidb {json.dumps(g.get('rows', g.get('error')))[:400]}\n  sqlite {json.dumps(w)[:400]}")
-    print(f"{total} queries, {failed} fail in both, {bad} differ ({late} left out: sqlite3 takes too long)")
+    print(f"{total} queries, {failed} fail in both, {bad} differ ({late} left out: sqlite3 takes too long); {alike} of {orders} in sqlite3's order")
     sys.exit(bad > 0)
 
 

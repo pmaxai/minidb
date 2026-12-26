@@ -553,7 +553,10 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     const int64_t counted = counts_only ? cold_counted(&sc, s->where) : -1;
     if (counted >= 0) sc.done = true;
     if (lead) lead_groups(lead, &sc, s, rcs, ncols, ref, most);
-    if (!near && !(lead && lead->narrowed)) scan_narrow(&sc, s->where);
+    if (!near && !(lead && lead->narrowed)) {
+        sc.sorts = sc.resorts = sl->n > 1;
+        scan_narrow(&sc, s->where);
+    }
     const bool first = near || (lead && lead->leads); /* only the first rows of a table lead: no other way to scan, and no order */
     /* (a column that is not BINARY: as long as the scan has no order yet) */
     const bool texts = nagg && calls.items[0]->nargs == 1 && calls.items[0]->args[0]->kind == EX_COLUMN && calls.items[0]->args[0]->coll;

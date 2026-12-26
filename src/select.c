@@ -209,11 +209,12 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
     sc.can_cover = !keep;
     sc.can_stream = !keep && !r->embeds; /* (rows of embed() wait in batches) */
     if (sl->n == 1 && any_desc(s) && ties_by_index(s, rcs, ref, sl->src[0].t)) sc.can_stream = false;
-    sc.sorts = sl->n > 1 && !keep && !r->embeds && shown && (!s->distinct || order_covers(s, rcs, ncols, ref)) && limit < INT64_MAX - offset;
+    sc.sorts = sl->n > 1 && !keep && !r->embeds && shown && limit < INT64_MAX - offset;
+    sc.resorts = sc.sorts && s->distinct && !order_covers(s, rcs, ncols, ref);
     sc.sorts_most = sc.sorts && limit >= 0 ? limit + offset : 0;
     if (s->norder) sc.sorts_by = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
     scan_narrow(&sc, s->where);
-    if (sc.sqlite_ord) {
+    if (sc.sqlite_ord && !sc.resorts) {
         collector_free(&c);
         return join_sorted(s, r, ctx, &sc, limit, offset, sink);
     }
@@ -333,6 +334,7 @@ void scan_to_sort(Scan *sc, Select *s, const SourceList *sl, EvalCtx *ctx, const
     Select *t = ordered_by(s, by, nby, &ref, ctx->arena), *was = ctx->sel;
     if (was == s) ctx->sel = t;
     scan_init(sc, sl, s->from, ctx);
+    sc->sorts = sc->resorts = sc->sl->n > 1;
     scan_narrow(sc, s->where);
     scan_covering(sc, t);
     if (any_desc(t)) presorted_scan(t, sl, NULL, ref, sc, ctx);
@@ -495,9 +497,10 @@ static bool select_plain(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t 
     sc.can_cover = true;
     sc.can_stream = !r->embeds; /* (rows of embed() wait in batches) */
     sc.any_order = s->any_order && limit < 0 && !offset;
-    sc.sorts = r->sl->n > 1 && !r->embeds && (!s->correlated || sc.any_order) && limit < 0;
+    sc.sorts = r->sl->n > 1 && !r->embeds && limit < INT64_MAX - offset;
+    sc.sorts_most = sc.sorts && limit >= 0 ? limit + offset : 0;
+    sc.resorts = !sc.any_order;
     scan_narrow(&sc, s->where);
-    if (sc.sqlite_ord && !sc.any_order) return join_sorted(s, r, ctx, &sc, limit, offset, sink);
     scan_covering(&sc, s);
     s->outermost = (short)(1 + (sc.ord ? sc.ord[0] : 0));
     bool ok = true;

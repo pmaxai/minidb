@@ -432,6 +432,13 @@ static void plan_order(Scan *sc, const Expr *where) {
         sc->walk = NULL;
         sc->walk_back = false;
     }
+    if (sc->sqlite_ord) {
+        sc->sqlite_keys = arena_alloc(a, sizeof *sc->sqlite_keys * (size_t)n);
+        for (int L = 1; L < n; L++) {
+            const Loop *l = &p->l[best.loop[L]];
+            if (l->order == BY_INDEX && l->key && l->key->n > 1) sc->sqlite_keys[L] = l->key;
+        }
+    }
     for (int L = 0; L < n; L++) {
         const Loop *l = &p->l[best.loop[L]];
         lvl[ord[L]] = L;
@@ -532,6 +539,7 @@ short access_expected(EvalCtx *ctx, const SourceList *sl, const Select *s, bool 
 static void take_plan(Scan *sc, const Scan *from) {
     sc->ord = from->ord;
     sc->sqlite_ord = from->sqlite_ord;
+    sc->sqlite_keys = from->sqlite_keys;
     sc->lvl = from->lvl;
     sc->on_lvl = from->on_lvl;
     sc->fills = from->fills;

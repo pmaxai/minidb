@@ -1770,6 +1770,17 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 21:05 UTC (25 Dec) `--tables` for both around probes (the public tests' tables with other types,
+  collations, constraints, keys), tools/probe_union_types.py and tools/around_errors.py (37,000
+  broken statements: does the error fit SQLite's?), new. Wrong answers fixed: WITH RECURSIVE's
+  columns took the affinity of the first select alone (a tree with a TEXT parent and an INTEGER id
+  ended after its root); integers in a REAL column of a compound; a condition on a compound is
+  tested as each select's own column compares, too; UPDATE OR REPLACE of a WITHOUT ROWID key;
+  a LIMIT comes out of a UNION ALL only with equal affinities. Joins read inner tables that
+  an index covers in its order. FROM WHERE …, t.* x and NATURAL without JOIN are syntax errors.
+  tools/probe_recursion.py, new (0 of 80,000 differ): recursion goes by its columns' collations
+  (duplicates, ORDER BY, the steps' joins); a graph walk written `edge e JOIN r` without an index
+  8.7 -> 0.014 s; two reads of the table, aggregates and windows in a step, EXCEPT behind it are errors.
 - 18:55 UTC (25 Dec) tools/around_changes.py, new: the public tests' tables with further
   indexes and triggers, and changes of all kinds between the tests' statements, vs sqlite3;
   over a million statements. Wrong answers fixed: on a table with a trigger, WITH in front of UPDATE,

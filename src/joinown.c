@@ -453,7 +453,8 @@ bool own_order(Scan *sc, int *ord) {
     try_all(&o, at, 0, 0, &least, best);
     if (!free) {
         now = first_cost(&o, ord, now, rows);
-        if (sc->may_stop && !sc->sorts_most && rows > 2) now *= 2 / rows; /* (the first row will do) */
+        const double few = sc->sorts_most ? 2 * (double)sc->sorts_most * (sc->ctx->sel->distinct ? 4 : 1) : 2;
+        if (sc->may_stop && rows > few) now *= few / rows; /* (the first ones will do) */
         least += rows * 150; /* (what sorting takes) */
     }
     /* (with a LIMIT now stands on few rows passing or not, and could be

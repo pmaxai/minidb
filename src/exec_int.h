@@ -640,7 +640,11 @@ typedef struct Scan {
                          * tables' sizes (joinown.c), */
     int64_t sorts_most; /* … it wants so many of them (0: all), the first ones */
     const Expr *sorts_by; /* … by this column (NULL: another ORDER BY, or none); before scan_narrow */
+    bool resorts;       /* … or scan_next does (joinsort.c); set with sorts */
+    struct JoinSorted *sorted; /* … the rows it found */
+    const Row **now;    /* … the current row of each source */
     const int *sqlite_ord; /* … and they have: the order SQLite's loops would have (as ord; NULL: the usual one) */
+    const struct TableKey **sqlite_keys; /* … per level but the outermost the index they find rows by (NULL: the rowid or one column) */
     int *ord, *lvl;     /* joins in another loop order: ord[level] = source, lvl[source] = level (NULL = FROM order) */
     int *on_lvl;        /* … the level where item j's ON has all its tables */
     FillCols **cols;    /* … per source the columns the wide row takes (NULL: all; joinahead.c) */
@@ -928,6 +932,11 @@ double own_share(Scan *sc, int s);
 double own_passing(const Scan *sc, const Table *t, const Expr *own); /* the share of t's rows that pass own (NULL: all), tried on some */
 double own_per_key(const Table *t, int c, Arena *a);
 bool own_order(Scan *sc, int *ord); /* (also with Scan.sorts) */
+/* joinsort.c: scan_next where the loops have an order of their own that must
+ * not show (Scan.resorts): all rows that step gives, sorted as SQLite's
+ * loops would find them. */
+typedef bool (*ScanStep)(Scan *sc, bool *ok);
+bool join_resorted(Scan *sc, ScanStep step, bool *ok);
 bool looks_alike(const Expr *e); /* values of e that are equal look alike: no 1 and 1.0, no 'a' and 'A' */
 /* The order SQLite reads the rows of a one-table query in: rowids, or an
  * index's keys (backwards: back), by which it finds them, or which gives

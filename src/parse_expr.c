@@ -1,4 +1,5 @@
 /* Expression parser (Pratt, SQLite precedence) and shared helpers. */
+#include "ast_copy.h"
 #include "parse_int.h"
 #include "parser.h"
 #include "util.h"
@@ -510,10 +511,20 @@ static void or_common_terms(Parser *p, const Expr *e, const Expr *side, Expr **a
     }
 }
 
+/* Does e, a row value perhaps, read a column, or a subquery that may? */
+static bool reads_columns(const Expr *e) {
+    if (!e) return false;
+    if (e->kind == EX_COLUMN || e->sub || reads_columns(e->a) || reads_columns(e->b) || reads_columns(e->c)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (reads_columns(e->args[i])) return true;
+    }
+    return false;
+}
+
 /* w, of WHERE or ON, with the terms that follow from its row comparisons and
  * ORs. (a, b) > (x, y) [AND …]: a >= x holds too (<, <=: a <= x) when
  * the row comparison does, so it is added as a term of its own for index
- * ranges (keyset pages); only a column against a constant first. */
+ * ranges (keyset pages); only a column against a constant first, and as SQLite only if all of the other side is constant. */
 Expr *row_implied_terms(Parser *p, Expr *w) {
     Expr *add = NULL;
     VEC(Expr *) stack = {0};
@@ -535,13 +546,10 @@ Expr *row_implied_terms(Parser *p, Expr *w) {
             k = x;
             flip = true;
         }
-        if (c->kind != EX_COLUMN || k->kind != EX_LITERAL) continue;
+        if (c->kind != EX_COLUMN || reads_columns(flip ? e->a : e->b)) continue;
         bool less = e->op == OP_LT || e->op == OP_LE;
         if (flip) less = !less;
-        Expr *cc = new_expr(p, EX_COLUMN, c->off), *kk = new_expr(p, EX_LITERAL, k->off);
-        *cc = *c;
-        *kk = *k;
-        Expr *t = make_binary(p, less ? OP_LE : OP_GE, cc, kk);
+        Expr *t = make_binary(p, less ? OP_LE : OP_GE, ast_copy_expr(p->a, c, NULL, NULL), ast_copy_expr(p->a, k, NULL, NULL));
         if (!t) break;
         add = add ? make_binary(p, OP_AND, add, t) : t;
     }

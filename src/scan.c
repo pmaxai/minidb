@@ -736,6 +736,7 @@ static bool scan_next_join(Scan *sc, bool *ok) {
         if (r && L == 0 && sc->semi && !access_semi_pass(sc->semi, r)) continue;
         if (r) {
             scan_fill(sc, k, r);
+            if (sc->now) sc->now[k] = r;
             if (sc->early_more && !early_tests(sc, L)) {
                 *ok = false;
                 return false;
@@ -758,6 +759,7 @@ static bool scan_next_join(Scan *sc, bool *ok) {
         } else if (sc->fills[k] && !sc->matched[k]) {
             sc->matched[k] = true;
             scan_fill(sc, k, NULL);
+            if (sc->now) sc->now[k] = NULL;
             produced = true;
         }
         if (produced && sc->ord) {
@@ -899,10 +901,10 @@ bool scan_next(Scan *sc, bool *ok) {
         sc->ctx->rowid = r->rowid;
         return true;
     }
-    if (!scan_next_join(sc, ok)) {
+    if (!(sc->resorts && sc->sqlite_ord ? join_resorted(sc, scan_next_join, ok) : scan_next_join(sc, ok))) {
         sc->done = true;
         return false;
     }
-    sc->exact = access_where_holds(sc);
+    sc->exact = sc->sorted || access_where_holds(sc);
     return true;
 }

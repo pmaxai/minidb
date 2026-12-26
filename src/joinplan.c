@@ -310,6 +310,16 @@ static Expr *outer_terms(Scan *sc, int k, bool big, bool sets, Expr *own) {
     return own;
 }
 
+/* Are there terms on source k that look into what a subquery gives? */
+static bool in_sets(const Scan *sc, int k) {
+    const struct JoinTerms *jt = sc->terms;
+    for (int i = 0; i < jt->n + jt->nmore; i++) {
+        const Expr *w = i >= jt->n ? jt->more[i - jt->n] : jt->w[i];
+        if (w->kind == EX_IN && w->sub && own_term(sc->sl, k, w)) return true;
+    }
+    return false;
+}
+
 void access_plan_outer(Scan *sc) {
     enum { FEW = 1024 }; /* (so many are looked up in a set one by one, if the join still has them then) */
     const int k = sc->ord ? sc->ord[0] : 0;
@@ -320,7 +330,7 @@ void access_plan_outer(Scan *sc) {
     if (!sc->terms || sc->rj || s->lateral || t->stream || t->gen || t->rows.len < 2) return;
     const bool big = t->rows.len >= BIG_ROWS && colcache_on();
     Expr *own = outer_terms(sc, k, big, false, NULL);
-    if (big && (!own || own_passing(sc, t, own) * (double)t->rows.len > FEW)) own = outer_terms(sc, k, big, true, own);
+    if (big && in_sets(sc, k) && (!own || own_passing(sc, t, own) * (double)t->rows.len > FEW)) own = outer_terms(sc, k, big, true, own);
     if (!own) return;
     Scan *o = access_alone(sc, k);
     o->may_stop = sc->may_stop;
