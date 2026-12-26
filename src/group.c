@@ -244,7 +244,7 @@ static bool scan_to_end(Scan *sc, const Select *s, Expr *const *calls, const Agg
     if (x->kind != EX_COLUMN || x->depth != 0 || x->coll) { /* (an index on the expression, or with the collation) */
         const bool shows = bare || x->coll; /* (equal texts differ: 'b' and 'B') */
         if (nagg > 1 || calls[0]->agg_filter || (t->rows.len < ROWS_FROM(64) && !shows) || !scan_order_index(sc, s->where, &x, 1, shows)) return false;
-        if (kinds[0] == AGG_MAX) scan_reverse(sc);
+        if (kinds[0] == AGG_MAX) scan_descend(sc, &x->col, x->kind == EX_COLUMN && !x->depth);
         return true;
     }
     for (int i = 0; i < nagg; i++) { /* (max(a), max(a) is one) */
@@ -258,7 +258,7 @@ static bool scan_to_end(Scan *sc, const Select *s, Expr *const *calls, const Agg
         const bool found = scan_order_index(sc, s->where, &x, 1, bare);
         sc->only_used = false;
         if (found) {
-            if (kinds[0] == AGG_MAX) scan_reverse(sc);
+            if (kinds[0] == AGG_MAX) scan_descend(sc, &x->col, x->kind == EX_COLUMN && !x->depth);
             return true;
         }
     }
@@ -270,7 +270,7 @@ static bool scan_to_end(Scan *sc, const Select *s, Expr *const *calls, const Agg
         }
     }
     if (!scan_sorted_by(sc, &x->col, 1) && !(sc->ix_n > 16 && scan_order_index(sc, s->where, &x, 1, false))) return false;
-    if (kinds[0] == AGG_MAX) scan_reverse(sc);
+    if (kinds[0] == AGG_MAX) scan_descend(sc, &x->col, x->kind == EX_COLUMN && !x->depth);
     return true;
 }
 

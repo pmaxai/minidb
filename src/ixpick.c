@@ -67,10 +67,10 @@ static void read_rows(Scan *sc, Table *t, const uint32_t *pos, size_t n) {
     sc->ix_key = colidx_rowid_ordered(t) ? rowids : NULL; /* (no columns: by rowid, if the table is) */
 }
 
-/* The scan reads what p found. */
-static void take(Scan *sc, Table *t, const Terms *ts, const Pick *p, const Found *f, size_t plan_at) {
+/* The scan reads what p found; sorted: in p's order, which was asked for. */
+static void take(Scan *sc, Table *t, const Terms *ts, const Pick *p, const Found *f, bool sorted, size_t plan_at) {
     const bool again = sc->picked;
-    if (f->pos && p->ix.automatic && p->in >= 0 && t->rows.len < LARGE_TABLE_ROWS) { /* (SQLite has no such index: the order of its scan) */
+    if (!sorted && f->pos && p->ix.automatic && p->in >= 0 && t->rows.len < LARGE_TABLE_ROWS) { /* (SQLite has no such index: the order of its scan) */
         uint32_t *pos = arena_alloc_raw(sc->ctx->arena, sizeof *pos * (f->n + 1));
         memcpy(pos, f->pos, sizeof *pos * f->n);
         u32_sort(pos, f->n);
@@ -194,7 +194,7 @@ bool scan_pick(Scan *sc, Table *t, const Expr *where) {
         }
     }
     if (best < 0) return false;
-    take(sc, t, &ts, &p[best], &f, plan_at);
+    take(sc, t, &ts, &p[best], &f, false, plan_at);
     return true;
 }
 
@@ -233,6 +233,7 @@ bool scan_order_index(Scan *sc, const Expr *where, const Expr *const *by, int nb
         }
         if (!one) o[n++] = (Order){x.e, x.col, x.col == ROWID ? 0 : coll};
     }
+    sc->one_value = !n;
     if (!n) return true;
     if (sc->xp && sorts(t, &(Index){.xp = sc->xp, .n = sc->xp->n}, sc->ix_neq, o, n)) return true;
     Pick best = {0};
@@ -257,7 +258,7 @@ bool scan_order_index(Scan *sc, const Expr *where, const Expr *const *by, int nb
     const Db *db = sc->ctx->db;
     const size_t plan_at = db && db->plan ? db->plan->len : 0;
     if (best.used) {
-        take(sc, t, &ts, &best, &f, plan_at);
+        take(sc, t, &ts, &best, &f, true, plan_at);
     } else {
         read_index(sc, t, &best.ix, f.pos, f.n, 0);
         note(sc, t, &best.ix, false, " (in ORDER BY order)", plan_at, false);

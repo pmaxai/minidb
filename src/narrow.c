@@ -163,6 +163,32 @@ int64_t scan_skip(Scan *sc, int64_t n) {
     return (int64_t)k;
 }
 
+/* The rows of an index of our own, from its end: SQLite has none and sorts,
+ * so rows with the same key stay in the order of the scan. */
+static bool own_backwards(Scan *sc) {
+    const Table *t = sc->sl->src[0].t;
+    if (sc->sl->n != 1 || !sc->ix || !sc->ix_key || sc->ix_nkey != 1 || sc->next || t->rows.len >= LARGE_TABLE_ROWS || colidx_of(t, sc->ix_key[0])) return false;
+    const int c = sc->ix_key[0], coll = t->cols[c].coll;
+    uint32_t *pos = arena_alloc_raw(sc->ctx->arena, sizeof *pos * (sc->ix_n + 1));
+    size_t n = 0;
+    for (size_t end = sc->ix_n, from; end; end = from) {
+        const Value v = t->rows.items[sc->ix[end - 1]]->vals[c];
+        for (from = end - 1; from && value_compare_coll(t->rows.items[sc->ix[from - 1]]->vals[c], v, coll) == 0;) from--;
+        memcpy(pos + n, sc->ix + from, sizeof *pos * (end - from));
+        n += end - from;
+    }
+    sc->ix = pos;
+    sc->ix_key = NULL;
+    sc->picked = false;
+    return true;
+}
+
+void scan_descend(Scan *sc, const int *cols, int n) {
+    bool unique = false;
+    for (int i = 0; i < n; i++) unique = unique || cols[i] == -1 || cols[i] == sc->sl->src[0].t->ipk;
+    if (unique || !own_backwards(sc)) scan_reverse(sc);
+}
+
 void scan_reverse(Scan *sc) {
     if (!sc->ix) {
         sc->rev_lo = sc->narrowed ? sc->next : 0;

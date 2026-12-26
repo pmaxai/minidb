@@ -4,10 +4,13 @@
 # indexes made on the way, bulk changes, notes of changes: ROWS_FROM in
 # util.h), and runs the tests and the probes with their small tables on them.
 # Rows keep SQLite's order (tools/small_limits.sh takes that away, too).
-#   tools/few_rows.sh [SEED, default from the clock]
+#   tools/few_rows.sh [--short] [SEED, default from the clock]
+# --short (tools/gate.sh): only the fast program and a few probes, 2-3 minutes.
 set -o pipefail
 bad=0
 cd "$(dirname "$0")/.." || exit 1
+short=
+[ "$1" = --short ] && short=1 && shift
 seed=${1:-$(($(date +%s) % 1000000))}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -18,6 +21,25 @@ build() { # NAME FLAGS
     gcc $2 -o "$tmp/$1" "$tmp"/o/*.o -lm -lpthread
     rm -r "$tmp/o"
 }
+if [ $short ]; then
+    build fast "-O1 -march=native"
+    while read -r args; do
+        # shellcheck disable=SC2086
+        python3 tools/$args --bin "$tmp/fast" --seed "$seed" > "$tmp/out" 2>&1 || { echo "few_rows: $args --seed $seed: $(grep -v ' 0 differ' "$tmp/out" | tail -n 5 | cut -c1-300)"; bad=1; }
+    done << 'LIST'
+around.py --each 1
+around.py --tables --each 1
+probe_mixed.py --rounds 12
+probe_own_index.py --rounds 12
+probe_own_index.py --rounds 12 --rows 40
+probe_collations.py --rounds 6
+probe_search_filters.py --rounds 3
+probe_computed.py --rounds 4
+probe_affinity_lookup.py --rounds 60
+LIST
+    [ $bad = 0 ] && echo "few_rows: ok"
+    exit $bad
+fi
 build fast "-O2 -march=native"
 build check "-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all"
 python3 tests/run.py --bin "$tmp/fast" | tail -n 1 || bad=1

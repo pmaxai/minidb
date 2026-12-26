@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-26 16:23 UTC
+Updated: 2026-12-26 17:26 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (16:23 UTC 26 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (17:26 UTC 26 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,12 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 17:26 UTC (26 Dec) **Wrong order fixed** (since 13:38 today): on tables of up to 4,096 rows for which minidb had made an index of its
+  own (joins had looked the column up), `WHERE e IN (…) ORDER BY e LIMIT n` gave the rows by rowid. Also: `ORDER BY x DESC`
+  over such an index gave equal rows last to first (SQLite, which has no such index, sorts them), `max(x), id` the last
+  row with the maximum; `b IN ('one')` with ORDER BY b DESC and an index walks forwards, as `b = 'one'` does.
+  tools/probe_own_index.py (in the gate), and the gate now runs tools/few_rows.sh --short (a minute): a program that does
+  from 4 rows on what others do from hundreds, with nine probes; it was what found this.
 - 16:22 UTC (26 Dec) Searches filtered by other tables: a keyword search joined with tables whose conditions leave few rows starts
   from those rows (40,000 chunks: within one document 6.2 -> 0.15 ms, one owner's documents 6.4 -> 0.28, `rowid IN (SELECT few)`
   6.2 -> 1.3); a value in a JSON list (`'x' IN (SELECT value FROM json_each(tags))`, EXISTS) is an internal function (jsonhas.c:
@@ -65,11 +71,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   92 -> 0.07 ms, and rows come in SQLite's order. Scalar subqueries and EXISTS on one table whose rows an index finds are
   answered without a run (sublookup.c): 20,000 of them 18 -> 4.5 ms (SQLite 4.8), counts 15 -> 3.6, latest row 8 -> 1.9.
   Two warnings of other compilers fixed (tools/warnings.sh). `tools/probe_fold_subs.py`, unittests fold_subs, sub_lookup.
-- 06:35 UTC (26 Dec) joins loop by the tables' real sizes also where the order of the rows shows (joinsort.c: all rows are
-  found first and handed out as SQLite's loops would): `group_concat(name) … o JOIN l JOIN p WHERE cust = 5` 82 -> 0.13 ms
-  (SQLite 100), window functions 85 -> 0.2, DISTINCT 45 -> 1.5, a LIMIT without ORDER BY 57 -> 0.2 ms; correlated ones, too.
-  A correlated join over a large table asked 128 rows about its conditions in every run: 213 -> 50 ms for 20,000 runs. A row
-  comparison gives an index range only if its other side reads no column, as in SQLite. unittests join_sorted, row_ranges.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

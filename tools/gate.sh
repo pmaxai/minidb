@@ -21,6 +21,7 @@ python3 tools/statements_batches.py > /tmp/gate.sb 2>&1 || { echo "gate: stateme
 tools/unit_tests.sh > /tmp/gate.ut 2>&1 || { echo "gate: unit tests failed:"; tail -n 8 /tmp/gate.ut; exit 1; }
 sh tools/sql_regress.sh > /tmp/gate.sr 2>&1 || { echo "gate: sql_regress failed:"; grep FAIL /tmp/gate.sr; exit 1; }
 tools/gate_probes.sh || { echo "gate: probes failed"; exit 1; }
+tools/few_rows.sh --short > /tmp/gate.few 2>&1 || { echo "gate: few_rows --short failed:"; cat /tmp/gate.few; exit 1; }
 python3 tests/run.py --check --quick > /tmp/gate.rc 2>&1
 tail -n 1 /tmp/gate.rc
 grep -q "total.*100.0%" /tmp/gate.rc || { echo "gate: checking run failed (/tmp/gate.rc)"; exit 1; }

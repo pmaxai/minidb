@@ -49,6 +49,8 @@ done << 'LIST'
 ./minidb probe_computed.py --rounds 12
 ./minidb probe_search_filters.py --rounds 5
 ./minidb probe_collations.py --rounds 10
+./minidb probe_own_index.py --rounds 12
+./minidb-check probe_own_index.py --rounds 2 --rows 1000
 ./minidb probe_affinity_lookup.py --rounds 80
 ./minidb-check probe_search_filters.py --rounds 1 --queries 40
 ./minidb-check probe_computed.py --rounds 2

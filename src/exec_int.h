@@ -585,6 +585,7 @@ typedef struct Scan {
     int ix_nkey, ix_neq; /* … the first ix_neq columns have one value */
     bool picked;        /* one source: narrowed by scan_pick (ixpick.c); */
     bool in_order;      /* … the order of the rows matters (UPDATE OR IGNORE): the index is built if it is not there yet */
+    bool one_value;     /* … scan_order_index: WHERE gives all terms one value, any order will do */
     bool only_used;     /* … scan_order_index: only an index that also finds the rows by conditions, few or all that pass */
     size_t note_at;     /* … EXPLAIN's line of it */
     const struct XPath *xp; /* … by an index on expressions, a collated or a partial one (NULL: not) */
@@ -1092,8 +1093,11 @@ bool scan_order_index(Scan *sc, const Expr *where, const Expr *const *by, int n,
  * one walked for ORDER BY or GROUP BY). */
 struct Select;
 void scan_covering(Scan *sc, const struct Select *s);
-/* After scan_sorted_by: yield the rows in the opposite order. */
+/* After scan_sorted_by: yield the rows in the opposite order; descend by the
+ * columns cols (n): equal keys of an index of our own stay in the order of
+ * the scan, as SQLite, which has no such index, sorts them. */
 void scan_reverse(Scan *sc);
+void scan_descend(Scan *sc, const int *cols, int n);
 bool scan_sorted_by(Scan *sc, const int *cols, int n);
 void access_level_start(Scan *sc, int k);
 /* … it has no row now and will never have one (a constant key that is not
