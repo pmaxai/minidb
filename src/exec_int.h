@@ -116,7 +116,7 @@ struct Db {
     uint64_t point_uid;
     VEC(struct ColdTable) colds;  /* stand-ins for tables not read yet (cold.h) */
     uint64_t cold_uses;           /* … taken so far */
-    VEC(struct SubGroups *) sub_groups; /* of the running statement (subgroups.c) */
+    VEC(struct SubHeap *) sub_groups; /* of the running statement (subgroups.c, subranges.c) */
     bool all_ready;               /* every table of the current branch has its rows as of view */
     bool dirty;                   /* changes since the last commit */
     CommitGroup group;            /* commits.h */
@@ -642,6 +642,7 @@ typedef struct Scan {
     FillCols **cols;    /* … per source the columns the wide row takes (NULL: all; joinahead.c) */
     struct JoinAhead *ahead; /* … rows of the second level fetched ahead (NULL: none) */
     uint64_t empty;     /* … levels without rows in their current round (early_start) */
+    uint64_t none_wanted; /* … LEFT JOINs of which WHERE wants no row that ON lets through (joinearly.c) */
     bool *fills;        /* joins: source k gives a row of NULLs where nothing matches (LEFT JOIN, FULL) */
     const struct TableKey *walk; /* joins: SQLite walks the outermost table in the order of this index (NULL: no index), */
     bool walk_back;     /* … from its end */
@@ -968,6 +969,10 @@ void access_drop_fills(Scan *sc, const Expr *where);
 void access_drop_right(Scan *sc, const Expr *where);
 uint32_t access_term_bit(const Scan *sc, const Expr *w);
 bool access_where_holds(const Scan *sc);
+/* Does the row found pass WHERE (*keep)? False: an error in it. Of a join
+ * only the terms that do not hold already are tested. */
+bool scan_where_ok(const Scan *sc, EvalCtx *ctx, Expr *where, bool *keep);
+bool where_ok(EvalCtx *ctx, Expr *where, bool *keep);
 bool access_term(const Scan *sc, int i, const Expr **w, int *from); /* term i; from: 0 WHERE, else an item's ON; false: no more */
 uint32_t access_held_found(const Scan *sc); /* the bits of those that hold by the way the rows were found */
 /* joinearly.c: terms tested before the last level has a row. After the

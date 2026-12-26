@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-26 00:49 UTC
+Updated: 2026-12-26 01:49 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (00:49 UTC 26 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (01:49 UTC 26 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,15 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 01:49 UTC (26 Dec) speed: correlated subqueries with bounds on a value, several equalities, or
+  ORDER BY … LIMIT 1 are answered from one sort of the inner rows (src/subranges.c, new; 200,000 to 300,000
+  rows, before -> after): sum of the last 30 days per row 193 s -> 0.24 s; count of rows with the same two
+  keys 16.8 -> 0.12; EXISTS (… b.item = a.item AND b.day = a.day AND b.id <> a.id) 2.9 -> 0.10; price valid at
+  a day 0.16 -> 0.024. Sums of reals only where every order of adding rounds alike. LEFT JOIN …
+  WHERE b.id IS NULL stops at the first partner (0.85 -> 0.20). WHERE of a join tests only the terms
+  its lookups leave open (self join by id 38 -> 23 ms). tools/probe_sub_ranges.py, new. Wrong answers
+  fixed: conditions on a UNION, INTERSECT or EXCEPT went into its selects although a column under CAST or
+  + had a collation (SQLite does not then); a IN (SELECT …) on a UNION ALL is tested in each select, too.
 - 00:49 UTC (26 Dec) speed (300,000 rows, before -> after): behind the columns of an index comes the
   rowid, so `b.cust = a.cust AND b.id > a.id` reads only those rows, in lookups, joins and correlated
   subqueries, as SQLite's plan does (the next row by id 1758 -> 594 ms, count of later rows 1703 ->
@@ -74,18 +83,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   models and hybrid search (sqlite3 gets the vector functions in Python, embed() from
   minidb): 60,000 statements, 0 differ. The ORDER BY of a subquery that is sorted or joined
   anyway is dropped, as in SQLite (its equal rows come as without it, and no sort).
-- 17:15 UTC (25 Dec) tools/around.py, new: thousands of queries around every query of the
-  public tests (in WITH, FROM, views, with groups, windows, joins with itself …) vs sqlite3;
-  a million statements, and what it led to (tools/probe_using.py, probe_window_ties.py).
-  Wrong answers fixed: JOIN … USING and NATURAL JOIN ignored a NOCASE or RTRIM column;
-  row_number, lag, ntile … over GROUP BY numbered equal rows otherwise than SQLite (2% of
-  such queries; groups take their directions from the window done first); json_array(c) and
-  the like of a column c of a subquery, view or window put JSON in where SQLite puts a
-  string, json_array(json_group_array(x) OVER ()) the other way round; a malformed JSON text that a
-  subquery's or the query's own WHERE leaves out was still an error in a join's ON.
-  `a.x IS b.y` finds its partners by index or hash table (30 -> 0.03 s) and in SQLite's
-  order; subqueries and views with USING are merged into the query; equal rows of joins
-  with ORDER BY … DESC come as in SQLite (now all of 11,000 with small tables).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

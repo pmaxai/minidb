@@ -20,14 +20,6 @@ typedef struct Pinning {
     Pins *pins;
 } Pinning;
 
-static bool eval_quietly(EvalCtx *ctx, const Expr *e, Value *v) {
-    DbError *saved = ctx->err, scratch = {0};
-    ctx->err = &scratch;
-    const bool ok = eval_expr(ctx, e, v);
-    ctx->err = saved;
-    return ok;
-}
-
 /* Source m adds no rows of NULLs to the result. */
 static bool inner(const Pinning *p, int m) {
     if (p->s->from[m].lateral) return false;
@@ -49,7 +41,7 @@ static bool fixed_rowid(const Pinning *p, int m, const Expr *w, int64_t *id) {
         const int col = access_level_col(p->sl, m, c);
         Value v;
         if (!k->konst || (col != t->ncols && (col < 0 || col != t->ipk))) continue;
-        if (!eval_quietly(p->ctx, k, &v) || v.type != VT_INT) return false;
+        if (!eval_quiet(p->ctx, k, &v) || v.type != VT_INT) return false;
         *id = v.u.i;
         return true;
     }
@@ -159,7 +151,7 @@ static void pin_call(const Pinning *p, Expr *e) {
         if (t->rows.len < ROWS_FROM(64) && !t->origin) continue; /* (nothing to be saved) */
         const Expr *y = steady(p, x);
         Value v;
-        if (!y || !eval_quietly(p->ctx, y, &v) || (v.type != VT_VECTOR && v.type != VT_TEXT)) continue;
+        if (!y || !eval_quiet(p->ctx, y, &v) || (v.type != VT_VECTOR && v.type != VT_TEXT)) continue;
         Expr *lit = arena_alloc(p->ctx->arena, sizeof *lit);
         lit->kind = EX_LITERAL;
         lit->off = x->off;

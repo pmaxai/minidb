@@ -541,7 +541,7 @@ bool select_windowed(Select *s, const SourceList *sl, ResultCol *rcs, int ncols,
     scan_to_sort(&sc, s, sl, ctx, window_terms(w, ctx->arena), w->npart + w->norder);
     while (ok && rows.len < enough && scan_next(&sc, &ok)) {
         bool keep = true;
-        if (!sc.exact) ok = where_ok(ctx, s->where, &keep);
+        if (!sc.exact) ok = scan_where_ok(&sc, ctx, s->where, &keep);
         if (!ok || !keep) continue;
         const Value *r = ctx->row;
         if (width && r) {

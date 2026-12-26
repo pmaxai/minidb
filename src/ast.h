@@ -367,6 +367,7 @@ typedef struct Select {
     const struct Expr *xouter, *xinner; /* (xouter: a column one level up) */
     int xcoll;
     struct SubGroups *per_key; /* a scalar subquery: its results for all keys at once (subgroups.c) */
+    struct SubRanges *ranges; /* … also by bounds, or an EXISTS: the rows that answer it, sorted (subranges.c) */
     struct Once *once;         /* a statement's rows run one by one, each a copy of this: its values are kept there (byrow.h) */
     struct ReadySelect *ready; /* a correlated one: bound, for its next runs (select.c run_again); NULL: not */
 } Select;

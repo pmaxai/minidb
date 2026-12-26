@@ -10,6 +10,7 @@
 #include "aggregate.h"
 #include "exec_int.h"
 #include "hashmap.h"
+#include "keymap.h"
 #include "keysort.h"
 
 typedef VEC(Expr *) ExprList;
@@ -124,6 +125,17 @@ bool sub_groups_wait(const Select *sub);
 /* The subquery ran by itself, though its groups are there: for a key without
  * rows; v is the result of every such key. */
 void sub_groups_none(const Select *sub, const Value *v, size_t n);
+/* subranges.c: the same for several equalities, and with bounds on one value:
+ * EXISTS (SELECT 1 FROM t WHERE t.k = outer.c AND t.x > outer.x), a
+ * count(*) or sum() with such a WHERE, and … ORDER BY t.x DESC LIMIT 1. */
+bool sub_ranges_find(EvalCtx *ctx, const Expr *e, const Value **vals, size_t *n);
+bool sub_ranges_wait(const Select *sub);
+/* What both keep outside the arena until the statement ends
+ * (Db.sub_groups). */
+typedef struct SubHeap {
+    KeyMap keys;
+    VEC(Value) results; /* … per key */
+} SubHeap;
 /* Does e read its own query's row alone (no outer column, no subquery, no
  * window)? */
 bool sub_local(const Expr *e);
@@ -188,7 +200,6 @@ void collector_keep(Collector *c, int width);
 void collector_sorted(Collector *c);
 bool collector_finish(Collector *c, int64_t limit, int64_t offset, RowSink *sink);
 /* *keep: the current row passes where (NULL: no WHERE). False on an error. */
-bool where_ok(EvalCtx *ctx, Expr *where, bool *keep);
 
 /* scanorder.c: a one-table scan that nothing but a range on the same index
  * narrowed is made to yield its rows sorted by the plain columns cols (all

@@ -371,6 +371,28 @@ static bool kept_alike(const Push *p, const Expr *e, bool *stored) {
     return true;
 }
 
+/* The first COLLATE in e, or NULL. */
+static const Expr *collate_in(const Expr *e) {
+    if (!e || e->sub || e->kind == EX_COLLATE) return e && !e->sub ? e : NULL;
+    const Expr *c = collate_in(e->a);
+    if (!c) c = collate_in(e->b);
+    if (!c) c = collate_in(e->c);
+    for (int i = 0; i < e->nargs && !c; i++) c = collate_in(e->args[i]);
+    return c;
+}
+
+/* The collation of x, a result of core c: a column's own also through CAST
+ * and +, as in SQLite. */
+static int result_coll(const Push *p, const Select *c, const Expr *x) {
+    while (x && (x->kind == EX_CAST || (x->kind == EX_UNARY && x->op == OP_POS))) x = x->a;
+    if (x && x->kind == EX_COLUMN) {
+        const Column *k = stored_column(p, c, x);
+        return k ? k->coll : 0;
+    }
+    const Expr *by = collate_in(x);
+    return by ? by->coll : 0;
+}
+
 /* Do all cores' columns compare as bytes? Else SQLite tells the cores of a
  * UNION, INTERSECT or EXCEPT no conditions. */
 static bool binary(const Push *p) {
@@ -378,8 +400,7 @@ static bool binary(const Push *p) {
         const char *name;
         const Expr *x;
         for (int i = 0; !c->values && (x = column_at(p, c, i, &name)); i++) {
-            const Column *k = stored_column(p, c, x);
-            if (k ? k->coll != 0 : x->kind == EX_COLLATE) return false;
+            if (result_coll(p, c, x)) return false;
         }
     }
     return true;
@@ -479,9 +500,7 @@ static Expr *partners(const Push *p, const Expr *e, const Expr *col) {
 
 static int collation(const Push *p, const Select *core, int at) {
     const char *name;
-    const Expr *x = core->values ? NULL : column_at(p, core, at, &name);
-    const Column *k = x ? stored_column(p, core, x) : NULL;
-    return k ? k->coll : x && x->kind == EX_COLLATE ? x->coll : 0;
+    return core->values ? 0 : result_coll(p, core, column_at(p, core, at, &name));
 }
 
 /* The columns of the compound that x names become p->sub's own expressions,
@@ -510,12 +529,27 @@ static bool to_core(const Push *p, Expr *x, bool *other) {
     return true;
 }
 
+/* x IN (SELECT id FROM t): a copy of it; NULL: something else, or a UNION
+ * (whose cores SQLite tells no conditions with subqueries). */
+static Expr *in_column(const Push *p, const Expr *t) {
+    const Select *s = t->kind == EX_IN && !t->rown ? t->sub : NULL;
+    if (!s || p->sets || s->nfrom != 1 || s->ncols != 1 || s->where || s->compound || s->values || s->ngroup || s->having || s->limit || s->nctes || !stored_column(p, s, s->cols[0].e)) return NULL;
+    const FromItem *of = &s->from[0];
+    Select *q = arena_alloc(p->a, sizeof *q);
+    *q = (Select){.off = s->off, .ncols = 1, .nfrom = 1, .cols = arena_alloc(p->a, sizeof *q->cols), .from = arena_alloc(p->a, sizeof *q->from)};
+    q->cols[0] = (ResultCol){fold_copy(p->db, p->a, s->cols[0].e, true), NULL, s->cols[0].text};
+    q->from[0] = (FromItem){.name = of->name, .off = of->off, .schema = of->schema, .stored = of->stored, .alias = of->alias, .join = JOIN_INNER, .real = true};
+    Expr *in = arena_alloc(p->a, sizeof *in);
+    *in = (Expr){.kind = EX_IN, .off = t->off, .end = t->end, .negated = t->negated, .a = fold_copy(p->db, p->a, t->a, true), .sub = q, .in = arena_alloc(p->a, sizeof *in->in)};
+    return q->cols[0].e && in->a ? in : NULL;
+}
+
 /* A condition on columns that compare otherwise in some core: each core tests
  * it as its own column compares, and the query as the whole compound's does;
  * in SQLite, too, a row has to pass both. */
 static bool tested_twice(Push *p, const Expr *t) {
     if (p->filled || (p->sets && !binary(p))) return false;
-    Expr *c = fold_copy(p->db, p->a, t, true);
+    Expr *c = t->sub ? in_column(p, t) : fold_copy(p->db, p->a, t, true);
     bool other = false;
     if (!c || !to_core(p, c, &other) || !other) return false;
     add(p, c);

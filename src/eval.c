@@ -816,3 +816,12 @@ bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out) {
     }
     return db_error(ctx->err, "internal_error", e->off, "unknown expression kind");
 }
+
+bool eval_quiet(EvalCtx *ctx, const Expr *e, Value *out) {
+    DbError *was = ctx->err, dropped;
+    db_error_none(&dropped);
+    ctx->err = &dropped;
+    const bool ok = eval_expr(ctx, e, out);
+    ctx->err = was;
+    return ok;
+}

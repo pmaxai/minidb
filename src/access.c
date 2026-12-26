@@ -295,15 +295,6 @@ static void make_order(Scan *sc, int k, LevelPath *p) {
     if (p->hash) join_hash_ordered(p->hash, p->order);
 }
 
-/* Evaluates e; false (and no error reported) if it fails. */
-static bool eval_quiet(EvalCtx *ctx, const Expr *e, Value *v) {
-    DbError *saved = ctx->err, scratch = {0};
-    ctx->err = &scratch;
-    bool ok = eval_expr(ctx, e, v);
-    ctx->err = saved;
-    return ok;
-}
-
 /* Does the path look up one constant by an index, and find more rows than it
  * is worth when a distance or a key can find them? */
 static bool many_found(Scan *sc, int k, const LevelPath *p) {

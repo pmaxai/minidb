@@ -90,14 +90,52 @@ static int last_level(const Scan *sc, uint32_t reads) {
     return L;
 }
 
+static bool is_col(const Scan *sc, int k, const Expr *e, int col) {
+    while (e->kind == EX_COLLATE) e = e->a;
+    return e->kind == EX_COLUMN && access_level_col(sc->sl, k, e) == col;
+}
+
+/* Has every row of source k that its ON lets through a value in column col? */
+static bool has_value(const Scan *sc, int k, int col) {
+    const Table *t = sc->sl->src[k].t;
+    const Expr *w;
+    int from;
+    bool yes = col == t->ncols || col == t->ipk || t->cols[col].not_null;
+    for (int i = 0; access_term(sc, i, &w, &from); i++) {
+        if (from != k) continue;
+        bool sub = false;
+        if (!plain(w, false, &sub) || may_fail(w)) return false; /* (it is an error to look at them all) */
+        if (w->kind == EX_BINARY && !w->rown && (w->op == OP_EQ || w->op == OP_NE || (w->op >= OP_LT && w->op <= OP_GE))) yes = yes || is_col(sc, k, w->a, col) || is_col(sc, k, w->b, col);
+    }
+    return yes;
+}
+
+/* LEFT JOIN b ON b.x = a.x … WHERE b.x IS NULL: the rows of a without one
+ * in b. The sources whose first row that ON lets through ends the round. */
+static uint64_t none_wanted(const Scan *sc) {
+    uint64_t s = 0;
+    const Expr *w;
+    int from;
+    for (int i = 0; access_term(sc, i, &w, &from); i++) {
+        if (from || w->kind != EX_BINARY || w->op != OP_IS || w->b->kind != EX_LITERAL || w->b->lit.type != VT_NULL || w->a->kind != EX_COLUMN) continue;
+        for (int k = 1; k < sc->sl->n; k++) {
+            const int col = sc->fills[k] ? access_level_col(sc->sl, k, w->a) : -1;
+            if (col >= 0 && has_value(sc, k, col)) s |= 1ull << k;
+        }
+    }
+    return s;
+}
+
 void early_plan(Scan *sc) {
     const SourceList *sl = sc->sl;
     sc->early = NULL;
+    sc->none_wanted = 0;
     sc->early_at = 0;
     sc->early_first = false;
     sc->by_early = 0;
     sc->early_more = false;
     if (sc->rj || sl->n < 2 || sl->n > LEVELS || sc->done || sc->failed) return;
+    sc->none_wanted = none_wanted(sc);
     const Expr *w;
     int from;
     struct EarlyTerms *et = NULL;
@@ -139,11 +177,8 @@ void early_plan(Scan *sc) {
 /* False: w is false or NULL for the current rows (ctx: sc's, or that of the
  * terms alone). */
 static bool holds(Scan *sc, EvalCtx *ctx, const Expr *w) {
-    DbError *was = ctx->err, scratch = {0};
     Value v;
-    ctx->err = &scratch;
-    const bool ok = eval_expr(ctx, w, &v);
-    ctx->err = was;
+    const bool ok = eval_quiet(ctx, w, &v);
     if (!ok) sc->early->failed = true;
     return !ok || value_truth(v) == 1;
 }

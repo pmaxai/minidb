@@ -158,6 +158,7 @@ Select *sub_without_key(const EvalCtx *ctx, const Select *sub, const SubKey *k) 
     d->ncache = 0;
     d->xstate = -1;
     d->per_key = NULL;
+    d->ranges = NULL;
     return d;
 }
 
@@ -295,11 +296,7 @@ static bool exists_by_set(EvalCtx *ctx, const Expr *e, const Value **vals, size_
     Expr o = *sub->xouter;
     o.depth = 0;
     Value v;
-    DbError *saved = ctx->err, scratch = {0};
-    ctx->err = &scratch;
-    bool ok = eval_expr(ctx, &o, &v);
-    ctx->err = saved;
-    if (!ok) return false;
+    if (!eval_quiet(ctx, &o, &v)) return false;
     *vals = &one;
     if (!sub->xset) { /* (exists_by_index) */
         Table *t = v.type == VT_NULL ? NULL : catalog_find(&((Db *)ctx->db)->catalog, sub->from[0].name);
@@ -385,12 +382,13 @@ static bool subquery_values(EvalCtx *ctx, const Expr *e, size_t max, const Value
         return true;
     }
     if (e->kind == EX_SUBQUERY && sub->ran && sub_groups_find(ctx, e, vals, n)) return true;
+    if ((e->kind == EX_SUBQUERY || (e->kind == EX_EXISTS && sub->xstate < 0)) && sub->ran && sub_ranges_find(ctx, e, vals, n)) return true;
     if (sub->ran && memo_find(ctx, sub, vals, n)) return true;
     /* row values: a row subquery's or `(a, b) IN (SELECT …)`'s columns, rows one after another */
     const int want = e->kind == EX_EXISTS ? 0 : e->rown;
     ListSink ls = {.max = max, .one_col = e->kind != EX_EXISTS && want == 0, .want = want, .setrow = e->setrow, .off = e->off};
     RowSink sink = {.begin = list_begin, .row = list_row, .ud = &ls, .err = ctx->err, .one = e->kind == EX_SUBQUERY, .few = max == 1 && !(sub->ran && sub->correlated)};
-    const bool timed = (e->kind == EX_EXISTS && !sub->xstate) || (e->kind == EX_SUBQUERY && sub_groups_wait(sub));
+    const bool timed = (e->kind == EX_EXISTS && !sub->xstate) || (e->kind == EX_SUBQUERY && sub_groups_wait(sub)) || sub_ranges_wait(sub);
     const int64_t start = timed ? pipeline_now() : 0;
     const uint64_t colds = ((Db *)ctx->db)->cold_uses;
     sub->any_order = e->kind == EX_IN;

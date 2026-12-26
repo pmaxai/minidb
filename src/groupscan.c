@@ -93,7 +93,7 @@ bool group_rows(GroupScan *g) {
     Value *key = arena_alloc(a, sizeof(Value) * (size_t)(s->ngroup + 1)), *folded = arena_alloc(a, sizeof(Value) * (size_t)(s->ngroup + 1));
     while (ok && scan_next(sc, &ok)) {
         bool keep = true;
-        if (!sc->exact) ok = where_ok(ctx, s->where, &keep);
+        if (!sc->exact) ok = scan_where_ok(sc, ctx, s->where, &keep);
         if (!ok || !keep) continue;
         for (int i = 0; i < s->ngroup && ok; i++) ok = eval_expr(ctx, s->group[i], &key[i]);
         if (!ok) break;

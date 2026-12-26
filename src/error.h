@@ -19,6 +19,15 @@ typedef struct DbError {
     char hint[512];
 } DbError;
 
+/* No error, for somebody who drops what comes: the texts are not cleared as
+ * by = {0}, which takes longer than most expressions do. */
+static inline void db_error_none(DbError *e) {
+    e->set = e->ran = false;
+    e->code = NULL;
+    e->off = 0;
+    e->message[0] = e->hint[0] = '\0';
+}
+
 /* DbError.off for an error found while running (constraints, types):
  * the start of the statement (SPEC stage 9), filled in by db_execute. */
 #define ERR_AT_STATEMENT UINT32_MAX

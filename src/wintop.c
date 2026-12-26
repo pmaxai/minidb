@@ -245,7 +245,7 @@ bool window_first_of_each(Select *s, const SourceList *sl, EvalCtx *ctx, const W
     if (!near) scan_to_sort(&sc, s, sl, ctx, need->by, need->nby);
     while (ok && (near ? nearest_next(near, &ok) : scan_next(&sc, &ok))) {
         bool keep = true;
-        if (!near && !sc.exact) ok = where_ok(ctx, s->where, &keep);
+        if (!near && !sc.exact) ok = scan_where_ok(&sc, ctx, s->where, &keep);
         if (!ok || !keep) continue;
         for (int i = 0; ok && i < need->nby; i++) ok = eval_expr(ctx, need->by[i].e, &keys[i]);
         for (int i = 0; ok && i < need->npart; i++) {

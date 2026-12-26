@@ -86,14 +86,6 @@ static const TreeNode *not_of(Build *b, const TreeNode *a) {
     return n;
 }
 
-static bool eval_quiet(EvalCtx *ctx, const Expr *e, Value *v) {
-    DbError *saved = ctx->err, scratch = {0};
-    ctx->err = &scratch;
-    const bool ok = eval_expr(ctx, e, v);
-    ctx->err = saved;
-    return ok;
-}
-
 /* `column % constant op constant`. */
 static const TreeNode *mod_term(Build *b, const Expr *w) {
     if (w->kind != EX_BINARY || (w->op != OP_EQ && w->op != OP_NE && w->op != OP_LT && w->op != OP_LE && w->op != OP_GT && w->op != OP_GE)) return NULL;

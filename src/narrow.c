@@ -28,10 +28,7 @@ static bool rowid_term(const Expr *w, const Table *t, EvalCtx *ctx, int64_t *key
         return false;
     }
     Value v;
-    DbError *saved = ctx->err, scratch = {0};
-    ctx->err = &scratch;
-    bool ok = eval_expr(ctx, k, &v);
-    ctx->err = saved;
+    const bool ok = eval_quiet(ctx, k, &v);
     if (ok && (v.type == VT_TEXT || v.type == VT_REAL)) v = apply_affinity(ctx->arena, v, AFF_NUMERIC); /* ('5', 5.0) */
     if (!ok || v.type != VT_INT) return false;
     *key = v.u.i;
@@ -69,11 +66,7 @@ bool narrow_value(EvalCtx *ctx, const Expr *k, int aff, Value *v) { return !narr
 
 bool narrow_converted(EvalCtx *ctx, const Expr *k, int aff, Value *v) {
     const int kaff = expr_affinity_of(k);
-    DbError *saved = ctx->err, scratch = {0};
-    ctx->err = &scratch;
-    const bool ok = eval_expr(ctx, k, v);
-    ctx->err = saved;
-    if (!ok) return false;
+    if (!eval_quiet(ctx, k, v)) return false;
     if (numeric_aff(aff) != numeric_aff(kaff)) *v = apply_affinity(ctx->arena, *v, AFF_NUMERIC);
     else if ((aff == AFF_TEXT && kaff == -1) || (aff == -1 && kaff == AFF_TEXT)) *v = apply_affinity(ctx->arena, *v, AFF_TEXT); /* (not for a column without a type) */
     return true;

@@ -47,14 +47,6 @@ JoinHash *join_hash_new(Arena *a, const Expr *own, const Expr *key, int coll, bo
 
 void join_hash_ordered(JoinHash *h, const uint32_t *order) { h->order = order; }
 
-static bool eval_quiet(EvalCtx *ctx, const Expr *e, Value *v) {
-    DbError *saved = ctx->err, scratch = {0};
-    ctx->err = &scratch;
-    const bool ok = eval_expr(ctx, e, v);
-    ctx->err = saved;
-    return ok;
-}
-
 /* v's hash; false: it is equal to nothing. */
 static bool key_hash(EvalCtx *ctx, const JoinHash *h, Value v, uint64_t *x) {
     *x = 0x9e3779b97f4a7c15u;

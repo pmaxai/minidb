@@ -269,7 +269,7 @@ static bool collect_led(Scan *sc, Select *s, Collector *c, int64_t most, bool al
     bool ok = true;
     while (ok && scan_next(sc, &ok)) {
         bool pass = true;
-        if (!sc->exact) ok = where_ok(ctx, s->where, &pass);
+        if (!sc->exact) ok = scan_where_ok(sc, ctx, s->where, &pass);
         if (ok && pass) ok = collect_row(c);
     }
     *some = all || (int64_t)c->rows.len >= most;
@@ -427,7 +427,7 @@ bool join_sorted(const Select *s, const ReadySelect *r, EvalCtx *ctx, Scan *sc, 
     bool ok = !sc->failed;
     while (ok && limit != 0 && scan_next(sc, &ok)) {
         bool pass = true;
-        if (!sc->exact) ok = where_ok(ctx, s->where, &pass);
+        if (!sc->exact) ok = scan_where_ok(sc, ctx, s->where, &pass);
         if (ok && pass) ok = collect_row(&c);
     }
     ok = ok && collector_finish(&c, limit, offset, sink);

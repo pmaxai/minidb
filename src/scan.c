@@ -742,6 +742,10 @@ static bool scan_next_join(Scan *sc, bool *ok) {
                 if (!pass) continue;
             }
             sc->matched[k] = true; /* (a LEFT JOIN's row that another ON drops is no missing one) */
+            if (sc->none_wanted >> (k & 63) & 1) {
+                L--;
+                continue;
+            }
             produced = true;
         } else if (sc->fills[k] && !sc->matched[k]) {
             sc->matched[k] = true;

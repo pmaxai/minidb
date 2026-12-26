@@ -543,6 +543,16 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   outer columns it reads (up to 4 columns, 262,144 sets), not once per
   row: `(SELECT name FROM c WHERE c.id = o.cust)` over a million orders
   of 10,000 customers makes 10,000 lookups.
+- Where that has cost as much as reading the inner table once, the rest of
+  the rows are answered from that: `EXISTS (SELECT 1 FROM t b WHERE b.k = a.k
+  AND b.x > a.x)` (also `<>`, `BETWEEN`, up to 8 equalities), an aggregate
+  (`count`, `sum`, `total`, `avg`, `min`, `max`) of the rows of a key, or of
+  those up to an `x` or between two, and the row before or after one
+  (`… AND b.x < a.x ORDER BY b.x DESC LIMIT 1`). So running sums, gaps to the
+  previous row and "has a later one" take one sort instead of a query per row,
+  with or without an index.
+- `a LEFT JOIN b ON … WHERE b.id IS NULL` (the rows without a partner) stops
+  at the first partner of each row.
 - Joins on such a stored result (16 rows or more)
   get an automatic index on the joined column, as in SQLite, unless the
   comparison would convert some of its values. So do stored tables of 256

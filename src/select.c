@@ -114,7 +114,7 @@ static int join_topk(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most
         }
         while (ok && scan_next(&sc, &ok)) {
             bool keep = true;
-            if (!sc.exact) ok = where_ok(ctx, s->where, &keep);
+            if (!sc.exact) ok = scan_where_ok(&sc, ctx, s->where, &keep);
             if (ok && keep) ok = collect_row(c);
         }
         if (!ok) return -1;
@@ -260,7 +260,7 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
     const bool any = s->distinct && !s->norder && limit >= 0; /* (the first different ones will do) */
     while (ok && !(any && (int64_t)c.rows.len >= most) && scan_next(&sc, &ok)) {
         bool pass = true;
-        if (!sc.exact) ok = where_ok(ctx, s->where, &pass);
+        if (!sc.exact) ok = scan_where_ok(&sc, ctx, s->where, &pass);
         if (ok && pass) {
             if (kept < 0) {
                 kept++;

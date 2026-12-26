@@ -54,6 +54,8 @@ static inline Arena *eval_kept(const EvalCtx *ctx) { return ctx->keep ? ctx->kee
 
 /* Returns false and sets ctx->err on error. */
 bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out);
+/* … without setting it: whoever needs the value will report the error. */
+bool eval_quiet(EvalCtx *ctx, const Expr *e, Value *out);
 /* The same value for every row of the query it stands in, as long as that
  * runs: a constant, or an enclosing query's column. */
 static inline bool expr_fixed(const Expr *e) { return e->konst || (e->kind == EX_COLUMN && e->depth > 0); }

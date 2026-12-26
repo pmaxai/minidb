@@ -42,11 +42,8 @@ static bool like_term(EvalCtx *ctx, const Expr *w, const Table *t, LikeTerm *x) 
     if (!in && (w->kind != EX_LIKE || w->c)) return false;
     const Expr *col = in ? in->args[0] : w->a, *text = in ? in->args[1] : w->b;
     if (col->kind != EX_COLUMN || col->depth || col->col < 0 || col->col >= t->ncols || !expr_fixed(text)) return false;
-    DbError *saved = ctx->err, scratch = {0};
-    ctx->err = &scratch;
     Value v;
-    const bool ok = eval_expr(ctx, text, &v);
-    ctx->err = saved;
+    const bool ok = eval_quiet(ctx, text, &v);
     *x = (LikeTerm){.col = col->col, .negated = in ? no : w->negated};
     if (!ok || v.type != VT_TEXT) return false;
     if (!in) return w->glob ? glob_plain(v.u.s, v.n, &x->p) : like_plain(v.u.s, v.n, &x->p);

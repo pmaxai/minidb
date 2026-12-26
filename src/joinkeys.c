@@ -179,12 +179,8 @@ static bool value_now(Scan *sc, const Key *q, Value *v) {
     EvalCtx *ctx = sc->ctx;
     if (q->e->kind == EX_COLUMN && q->e->depth == 0) {
         *v = sc->wide[q->e->col];
-    } else {
-        DbError *saved = ctx->err, scratch = {0};
-        ctx->err = &scratch;
-        const bool ok = eval_expr(ctx, q->e, v);
-        ctx->err = saved;
-        if (!ok) return false;
+    } else if (!eval_quiet(ctx, q->e, v)) {
+        return false;
     }
     if (q->to_num && v->type == VT_TEXT) *v = apply_affinity(ctx->arena, *v, AFF_NUMERIC);
     else if (q->to_text) *v = apply_affinity(ctx->arena, *v, AFF_TEXT);

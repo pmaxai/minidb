@@ -13,8 +13,7 @@ typedef struct SubGroups {
     enum { NEVER, WAITING, DONE } state;
     SubKey k;
     int64_t worth;       /* so many nanoseconds of runs one by one cost as much */
-    KeyMap keys;
-    VEC(Value) results;  /* … per key */
+    SubHeap at;
     const Value *none;   /* the result for a key without rows, once one was asked for */
 } SubGroups;
 
@@ -73,8 +72,8 @@ static bool add_row(RowSink *k, const Value *v) {
     SubGroups *g = k->ud;
     if (v[0].type == VT_NULL) return true; /* (equal to nothing) */
     bool fresh;
-    keymap_add(&g->keys, v, 1, &fresh);
-    vec_push(&g->results, v[1]);
+    keymap_add(&g->at.keys, v, 1, &fresh);
+    vec_push(&g->at.results, v[1]);
     return true;
 }
 
@@ -90,13 +89,13 @@ static bool run_all(EvalCtx *ctx, const Select *sub, SubGroups *g) {
     d->group = arena_alloc(a, sizeof *d->group);
     d->group[0] = (Expr *)g->k.in;
     d->ngroup = 1;
-    keymap_init(&g->keys);
-    vec_push(&db->sub_groups, g);
+    keymap_init(&g->at.keys);
+    vec_push(&db->sub_groups, &g->at);
     DbError scratch = {0};
     RowSink sink = {.begin = begin, .row = add_row, .ud = g, .err = &scratch};
     const uint64_t colds = db->cold_uses;
     const bool ok = run_select(db, d, &sink, &scratch, ctx) && !d->correlated;
-    if (ok) sub_release(ctx, colds, g->results.items, g->results.len);
+    if (ok) sub_release(ctx, colds, g->at.results.items, g->at.results.len);
     return ok;
 }
 
@@ -117,14 +116,10 @@ bool sub_groups_find(EvalCtx *ctx, const Expr *e, const Value **vals, size_t *n)
     Expr o = *g->k.out;
     o.depth = 0;
     Value v;
-    DbError *saved = ctx->err, scratch = {0};
-    ctx->err = &scratch;
-    const bool ok = eval_expr(ctx, &o, &v);
-    ctx->err = saved;
-    if (!ok) return false;
-    const size_t at = v.type == VT_NULL ? SIZE_MAX : keymap_find(&g->keys, &v, 1);
+    if (!eval_quiet(ctx, &o, &v)) return false;
+    const size_t at = v.type == VT_NULL ? SIZE_MAX : keymap_find(&g->at.keys, &v, 1);
     if (at == SIZE_MAX && !g->none) return false; /* (it runs, and tells: sub_groups_none) */
-    *vals = at == SIZE_MAX ? g->none : &g->results.items[at];
+    *vals = at == SIZE_MAX ? g->none : &g->at.results.items[at];
     *n = 1;
     return true;
 }
@@ -136,9 +131,9 @@ void sub_groups_none(const Select *sub, const Value *v, size_t n) {
 
 void sub_groups_free(Db *db) {
     for (size_t i = 0; i < db->sub_groups.len; i++) {
-        SubGroups *g = db->sub_groups.items[i];
-        keymap_free(&g->keys);
-        vec_free(&g->results);
+        SubHeap *h = db->sub_groups.items[i];
+        keymap_free(&h->keys);
+        vec_free(&h->results);
     }
     vec_free(&db->sub_groups);
 }

@@ -8,12 +8,8 @@
 #include <string.h>
 
 static bool eval_number(EvalCtx *ctx, const Expr *e, double *k) {
-    DbError *saved = ctx->err, scratch = {0};
     Value v;
-    ctx->err = &scratch;
-    const bool ok = eval_expr(ctx, e, &v);
-    ctx->err = saved;
-    if (!ok || (v.type != VT_INT && v.type != VT_REAL)) return false;
+    if (!eval_quiet(ctx, e, &v) || (v.type != VT_INT && v.type != VT_REAL)) return false;
     *k = v.type == VT_INT ? (double)v.u.i : v.u.r;
     return isfinite(*k);
 }

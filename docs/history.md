@@ -1770,6 +1770,18 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 17:15 UTC (25 Dec) tools/around.py, new: thousands of queries around every query of the
+  public tests (in WITH, FROM, views, with groups, windows, joins with itself …) vs sqlite3;
+  a million statements, and what it led to (tools/probe_using.py, probe_window_ties.py).
+  Wrong answers fixed: JOIN … USING and NATURAL JOIN ignored a NOCASE or RTRIM column;
+  row_number, lag, ntile … over GROUP BY numbered equal rows otherwise than SQLite (2% of
+  such queries; groups take their directions from the window done first); json_array(c) and
+  the like of a column c of a subquery, view or window put JSON in where SQLite puts a
+  string, json_array(json_group_array(x) OVER ()) the other way round; a malformed JSON text that a
+  subquery's or the query's own WHERE leaves out was still an error in a join's ON.
+  `a.x IS b.y` finds its partners by index or hash table (30 -> 0.03 s) and in SQLite's
+  order; subqueries and views with USING are merged into the query; equal rows of joins
+  with ORDER BY … DESC come as in SQLite (now all of 11,000 with small tables).
 - 14:25 UTC (25 Dec) random everyday queries on a file, a process each (tools/speed_fuzz.py
   --file): 28 -> 13 of 250 slower than sqlite3, process start included. A join finds the
   rows of a large table by the keys of a small one in one pass that keeps none of the

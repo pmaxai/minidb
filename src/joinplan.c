@@ -13,6 +13,7 @@ enum { TERMS = 32, MORE = 16, BIG_ROWS = ROWS_FROM(2048) };
 /* ---- the conditions one by one ---- */
 
 struct JoinTerms {
+    const Expr *where;
     const Expr *w[TERMS]; /* the AND terms of WHERE, then those of each ON */
     int from[TERMS + 1];  /* 0: WHERE, else the number of the FROM item */
     int n;
@@ -32,6 +33,7 @@ static bool split(struct JoinTerms *t, const Expr *w, int from) {
 
 void access_terms(Scan *sc, const Expr *where) {
     struct JoinTerms *t = arena_alloc(sc->ctx->arena, sizeof *t);
+    t->where = where;
     bool all = sc->sl->n <= 64 && split(t, where, 0);
     for (int j = 1; j < sc->sl->n && all; j++) all = split(t, sc->items[j].on, j);
     for (int i = 0; i < t->n; i++) {
@@ -82,22 +84,34 @@ bool access_where_holds(const Scan *sc) {
     return t && !sc->rj && !(t->of_item[0] & ~held(sc));
 }
 
-int access_on_passes(Scan *sc, int item) {
+/* The terms of item (0: WHERE) that do not hold already: 1 all are true, 0
+ * not, -1 an error. */
+static int terms_pass(const Scan *sc, EvalCtx *ctx, int item) {
     const struct JoinTerms *t = sc->terms;
     Value v;
-    if (!t) {
-        if (!sc->items[item].on) return 1;
-        if (!eval_expr(sc->ctx, sc->items[item].on, &v)) return -1;
-        return value_truth(v) == 1;
-    }
     for (uint32_t left = (item <= TERMS ? t->of_item[item] : UINT32_MAX) & ~held(sc); left; left &= left - 1) {
         const int i = __builtin_ctz(left);
         if (i >= t->n) break;
         if (t->from[i] != item) continue;
-        if (!eval_expr(sc->ctx, t->w[i], &v)) return -1;
+        if (!eval_expr(ctx, t->w[i], &v)) return -1;
         if (value_truth(v) != 1) return 0;
     }
     return 1;
+}
+
+int access_on_passes(Scan *sc, int item) {
+    Value v;
+    if (sc->terms) return terms_pass(sc, sc->ctx, item);
+    if (!sc->items[item].on) return 1;
+    if (!eval_expr(sc->ctx, sc->items[item].on, &v)) return -1;
+    return value_truth(v) == 1;
+}
+
+bool scan_where_ok(const Scan *sc, EvalCtx *ctx, Expr *where, bool *keep) {
+    if (sc->sl->n < 2 || sc->rj || !sc->terms || sc->terms->where != where) return where_ok(ctx, where, keep);
+    const int pass = terms_pass(sc, ctx, 0);
+    *keep = pass == 1;
+    return pass >= 0;
 }
 
 static Expr *and_also(Arena *a, Expr *chain, Expr *w) {

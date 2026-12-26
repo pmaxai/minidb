@@ -112,11 +112,7 @@ bool range_level_one_side(const RangeLevel *r) { return r->rowid && !(r->lo.key 
 /* 1: *v is the bound's value, 0: it is NULL, -1: an error. */
 static int value_of(Scan *sc, const Bound *b, Value *v) {
     EvalCtx *ctx = sc->ctx;
-    DbError *was = ctx->err, scratch = {0};
-    ctx->err = &scratch;
-    const bool ok = eval_expr(ctx, b->key, v);
-    ctx->err = was;
-    if (!ok) return -1;
+    if (!eval_quiet(ctx, b->key, v)) return -1;
     if (b->to_num && v->type == VT_TEXT) *v = apply_affinity(ctx->arena, *v, AFF_NUMERIC);
     else if (b->to_text) *v = apply_affinity(ctx->arena, *v, AFF_TEXT);
     return v->type != VT_NULL;
