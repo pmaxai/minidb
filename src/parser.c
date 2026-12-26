@@ -86,6 +86,7 @@ Stmt *parse_statement_params(Arena *a, const char *src, size_t len, const Params
     Stmt *st = parse_statement_p(&p);
     if (!st) return NULL;
     count_reads(&p);
+    if (p.json && p.json_inside == p.njson) p.json->json_own = true; /* (no other call takes JSON) */
     st->nparams = p.param_max;
     if (p.param_max && (st->kind == ST_CREATE_TABLE || st->kind == ST_CREATE_INDEX ||
                         st->kind == ST_CREATE_VECTOR_INDEX || st->kind == ST_ALTER_TABLE)) {

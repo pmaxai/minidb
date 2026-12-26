@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-26 07:50 UTC
+Updated: 2026-12-26 08:20 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (07:50 UTC 26 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (08:20 UTC 26 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,10 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 08:20 UTC (26 Dec) json_object(), json_array() and the json_group_… aggregates write their text at once (jsonput.c) instead of
+  building a tree, and texts are marked as JSON only where the parser cannot see who reads them: 60,000 nested objects
+  68 -> 19 ms (SQLite 21), json_group_array(json_object(…)) 47 -> 13. Sets of app-like queries (forum, bank, shop: 150
+  statements on 100,000-300,000 rows) agree with sqlite3. Fuzzer on the new code: 8,064 scripts, 0 problems.
 - 07:50 UTC (26 Dec) views, WITH tables and FROM subqueries with subqueries among their columns (posts with
   `(SELECT count(*) FROM comments …) AS n`) are folded into the query like others (fold_sub.c): the first 12 of 60,000 rows
   92 -> 0.07 ms, and rows come in SQLite's order. Scalar subqueries and EXISTS on one table whose rows an index finds are
@@ -65,12 +69,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   subqueries, as SQLite's plan does (the next row by id 1758 -> 594 ms, count of later rows 1703 ->
   458, NOT EXISTS 697 -> 280); ORDER BY text, date or computed value LIMIT 10 8.8 -> 1 (topkeys.c); joins on
   long texts with an index 520 -> 125 (a hash table instead, access.c hash_long_texts).
-- 00:08 UTC (26 Dec) tools/few_rows.sh, new: the tests, around probes and gate probes on programs
-  that do from 4 rows on what others do from hundreds or thousands (`ROWS_FROM(n)`, util.h): what
-  would go wrong in large tables alone shows in the tests' small ones (3 seeds, 0 differ now). Wrong
-  answers fixed: `a IN (SELECT textcolumn …)` over 2048 rows or more of a recursion or subquery whose a
-  is an expression found nothing; INSERT … ON CONFLICT DO UPDATE of several rows that sets a key column of
-  a WITHOUT ROWID table changed the wrong rows; JSON5 names with \uXXXX were "malformed JSON".
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

@@ -39,6 +39,9 @@ typedef struct Parser {
         int n;
         struct WithList *next;
     } *withs;
+    int njson;          /* calls of json functions so far; */
+    struct Expr *json;  /* … the last one that makes JSON, with */
+    int json_inside;    /* … so many of them inside, itself too */
     bool in_trigger; /* RAISE() may stand here */
     bool stored; /* the kept text of a stored view or trigger: its tables are stored ones */
 } Parser;

@@ -208,7 +208,7 @@ static bool concat_sep(const Expr *call, EvalCtx *ctx, Value *sep) {
     return true;
 }
 
-static bool agg_add(AggState *st, AggKind kind, Value v, Value sep, EvalCtx *ctx);
+static bool agg_add(AggState *st, AggKind kind, const Expr *call, Value v, Value sep, EvalCtx *ctx);
 
 /* f(x ORDER BY k…): keeps x, the separator and the keys for agg_final. */
 static bool agg_keep(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value v) {
@@ -396,7 +396,7 @@ static inline bool step_value(AggState *st, AggKind kind, const Expr *call, Eval
         if (call->nagg_order) return agg_keep(st, kind, call, ctx, v);
         Value val = v_null();
         if (kind == AGG_JSON_OBJECT && !eval_expr(ctx, call->args[1], &val)) return false;
-        return agg_add(st, kind, v, val, ctx);
+        return agg_add(st, kind, call, v, val, ctx);
     }
     if (kind == AGG_PERCENTILE) return (v.type != VT_NULL && call->distinct && seen_before(st, call, ctx, v)) || percentile_step(st, call, ctx, v);
     if (kind == AGG_MIN || kind == AGG_MAX) st->hit = st->count == 0;
@@ -406,7 +406,7 @@ static inline bool step_value(AggState *st, AggKind kind, const Expr *call, Eval
     if (ordered) return agg_keep(st, kind, call, ctx, v);
     Value sep = v_null();
     if (kind == AGG_GROUP_CONCAT && !concat_sep(call, ctx, &sep)) return false;
-    return agg_add(st, kind, v, sep, ctx);
+    return agg_add(st, kind, call, v, sep, ctx);
 }
 
 /* outer: also one of an enclosing query (aggouter.c). */
@@ -491,7 +491,7 @@ static double sum_value(const AggState *st) {
 }
 
 /* One non-NULL, non-duplicate input. */
-static bool agg_add(AggState *st, AggKind kind, Value v, Value sep, EvalCtx *ctx) {
+static bool agg_add(AggState *st, AggKind kind, const Expr *call, Value v, Value sep, EvalCtx *ctx) {
     st->count++;
     switch (kind) {
     case AGG_SUM:
@@ -541,11 +541,10 @@ static bool agg_add(AggState *st, AggKind kind, Value v, Value sep, EvalCtx *ctx
             st->count--;
             break;
         }
-        StrBuf sb;
+        StrBuf *sb = json_scratch();
         struct AggMore *mo = more_of(st, ctx);
-        sb_init(&sb);
-        bool ok = json_agg_append(ctx, &sb, kind == AGG_JSON_OBJECT, v, sep, st->count);
-        size_t need = mo->len + sb.len + 1;
+        bool ok = json_agg_append(ctx, call, sb, kind == AGG_JSON_OBJECT, v, sep, st->count);
+        size_t need = mo->len + sb->len + 1;
         if (ok && need > (size_t)MAX_TEXT_BYTES + 1) ok = text_too_big(ctx, 0);
         if (ok && need > mo->cap) {
             size_t nc = mo->cap ? mo->cap * 2 : 64;
@@ -553,11 +552,10 @@ static bool agg_add(AggState *st, AggKind kind, Value v, Value sep, EvalCtx *ctx
             mo->buf = arena_realloc(ctx->arena, mo->buf, mo->len, nc);
             mo->cap = nc;
         }
-        if (ok && sb.len) {
-            memcpy(mo->buf + mo->len, sb.buf, sb.len);
-            mo->len += sb.len;
+        if (ok && sb->len) {
+            memcpy(mo->buf + mo->len, sb->buf, sb->len);
+            mo->len += sb->len;
         }
-        sb_free(&sb);
         if (!ok) return false;
         break;
     }
@@ -611,7 +609,7 @@ bool agg_final(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value
         sort_rows(rows, n, call->agg_order, call->nagg_order);
         mo->nord = 0; /* fed once, even if agg_final runs again */
         for (size_t i = 0; i < n; i++) {
-            if (!agg_add(st, kind, rows[i].vals[0], rows[i].vals[1], ctx)) return false;
+            if (!agg_add(st, kind, call, rows[i].vals[0], rows[i].vals[1], ctx)) return false;
         }
     }
     switch (kind) {

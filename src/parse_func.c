@@ -185,9 +185,15 @@ static bool named(const char *name, const char *const *names, size_t n) {
 /* Does the function put its arguments into a JSON value: a text that another
  * JSON function made as what it stands for, any other text as a string? */
 static bool puts_json(const char *name) {
-    static const char *const names[] = {"json_array", "json_object", "json_group_array", "json_group_object", "json_set", "json_insert", "json_replace", "json_quote",
-                                        "jsonb_array", "jsonb_object", "jsonb_group_array", "jsonb_group_object", "jsonb_set", "jsonb_insert", "jsonb_replace"};
+    static const char *const names[] = {"json_array", "json_object", "json_group_array", "json_group_object", "json_set", "json_insert", "json_replace", "json_array_insert", "json_quote",
+                                        "jsonb_array", "jsonb_object", "jsonb_group_array", "jsonb_group_object", "jsonb_set", "jsonb_insert", "jsonb_replace", "jsonb_array_insert"};
     return named(name, names, sizeof names / sizeof *names);
+}
+
+/* … does it make a JSON text, always? */
+static bool makes_json(const Expr *e) {
+    static const char *const names[] = {"json", "json_patch", "json_remove", "json_array", "json_object", "json_group_array", "json_group_object", "json_set", "json_insert", "json_replace"};
+    return e->kind == EX_FUNC && !e->win && named(e->name, names, sizeof names / sizeof *names);
 }
 
 /* Notes in the columns and window functions whose value e may be that this
@@ -212,6 +218,7 @@ Expr *parse_function(Parser *p, const Token *name_tok) {
     Expr *e = new_expr(p, EX_FUNC, name_tok->off);
     e->name = tok_name(p, name_tok);
     advance(p); /* ( */
+    const int njson = p->njson;
     VEC(Expr *) args = {0};
     if (tok_is_kw(name_tok, "RAISE") && (tok_is_kw(&p->tok, "IGNORE") || tok_is_kw(&p->tok, "ABORT") || tok_is_kw(&p->tok, "FAIL") || tok_is_kw(&p->tok, "ROLLBACK"))) {
         if (!p->in_trigger) {
@@ -252,8 +259,13 @@ Expr *parse_function(Parser *p, const Token *name_tok) {
     e->args = arena_alloc(p->a, sizeof(Expr *) * (args.len + 1));
     if (args.len) memcpy(e->args, args.items, sizeof(Expr *) * args.len);
     vec_free(&args);
-    const bool puts = e->nargs && puts_json(e->name);
-    for (int i = 0; i < e->nargs && puts; i++) json_arg(e->args[i]);
+    static const char *const direct[] = {"json_array", "json_object", "json_group_array", "json_group_object"}; /* (func_json.c put) */
+    const bool puts = e->nargs && puts_json(e->name), knows = puts && named(e->name, direct, sizeof direct / sizeof *direct);
+    for (int i = 0; i < e->nargs && puts; i++) {
+        json_arg(e->args[i]);
+        if (knows && makes_json(e->args[i])) e->args[i]->json_own = true;
+    }
+    p->njson += ascii_casecmp_n(e->name, strlen(e->name) < 4 ? strlen(e->name) : 4, "json", 4) == 0;
     if (tok_is_kw(&p->tok, "FILTER")) { /* (only before "(": else an alias) */
         Lexer ahead = p->lx;
         Token next = lexer_next(&ahead);
@@ -277,6 +289,10 @@ Expr *parse_function(Parser *p, const Token *name_tok) {
         }
     }
     e->end = p->prev.off + p->prev.n;
+    if (makes_json(e)) {
+        p->json = e;
+        p->json_inside = p->njson - njson;
+    }
     return e;
 }
 

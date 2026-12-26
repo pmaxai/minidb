@@ -1,0 +1,19 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6}
+{"ok": true, "columns": ["json_object('a', a, 'c', c, 'd', d, 'n', NULL)"], "rows": [["{\"a\":5,\"c\":\"plain\",\"d\":1.5,\"n\":null}"], ["{\"a\":null,\"c\":\"say \\\"hi\\\" \\\\ there\",\"d\":0.1,\"n\":null}"], ["{\"a\":-9223372036854775807,\"c\":\"\\t\\n\\u0001\\u001fé€\",\"d\":1.0e+300,\"n\":null}"], ["{\"a\":0,\"c\":\"\",\"d\":0.0,\"n\":null}"], ["{\"a\":7,\"c\":\"[1,2]\",\"d\":123456.75,\"n\":null}"], ["{\"a\":8,\"c\":\"{\\\"k\\\": 1}\",\"d\":100000000000000.0,\"n\":null}"]]}
+{"ok": true, "columns": ["json_array(a, c, d, json_array(), json_object())"], "rows": [["[5,\"plain\",1.5,[],{}]"], ["[null,\"say \\\"hi\\\" \\\\ there\",0.1,[],{}]"], ["[-9223372036854775807,\"\\t\\n\\u0001\\u001fé€\",1.0e+300,[],{}]"], ["[0,\"\",0.0,[],{}]"], ["[7,\"[1,2]\",123456.75,[],{}]"], ["[8,\"{\\\"k\\\": 1}\",100000000000000.0,[],{}]"]]}
+{"ok": true, "columns": ["json_array(json(c), c)"], "rows": [["[[1,2],\"[1,2]\"]"], ["[{\"k\":1},\"{\\\"k\\\": 1}\"]"]]}
+{"ok": true, "columns": ["json_object('x', json_array(1, json_object('y', c)), 'z', json('[ 1, {\"b\" : 2.50} ]'))"], "rows": [["{\"x\":[1,{\"y\":\"plain\"}],\"z\":[1,{\"b\":2.50}]}"]]}
+{"ok": true, "columns": ["json_array(json_pretty(json_array(1, 2)) || '')"], "rows": [["[\"[\\n    1,\\n    2\\n]\"]"]]}
+{"ok": true, "columns": ["json_array(CASE WHEN a > 0 THEN json_array(a) ELSE 'none' END, coalesce(json_object('c', c), 1))"], "rows": [["[[5],{\"c\":\"plain\"}]"], ["[\"none\",{\"c\":\"say \\\"hi\\\" \\\\ there\"}]"], ["[\"none\",{\"c\":\"\\t\\n\\u0001\\u001fé€\"}]"], ["[\"none\",{\"c\":\"\"}]"], ["[[7],{\"c\":\"[1,2]\"}]"], ["[[8],{\"c\":\"{\\\"k\\\": 1}\"}]"]]}
+{"ok": true, "columns": ["json_group_array(json_object('id', id, 'c', c))"], "rows": [["[{\"id\":1,\"c\":\"plain\"},{\"id\":2,\"c\":\"say \\\"hi\\\" \\\\ there\"},{\"id\":3,\"c\":\"\\t\\n\\u0001\\u001fé€\"}]"]]}
+{"ok": true, "columns": ["json_group_object(c, json_array(id))"], "rows": [["{\"plain\":[1],\"say \\\"hi\\\" \\\\ there\":[2],\"\":[4],\"[1,2]\":[5],\"{\\\"k\\\": 1}\":[6]}"]]}
+{"ok": true, "columns": ["a > 0", "json_object('ids', json_group_array(id), 'n', count(*))"], "rows": [[null, "{\"ids\":[2],\"n\":1}"], [0, "{\"ids\":[3,4],\"n\":2}"], [1, "{\"ids\":[1,5,6],\"n\":3}"]]}
+{"ok": true, "columns": ["json_array(j)"], "rows": [["[\"[1]\"]"], ["[\"[2]\"]"]]}
+{"ok": true, "columns": ["json_set('{\"a\":1}', '$.a', json_array(1, 2))", "json_insert('[1]', '$[#]', json_object('b', 2))", "json_quote(json_array(3))", "json_array_insert('[1]', '$[0]', json('[0]'))"], "rows": [["{\"a\":[1,2]}", "[1,{\"b\":2}]", "[3]", "[[0],1]"]]}
+{"ok": true, "columns": ["json_object('a', x'01')"], "rows": [["{\"a\":true}"]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "json_object() labels must be TEXT", "line": 16, "column": 8, "hint": "give each label as a text value, e.g. json_object('a', 1)"}}
+{"ok": true, "columns": ["json_array(1e999, -1e999, 9.0, 1e-7)"], "rows": [["[9.0e+999,-9.0e+999,9.0,1.0e-07]"]]}
+{"ok": true, "columns": ["json_object('v', json_array(1) -> '$[0]', 'w', json_array(1) -> '$', 'x', json_array('t') ->> '$[0]')"], "rows": [["{\"v\":1,\"w\":[1],\"x\":\"t\"}"]]}
+{"ok": true, "columns": ["json(json_object('a', json_array(1)))"], "rows": [["{\"a\":[1]}"]]}
+{"ok": true, "columns": ["typeof(json_array(1))", "length(json_object('a', 1))", "json_array(1) || json_array(2)"], "rows": [["text", 7, "[1][2]"]]}

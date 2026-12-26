@@ -23,6 +23,13 @@ void json_marks_pop(const JsonMarks *was);
 void json_free_marks(void);
 /* Marks text (by its address) as made by a JSON function. */
 void json_mark(const char *p);
+/* jsonput.c: v as JSON after what sb has (is_json: a text that is JSON as
+ * jv_write writes it, or json_pretty). False, nothing written: it takes the
+ * tree (a blob, a vector, a real of more than 15 digits). */
+bool json_put(StrBuf *sb, Arena *a, Value v, bool is_json);
+void json_put_text(StrBuf *sb, const char *s, size_t n);
+/* An empty buffer for a text that is copied at once: the next call that makes JSON uses it again. */
+StrBuf *json_scratch(void);
 void json_unmark(const char *p);
 /* The marks made after the first `since` of json_marks_made() whose texts are
  * gone go too: other texts may come to stand at their addresses. */
@@ -36,7 +43,7 @@ Value json_plain(Arena *a, Value v);
 bool json_arrow(EvalCtx *ctx, const Expr *e, Value left, Value right, bool sql, Value *out);
 /* json_group_array / json_group_object: one element into sb (count = the
  * elements so far, this one included); the result around the body. */
-bool json_agg_append(EvalCtx *ctx, StrBuf *sb, bool object, Value v, Value val, int64_t count);
+bool json_agg_append(EvalCtx *ctx, const Expr *call, StrBuf *sb, bool object, Value v, Value val, int64_t count);
 Value json_agg_result(EvalCtx *ctx, const Expr *call, const char *body, size_t n, bool object);
 /* The tree of a JSON text, or of a blob: JSONB, or a text's bytes; NULL: malformed. */
 struct Jv *json_tree_of(EvalCtx *ctx, Value v);

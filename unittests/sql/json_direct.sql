@@ -1,0 +1,20 @@
+-- json_object, json_array and the aggregates write their text at once (jsonput.c); what counts as JSON inside them
+CREATE TABLE t (id INTEGER PRIMARY KEY, a INT, c TEXT, d REAL);
+INSERT INTO t VALUES (1, 5, 'plain', 1.5), (2, NULL, 'say "hi" \ there', 0.1), (3, -9223372036854775807, char(9, 10, 1, 31) || 'é€' || char(127), 1e300), (4, 0, '', -0.0), (5, 7, '[1,2]', 123456.75), (6, 8, '{"k": 1}', 1e14);
+SELECT json_object('a', a, 'c', c, 'd', d, 'n', NULL) FROM t;
+SELECT json_array(a, c, d, json_array(), json_object()) FROM t;
+SELECT json_array(json(c), c) FROM t WHERE id > 4;
+SELECT json_object('x', json_array(1, json_object('y', c)), 'z', json('[ 1, {"b" : 2.50} ]')) FROM t WHERE id = 1;
+SELECT json_array(json_pretty(json_array(1, 2)) || '') FROM t WHERE id = 1;
+SELECT json_array(CASE WHEN a > 0 THEN json_array(a) ELSE 'none' END, coalesce(json_object('c', c), 1)) FROM t;
+SELECT json_group_array(json_object('id', id, 'c', c)) FROM (SELECT * FROM t WHERE id < 4 ORDER BY id);
+SELECT json_group_object(c, json_array(id)) FROM (SELECT * FROM t WHERE id <> 3 ORDER BY id);
+SELECT a > 0, json_object('ids', json_group_array(id), 'n', count(*)) FROM (SELECT * FROM t ORDER BY id) GROUP BY a > 0;
+SELECT json_array(j) FROM (SELECT json_array(id) AS j FROM t WHERE id < 3);
+SELECT json_set('{"a":1}', '$.a', json_array(1, 2)), json_insert('[1]', '$[#]', json_object('b', 2)), json_quote(json_array(3)), json_array_insert('[1]', '$[0]', json('[0]'));
+SELECT json_object('a', x'01');
+SELECT json_object(1, 2);
+SELECT json_array(1e999, -1e999, 9.0, 1e-7);
+SELECT json_object('v', json_array(1) -> '$[0]', 'w', json_array(1) -> '$', 'x', json_array('t') ->> '$[0]');
+SELECT json(json_object('a', json_array(1)));
+SELECT typeof(json_array(1)), length(json_object('a', 1)), json_array(1) || json_array(2);

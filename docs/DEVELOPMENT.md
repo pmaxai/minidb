@@ -96,6 +96,7 @@ probe_json, probe_dates) ask both through `tools/two_sqlites.py` and compare wha
 | `tools/probe_mixed.py [--bin B] [--seed N] [--rounds N] [--n N] [--rows N]` | random SELECTs (WHERE, GROUP BY, aggregates, windows with frames, DISTINCT, compounds, self-joins) over a table of mixed types and odd values with random indexes, against both versions (in the gate) |
 | `tools/probe_json_skim.py [--n N] [--seed S]` | texts that are nearly JSON (blanks, escapes, repeated keys, characters lost) through `json_extract`, `->`, `->>`, `json_valid` and `json_each` vs sqlite3 |
 | `tools/probe_json.py [--bin B] [--seed N] [--n N]` | the JSON functions, `json_each` and `json_tree` on random documents (JSON5, broken, escapes, JSONB), paths and edits, against both versions (in the gate) |
+| `tools/probe_json_nest.py [--bin B] [--seed S] [--rounds N]` | JSON functions inside JSON functions, directly, through CASE, coalesce(), subqueries, WITH tables, views, groups: which texts count as JSON (marks, `Expr.json_own`) |
 | `tools/row_write_same.py`, `row_write_load.py` | area `row_write`: every test script and random loads written with both methods, files compared byte for byte (in the gate); a bulk load with its COMMIT timed apart |
 | `tools/method_ab.py AREA METHOD METHOD [-n N] [--only NAMES]` | tests/bench.py with two methods of an area in turn |
 | `tools/embed_query_ab.py [-n N] [--models potion,minilm] NAME=BIN[,VAR=VALUE] …` | the timed part of `embed_query_<model>` for several programs or methods in turn, in ms with four digits (tests/bench.py rounds to 0.1) |

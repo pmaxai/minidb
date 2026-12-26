@@ -30,6 +30,8 @@ static _Thread_local const char **marks;
 static _Thread_local size_t marks_cap, marks_n;
 static _Thread_local VEC(const char *) marks_log; /* all of them in the order they were made */
 
+static _Thread_local StrBuf made; /* the text that a call puts together */
+
 void json_statement_start(void) {
     if (marks_n) memset(marks, 0, sizeof *marks * marks_cap);
     marks_n = 0;
@@ -136,6 +138,13 @@ void json_free_marks(void) {
     vec_free(&marks_log);
     marks = NULL;
     marks_cap = marks_n = 0;
+    sb_free(&made);
+}
+
+StrBuf *json_scratch(void) {
+    if (made.cap > 1 << 20) sb_free(&made);
+    sb_clear(&made);
+    return &made;
 }
 
 /* ---- helpers ---- */
@@ -217,7 +226,7 @@ static Value json_result(EvalCtx *ctx, const Expr *call, const Jv *v) {
     jv_write(&sb, v);
     Value r = v_text(arena_strndup(ctx->arena, sb.buf ? sb.buf : "", sb.len), (uint32_t)sb.len);
     sb_free(&sb);
-    json_mark(r.u.s);
+    if (!call || !call->json_own) json_mark(r.u.s);
     return r;
 }
 
@@ -368,7 +377,39 @@ static bool fn_json_extract(EvalCtx *ctx, const Expr *call, int argc, Value *arg
     return true;
 }
 
+/* v, the value of `from`, into what a call puts together. */
+static bool put(EvalCtx *ctx, const Expr *call, StrBuf *sb, Value v, const Expr *from) {
+    const bool json = from->json_own || json_is_marked(v);
+    if (json_put(sb, ctx->arena, v, json)) return true;
+    if (json) json_mark(v.u.s);
+    const Jv *j = value_json(ctx, call, v);
+    if (j) jv_write(sb, j);
+    return j != NULL;
+}
+
+/* The text in sb as a value. */
+static Value put_result(EvalCtx *ctx, const Expr *call, const StrBuf *sb) {
+    const Value r = v_text(arena_strndup(ctx->arena, sb->buf, sb->len), (uint32_t)sb->len);
+    if (!call->json_own) json_mark(r.u.s);
+    return r;
+}
+
+/* [a, b, …], or {a: b, …}. */
+static bool put_all(EvalCtx *ctx, const Expr *call, int argc, const Value *argv, bool object, Value *out) {
+    StrBuf *sb = json_scratch();
+    sb_putc(sb, object ? '{' : '[');
+    for (int i = 0; i < argc; i++) {
+        if (i) sb_putc(sb, object && i % 2 ? ':' : ',');
+        if (object && i % 2 == 0) json_put_text(sb, argv[i].u.s, argv[i].n);
+        else if (!put(ctx, call, sb, argv[i], call->args[i])) return false;
+    }
+    sb_putc(sb, object ? '}' : ']');
+    *out = put_result(ctx, call, sb);
+    return true;
+}
+
 static bool fn_json_array(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    if (!binary(call)) return put_all(ctx, call, argc, argv, false, out);
     Jv *arr = jv_new(ctx->arena, JV_ARRAY);
     for (int i = 0; i < argc; i++) {
         Jv *e = value_json(ctx, call, argv[i]);
@@ -385,13 +426,16 @@ static bool fn_json_object(EvalCtx *ctx, const Expr *call, int argc, Value *argv
         db_error_hint(ctx->err, "json_object(label, value, label, value, …)");
         return false;
     }
-    Jv *o = jv_new(ctx->arena, JV_OBJECT);
     for (int i = 0; i < argc; i += 2) {
         if (argv[i].type != VT_TEXT) {
             db_error(ctx->err, "syntax_error", call->off, "json_object() labels must be TEXT");
             db_error_hint(ctx->err, "give each label as a text value, e.g. json_object('a', 1)");
             return false;
         }
+    }
+    if (!binary(call)) return put_all(ctx, call, argc, argv, true, out);
+    Jv *o = jv_new(ctx->arena, JV_OBJECT);
+    for (int i = 0; i < argc; i += 2) {
         Jv *k = jv_from_sql(ctx->arena, argv[i], false);
         Jv *v = value_json(ctx, call, argv[i + 1]);
         if (!v) return false;
@@ -624,19 +668,16 @@ bool json_arrow(EvalCtx *ctx, const Expr *e, Value left, Value right, bool sql, 
 
 /* ---- aggregates ---- */
 
-bool json_agg_append(EvalCtx *ctx, StrBuf *sb, bool object, Value v, Value val, int64_t count) {
+bool json_agg_append(EvalCtx *ctx, const Expr *call, StrBuf *sb, bool object, Value v, Value val, int64_t count) {
     if (count > 1) sb_putc(sb, ',');
     if (object) {
         Value k = value_to_text(ctx->arena, v);
-        sb_putc(sb, '"');
-        if (k.type == VT_TEXT) k = value_to_nul(k), jv_escape(sb, k.u.s, k.n);
-        sb_puts(sb, "\":");
+        if (k.type == VT_TEXT) k = value_to_nul(k);
+        json_put_text(sb, k.type == VT_TEXT ? k.u.s : "", k.type == VT_TEXT ? k.n : 0);
+        sb_putc(sb, ':');
         v = val;
     }
-    Jv *j = value_json(ctx, NULL, v);
-    if (!j) return false;
-    jv_write(sb, j);
-    return true;
+    return put(ctx, NULL, sb, v, call->args[object]);
 }
 
 Value json_agg_result(EvalCtx *ctx, const Expr *call, const char *body, size_t n, bool object) {
@@ -647,7 +688,7 @@ Value json_agg_result(EvalCtx *ctx, const Expr *call, const char *body, size_t n
     s[n + 2] = 0;
     const Jv *tree = binary(call) ? jv_parse(ctx->arena, s, n + 2, NULL) : NULL;
     if (tree) return jsonb_result(ctx, tree);
-    json_mark(s);
+    if (!call->json_own) json_mark(s);
     return v_text(s, (uint32_t)(n + 2));
 }
 

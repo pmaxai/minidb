@@ -121,6 +121,7 @@ struct Expr {
     bool hexmin;           /* EX_LITERAL 0x8000000000000000 (a minus in front is an error, as SQLite) */
     bool truefalse;        /* EX_LITERAL TRUE or FALSE (not a column number in ORDER/GROUP BY) */
     bool bound;            /* EX_LITERAL: a parameter's value (not a column number either) */
+    bool json_own;         /* EX_FUNC that makes JSON: what reads its value knows that, or nothing else in the statement could tell JSON from a text (parser) */
     bool json_arg;         /* EX_COLUMN, a window function: its value goes into a function that takes a JSON text for JSON (parser) */
     bool of_row;           /* EX_LITERAL for a trigger's NEW.column or OLD.column: it has the column's collation (coll) */
     bool of_rowid;         /* … NEW.rowid: with a rowid's INTEGER affinity (the other columns have none, as in SQLite) */
