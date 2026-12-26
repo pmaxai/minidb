@@ -27,6 +27,9 @@ typedef struct LikePlain {
     bool lead, trail;
     bool exact;
 } LikePlain;
+/* The first of the n bytes needle in h[0 … hn), or NULL. (memmem prepares
+ * tables first, which takes longer than most texts here.) */
+const char *bytes_find(const char *h, size_t hn, const char *needle, size_t n);
 bool like_plain(const char *pat, size_t pn, LikePlain *p);
 bool glob_plain(const char *pat, size_t pn, LikePlain *p);
 bool like_plain_match(const LikePlain *p, const char *s, size_t n);

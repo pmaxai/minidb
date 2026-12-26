@@ -1,0 +1,10 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3000}
+{"ok": true, "columns": ["sum(x)"], "rows": [[3000]]}
+{"ok": true, "columns": ["sum(x)"], "rows": [[819]]}
+{"ok": true, "columns": ["sum(id * n)"], "rows": [[5542203]]}
+{"ok": true, "columns": ["sum(id * n)"], "rows": [[5743380]]}
+{"ok": true, "columns": ["sum(id * n)"], "rows": [[1274836]]}
+{"ok": true, "columns": ["sum(id * n)"], "rows": [[3801454]]}
+{"ok": true, "columns": ["sum(id * n)"], "rows": [[9642646]]}
+{"ok": true, "columns": ["sum(id * n)"], "rows": [[9000432]]}

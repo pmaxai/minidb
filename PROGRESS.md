@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-26 01:49 UTC
+Updated: 2026-12-26 03:15 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (01:49 UTC 26 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (03:15 UTC 26 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,14 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 03:15 UTC (26 Dec) wrong answers fixed, found by the gate's random seeds: in a file, count(*) with
+  equalities on three columns of one index (`a = 1 AND b = 2 AND c = 1`) counted the rows of the first two
+  (tools/probe_cold_counts.py, new, finds it at once); EXISTS (… json_each(outer.j) x WHERE x.value =
+  outer.k) took the first row's array for all rows; OR REPLACE put a DEFAULT of another type into a STRICT
+  column; a trigger body or foreign key action that writes a generated column is an error at once.
+  Speed (300,000 rows): WHERE cust > qty * 100 12 -> 2.7 ms (conditions between columns and expressions on
+  the column copies, colexpr.c), (a, b) > (x, y) 18 -> 7, upsert of all rows 181 -> 97 (bound once),
+  percentiles 59 -> 27 (selection instead of a sort), replace() 29 -> 21, quiet errors no longer clear 1 KB.
 - 01:49 UTC (26 Dec) speed: correlated subqueries with bounds on a value, several equalities, or
   ORDER BY … LIMIT 1 are answered from one sort of the inner rows (src/subranges.c, new; 200,000 to 300,000
   rows, before -> after): sum of the last 30 days per row 193 s -> 0.24 s; count of rows with the same two
@@ -79,10 +87,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   SQLite merges the two, so that the LIMIT counts the sorted rows of all; minidb does the
   same now, under SQLite's conditions (src/fold.c limit_comes_out), through views, WITH and
   UNION ALL: tools/around.py puts a LIMIT into every query, 0 of 900,000 statements differ.
-- 17:48 UTC (25 Dec) tools/around_vec.py, new: the same around the public tests of vectors, text
-  models and hybrid search (sqlite3 gets the vector functions in Python, embed() from
-  minidb): 60,000 statements, 0 differ. The ORDER BY of a subquery that is sorted or joined
-  anyway is dropped, as in SQLite (its equal rows come as without it, and no sort).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

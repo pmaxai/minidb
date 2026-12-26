@@ -62,16 +62,18 @@ static bool reads(const Probe *x, Expr **e, int n, const char *table, const char
 
 /* The table that a statement changes, and the columns it writes there (for
  * ALTER TABLE one that is not there is no error, as in SQLite). */
-static bool target(const Probe *x, const char *table, uint32_t off, const char **cols, const uint32_t *offs, int n, bool inserts) {
+typedef enum { T_INSERT, T_SET, T_CONFLICT /* (it only names them) */ } Target;
+static bool target(const Probe *x, const char *table, uint32_t off, const char **cols, const uint32_t *offs, int n, Target how) {
     Table *t = table_def_in(x->db, table, x->temp ? 0 : 'm');
     if (!t) return table_not_there(x->db, x->temp ? 0 : 's', table, off, x->err);
     if (t == x->p->t && x->p->col < 0) vec_push(&x->p->places, off | PLACE_FROM);
     for (int i = 0; i < n && !t->view_sql; i++) {
         const int c = table_find_column(t, cols[i]);
         if (x->strict && c < 0 && !names_rowid(t, cols[i]) && !t->fts) {
-            return inserts ? db_error(x->err, "no_such_column", offs[i], "table %s has no column named %s", table, cols[i])
+            return how == T_INSERT ? db_error(x->err, "no_such_column", offs[i], "table %s has no column named %s", table, cols[i])
                            : db_error(x->err, "no_such_column", offs[i], "no such column: %s", cols[i]);
         }
+        if (x->strict && c >= 0 && t->cols[c].gen_sql && how != T_CONFLICT) return generated_write_error(t, c, offs[i], x->err);
         if (c >= 0 && t == x->p->t && c == x->p->col && !x->p->read) vec_push(&x->p->places, offs[i]);
     }
     return true;
@@ -89,7 +91,7 @@ static bool counts(const Probe *x, const Insert *ins, int nvals) {
 }
 
 static bool insert(const Probe *x, Insert *ins) {
-    if (!target(x, ins->table, ins->table_off, ins->cols, ins->col_offs, ins->cols ? ins->ncols : 0, true)) return false;
+    if (!target(x, ins->table, ins->table_off, ins->cols, ins->col_offs, ins->cols ? ins->ncols : 0, T_INSERT)) return false;
     int nvals = ins->row_len;
     if (ins->select && !query(x, ins->select, &nvals)) return false;
     if (!counts(x, ins, nvals)) return false;
@@ -98,8 +100,8 @@ static bool insert(const Probe *x, Insert *ins) {
     }
     for (int i = 0; i < ins->nups; i++) {
         const Upsert *u = &ins->ups[i];
-        if (!target(x, ins->table, ins->table_off, u->target, u->target_offs, u->ntarget, false) ||
-            !target(x, ins->table, ins->table_off, u->cols, u->col_offs, u->do_update ? u->n : 0, false) ||
+        if (!target(x, ins->table, ins->table_off, u->target, u->target_offs, u->ntarget, T_CONFLICT) ||
+            !target(x, ins->table, ins->table_off, u->cols, u->col_offs, u->do_update ? u->n : 0, T_SET) ||
             !upsert_names(x->db, table_def_in(x->db, ins->table, 0), u, x->err)) {
             return false;
         }
@@ -115,11 +117,11 @@ static bool statement(const Probe *x, Stmt *st) {
     case ST_INSERT: return insert(x, st->insert);
     case ST_UPDATE: {
         Update *u = st->update;
-        return target(x, u->table, u->table_off, u->cols, u->col_offs, u->n, false) && reads(x, u->exprs, u->n, u->table, u->alias, u->table_off, u->from, u->where);
+        return target(x, u->table, u->table_off, u->cols, u->col_offs, u->n, T_SET) && reads(x, u->exprs, u->n, u->table, u->alias, u->table_off, u->from, u->where);
     }
     default: {
         Delete *d = st->del;
-        return target(x, d->table, d->table_off, NULL, NULL, 0, false) && reads(x, NULL, 0, d->table, d->alias, d->table_off, NULL, d->where);
+        return target(x, d->table, d->table_off, NULL, NULL, 0, T_SET) && reads(x, NULL, 0, d->table, d->alias, d->table_off, NULL, d->where);
     }
     }
 }

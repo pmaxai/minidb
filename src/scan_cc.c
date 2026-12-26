@@ -1,8 +1,10 @@
 /* One-table scans that test WHERE's first terms block by block (Scan.cc_*,
  * exec_int.h): numbers and short texts in the column copies (colcache.h),
- * then `column LIKE '%text%'` (GLOB, instr()) on the rows that are left, which are fetched
- * ahead. */
+ * then comparisons of expressions over them (colexpr.h), then `column LIKE
+ * '%text%'` (GLOB, instr()) on the rows that are left, which are fetched ahead. */
 #include "colcache.h"
+#include "colcache_int.h"
+#include "colexpr.h"
 #include "exec_int.h"
 #include "functions.h"
 #include "narrow_int.h"
@@ -69,20 +71,29 @@ void scan_cc_prepare(Scan *sc, const Table *t, const Expr *where) {
     bool all;
     const int n = colcache_terms(sc->ctx, where, t, nt, CC_TERMS, &all);
     LikeTerm *like = NULL;
-    int nlike = 0;
+    const ColExpr **expr = NULL;
+    int nlike = 0, nexpr = 0;
     if (!all) {
         const Expr *w[AND_TERMS];
         const int m = narrow_terms(where, w, 0);
+        const bool whole = !sc->ix && !sc->narrowed && !sc->reverse && !sc->may_stop;
         like = arena_alloc(sc->ctx->arena, sizeof *like * AND_TERMS);
-        while (m < AND_TERMS && n + nlike < m && like_term(sc->ctx, w[n + nlike], t, &like[nlike])) nlike++;
-        all = m < AND_TERMS && n + nlike == m;
+        expr = arena_alloc(sc->ctx->arena, sizeof *expr * AND_TERMS);
+        for (int i = n; m < AND_TERMS && i < m; i++) {
+            if (like_term(sc->ctx, w[i], t, &like[nlike])) nlike++;
+            else if (whole && (expr[nexpr] = colexpr_of(sc->ctx, w[i], (Table *)t)) != NULL) nexpr++;
+            else break;
+        }
+        all = m < AND_TERMS && n + nlike + nexpr == m;
     }
-    if (n + nlike == 0) return;
+    if (n + nlike + nexpr == 0) return;
     sc->cc_all = all;
     sc->cc_terms = nt;
     sc->cc_n = n;
     sc->cc_likes = like;
     sc->cc_nlike = nlike;
+    sc->cc_exprs = expr;
+    sc->cc_nexpr = nexpr;
 }
 
 /* The rows of pos[0..m) that term x lets through (CC_UNDECIDED: WHERE has to
@@ -108,12 +119,35 @@ static size_t pass_like(const Table *t, const LikeTerm *x, uint32_t *pos, size_t
     return o;
 }
 
+/* The conditions of the expressions, opened; without them (they cannot be
+ * had) WHERE tests the rows. */
+static void open_exprs(Scan *sc, Table *t) {
+    sc->cc_conds = arena_alloc(sc->ctx->arena, sizeof(ColCond *) * (size_t)(sc->cc_nexpr + 1));
+    for (int i = 0; i < sc->cc_nexpr; i++) {
+        sc->cc_conds[i] = colexpr_cond(sc->ctx, sc->cc_exprs[i], t);
+        if (sc->cc_conds[i]) continue;
+        sc->cc_nexpr = 0;
+        sc->cc_all = false;
+    }
+}
+
+/* Those of the rows pos[0..m) of one block that the terms behind the NumTerms let
+ * through; SIZE_MAX: not to be said. */
+static size_t pass_others(Scan *sc, const Table *t, uint32_t *pos, size_t m) {
+    for (int i = 0; i < sc->cc_nexpr && m != SIZE_MAX; i++) m = colexpr_pass(sc->cc_conds[i], pos, m);
+    for (int i = 0; i < sc->cc_nlike && m != SIZE_MAX; i++) m = pass_like(t, &sc->cc_likes[i], pos, m);
+    return m;
+}
+
 /* Blocks keep an early stop (LIMIT without ORDER BY) cheap. */
 enum { CC_BLOCK = 4096 };
 
 void scan_cc_start(Scan *sc, Table *t) {
     size_t n = t->rows.len;
     if (n < CC_MIN_ROWS || n >= CC_UNDECIDED || sc->exact || sc->covering) return;
+    if (sc->cc_nexpr && (sc->ix || sc->narrowed || sc->reverse || sc->may_stop)) sc->cc_nexpr = 0, sc->cc_all = false; /* (a scan of all rows then) */
+    if (sc->cc_nexpr) open_exprs(sc, t);
+    if (!scan_cc_any(sc)) return;
     sc->cc_lo = sc->cc_bn = sc->cc_bi = 0;
     sc->cc_end = n;
     sc->cc_step = 64;
@@ -173,7 +207,8 @@ static bool cc_fill(Scan *sc, Table *t) {
         m = in_copies(sc, t, sc->cc_lo, hi);
     }
     if (m == (size_t)-1) return false;
-    for (int i = 0; i < sc->cc_nlike; i++) m = pass_like(t, &sc->cc_likes[i], sc->cc_buf, m);
+    m = pass_others(sc, t, sc->cc_buf, m);
+    if (m == SIZE_MAX) return false;
     sc->cc_lo = hi;
     sc->cc_bn = m;
     sc->cc_bi = 0;
@@ -199,4 +234,28 @@ size_t scan_cc_next(Scan *sc, Table *t) {
     const uint32_t p = sc->cc_buf[sc->cc_bi++];
     sc->exact = sc->cc_all && !(p & CC_UNDECIDED); /* (decided by the copies: WHERE need not run) */
     return p & ~CC_UNDECIDED;
+}
+
+bool scan_cc_list(Scan *sc, Table *t, Expr *where, uint32_t **pos, size_t *m) {
+    const size_t n = t->rows.len;
+    if (!scan_cc_any(sc) || !sc->cc_all || sc->ix || sc->narrowed || n >= CC_UNDECIDED) return false;
+    if (sc->cc_nexpr) open_exprs(sc, t);
+    if (!sc->cc_all) return false;
+    uint32_t *p = arena_alloc_raw(sc->ctx->arena, sizeof *p * (n + 1));
+    size_t o = 0;
+    if (!sc->cc_nexpr && !sc->cc_nlike) {
+        o = colcache_filter(t, sc->cc_terms, sc->cc_n, 0, n, false, p);
+        if (o == (size_t)-1) return false;
+    }
+    for (size_t lo = 0; lo < n && (sc->cc_nexpr || sc->cc_nlike); lo += CC_B) {
+        const size_t hi = n - lo > CC_B ? lo + CC_B : n;
+        size_t k = hi - lo;
+        if (sc->cc_n) k = colcache_filter(t, sc->cc_terms, sc->cc_n, lo, hi, false, p + o);
+        else for (size_t i = lo; i < hi; i++) p[o + i - lo] = (uint32_t)i;
+        if (k == (size_t)-1 || (k = pass_others(sc, t, p + o, k)) == SIZE_MAX) return false;
+        o += k;
+    }
+    *pos = p;
+    *m = o;
+    return colcache_settle(sc->ctx, where, t, p, m);
 }

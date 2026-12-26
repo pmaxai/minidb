@@ -479,7 +479,8 @@ bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
         Value *nv = arena_alloc(a, sizeof(Value) * (size_t)(u->n + 1));
         bool apply;
         const Value *excl = insert_excluded(b, u, r, full, own, rowid_known, hit->rowid);
-        ok = upsert_values(db, t, u, hit->vals, hit->rowid, excl, own, nv, &apply, err);
+        UpsertRun *run = upsert_run(db, t, u, err);
+        ok = run && upsert_values(run, hit->vals, hit->rowid, excl, own, nv, &apply, err);
         if (!ok || !apply) continue;
         /* UPDATE t SET cols = values WHERE rowid = the row's */
         Update up = {0};

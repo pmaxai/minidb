@@ -91,7 +91,7 @@ def query(r, few, rows):
         lim = " LIMIT %d" % r.choice([1, 3, 10, 50]) + (" OFFSET %d" % r.randint(0, 5) if r.random() < 0.2 else "") if r.random() < 0.7 else ""
         return "SELECT id, %s FROM t%s ORDER BY %s%s" % (", ".join(cs), w, ", ".join(c + (" DESC" if desc else "") for c in cs), lim), [i + 1 for i in range(len(cs))]
     if k < 0.72:
-        return "SELECT count(*), sum(d), min(b), max(c) FROM t WHERE " + where(r, few), None
+        return "SELECT %s FROM t WHERE %s" % (r.choice(["count(*)", "count(*)", "count(*), sum(d), min(b), max(c)", "min(id)", "max(id), count(*)"]), where(r, few)), None
     if k < 0.8:
         f = r.choice(["count(*)", "max(d)", "sum(x.d)", "min(x.id)"])
         return "SELECT o.id, (SELECT %s FROM t x WHERE %s) FROM s o" % (f, where(r, few, "x.", "o")), None

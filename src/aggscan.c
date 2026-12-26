@@ -80,17 +80,11 @@ bool agg_copy_setup(Scan *sc, const Select *s, Expr *const *calls, const AggKind
     *ixp = sc->ix;
     *lo = 0, *hi = t->rows.len;
     if (s->where && !sc->exact) {
-        /* a WHERE of `col op number` terms only (cc scan): the positions
-         * the column copies pass, unless a value is not a number there */
-        if (!sc->cc_n || sc->ix || sc->narrowed || t->rows.len >= CC_UNDECIDED) return false;
-        NumTerm nt[8];
-        bool every;
-        int k = colcache_terms(sc->ctx, s->where, t, nt, 8, &every);
-        if (k <= 0 || !every) return false;
-        uint32_t *pos = arena_alloc_raw(sc->ctx->arena, sizeof(uint32_t) * (t->rows.len + 1));
-        size_t m = colcache_filter(t, nt, k, 0, t->rows.len, false, pos);
-        if (m == (size_t)-1) return false;
-        if (!colcache_settle(sc->ctx, s->where, t, pos, &m)) return false;
+        /* a WHERE of terms on the copies only (cc scan): the positions
+         * that pass */
+        uint32_t *pos;
+        size_t m;
+        if (!scan_cc_list(sc, t, s->where, &pos, &m)) return false;
         *ixp = pos;
         *hi = m;
     } else if (sc->ix) {

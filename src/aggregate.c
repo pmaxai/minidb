@@ -150,15 +150,48 @@ static int by_size(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
+/* The value that is at place k (< n) when a is sorted; it goes there, with no
+ * greater ones before it and no smaller ones behind. */
+static double at_place(double *a, size_t n, size_t k) {
+    size_t lo = 0, hi = n - 1;
+    for (int rounds = 0; hi - lo > 16; rounds++) {
+        if (rounds == 80) { /* (an unlucky order) */
+            qsort(a + lo, hi - lo + 1, sizeof *a, by_size);
+            return a[k];
+        }
+        const double x = a[lo], y = a[lo + (hi - lo) / 2], z = a[hi];
+        const double mid = x < y ? (y < z ? y : x < z ? z : x) : (x < z ? x : y < z ? z : y);
+        size_t i = lo, j = hi;
+        while (i <= j) {
+            while (a[i] < mid) i++;
+            while (a[j] > mid) j--;
+            if (i > j) break;
+            const double t = a[i];
+            a[i++] = a[j];
+            a[j] = t;
+            if (!j) break;
+            j--;
+        }
+        if (k <= j) hi = j;
+        else if (k >= i) lo = i;
+        else return a[k];
+    }
+    qsort(a + lo, hi - lo + 1, sizeof *a, by_size);
+    return a[k];
+}
+
 static Value percentile_value(struct AggMore *mo, const Expr *call) {
     if (!mo || !mo->nnums) return v_null();
     const size_t last = mo->nnums - 1;
-    qsort(mo->nums, mo->nnums, sizeof *mo->nums, by_size);
     const double at = mo->fraction * (double)last;
     const size_t i = (size_t)at;
-    const double lo = mo->nums[i];
+    const double lo = at_place(mo->nums, mo->nnums, i);
     if (name_is(call, "percentile_disc")) return v_real(lo);
-    const double hi = (double)i == at || i == last ? lo : mo->nums[i + 1];
+    double hi = lo;
+    if ((double)i != at && i < last) {
+        hi = mo->nums[i + 1];
+        for (size_t j = i + 2; j <= last; j++) hi = mo->nums[j] < hi ? mo->nums[j] : hi;
+    }
     return v_real(lo + (hi - lo) * (at - (double)i));
 }
 

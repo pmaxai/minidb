@@ -225,6 +225,29 @@ static const TreeNode *coalesce_term(Build *b, const Expr *w) {
     return value_truth(x) == 1 ? pair(b, TN_OR, null_term(b, t.col, true), n) : n;
 }
 
+static Expr *joined(Arena *a, OpKind op, const Expr *l, const Expr *r, const Expr *at) {
+    Expr *e = arena_alloc(a, sizeof *e);
+    *e = (Expr){.kind = EX_BINARY, .op = op, .a = (Expr *)l, .b = (Expr *)r, .off = at->off, .end = at->end};
+    if (op != OP_AND && op != OP_OR) e->coll = compare_collation(l, r);
+    return e;
+}
+
+Expr *row_comparison(Arena *a, const Expr *e) {
+    const Expr *x = e->a, *y = e->b;
+    const OpKind op = e->op;
+    if (x->kind != EX_ROW || y->kind != EX_ROW || (op != OP_EQ && op != OP_NE && !(op >= OP_LT && op <= OP_GE))) return NULL;
+    const OpKind first = op == OP_LE ? OP_LT : op == OP_GE ? OP_GT : op;
+    Expr *all = NULL;
+    for (int i = e->rown - 1; i >= 0; i--) {
+        const Expr *l = x->args[i], *r = y->args[i];
+        Expr *here = joined(a, all ? first : op, l, r, e);
+        if (!all) all = here;
+        else if (op == OP_EQ || op == OP_NE) all = joined(a, op == OP_EQ ? OP_AND : OP_OR, here, all, e);
+        else all = joined(a, OP_OR, here, joined(a, OP_AND, joined(a, OP_EQ, l, r, e), all, e), e);
+    }
+    return all;
+}
+
 static const TreeNode *node_of(Build *b, const Expr *w) {
     if (w->negated && w->kind == EX_BINARY) return NULL;
     if (w->kind == EX_BINARY && (w->op == OP_AND || w->op == OP_OR)) {
@@ -232,6 +255,10 @@ static const TreeNode *node_of(Build *b, const Expr *w) {
         return pair(b, w->op == OP_AND ? TN_AND : TN_OR, l, l ? node_of(b, w->b) : NULL);
     }
     if (w->kind == EX_UNARY && w->op == OP_NOT) return not_of(b, node_of(b, w->a));
+    if (w->kind == EX_ROWCMP) {
+        const Expr *e = row_comparison(b->ctx->arena, w);
+        return e ? node_of(b, e) : NULL;
+    }
     if (w->kind == EX_BETWEEN && !w->rown) {
         const int lo = w->coll_lo ? w->coll_lo : w->coll, hi = w->coll_hi ? w->coll_hi : w->coll;
         const Expr from = {.kind = EX_BINARY, .op = OP_GE, .a = w->a, .b = w->b, .coll = lo};

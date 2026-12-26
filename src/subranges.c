@@ -230,7 +230,7 @@ static SubRanges *plan(const EvalCtx *ctx, const Expr *e) {
     Select *sub = e->sub;
     SubRanges *g = arena_alloc(ctx->arena, sizeof *g);
     int n = 0;
-    if (sub->compound || sub->next || sub->nfrom < 1 || sub->ngroup || sub->having || sub->nwin || sub->offset || sub->nctes || !sub->where || sub->outer_aggs || sub->no_memo) return g;
+    if (sub->compound || sub->next || sub->nfrom < 1 || sub->ngroup || sub->having || sub->nwin || sub->offset || sub->nctes || !sub->where || sub->outer_aggs || sub->no_memo || !sub_from_alone(sub)) return g;
     if (!terms(g, ctx->arena, sub->where, &n) || (!g->nkey && !g->x)) return g;
     if (e->kind == EX_EXISTS) {
         for (int i = 0; i < sub->ncols; i++) {

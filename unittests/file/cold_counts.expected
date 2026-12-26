@@ -1,0 +1,12 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 9000}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)"], "rows": [[43]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[42]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[71]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[143]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[1286]]}
+{"ok": true, "columns": ["id"], "rows": [[7003], [7010], [7017]]}
+{"ok": true, "columns": ["id", "c"], "rows": [[8941, 1], [8731, 1]]}
+{"ok": true, "columns": ["(SELECT count(*) FROM p WHERE p.b = q.v AND p.id > 8000)"], "rows": [[143], [143], [0]]}

@@ -693,8 +693,7 @@ static int null_found(Cons *cs, Value *vals, int c, OnConflict stmt, uint32_t of
     if (oc == OC_REPLACE && cs->defaults[c]) {
         Value d;
         if (!cons_default(cs, c, &d)) return 0;
-        vals[c] = apply_affinity(cs->ctx.arena, d, t->cols[c].aff);
-        if (vals[c].type != VT_NULL) return 1;
+        if (d.type != VT_NULL) return convert_for_column(cs->ctx.arena, t, c, d, &vals[c], err, off);
     }
     db_error(err, "not_null_violation", off, "NOT NULL constraint failed: %s.%s", t->name, t->cols[c].name);
     db_error_hint(err, "column %s.%s of table %s cannot be NULL (value: null)", t->name, t->cols[c].name, t->name);

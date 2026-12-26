@@ -105,6 +105,17 @@ static bool ascii_ifind(const char *m, size_t k, const char *s, size_t n) {
     return false;
 }
 
+const char *bytes_find(const char *h, size_t hn, const char *needle, size_t n) {
+    if (!n) return h;
+    if (hn < n) return NULL;
+    const char *end = h + (hn - n) + 1; /* (behind the last place where it can begin) */
+    for (int tries = 0; h < end && (h = memchr(h, needle[0], (size_t)(end - h))) != NULL; h++) {
+        if (memcmp(h + 1, needle + 1, n - 1) == 0) return h;
+        if (++tries == 16) return memmem(h + 1, (size_t)(end - h) + n - 2, needle, n); /* (its first byte is a frequent one) */
+    }
+    return NULL;
+}
+
 bool like_plain(const char *pat, size_t pn, LikePlain *p) {
     p->exact = false;
     p->lead = pn > 0 && pat[0] == '%';
@@ -133,7 +144,7 @@ bool glob_plain(const char *pat, size_t pn, LikePlain *p) {
 
 static bool exact_match(const LikePlain *p, const char *s, size_t n) {
     if (n < p->k) return false;
-    if (p->lead && p->trail) return !p->k || memmem(s, n, p->m, p->k) != NULL;
+    if (p->lead && p->trail) return bytes_find(s, n, p->m, p->k) != NULL;
     if (p->lead) return !p->k || memcmp(p->m, s + n - p->k, p->k) == 0;
     return (p->trail || n == p->k) && (!p->k || memcmp(p->m, s, p->k) == 0);
 }

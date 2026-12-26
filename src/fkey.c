@@ -254,6 +254,9 @@ static bool actions_ok(Db *db, const Table *t, const bool *set, uint32_t off, in
     for (size_t i = 0; i < n; i++) {
         const FkAct *a = &acts[i];
         bool any = false;
+        for (int c = 0; a->set && c < a->child->ncols; c++) {
+            if (a->set[c] && a->child->cols[c].gen_sql) return generated_write_error(a->child, c, off, err);
+        }
         if (a->child == t) continue; /* (its own were looked at) */
         fk_count_refs(db, a->child);
         if (a->child->fkeys.len > 1 && !own_ok(db, a->child, a->set, off, &any, err)) return false;

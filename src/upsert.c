@@ -340,31 +340,52 @@ bool upsert_check(Db *db, Table *t, const Upsert *u, DbError *err) {
     return bind_do_update(db, t, u, src, &sl, err);
 }
 
-bool upsert_values(Db *db, Table *t, const Upsert *u, const Value *old, int64_t old_rowid, const Value *proposed, int64_t prowid,
-                   Value *out, bool *apply, DbError *err) {
-    Arena *a = &db->stmt_arena;
+struct UpsertRun {
+    Db *db;
+    Table *t;
+    const Upsert *u;
     Source src[2];
     SourceList sl;
-    if (!bind_do_update(db, t, u, src, &sl, err)) return false;
-    Value *wide = arena_alloc(a, sizeof(Value) * (size_t)(sl.width + 1));
-    memcpy(wide, old, sizeof(Value) * (size_t)t->ncols);
-    wide[t->ncols] = v_int(old_rowid);
-    memcpy(wide + t->ncols + 1, proposed, sizeof(Value) * (size_t)t->ncols);
-    wide[2 * t->ncols + 1] = v_int(prowid);
     EvalCtx ctx;
-    eval_ctx_for(&ctx, db, &sl, err);
-    ctx.row = wide;
-    ctx.rowid = old_rowid;
+    Value *wide;  /* the row met, then the proposed one, each with its rowid */
+    bool each;    /* bound again for each row: a subquery in it looks at them */
+};
+
+static bool run_bind(UpsertRun *x, DbError *err) {
+    if (!bind_do_update(x->db, x->t, x->u, x->src, &x->sl, err)) return false;
+    eval_ctx_for(&x->ctx, x->db, &x->sl, err);
+    x->ctx.row = x->wide;
+    return true;
+}
+
+UpsertRun *upsert_run(Db *db, Table *t, const Upsert *u, DbError *err) {
+    UpsertRun *x = arena_alloc(&db->stmt_arena, sizeof *x);
+    *x = (UpsertRun){.db = db, .t = t, .u = u, .each = expr_has_subquery(u->where)};
+    for (int i = 0; i < u->n; i++) x->each = x->each || expr_has_subquery(u->exprs[i]);
+    x->wide = arena_alloc(&db->stmt_arena, sizeof(Value) * (size_t)(2 * (t->ncols + 1) + 1));
+    return x->each || run_bind(x, err) ? x : NULL;
+}
+
+bool upsert_values(UpsertRun *x, const Value *old, int64_t old_rowid, const Value *proposed, int64_t prowid, Value *out, bool *apply, DbError *err) {
+    const Table *t = x->t;
+    const Upsert *u = x->u;
+    if (x->each && !run_bind(x, err)) return false;
+    memcpy(x->wide, old, sizeof(Value) * (size_t)t->ncols);
+    x->wide[t->ncols] = v_int(old_rowid);
+    memcpy(x->wide + t->ncols + 1, proposed, sizeof(Value) * (size_t)t->ncols);
+    x->wide[2 * t->ncols + 1] = v_int(prowid);
+    x->ctx.err = err;
+    x->ctx.rowid = old_rowid;
     *apply = true;
     if (u->where) {
         Value w;
-        if (!eval_expr(&ctx, u->where, &w)) return false;
+        if (!eval_expr(&x->ctx, u->where, &w)) return false;
         *apply = value_truth(w) == 1;
         if (!*apply) return true;
     }
     for (int i = 0; i < u->n; i++) {
-        if (!eval_expr(&ctx, u->exprs[i], &out[i])) return false;
-        out[i] = value_copy(a, out[i]);
+        if (!eval_expr(&x->ctx, u->exprs[i], &out[i])) return false;
+        out[i] = value_copy(&x->db->stmt_arena, out[i]);
     }
     return true;
 }

@@ -110,6 +110,9 @@ typedef struct SubKey {
 bool sub_key(const EvalCtx *ctx, const Select *sub, SubKey *k);
 /* A copy of sub to run once, without that term and ORDER BY. */
 Select *sub_without_key(const EvalCtx *ctx, const Select *sub, const SubKey *k);
+/* Are the rows of its FROM the same for every row of the query around it:
+ * no json_each(outer.j), no subquery there that looks out? (It has run.) */
+bool sub_from_alone(const Select *sub);
 /* The stored table that is item i of its FROM (NULL: something else). */
 Table *sub_table(const EvalCtx *ctx, const Select *sub, int i);
 /* What a subquery read of tables in the file goes (cold.h); its values v

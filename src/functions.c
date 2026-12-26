@@ -267,22 +267,6 @@ static bool fn_rtrim(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Valu
     return do_trim(ctx, argc, argv, out, 2);
 }
 
-/* The first n-byte needle in [p, end), or NULL. (Under the address
- * sanitizer memmem checks the whole rest at every call, which makes many
- * matches quadratic: there it is memchr for the first byte, linear unless
- * that byte is frequent.) */
-static const char *find_bytes(const char *p, const char *end, const char *needle, size_t n) {
-#ifdef __SANITIZE_ADDRESS__
-    while ((size_t)(end - p) >= n && (p = memchr(p, needle[0], (size_t)(end - p) - n + 1)) != NULL) {
-        if (memcmp(p + 1, needle + 1, n - 1) == 0) return p;
-        p++;
-    }
-    return NULL;
-#else
-    return memmem(p, (size_t)(end - p), needle, n);
-#endif
-}
-
 static bool fn_replace(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
     UNUSED_ARGS;
     /* SQLite's order: NULL X or Y gives NULL; an empty Y returns X (as text),
@@ -311,12 +295,12 @@ static bool fn_replace(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Va
      * between matches goes over in one piece */
     const char *end = x.u.s + x.n;
     size_t hits = 0;
-    for (const char *p = x.u.s; (p = find_bytes(p, end, y.u.s, y.n)) != NULL; p += y.n) hits++;
+    for (const char *p = x.u.s; (p = bytes_find(p, (size_t)(end - p), y.u.s, y.n)) != NULL; p += y.n) hits++;
     const uint64_t len = (uint64_t)x.n - (uint64_t)hits * y.n + (uint64_t)hits * z.n;
     if (len > MAX_TEXT_BYTES) return text_too_big(ctx, call->off);
     char *o = arena_alloc_raw(ctx->arena, (size_t)len + 1), *w = o;
     const char *p = x.u.s;
-    for (const char *m; hits && (m = find_bytes(p, end, y.u.s, y.n)) != NULL; p = m + y.n, hits--) {
+    for (const char *m; hits && (m = bytes_find(p, (size_t)(end - p), y.u.s, y.n)) != NULL; p = m + y.n, hits--) {
         memcpy(w, p, (size_t)(m - p));
         w += m - p;
         if (z.n) memcpy(w, z.u.s, z.n);
@@ -339,7 +323,7 @@ static bool fn_instr(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Valu
     Value x = blobs ? argv[0] : value_to_text(ctx->arena, argv[0]);
     Value y = blobs ? argv[1] : value_to_text(ctx->arena, argv[1]);
     int64_t pos = 0;
-    const char *at = !y.n ? x.u.s : x.n ? memmem(x.u.s, x.n, y.u.s, y.n) : NULL;
+    const char *at = !y.n ? x.u.s : x.n ? bytes_find(x.u.s, x.n, y.u.s, y.n) : NULL;
     if (!y.n) pos = 1;
     else if (at) pos = blobs ? at - x.u.s + 1 : (int64_t)utf8_length(x.u.s, (size_t)(at - x.u.s)) + 1;
     *out = v_int(pos);

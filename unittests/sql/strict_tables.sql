@@ -26,3 +26,12 @@ create table x(a INTEGER PRIMARY KEY, b ANY) STRICT;
 insert into x values('7', '7');
 select a, typeof(a), b, typeof(b) from x;
 select b = 7, b = '7' from x;
+-- REPLACE puts the DEFAULT for a NULL: it has to be of the column's type, too
+CREATE TABLE dk (n INTEGER PRIMARY KEY DEFAULT ('sp')) WITHOUT ROWID, STRICT;
+INSERT OR REPLACE INTO dk VALUES (NULL);
+CREATE TABLE dn (id INTEGER PRIMARY KEY, n INTEGER NOT NULL DEFAULT ('sp'), m INTEGER NOT NULL DEFAULT ('7')) STRICT;
+INSERT OR REPLACE INTO dn VALUES (1, NULL, 1);
+INSERT OR REPLACE INTO dn VALUES (1, 2, NULL);
+SELECT *, typeof(m) FROM dn;
+UPDATE OR REPLACE dn SET n = NULL;
+SELECT count(*) FROM dk;

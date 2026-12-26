@@ -125,7 +125,7 @@ static bool best_joined(JoinTopk *j, Scan *sc, const Select *s, bool *all) {
         if (!join_topk_best(j, sc, j->late ? j->own : s->where, all)) return false;
         if (j->late) { /* (own holds for these rows; the copies would test it once more, and take it for all of WHERE) */
             sc->exact = false;
-            sc->cc_n = sc->cc_nlike = 0;
+            sc->cc_n = sc->cc_nlike = sc->cc_nexpr = 0;
         }
         return true;
     }

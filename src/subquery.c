@@ -115,12 +115,24 @@ void sub_release(EvalCtx *ctx, uint64_t since, Value *v, size_t n) {
     cold_release(db, since);
 }
 
+/* (select_int.h) */
+bool sub_from_alone(const Select *sub) {
+    for (int i = 0; i < sub->nfrom; i++) {
+        const FromItem *it = &sub->from[i];
+        if (it->sub && it->sub->correlated) return false;
+        for (int j = 0; j < it->nargs; j++) {
+            if (!sub_local(it->args[j])) return false;
+        }
+    }
+    return true;
+}
+
 bool sub_key(const EvalCtx *ctx, const Select *sub, SubKey *k) {
     enum { MAXT = 16 };
     Expr *t[MAXT];
     int nt = 0;
     *k = (SubKey){0};
-    if (sub->compound || sub->next || sub->nfrom < 1 || sub->ngroup || sub->having || sub->nwin || sub->limit || sub->offset || sub->nctes || !sub->where) return false;
+    if (sub->compound || sub->next || sub->nfrom < 1 || sub->ngroup || sub->having || sub->nwin || sub->limit || sub->offset || sub->nctes || !sub->where || !sub_from_alone(sub)) return false;
     and_terms(sub->where, t, &nt, MAXT);
     if (nt > MAXT) return false;
     for (int i = 0; i < nt; i++) {

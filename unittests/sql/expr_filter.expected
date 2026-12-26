@@ -1,0 +1,24 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5000}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[587, 1477059]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[90, 210900]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[2062, 5173633]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[0, null]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[3739, 9375973]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[1916, 4798218]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[2012, 5028640]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[2302, 5750468]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[4029, 10064481]]}
+{"ok": true, "columns": ["id"], "rows": [[4963], [4948], [4904], [4804]]}
+{"ok": true, "columns": ["id"], "rows": [[22], [38], [54]]}
+{"ok": true, "columns": ["sum(CASE WHEN a > b THEN a ELSE -b END)", "max(CASE WHEN s > t THEN r END)"], "rows": [[-192319, 9.75]]}
+{"ok": true, "columns": ["a > b", "count(*)"], "rows": [[null, 384], [0, 4029], [1, 587]]}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 20, "column": 1, "hint": "the result does not fit in 64 bits: total(x) and x * 1.0 count in REAL numbers"}}
+{"ok": true, "columns": ["count(*)"], "rows": [[400]]}
+{"ok": true, "columns": ["replace('aaaaaaaaaaaaaaaaaaaaaaaaaab', 'aab', 'X')", "replace('abcabc', 'bc', '')", "replace('ab', 'abc', 'x')", "instr('aaaaaaaaaaaaaaaaaaaaaaaaaaaab', 'ab')", "instr('abc', 'c')", "instr('abc', 'abcd')"], "rows": [["aaaaaaaaaaaaaaaaaaaaaaaaX", "aa", "ab", 28, 3, 0]]}
+{"ok": true, "columns": ["median(a)", "percentile(r, 25)", "percentile_cont(b, 0.9)", "percentile_disc(id, 0.123)", "median(x) FILTER (WHERE typeof(x) <> 'text')"], "rows": [[0.0, 2.4375, 87.0, 615.0, 1667.25]]}
+{"ok": true, "columns": ["g", "median(a)"], "rows": [[null, 0.0], [0, 0.0], [1, 0.0], [2, 0.0]]}
+{"ok": true, "columns": ["median(7)", "percentile(a, 0)", "percentile(a, 100)"], "rows": [[7.0, -50.0, 50.0]]}
+{"ok": true, "changes": 27}
+{"ok": true, "changes": 154}
+{"ok": true, "columns": ["count(*)", "sum(a)"], "rows": [[740, 33680]]}

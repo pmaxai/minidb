@@ -622,6 +622,9 @@ typedef struct Scan {
     int cc_n;
     const struct LikeTerm *cc_likes; /* … and `column LIKE 'text'` terms behind them, tested on the texts of the rows left */
     int cc_nlike;
+    const struct ColExpr *const *cc_exprs; /* … and comparisons of expressions over the copies (colexpr.h), of whole scans */
+    struct ColCond **cc_conds;             /* … ready */
+    int cc_nexpr;
     bool cc_all;        /* … they are all of WHERE */
     bool cc_on;         /* … in use: rows come from cc_buf */
     bool may_stop;      /* the caller may need only the first few rows that come (LIMIT without a sort): no copies made for them, */
@@ -766,6 +769,11 @@ int access_src_of_col(const SourceList *sl, int col);
 void scan_cc_prepare(Scan *sc, const Table *t, const Expr *where);
 void scan_cc_start(Scan *sc, Table *t);
 size_t scan_cc_next(Scan *sc, Table *t);
+/* Does it test anything there? */
+static inline bool scan_cc_any(const Scan *sc) { return sc->cc_n || sc->cc_nlike || sc->cc_nexpr; }
+/* All rows of t that WHERE lets through, by the copies alone but for a few
+ * values: ascending. False: not worth it, or not to be said. */
+bool scan_cc_list(Scan *sc, Table *t, Expr *where, uint32_t **pos, size_t *m);
 /* fts_narrow.c: `t MATCH constant` in WHERE: only rows the posting index finds. */
 bool scan_narrow_match(Scan *sc, Table *t, const Expr *where);
 /* After scan_narrow, for SELECT … FROM t WHERE t MATCH const ORDER BY
@@ -1207,10 +1215,12 @@ bool upsert_key(const Table *t, const struct Upsert *u, const TableKey **key, Db
 /* The row of t with row's key k (NULL: none), with this rowid. */
 Row *row_with_key(Table *t, const TableKey *k, const Value *row, bool many);
 Row *row_with_rowid(const Table *t, int64_t rowid);
-/* DO UPDATE: the SET values for row old (excluded = proposed) into out[u->n];
- * *apply false when the clause's WHERE rejects it. */
-bool upsert_values(Db *db, Table *t, const struct Upsert *u, const Value *old, int64_t old_rowid, const Value *proposed, int64_t prowid,
-                   Value *out, bool *apply, DbError *err);
+/* DO UPDATE, bound for any number of rows; NULL with an error. */
+typedef struct UpsertRun UpsertRun;
+UpsertRun *upsert_run(Db *db, Table *t, const struct Upsert *u, DbError *err);
+/* The SET values for row old (excluded = proposed) into out[u->n]; *apply
+ * false when the clause's WHERE rejects it. */
+bool upsert_values(UpsertRun *x, const Value *old, int64_t old_rowid, const Value *proposed, int64_t prowid, Value *out, bool *apply, DbError *err);
 /* An internal savepoint around one statement (upserts): undone on failure. */
 void txn_stmt_begin(Db *db);
 void txn_stmt_end(Db *db, bool ok);

@@ -8,7 +8,7 @@
 #include <math.h>
 #include <string.h>
 
-typedef enum { EN_COL, EN_CONST, EN_NEG, EN_ADD, EN_SUB, EN_MUL, EN_DIV, EN_MOD, EN_IF, EN_COND, EN_ELSE } NodeKind;
+typedef enum { EN_COL, EN_CONST, EN_NEG, EN_ABS, EN_ADD, EN_SUB, EN_MUL, EN_DIV, EN_MOD, EN_IF, EN_COND, EN_ELSE, EN_CHOOSE, EN_CMP, EN_AND, EN_OR, EN_NOT } NodeKind;
 
 enum { COLS_MOST = 8 };
 
@@ -18,7 +18,9 @@ typedef struct ExprNode {
     const ColTree *cond;  /* EN_IF, EN_COND */
     const Expr *w;        /* … as written, for rows it cannot decide */
     ColCache *cs[TREE_COLS];
-    const struct ExprNode *a, *b;
+    const struct ExprNode *a, *b, *c; /* (EN_CHOOSE: c, if a then b) */
+    OpKind op;            /* EN_CMP */
+    bool texts;           /* … texts compare byte by byte, too */
     uint8_t *k;           /* a block's values (all but EN_COL) */
     int64_t *v;
 } ExprNode;
@@ -70,6 +72,41 @@ static int column(Build *b, int col) {
 
 static const ExprNode *of(Build *b, const Expr *e);
 
+static bool plain_text(const Expr *e) { return e->kind == EX_COLUMN && e->aff == AFF_TEXT; }
+
+/* a op b, both computed. */
+static const ExprNode *compared_with(Build *b, OpKind op, const Expr *e, const Expr *other, int coll) {
+    const ExprNode *l = of(b, e), *r = l ? of(b, other) : NULL;
+    ExprNode *n = r ? node(b, EN_CMP, l, r) : NULL;
+    if (!n) return NULL;
+    n->op = op;
+    n->texts = !coll && plain_text(e) && plain_text(other);
+    return n;
+}
+
+/* A condition that is no tree over single columns: of its parts. */
+static const ExprNode *of_parts(Build *b, const Expr *e) {
+    if (e->kind == EX_ROWCMP) {
+        const Expr *parts = row_comparison(b->ctx->arena, e);
+        return parts ? of(b, parts) : NULL;
+    }
+    if (e->kind == EX_BETWEEN && !e->coll_lo && !e->coll_hi) {
+        const ExprNode *l = compared_with(b, OP_GE, e->a, e->b, 0), *r = l ? compared_with(b, OP_LE, e->a, e->c, 0) : NULL, *n = r ? node(b, EN_AND, l, r) : NULL;
+        return n && e->negated ? node(b, EN_NOT, n, NULL) : n;
+    }
+    if (e->kind == EX_UNARY && e->op == OP_NOT) {
+        const ExprNode *a = of(b, e->a);
+        return a ? node(b, EN_NOT, a, NULL) : NULL;
+    }
+    if (e->kind != EX_BINARY) return NULL;
+    if (e->op == OP_AND || e->op == OP_OR) {
+        const ExprNode *l = of(b, e->a), *r = l ? of(b, e->b) : NULL;
+        return r ? node(b, e->op == OP_AND ? EN_AND : EN_OR, l, r) : NULL;
+    }
+    if (e->op != OP_EQ && e->op != OP_NE && !(e->op >= OP_LT && e->op <= OP_GE)) return NULL;
+    return compared_with(b, e->op, e->a, e->b, e->coll);
+}
+
 static ExprNode *cond_node(Build *b, NodeKind kind, const Expr *w, const ExprNode *l, const ExprNode *r) {
     const ColTree *c = coltree_of(b->ctx, w, b->t);
     if (!c) return NULL;
@@ -83,6 +120,16 @@ static ExprNode *cond_node(Build *b, NodeKind kind, const Expr *w, const ExprNod
     return n;
 }
 
+/* CASE WHEN w THEN l ELSE r END. */
+static const ExprNode *choose(Build *b, const Expr *w, const ExprNode *l, const ExprNode *r) {
+    ExprNode *n = cond_node(b, EN_IF, w, l, r);
+    if (n) return n;
+    const ExprNode *when = of_parts(b, w);
+    n = when ? node(b, EN_CHOOSE, when, l) : NULL;
+    if (n) n->c = r;
+    return n;
+}
+
 /* CASE from its i-th WHEN on. */
 static const ExprNode *case_from(Build *b, const Expr *e, int i) {
     if (i + 1 >= e->nargs) return e->b ? of(b, e->b) : constant(b, v_null());
@@ -93,11 +140,11 @@ static const ExprNode *case_from(Build *b, const Expr *e, int i) {
         w = eq;
     }
     const ExprNode *then = of(b, e->args[i + 1]), *rest = then ? case_from(b, e, i + 2) : NULL;
-    return rest ? cond_node(b, EN_IF, w, then, rest) : NULL;
+    return rest ? choose(b, w, then, rest) : NULL;
 }
 
 static const ExprNode *of(Build *b, const Expr *e) {
-    if (e->sub || e->win || e->rown) return NULL;
+    if (e->sub || e->win || (e->rown && e->kind != EX_ROWCMP)) return NULL;
     if (e->konst) {
         Value v;
         DbError *saved = b->ctx->err, scratch = {0};
@@ -127,11 +174,15 @@ static const ExprNode *of(Build *b, const Expr *e) {
     }
     case EX_CASE: return e->nargs >= 2 ? case_from(b, e, 0) : NULL;
     case EX_FUNC: {
+        if (e->fdef && e->nargs == 1 && strcmp(e->fdef->name, "abs") == 0) {
+            const ExprNode *a = of(b, e->args[0]);
+            return a ? node(b, EN_ABS, a, NULL) : NULL;
+        }
         if (!e->fdef || e->nargs < 2) return NULL;
         if (strcmp(e->fdef->name, "iif") == 0 || strcmp(e->fdef->name, "if") == 0) {
             if (e->nargs > 3) return NULL;
             const ExprNode *l = of(b, e->args[1]), *r = !l ? NULL : e->nargs == 3 ? of(b, e->args[2]) : constant(b, v_null());
-            return r ? cond_node(b, EN_IF, e->args[0], l, r) : NULL;
+            return r ? choose(b, e->args[0], l, r) : NULL;
         }
         if (e->nargs != 2 || (strcmp(e->fdef->name, "coalesce") != 0 && strcmp(e->fdef->name, "ifnull") != 0)) return NULL;
         const ExprNode *l = of(b, e->args[0]), *r = l ? of(b, e->args[1]) : NULL;
@@ -139,14 +190,15 @@ static const ExprNode *of(Build *b, const Expr *e) {
     }
     default: break;
     }
-    return cond_node(b, EN_COND, e, NULL, NULL);
+    const ExprNode *n = cond_node(b, EN_COND, e, NULL, NULL);
+    return n ? n : of_parts(b, e);
 }
 
 /* Which column's texts can be the node's value: -1 none, -2 several. */
 static int texts_of(const ColExpr *x, const ExprNode *n) {
     if (n->kind == EN_COL) return x->cols[n->slot];
-    if (n->kind != EN_IF && n->kind != EN_ELSE) return -1;
-    const int a = texts_of(x, n->a), b = texts_of(x, n->b);
+    if (n->kind != EN_IF && n->kind != EN_ELSE && n->kind != EN_CHOOSE) return -1;
+    const int a = texts_of(x, n->kind == EN_CHOOSE ? n->c : n->a), b = texts_of(x, n->b);
     return a == -1 || a == b ? b : b == -1 ? a : -2;
 }
 
@@ -252,6 +304,53 @@ static void operation(Run *r, NodeKind op, const uint8_t *ka, const int64_t *a, 
     }
 }
 
+static inline bool holds(OpKind op, int c) {
+    switch (op) {
+    case OP_EQ: return c == 0;
+    case OP_NE: return c != 0;
+    case OP_LT: return c < 0;
+    case OP_LE: return c <= 0;
+    case OP_GT: return c > 0;
+    default: return c >= 0;
+    }
+}
+
+static inline Value number_at(uint8_t k, int64_t v) { return k == 1 ? v_int(v) : v_real(real_at(k, v)); }
+
+static void comparison(Run *r, const ExprNode *n, const uint8_t *ka, const int64_t *a, const uint8_t *kb, const int64_t *b, uint8_t *restrict k, int64_t *restrict v) {
+    const size_t m = r->n;
+    if (all_are(ka, m, 1) && all_are(kb, m, 1)) {
+        memset(k, 1, m);
+        switch (n->op) {
+        case OP_EQ: for (size_t i = 0; i < m; i++) v[i] = a[i] == b[i]; return;
+        case OP_NE: for (size_t i = 0; i < m; i++) v[i] = a[i] != b[i]; return;
+        case OP_LT: for (size_t i = 0; i < m; i++) v[i] = a[i] < b[i]; return;
+        case OP_LE: for (size_t i = 0; i < m; i++) v[i] = a[i] <= b[i]; return;
+        case OP_GT: for (size_t i = 0; i < m; i++) v[i] = a[i] > b[i]; return;
+        default: for (size_t i = 0; i < m; i++) v[i] = a[i] >= b[i]; return;
+        }
+    }
+    for (size_t i = 0; i < m; i++) {
+        v[i] = 0;
+        k[i] = ka[i] && kb[i];
+        if (!k[i]) continue;
+        if (ka[i] <= 2 && kb[i] <= 2) {
+            v[i] = holds(n->op, value_compare(number_at(ka[i], a[i]), number_at(kb[i], b[i])));
+        } else if (n->texts && ka[i] == 4 && kb[i] == 4 && a[i] != b[i]) { /* (their first 8 bytes) */
+            v[i] = holds(n->op, (uint64_t)a[i] < (uint64_t)b[i] ? -1 : 1);
+        } else {
+            r->odd[i] = 1;
+            r->any_odd = true;
+        }
+    }
+}
+
+/* Is a number true? 1, 0, -1 NULL; a text: its row is odd. */
+static inline int truth(Run *r, size_t i, uint8_t k, int64_t v) {
+    if (k > 2) r->odd[i] = 1, r->any_odd = true;
+    return k == 1 ? v != 0 : k == 2 ? real_at(k, v) != 0 : -1;
+}
+
 static bool block(Run *r, const ExprNode *n, const uint8_t **k, const int64_t **v);
 
 /* The condition's masks; what it does not decide is evaluated. */
@@ -287,10 +386,11 @@ static bool block(Run *r, const ExprNode *n, const uint8_t **k, const int64_t **
     *k = n->k;
     *v = n->v;
     if (n->kind == EN_CONST) return true;
-    const uint8_t *ka = NULL, *kb = NULL;
-    const int64_t *a = NULL, *b = NULL;
+    const uint8_t *ka = NULL, *kb = NULL, *kc = NULL;
+    const int64_t *a = NULL, *b = NULL, *c = NULL;
     if (n->a && !block(r, n->a, &ka, &a)) return false;
     if (n->b && !block(r, n->b, &kb, &b)) return false;
+    if (n->c && !block(r, n->c, &kc, &c)) return false;
     uint8_t *restrict to = n->k, yes[CC_B], no[CC_B];
     int64_t *restrict out = n->v;
     switch (n->kind) {
@@ -300,6 +400,40 @@ static bool block(Run *r, const ExprNode *n, const uint8_t **k, const int64_t **
             if (ka[i] == 1 && a[i] != INT64_MIN) out[i] = -a[i];
             else if (ka[i]) put_real(-real_at(ka[i], a[i]), &to[i], &out[i]);
             if (ka[i] > 2) r->odd[i] = 1, r->any_odd = true;
+        }
+        return true;
+    case EN_ABS:
+        for (size_t i = 0; i < r->n; i++) {
+            to[i] = ka[i];
+            out[i] = a[i];
+            if (ka[i] == 1) out[i] = a[i] < 0 && a[i] != INT64_MIN ? -a[i] : a[i];
+            else if (ka[i] == 2) put_real(fabs(real_at(2, a[i])), &to[i], &out[i]);
+            if (ka[i] > 2 || (ka[i] == 1 && a[i] == INT64_MIN)) r->odd[i] = 1, r->any_odd = true;
+        }
+        return true;
+    case EN_CMP:
+        comparison(r, n, ka, a, kb, b, to, out);
+        return true;
+    case EN_AND:
+    case EN_OR:
+        for (size_t i = 0; i < r->n; i++) {
+            const int x = truth(r, i, ka[i], a[i]), y = truth(r, i, kb[i], b[i]), ends = n->kind == EN_OR; /* (a value that settles it) */
+            to[i] = x == ends || y == ends || (x >= 0 && y >= 0);
+            out[i] = to[i] && (x == ends || y == ends ? ends : !ends);
+        }
+        return true;
+    case EN_NOT:
+        for (size_t i = 0; i < r->n; i++) {
+            const int x = truth(r, i, ka[i], a[i]);
+            to[i] = x >= 0;
+            out[i] = x == 0;
+        }
+        return true;
+    case EN_CHOOSE:
+        for (size_t i = 0; i < r->n; i++) {
+            const bool x = truth(r, i, ka[i], a[i]) == 1;
+            to[i] = x ? kb[i] : kc[i];
+            out[i] = x ? b[i] : c[i];
         }
         return true;
     case EN_COND:
@@ -352,7 +486,7 @@ static bool caches(Table *t, const ExprNode *n) {
         ((ExprNode *)n)->cs[i] = cc_get(t, n->cond->cols[i]);
         if (!n->cs[i]) return false;
     }
-    return caches(t, n->a) && caches(t, n->b);
+    return caches(t, n->a) && caches(t, n->b) && caches(t, n->c);
 }
 
 bool colexpr_view(EvalCtx *ctx, const ColExpr *x, Table *t, ColView *out) {
@@ -381,4 +515,42 @@ bool colexpr_view(EvalCtx *ctx, const ColExpr *x, Table *t, ColView *out) {
     }
     *out = (ColView){k, v, n};
     return true;
+}
+
+/* ---- as a condition ---- */
+
+struct ColCond {
+    const ColExpr *x;
+    uint64_t version; /* the table's, when the columns were read */
+    ColView cols[COLS_MOST];
+    Run r;
+};
+
+ColCond *colexpr_cond(EvalCtx *ctx, const ColExpr *x, Table *t) {
+    ColCond *c = arena_alloc(ctx->arena, sizeof *c);
+    if (!colcache_views(t, x->cols, x->ncols, c->cols) || !caches(t, x->root)) return NULL;
+    c->x = x;
+    c->version = t->version;
+    c->r = (Run){.ctx = ctx, .t = t, .cols = c->cols};
+    return c;
+}
+
+size_t colexpr_pass(ColCond *c, uint32_t *pos, size_t m) {
+    Run *r = &c->r;
+    if (!m) return 0;
+    if (r->t->version != c->version) return SIZE_MAX;
+    r->lo = (pos[0] & ~CC_UNDECIDED) / CC_B * CC_B;
+    r->n = r->t->rows.len - r->lo < CC_B ? r->t->rows.len - r->lo : CC_B;
+    if (r->any_odd) memset(r->odd, 0, sizeof r->odd);
+    r->any_odd = false;
+    const uint8_t *k;
+    const int64_t *v;
+    if (!block(r, c->x->root, &k, &v)) return SIZE_MAX;
+    size_t o = 0;
+    for (size_t j = 0; j < m; j++) {
+        const size_t i = (pos[j] & ~CC_UNDECIDED) - r->lo;
+        if (r->odd[i] || k[i] > 2) pos[o++] = pos[j] | CC_UNDECIDED;
+        else if (k[i] == 1 ? v[i] != 0 : k[i] == 2 && real_at(2, v[i]) != 0) pos[o++] = pos[j];
+    }
+    return o;
 }

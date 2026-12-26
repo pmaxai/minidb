@@ -210,6 +210,10 @@ bool cold_index_first(ColdIndex *c, Arena *a, uint64_t from, uint64_t to, int i,
 
 /* ---- which index, for a query of one table ---- */
 
+/* Do the pairs (ix_pairs: of an index's first two items) say all that p's
+ * conditions do? Not of a third item, nor of the rowid. */
+static bool pairs_tell(const Pick *p) { return p->n + p->range <= 2 && p->n + p->range <= p->ix.n; }
+
 /* Is item i of ix what the scan's order is by? */
 static bool orders(const Scan *sc, const Table *t, const Index *ix, int i) {
     if (ix->k) return ix->k->cols[i] == sc->order_by && !sc->order_coll && !key_coll(t, ix->k, i);
@@ -223,7 +227,7 @@ static bool orders(const Scan *sc, const Table *t, const Index *ix, int i) {
 static bool first_of_run(const Scan *sc, ColdIndex *c, const Terms *ts, const Pick *p, Need *need) {
     const bool rowid = sc->order_rowid && p->n == p->ix.n;
     const int i = p->n;
-    if (sc->first_rows < 0 || !ts->all || p->in >= 0 || c->n != 1 || p->used != (1u << ts->n) - 1 || !c->exact || (i && !c->one)) return false;
+    if (sc->first_rows < 0 || !ts->all || p->in >= 0 || c->n != 1 || p->used != (1u << ts->n) - 1 || !pairs_tell(p) || !c->exact || (i && !c->one)) return false;
     if (!rowid && (sc->order_by < 0 || i > 1 || i >= p->ix.n || !orders(sc, c->t, &p->ix, i))) return false;
     if (rowid && i > 2) return false;
     for (int j = 0; j < ts->n; j++) {
@@ -536,7 +540,7 @@ int64_t cold_counted(Scan *sc, const Expr *where) {
     const int n = ix_picks(to, xp, nxp, &ts, p);
     for (int i = 0; i < n; i++) {
         const Pick *q = &p[i];
-        if ((!q->ix.k && !q->ix.xp) || q->ix.automatic || q->in >= 0 || q->used != (1u << ts.n) - 1) continue;
+        if ((!q->ix.k && !q->ix.xp) || q->ix.automatic || q->in >= 0 || q->used != (1u << ts.n) - 1 || !pairs_tell(q)) continue;
         KeyPair *pairs;
         int np;
         ColdIndex c;

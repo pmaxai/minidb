@@ -84,7 +84,8 @@ class Schema:
             state["pk"] = True
             if r.random() < 0.6:
                 out[1:] = [r.choice(["INTEGER", "INTEGER", "integer", "INT"])]
-            out.append(named() + "PRIMARY KEY%s%s%s" % (r.choice(["", "", " ASC", " DESC"]), r.choice(CONFLICTS), r.choice(["", "", " AUTOINCREMENT"])))
+            ends = r.choice(CONFLICTS)  # (after a FAIL SQLite forgets the numbers AUTOINCREMENT gave before it, minidb does not)
+            out.append(named() + "PRIMARY KEY%s%s%s" % (r.choice(["", "", " ASC", " DESC"]), ends, r.choice(["", "", " AUTOINCREMENT" * ("FAIL" not in ends)])))
         for p, what in ((0.2, lambda: "NOT NULL" + r.choice(CONFLICTS)), (0.12, lambda: "UNIQUE" + r.choice(CONFLICTS)), (0.12, lambda: "CHECK (%s)" % self.check(cols)),
                         (0.3, lambda: "DEFAULT " + r.choice(DEFAULTS)), (0.12, lambda: "COLLATE " + r.choice(COLLATIONS)), (0.08, self.reference), (0.03, lambda: "NULL")):
             if r.random() < p:

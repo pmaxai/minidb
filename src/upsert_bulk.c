@@ -32,7 +32,9 @@ typedef struct Bulk {
     Cons cs;
     DbError err;         /* (nobody sees it, unless: */
     bool broken;         /* the last step failed after the first rows were stored) */
-    int *target;         /* DO UPDATE: the columns it sets */
+    UpsertRun *run;      /* DO UPDATE, bound */
+    Value *out;          /* … the values of its SET for one row */
+    int *target;         /* … the columns it sets */
     bool *changed;       /* … and the generated ones that follow */
     Value **full;        /* the new rows; a DO UPDATE of one puts its new values here */
     int64_t *rowids;
@@ -95,20 +97,23 @@ static bool meets(Bulk *k, int x, size_t r, bool known, const Row **hit, size_t 
     return *hit || *j != SIZE_MAX;
 }
 
-/* DO UPDATE on a row with the values old: the new ones; NULL when it does not
- * apply, *ok = false when that cannot be done here. */
-static Value *updated(Bulk *k, const Value *old, int64_t rowid, size_t r, bool known, bool *ok) {
+/* DO UPDATE on a row with the values old: the new ones (now: where they go,
+ * may be old itself; NULL: a new place); NULL when it does not apply, *ok =
+ * false when that cannot be done here (some may be in now already). */
+static Value *updated(Bulk *k, const Value *old, Value *now, int64_t rowid, size_t r, bool known, bool *ok) {
     const Table *t = k->t;
     const Upsert *u = k->u;
     Arena *a = k->b->a;
     const Value *excl = insert_excluded(k->b, u, r, k->full[r], k->rowids[r], known, rowid);
-    Value *out = arena_alloc_raw(a, sizeof(Value) * (size_t)(u->n + 1));
+    Value *out = k->out;
     bool apply;
-    *ok = upsert_values(k->db, k->t, u, old, rowid, excl, k->rowids[r], out, &apply, &k->err);
+    *ok = upsert_values(k->run, old, rowid, excl, k->rowids[r], out, &apply, &k->err);
     if (!*ok || !apply) return NULL;
-    Value *now = arena_alloc_raw(a, sizeof(Value) * (size_t)(t->ncols + 1));
-    memcpy(now, old, sizeof(Value) * (size_t)t->ncols);
-    now[t->ncols] = v_int(rowid);
+    if (!now) {
+        now = arena_alloc_raw(a, sizeof(Value) * (size_t)(t->ncols + 1));
+        memcpy(now, old, sizeof(Value) * (size_t)t->ncols);
+        now[t->ncols] = v_int(rowid);
+    }
     *ok = false;
     for (int i = 0; i < u->n; i++) {
         if (!convert_for_column(a, t, k->target[i], out[i], &now[k->target[i]], &k->err, k->b->off)) return NULL;
@@ -160,7 +165,7 @@ static bool work_out(Bulk *k, long long *changes, int64_t *last) {
         bool ok;
         Met *m = hit ? met_row(k, hit) : NULL;
         const Value *old = !m ? k->full[j] : m->now ? m->now : hit->vals;
-        Value *now = updated(k, old, m ? hit->rowid : k->rowids[j], r, known, &ok);
+        Value *now = updated(k, old, m ? m->now : k->full[j], m ? hit->rowid : k->rowids[j], r, known, &ok);
         if (!ok) return false;
         if (!now) continue;
         if (m) m->now = now;
@@ -233,6 +238,8 @@ bool upsert_bulk(Db *db, InsertBuf *b, long long *changes, DbError *err) {
         const int c = k.cs.gen_order[g];
         if (cons_gen_reads(&k.cs, c, k.changed)) k.changed[c] = true;
     }
+    if (k.u->do_update && !(k.run = upsert_run(db, t, k.u, &k.err))) return false;
+    k.out = arena_alloc_raw(a, sizeof *k.out * (size_t)(k.u->n + 1));
     k.rowids = arena_alloc_raw(a, sizeof *k.rowids * n);
     k.skip = arena_alloc_raw(a, n);
     memset(k.skip, true, n);

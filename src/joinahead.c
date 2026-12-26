@@ -23,7 +23,7 @@ static FillCols *few_cols(Arena *a, const Source *s) {
     if (!s->used || t->fts || s->lateral) return NULL;
     int n = 0;
     for (int c = 0; c < t->ncols; c++) n += s->used[c] || c == t->ipk;
-    if (n * 2 > t->ncols || t->ncols < 8) return NULL;
+    if (n * 2 > t->ncols || t->ncols < 4) return NULL;
     FillCols *f = arena_alloc(a, sizeof *f + sizeof(int) * (size_t)(n + 1));
     for (int c = 0; c < t->ncols; c++) {
         if (s->used[c] || c == t->ipk) f->col[f->n++] = c;

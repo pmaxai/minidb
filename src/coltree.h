@@ -23,6 +23,9 @@ typedef struct ColTree {
 /* The condition w as a tree over t's columns, or NULL. */
 struct EvalCtx;
 const ColTree *coltree_of(struct EvalCtx *ctx, const Expr *w, const Table *t);
+/* (a, b) < (x, y), a bound EX_ROWCMP, as a < x OR a = x AND b < y; NULL: a
+ * side is a subquery. */
+Expr *row_comparison(Arena *a, const Expr *e);
 /* w as a simple term (colcache.c). */
 bool colcache_term(struct EvalCtx *ctx, const Expr *w, const Table *t, NumTerm *out);
 

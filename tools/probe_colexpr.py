@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Aggregates and GROUP BY keys that are computed from the column copies
-(colexpr.c): sums of products, CASE, FILTER, comparisons as numbers,
-coalesce(), over tables whose columns hold integers up to the limits, reals,
+"""Aggregates, GROUP BY keys and WHERE that are computed from the column
+copies (colexpr.c): sums of products, CASE, FILTER, comparisons as numbers
+and of two columns or expressions, coalesce(), over tables whose columns hold integers up to the limits, reals,
 NULLs and, in some, texts and blobs; against sqlite3.
 
   tools/probe_colexpr.py [--bin ./minidb] [--seed N] [--rounds N] [--queries N]"""
@@ -22,6 +22,7 @@ def table(r):
     for c in "abcdefg":
         kinds[c] = r.choice(["small", "small", "int", "real", "text", "big", "mixed", "nulls"])
     kinds["a"], kinds["b"], kinds["e"] = "small", r.choice(["small", "nulls"]), "text"
+    kinds["h"] = "text"
 
     def value(k):
         if k != "small" and k != "text" and r.random() < 0.1: return "NULL"
@@ -46,8 +47,17 @@ def queries(r, kinds):
     calm = [c for c in num if kinds[c] in ("small", "nulls", "real")]
 
     def cond(d=0):
-        k = r.randrange(9)
+        k = r.randrange(14)
         c = r.choice(num)
+        if k == 13:  # rows of two or three values
+            n = r.choice([2, 2, 3])
+            l = [r.choice(num + ["e", "h"]) for _ in range(n)]
+            v = [r.choice(["'open'", "h", "'x'"]) if x in "eh" else r.choice([str(r.randrange(-5, 40)), "b", "2.5", "a + 1"]) for x in l]
+            return "(%s) %s (%s)" % (", ".join(l), r.choice(["=", "<", ">", "<=", ">=", "<>"]), ", ".join(v))
+        if k == 9: return "%s %s %s" % (expr(2), r.choice(["=", "<", ">", "<=", ">=", "<>"]), expr(2))
+        if k == 10: return "%s %s %s" % (c, r.choice(["=", "<", ">", "<=", ">=", "<>"]), r.choice(num + ["b * 3", "a + b", "e"]))
+        if k == 11: return "%s %sBETWEEN %s AND %s" % (expr(2), r.choice(["", "", "NOT "]), expr(2), expr(2))
+        if k == 12: return "%s %s %s" % (r.choice(["e", "h"]), r.choice(["=", "<", ">", "<=", ">=", "<>"]), r.choice(["h", "e", "h || 'x'", "c"]))
         if k < 3: return "%s %s %s" % (c, r.choice(["=", "<", ">", "<=", ">=", "<>"]), r.choice([str(r.randrange(-5, 40)), "2.5", "0"]))
         if k == 3: return "e = %s" % r.choice(["'open'", "'x'", "'longer than eight'", "''"])
         if k == 4 and d < 2: return "(%s %s %s)" % (cond(d + 1), r.choice(["AND", "OR"]), cond(d + 1))
@@ -57,7 +67,8 @@ def queries(r, kinds):
         return "%s BETWEEN 1 AND %d" % (c, r.randrange(3, 30))
 
     def expr(d=0):
-        k = r.randrange(12)
+        k = r.randrange(13)
+        if k == 12: return "abs(%s)" % r.choice(num)
         if k < 3 or d > 2: return r.choice(calm if r.random() < 0.7 else num)
         if k == 3: return r.choice(["1", "2", "0", "-3", "1.5", "NULL", "0.1", "7"])
         if k < 7: return "(%s %s %s)" % (expr(d + 1), r.choice("+-**/%"), expr(d + 1))
@@ -78,7 +89,10 @@ def queries(r, kinds):
         return q
     for _ in range(a.queries):
         n = r.randrange(1, 5)
-        w = "" if r.random() < 0.6 else " WHERE " + cond()
+        w = "" if r.random() < 0.6 else " WHERE " + " AND ".join([cond() for _ in range(r.choice([1, 1, 2, 3]))] + ["e LIKE '%e%'"] * (r.random() < 0.15))
+        if w and r.random() < 0.35:
+            yield "SELECT %s FROM t%s%s" % (r.choice(["count(*)", "id, a, e", "id", "sum(a), min(h)"]), w, r.choice(["", "", " ORDER BY id DESC", " ORDER BY b, id LIMIT 7", " LIMIT 5"]))
+            continue
         g = r.random()
         if g < 0.5: yield "SELECT %s FROM t%s" % (", ".join(agg() for _ in range(n)), w)
         else:

@@ -1770,6 +1770,10 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 17:48 UTC (25 Dec) tools/around_vec.py, new: the same around the public tests of vectors, text
+  models and hybrid search (sqlite3 gets the vector functions in Python, embed() from
+  minidb): 60,000 statements, 0 differ. The ORDER BY of a subquery that is sorted or joined
+  anyway is dropped, as in SQLite (its equal rows come as without it, and no sort).
 - 17:15 UTC (25 Dec) tools/around.py, new: thousands of queries around every query of the
   public tests (in WITH, FROM, views, with groups, windows, joins with itself …) vs sqlite3;
   a million statements, and what it led to (tools/probe_using.py, probe_window_ties.py).
