@@ -451,11 +451,8 @@ static Table *open_item(Db *db, FromItem *it, EvalCtx *ctx) {
     return t;
 }
 
-bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
+static bool open_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
     Arena *a = ctx->arena;
-    memset(sl, 0, sizeof *sl);
-    fold_from(db, s, a, ctx->parent);
-    if (s->compound) return true; /* (fold_union.c) */
     sl->n = s->nfrom;
     sl->src = arena_alloc(a, sizeof(Source) * (size_t)(s->nfrom + 1));
     for (int k = 0; k < s->nfrom; k++) {
@@ -502,6 +499,19 @@ bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
         sl->src[k].base = sl->width;
         sl->width += t->ncols + 1;
     }
+    return true;
+}
+
+bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
+    Arena *a = ctx->arena;
+    memset(sl, 0, sizeof *sl);
+    fold_from(db, s, a, ctx->parent);
+    if (s->compound) return true; /* (fold_union.c) */
+    const bool dry = no_rows(db, s);
+    db->dry += dry;
+    const bool ok = open_sources(db, s, sl, ctx);
+    db->dry -= dry;
+    if (!ok) return false;
     for (int k = 0; k < sl->n; k++) {
         if (sl->src[k].t->fts && !fts_rank_terms(ctx, s, sl, &s->where)) return false;
         if (sl->src[k].t->fts) break;
@@ -514,6 +524,10 @@ bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
         if (s->from[k].nusing) continue; /* ON built from USING is bound */
         const BindScope scope = {sl, NULL, 0, ctx->parent, s};
         if (!bind_scoped(s->from[k].on, &scope, ctx->err) || !agg_check_where(s, s->from[k].on, ctx->err)) return false;
+        EvalCtx in = *ctx;
+        in.sel = s;
+        in.scope = sl;
+        if (!where_fix(&in, &s->from[k].on)) return false;
         const JoinKind j = s->from[k].join;
         if ((j == JOIN_LEFT || j == JOIN_RIGHT || j == JOIN_FULL) && k < 31 && s->from[k].on && !s->from[k].on->sub) {
             const uint32_t r = access_reads(sl, s->from[k].on);

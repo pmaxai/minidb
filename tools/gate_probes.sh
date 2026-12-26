@@ -53,6 +53,8 @@ done << 'LIST'
 ./minidb probe_nested.py --rounds 20
 ./minidb probe_nested.py --rounds 12 --rows 40
 ./minidb-check probe_nested.py --rounds 4 --rows 40
+./minidb probe_where_fix.py --rounds 20
+./minidb-check probe_where_fix.py --rounds 3
 ./minidb probe_union_all.py --rounds 25
 ./minidb-check probe_union_all.py --rounds 3
 ./minidb probe_update_sub.py --statements 200

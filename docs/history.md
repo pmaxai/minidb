@@ -1790,6 +1790,11 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 08:49 UTC (26 Dec) small tables give the rows of an OR over several indexes in SQLite's order (its MULTI-INDEX OR: side by side,
+  joinsides.c; what follows from ORs and lists of row values in the model of its planner: jointerms.c): of 24,000 random
+  conditions 2 differ (before: two of three with such an OR). Speed: ORs of more than 256 sides 237 -> 0.5 ms, each side tests
+  its own rows (300 cities 211 -> 1.6 ms), 10,000 pairs in `(a, b) IN (…)` 18 s -> 41 ms. `tools/probe_or_order.py`,
+  unittests or_sides.
 - 08:20 UTC (26 Dec) json_object(), json_array() and the json_group_… aggregates write their text at once (jsonput.c) instead of
   building a tree, and texts are marked as JSON only where the parser cannot see who reads them: 60,000 nested objects
   68 -> 19 ms (SQLite 21), json_group_array(json_object(…)) 47 -> 13. Sets of app-like queries (forum, bank, shop: 150

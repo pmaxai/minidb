@@ -767,6 +767,13 @@ bool fts_rank_set(EvalCtx *ctx, FromItem *it, Source *s, const Expr *text);
  * subqueries that depend on no more; sl NULL: no subqueries), and give one
  * value while it runs? */
 bool reads_no_row(const SourceList *sl, const Expr *e);
+/* The bound condition *w without what is fixed in it, (5 IS NULL OR a = 5) is
+ * a = 5; NULL: it is true (wherefix.c). False: ctx->err is set. */
+bool where_fix(EvalCtx *ctx, Expr **w);
+/* norows.c: does s give no rows, whatever is in its FROM, for its WHERE
+ * (1 = 0)? Is it LIMIT 0? */
+bool no_rows(Db *db, Select *s);
+bool limit_none(const Select *s);
 /* A `t MATCH constant` term of the AND chain w; NULL: none. runs: the query
  * may be another one each time this (sub)query runs (reads_no_row). */
 const Expr *fts_match_term(const Expr *w, const Table *t, bool runs);

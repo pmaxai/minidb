@@ -248,8 +248,8 @@ static const BinOp binops[] = {
 
 /* An integer literal 0 as written (not FALSE, 0.0 or '0'). */
 static bool int_zero(const Parser *p, const Expr *e) {
-    return e->kind == EX_LITERAL && e->lit.type == VT_INT && e->lit.u.i == 0 && e->off < p->lx.len &&
-           p->lx.src[e->off] >= '0' && p->lx.src[e->off] <= '9';
+    return e->kind == EX_LITERAL && e->lit.type == VT_INT && e->lit.u.i == 0 &&
+           (e->folded || (e->off < p->lx.len && p->lx.src[e->off] >= '0' && p->lx.src[e->off] <= '9'));
 }
 
 static Expr *make_binary(Parser *p, OpKind op, Expr *l, Expr *r) {
@@ -258,6 +258,7 @@ static Expr *make_binary(Parser *p, OpKind op, Expr *l, Expr *r) {
          * names in x are never resolved: no error for them */
         Expr *z = new_expr(p, EX_LITERAL, l->off);
         z->lit = v_int(0);
+        z->folded = true;
         z->end = r->end;
         return fin(p, z);
     }

@@ -1,0 +1,14 @@
+{"sql": "CREATE TABLE t (id INTEGER PRIMARY KEY, cat INT)"}
+{"sql": "INSERT INTO t VALUES (1, 5), (2, 6), (3, 5), (4, NULL)"}
+{"prepare": "u", "sql": "SELECT id FROM t WHERE (? IS NULL OR cat = ?) LIMIT ?"}
+{"run": "u", "params": [5, 5, 10]}
+{"run": "u", "params": [null, null, 10]}
+{"run": "u", "params": [6, 6, 10]}
+{"run": "u", "params": [6, 6, 0]}
+{"run": "u", "params": [6, 6, 1]}
+{"prepare": "v", "sql": "SELECT count(*), max(n) FROM (SELECT cat, count(*) AS n FROM t GROUP BY cat) WHERE ? = 1 AND cat = coalesce(?, cat)"}
+{"run": "v", "params": [0, 5]}
+{"run": "v", "params": [1, 5]}
+{"run": "v", "params": [1, null]}
+{"run": "v", "params": [null, 6]}
+{"run": "v", "params": [1, 6]}

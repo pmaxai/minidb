@@ -85,7 +85,6 @@ struct Expr {
     Value lit;             /* EX_LITERAL */
     Expr *a, *b, *c;       /* operands */
     bool negated;          /* NOT IN, NOT BETWEEN, NOT LIKE */
-    bool joined;           /* AND of the conditions of two queries (fold.c), not the parser's */
     bool factored;         /* EX_BINARY =: it stands in every side of an OR, and once more beside it (parse_expr.c) */
     bool glob;             /* EX_LIKE: GLOB instead of LIKE */
     int cast_aff;          /* EX_CAST: target Affinity */
@@ -120,6 +119,7 @@ struct Expr {
     bool konst;            /* bound, and its value depends on no row */
     bool pow63;            /* EX_LITERAL from the integer token 9223372036854775808 (a minus makes INT64_MIN) */
     bool hexmin;           /* EX_LITERAL 0x8000000000000000 (a minus in front is an error, as SQLite) */
+    bool folded;           /* EX_LITERAL 0 that the parser made of x AND 0 */
     bool truefalse;        /* EX_LITERAL TRUE or FALSE (not a column number in ORDER/GROUP BY) */
     bool bound;            /* EX_LITERAL: a parameter's value (not a column number either) */
     bool json_own;         /* EX_FUNC that makes JSON: what reads its value knows that, or nothing else in the statement could tell JSON from a text (parser) */
@@ -326,6 +326,7 @@ typedef struct Select {
     short expected;        /* stored for a FROM item: Table.expected of its result (joincost.c) */
     bool one_row;          /* a scalar subquery (or a row's): its first row is all that is read */
     bool fold_tried;       /* fold_from has seen it */
+    bool never, never_tried; /* it gives no rows, whatever FROM has; norows.c has looked */
     short outermost;       /* 1 + the FROM item that was the outermost loop when it ran last */
     bool costly_last;      /* WHERE's terms with subqueries stand last (costly_last) */
     bool exists_tried;     /* existsin.c has seen its WHERE */

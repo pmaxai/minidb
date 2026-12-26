@@ -476,6 +476,7 @@ bool run_select(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) 
     if (!run_depth && !outer) db->memo = true; /* (a DML statement's subqueries read data that it changes) */
     run_depth++;
     bool ok = run_select_in(db, s, sink, err, outer);
+    if (!ok && db->dry && err->set) s->ran = false; /* (whoever needs its rows, or checks it, says why not) */
     run_depth--;
     db->memo = memo;
     return ok;
@@ -483,6 +484,13 @@ bool run_select(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) 
 
 static bool run_query(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) {
     db->runs++;
+    if (!db->dry && !db->plan && limit_none(s)) {
+        db->rerun = NULL;
+        db->dry++;
+        const bool ok = run_query(db, s, sink, err, outer);
+        db->dry--;
+        return ok;
+    }
     if (db->rerun == s) return s->compound ? compound_again(db, s, sink, err, outer) : run_again(db, s, sink, err, outer);
     if (s->compound) return run_compound(db, s, sink, err, outer);
     if (s->values) return run_values(db, s, sink, err, outer);

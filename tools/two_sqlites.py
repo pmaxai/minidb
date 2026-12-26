@@ -27,13 +27,18 @@ def ask(stmts):
     return out
 
 
+def older(stmts):
+    """the older version's answers alone (None: there is none)"""
+    if not os.path.exists(OLD): return None
+    r = subprocess.run([OLD, os.path.abspath(__file__)], input=json.dumps(stmts), capture_output=True, text=True)
+    if r.returncode: sys.exit("two_sqlites.py under %s: %s" % (OLD, r.stderr[-300:]))
+    return json.loads(r.stdout)
+
+
 def both(stmts):
     """[(new, old), …]: rows as lists, or "error: …" """
     new = ask(stmts)
-    if not os.path.exists(OLD): return [(a, a) for a in new]
-    r = subprocess.run([OLD, os.path.abspath(__file__)], input=json.dumps(stmts), capture_output=True, text=True)
-    if r.returncode: sys.exit("two_sqlites.py under %s: %s" % (OLD, r.stderr[-300:]))
-    return list(zip(new, json.loads(r.stdout)))
+    return list(zip(new, older(stmts) or new))
 
 
 def alike(v):

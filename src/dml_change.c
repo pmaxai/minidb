@@ -152,7 +152,7 @@ bool delete_rows(Db *db, Delete *d, Output *out, DbError *err) {
     eval_ctx_for(&ctx, db, &sl, err);
     const Expr *asked = cold_write_asked(db, t, d->where);
     d->where = costly_last(ctx.arena, d->where);
-    if (!bind_expr(d->where, &sl, err) || !agg_check_where(NULL, d->where, err)) return false;
+    if (!bind_expr(d->where, &sl, err) || !agg_check_where(NULL, d->where, err) || !where_fix(&ctx, &d->where)) return false;
     uint64_t all = !d->where && !db->ret && !fk_matters(db, t) ? cold_delete_all(t) : 0;
     if (all) {
         out_changes(out, (long long)all);
@@ -429,7 +429,9 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     }
     const Expr *asked = exprs ? cold_write_asked(db, t, u->where) : NULL;
     if (exprs) u->where = costly_last(&db->stmt_arena, u->where);
-    if (exprs && (!bind_expr(u->where, &sl, err) || !agg_check_where(NULL, u->where, err))) return false;
+    EvalCtx whole;
+    eval_ctx_for(&whole, db, &sl, err);
+    if (exprs && (!bind_expr(u->where, &sl, err) || !agg_check_where(NULL, u->where, err) || !where_fix(&whole, &u->where))) return false;
     /* UPDATE … FROM: the new values of the rows the join reaches, first */
     HashMap from_vals;
     Value **from_pre = NULL; /* (rows in rowid order: values by position) */

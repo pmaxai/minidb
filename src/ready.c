@@ -278,13 +278,14 @@ bool ready_bind(Select *s, EvalCtx *ctx, ReadySelect *r) {
     if (!again) s->where = costly_last(a, s->where);
     s->costly_last = true;
     if (!bind_scoped(s->where, &where_scope, err) || !agg_check_where(s, s->where, err)) return false;
+    EvalCtx in = *ctx;
+    in.sel = s;
+    in.scope = sl;
+    if (!where_fix(&in, &s->where)) return false;
     bool flat = false; /* (columns of a folded subquery show what they cost now) */
     for (int k = 0; k < sl->n; k++) flat = flat || sl->src[k].flat;
     if (flat && !again) s->where = costly_last(a, s->where);
     if (!s->where || !s->subs || s->exists_tried) return true;
-    EvalCtx in = *ctx;
-    in.sel = s;
-    in.scope = sl;
     return exists_as_in(&in, s, sl, &where_scope);
 }
 

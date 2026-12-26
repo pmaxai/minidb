@@ -927,6 +927,10 @@ each with one line, as `--json` does:
   error). 300,000 lookups by key take about 0.3 s this way and 0.5 s with
   the SQL text in each request; an `INSERT` of one row with `many` sets
   runs as one statement (100,000 rows: 0.05 s).
+- One text can serve optional filters: with the values in place, `WHERE
+  (:cat IS NULL OR cat = :cat)` and `cat = coalesce(:cat, cat)` are planned
+  as `cat = 7` (an index, a search among the rows of that category) or as
+  no condition at all, whatever is given.
 - A line that is not a valid request answers `syntax_error`.
 
 A statement with parameters but without values (also in SQL text) fails

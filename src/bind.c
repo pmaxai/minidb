@@ -255,10 +255,12 @@ static void using_coalesce(Expr *e, const SourceList *sl, int k, int c) {
 
 /* e as column c of source k of the enclosing query e->depth levels out:
  * this query and the ones between depend on that one's row. */
-static bool bind_outer(Expr *e, const BindScope *sc, int k, int c) {
+static bool bind_outer(Expr *e, const BindScope *sc, int k, int c, DbError *err) {
     const EvalCtx *o = sc->outer;
-    for (int d = 1; d < e->depth; d++) o = o->parent;
-    bind_to(e, o->scope, k, c);
+    for (int d = 1; o && d < e->depth; d++) o = o->parent;
+    const SourceList *sl = o ? o->scope : NULL;
+    if (!sl || k >= sl->n) return db_error(err, "no_such_column", e->off, "no such column: %s", e->name); /* (norows.c binds a term alone) */
+    bind_to(e, sl, k, c);
     if (e->as) e->name = e->as;
     o = sc->outer;
     for (int d = 0; d < e->depth; d++) { /* (d: levels between that query and this one) */
@@ -323,7 +325,7 @@ static bool bind_column(Expr *e, const BindScope *sc, DbError *err) {
         k = e->star_src;
         c = e->star < 0 ? -1 : e->star - 1;
         e->depth = e->star_depth;
-        if (e->depth) return bind_outer(e, sc, k, c);
+        if (e->depth) return bind_outer(e, sc, k, c, err);
         if (!e->table && sc->sl->src[k].using_k && sc->sl->src[k].using_k[c]) using_coalesce(e, sc->sl, k, c);
         else bind_to(e, sc->sl, k, c);
         if (e->as) e->name = e->as;
@@ -359,7 +361,7 @@ static bool bind_column(Expr *e, const BindScope *sc, DbError *err) {
             return bind_scoped(e, sc, err);
         }
         e->depth = depth;
-        return bind_outer(e, sc, k, c);
+        return bind_outer(e, sc, k, c, err);
     }
     if (e->table) {
         db_error(err, "no_such_column", e->off, "no such column: %s.%s", e->table, e->name);

@@ -455,14 +455,15 @@ static bool subquery_values(EvalCtx *ctx, const Expr *e, size_t max, const Value
         vec_free(&ls.vals);
         return false;
     }
-    Value *copy = e->kind == EX_IN && sub->correlated && !((Db *)ctx->db)->dry && !memo_keeps(ctx, sub, ls.vals.len) ? for_now(ctx, e, ls.vals.len + 1)
-                                                                                                                 : arena_alloc_raw(ctx->arena, sizeof(Value) * (ls.vals.len + 1));
+    const size_t rows = want > 1 ? ls.vals.len / (size_t)want : ls.vals.len;
+    const bool passes = e->kind == EX_IN && sub->correlated && !((Db *)ctx->db)->dry && !memo_keeps(ctx, sub, rows);
+    Value *copy = passes ? for_now(ctx, e, ls.vals.len + 1) : arena_alloc_raw(ctx->arena, sizeof(Value) * (ls.vals.len + 1));
     if (ls.vals.len) memcpy(copy, ls.vals.items, sizeof(Value) * ls.vals.len);
     run_end(ctx, &r, copy, ls.vals.len);
     sub_release(ctx, colds, copy, ls.vals.len);
     if (e->kind == EX_SUBQUERY) sub_groups_none(sub, copy, ls.vals.len);
     *vals = copy;
-    *n = want > 1 ? ls.vals.len / (size_t)want : ls.vals.len;
+    *n = rows;
     if (e->kind == EX_IN && (sub->nvalues || sub->compound)) in_values_affinity(ctx, e, copy, *n);
     vec_free(&ls.vals);
     if (!sub->correlated && !((Db *)ctx->db)->dry) {
@@ -471,7 +472,7 @@ static bool subquery_values(EvalCtx *ctx, const Expr *e, size_t max, const Value
         sub->ncache = *n;
         if (sub->once) once_keep(sub->once, copy, *n, want > 1 ? (size_t)want : 1);
     }
-    memo_keep(ctx, sub, copy, *n);
+    if (!passes) memo_keep(ctx, sub, copy, *n);
     return true;
 }
 
@@ -494,19 +495,12 @@ void eval_ctx_for(EvalCtx *ctx, Db *db, const SourceList *sl, DbError *err) {
 
 /* ---- subqueries that never ran ---- */
 
-static bool is_false_literal(const Expr *e) {
-    return e && e->kind == EX_LITERAL && e->lit.type == VT_INT && e->lit.u.i == 0;
-}
-
 /* SQLite binds every subquery when the statement is prepared, so an
  * unknown name in one is an error even if no row ever needs its value.
  * Here subqueries bind when they first run; the ones that did not run are
  * run dry afterwards (Db.dry: no rows, nothing cached) to bind them. */
 bool check_unrun(EvalCtx *ctx, Expr *e) {
     if (!e) return true;
-    /* SQLite's parser folds `x AND 0` (integer 0 or FALSE) to 0 before
-     * binding, so names below it are never checked */
-    if (e->kind == EX_BINARY && e->op == OP_AND && !e->joined && (is_false_literal(e->a) || is_false_literal(e->b))) return true;
     if (e->sub && !e->sub->ran && !bind_dry(ctx, e)) return false;
     if (!check_unrun(ctx, e->a) || !check_unrun(ctx, e->b) || !check_unrun(ctx, e->c)) return false;
     for (int i = 0; i < e->nargs; i++) {
@@ -577,12 +571,9 @@ static int weight(const Expr *e) {
 
 enum { SUBS_TERMS = 32 };
 
-static bool and_list(Expr *w, Expr **out, int *n, bool *joined) {
-    if (w->kind == EX_BINARY && w->op == OP_AND) {
-        *joined |= w->joined;
-        return and_list(w->a, out, n, joined) && and_list(w->b, out, n, joined);
-    }
-    if (*n == SUBS_TERMS || w->kind == EX_LITERAL) return false; /* (x AND 0 has rules of its own: check_unrun) */
+static bool and_list(Expr *w, Expr **out, int *n) {
+    if (w->kind == EX_BINARY && w->op == OP_AND) return and_list(w->a, out, n) && and_list(w->b, out, n);
+    if (*n == SUBS_TERMS) return false;
     out[(*n)++] = w;
     return true;
 }
@@ -590,8 +581,7 @@ static bool and_list(Expr *w, Expr **out, int *n, bool *joined) {
 Expr *costly_last(Arena *a, Expr *where) {
     Expr *t[SUBS_TERMS];
     int n = 0;
-    bool joined = false;
-    if (!where || where->kind != EX_BINARY || where->op != OP_AND || !and_list(where, t, &n, &joined)) return where;
+    if (!where || where->kind != EX_BINARY || where->op != OP_AND || !and_list(where, t, &n)) return where;
     int cost[SUBS_TERMS];
     bool moved = false;
     for (int i = 0; i < n; i++) {
@@ -608,7 +598,7 @@ Expr *costly_last(Arena *a, Expr *where) {
                 continue;
             }
             Expr *both = arena_alloc(a, sizeof *both);
-            *both = (Expr){.kind = EX_BINARY, .op = OP_AND, .joined = joined, .off = where->off, .end = where->end, .a = all, .b = t[i]};
+            *both = (Expr){.kind = EX_BINARY, .op = OP_AND, .off = where->off, .end = where->end, .a = all, .b = t[i]};
             all = both;
         }
     }
