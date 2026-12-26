@@ -503,17 +503,10 @@ static bool plain_term(EvalCtx *ctx, const Expr *w, const Table *t, NumTerm *out
     return x != NULL;
 }
 
-/* … or over the values of its expressions; rows: that w is to be tested for. */
-static bool any_term(EvalCtx *ctx, const Expr *w, const Table *t, size_t rows, NumTerm *out) {
-    if (plain_term(ctx, w, t, out)) return true;
-    const Expr *x = computed_term(ctx, w, t, rows);
-    return x && plain_term(ctx, x, t, out);
-}
-
-/* About how many of `rows` the terms before the k-th let through. */
-static size_t rows_left(EvalCtx *ctx, const Expr *const *terms, int k, const Table *t, size_t rows) {
+/* About how many of `rows` those of the n terms let through that `done` says. */
+static size_t rows_left(EvalCtx *ctx, const Expr *const *terms, int n, uint64_t done, const Table *t, size_t rows) {
     enum { SAMPLE = 64 };
-    if (!k || !rows) return rows;
+    if (!done || !rows) return rows;
     const Value *row0 = ctx->row;
     const int64_t rowid0 = ctx->rowid;
     size_t kept = 0;
@@ -522,8 +515,8 @@ static size_t rows_left(EvalCtx *ctx, const Expr *const *terms, int k, const Tab
         ctx->row = r->vals;
         ctx->rowid = r->rowid;
         Value v = v_int(1);
-        for (int j = 0; j < k && value_truth(v) == 1; j++) {
-            if (!eval_quiet(ctx, terms[j], &v)) v = v_null();
+        for (int j = 0; j < n && value_truth(v) == 1; j++) {
+            if ((done >> j & 1) && !eval_quiet(ctx, terms[j], &v)) v = v_null();
         }
         kept += value_truth(v) == 1;
     }
@@ -532,16 +525,33 @@ static size_t rows_left(EvalCtx *ctx, const Expr *const *terms, int k, const Tab
     return kept * rows / SAMPLE + 1;
 }
 
+int colcache_terms_of(EvalCtx *ctx, const Expr *const *terms, int n, const Table *t, size_t *rows, NumTerm *out, int max, uint64_t *done) {
+    int k = 0;
+    *done = 0;
+    if (n > 64) return 0;
+    for (int j = 0; j < n && k < max; j++) {
+        if (plain_term(ctx, terms[j], t, &out[k])) *done |= 1ull << j, k++;
+    }
+    const uint64_t all = n == 64 ? ~0ull : (1ull << n) - 1;
+    if (*done == all || k == max) return k;
+    *rows = rows_left(ctx, terms, n, *done, t, *rows); /* (the others where it is worth it for the rows these leave) */
+    for (int j = 0; j < n && k < max; j++) {
+        const Expr *x = *done >> j & 1 ? NULL : computed_term(ctx, terms[j], t, *rows);
+        if (x && plain_term(ctx, x, t, &out[k])) *done |= 1ull << j, k++;
+    }
+    return k;
+}
+
 int colcache_terms(EvalCtx *ctx, const Expr *w, const Table *t, size_t rows, NumTerm *out, int max, bool *all) {
     enum { MAXC = 64 };
     const Expr *terms[MAXC];
-    int n = 0, k = 0;
+    int n = 0;
+    uint64_t done;
     *all = false;
     if (!w) return 0;
     chain(w, terms, &n, MAXC);
     if (n > MAXC) return 0;
-    while (k < n && k < max && plain_term(ctx, terms[k], t, &out[k])) k++;
-    for (size_t left = k < n && k < max ? rows_left(ctx, terms, k, t, rows) : 0; k < n && k < max && any_term(ctx, terms[k], t, left, &out[k]);) k++;
+    const int k = colcache_terms_of(ctx, terms, n, t, &rows, out, max, &done);
     *all = k == n;
     return k;
 }

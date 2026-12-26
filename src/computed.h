@@ -27,16 +27,17 @@ typedef struct Computed Computed;
  * tested (0: only copies that are there count). */
 Expr *computed_term(EvalCtx *ctx, const Expr *w, const Table *t, size_t rows);
 
-/* The column that stands for the values of e, which is about to be worked out
- * for all rows of t; NULL: there is no copy (yet), or it has more than
+/* The column that stands for the values of e; NULL: there is no copy (yet), or it has more than
  * numbers and NULLs. */
-Expr *computed_numbers(EvalCtx *ctx, const Expr *e, const Table *t);
+Expr *computed_numbers(EvalCtx *ctx, const Expr *e, const Table *t, size_t rows);
 
 /* The number of the column of e's values as a key of groups: numbers, NULLs
- * and texts of at most 8 bytes, which the copy tells (-1: none, or others;
+ * and texts of at most 16 bytes, which the copy tells (-1: none, or others;
  * whether it was so shows once the copy is read: computed_keys_told). */
-int computed_key(EvalCtx *ctx, const Expr *e, const Table *t);
+int computed_key(EvalCtx *ctx, const Expr *e, const Table *t, size_t rows);
 bool computed_keys_told(const Table *t, int col);
+/* May e get such a copy some day, as a number or a key? */
+bool computed_possible(EvalCtx *ctx, const Expr *e, const Table *t);
 
 /* The affinity that column c of t brings to a comparison (-1: none). */
 static inline int column_cmp_aff(const Table *t, const Expr *c) { return c->col >= COMPUTED ? c->aff : col_cmp_aff(t, c->col); }

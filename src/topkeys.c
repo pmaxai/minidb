@@ -173,7 +173,7 @@ static bool keys_view(Scan *sc, const Expr *e, Table *t, size_t rows, TopKeys *w
         return rows == t->rows.len ? colcache_view(t, e->col, &w->view) : colcache_view_cheap(t, e->col, rows, &w->view); /* (all rows would be read anyway) */
     }
     if (rows * 2 < t->rows.len) return false;
-    const ColExpr *x = colexpr_of(sc->ctx, e, t);
+    const ColExpr *x = colexpr_of(sc->ctx, e, t, rows);
     return x && x->text == -1 && colexpr_view(sc->ctx, x, t, &w->view);
 }
 

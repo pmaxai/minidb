@@ -846,7 +846,7 @@ bool scan_next(Scan *sc, bool *ok) {
             sc->started = true;
             const Db *db = sc->ctx->db;
             if (db && db->plan) plan_scan(sc);
-            if (scan_cc_any(sc)) scan_cc_start(sc, t);
+            if (scan_cc_any(sc) || sc->cc_where) scan_cc_start(sc, t);
         }
         size_t i = sc->next;
         if (sc->cc_on) {

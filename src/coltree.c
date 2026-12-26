@@ -247,6 +247,23 @@ Expr *row_comparison(Arena *a, const Expr *e) {
     return all;
 }
 
+/* (a, b) IN ((1, 2), …) as (a, b) = (1, 2) OR …, NULL: more than a tree holds. */
+static Expr *row_list(Arena *a, const Expr *w) {
+    enum { ROWS_MOST = 8 };
+    Expr *all = NULL;
+    if (w->sub || w->a->kind != EX_ROW || w->nargs < 1 || w->nargs > ROWS_MOST) return NULL;
+    for (int i = 0; i < w->nargs; i++) {
+        for (int j = 0; j < w->rown; j++) {
+            if (w->args[i]->kind != EX_ROW || !w->args[i]->args[j]->konst) return NULL;
+        }
+        const Expr eq = {.kind = EX_ROWCMP, .op = OP_EQ, .a = w->a, .b = w->args[i], .rown = w->rown, .off = w->off, .end = w->end};
+        Expr *one = row_comparison(a, &eq);
+        if (!one) return NULL;
+        all = all ? joined(a, OP_OR, all, one, w) : one;
+    }
+    return all;
+}
+
 static const TreeNode *node_of(Build *b, const Expr *w) {
     if (w->negated && w->kind == EX_BINARY) return NULL;
     if (w->kind == EX_BINARY && (w->op == OP_AND || w->op == OP_OR)) {
@@ -263,6 +280,11 @@ static const TreeNode *node_of(Build *b, const Expr *w) {
         const Expr from = {.kind = EX_BINARY, .op = OP_GE, .a = w->a, .b = w->b, .coll = lo};
         const Expr to = {.kind = EX_BINARY, .op = OP_LE, .a = w->a, .b = w->c, .coll = hi};
         const TreeNode *n = pair(b, TN_AND, node_of(b, &from), node_of(b, &to));
+        return n && w->negated ? not_of(b, n) : n;
+    }
+    if (w->kind == EX_IN && w->rown) {
+        const Expr *e = row_list(b->ctx->arena, w);
+        const TreeNode *n = e ? node_of(b, e) : NULL;
         return n && w->negated ? not_of(b, n) : n;
     }
     if (w->kind == EX_IN) {

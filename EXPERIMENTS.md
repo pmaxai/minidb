@@ -48,6 +48,10 @@ Status is one of: default, kept, dropped, in progress.
 
 | Area | Method | Status | Key numbers | Branch or commit |
 |---|---|---|---|---|
+| filter_scan | columns with copies of the values of expressions (computed.c, 2026-12-26): JSON fields, functions, LIKE … as columns of their own, 8 per table, made on all cores when a query is about to work them out for most rows; `stored`: without | default; stored kept | 60,000 rows × 64, a filtered search asked again: `meta ->> '$.brand' = 'b7'` 16 → 0.1 ms, `strftime('%m', day) = '12'` 8.4 → 0.15, first use 8 → 4-7; GROUP BY a JSON field 10 → 0.4, month 12 → 0.3 | main |
+| filter_scan | texts by a key of 16 bytes and a hash of the rest, instead of 8 bytes (TextKey, 2026-12-26); lists over columns with NULLs, row values in lists, subqueries' values as constants; answers of filters of any shape remembered by their key (TermKey) | default | `day >= '2024-12-01'` 0.61 → 0.1 ms, `url IN (…)` 7.6 → 0.4 (100,000 rows), `seller IN (77, 78)` 0.42 → 0.05 | main |
+| aggregate | DISTINCT and count(DISTINCT x) by the numbers of the values (groupkeys.c, 2026-12-26) | default | 60,000 rows: count(DISTINCT cat) 3.4 → 0.35 ms, per group 7.6 → 0.9 | main |
+| build | -O3 for the files whose time goes into loops over arrays (build.sh, 2026-12-26): gcc -O2 makes SIMD code only of loops whose length it knows | default | vec1m_build 81 → 66 ms, group_by 7.9 → 7.2, r95 with a filter of 1% 3.9 → 3.4, nothing slower (9 alternating quick runs; -O3 for all files: the same) | main |
 | text_index | pair_runs (explorer, 2026-12-24): the word pairs as sorted runs, one per range of rows, merged by the logarithm of the table | dropped by the explorer | phrases asked first 6.7 -> 8.9 ms per 200, keyword benchmark no better than all pairs made at the end of a load; the load 1013 -> 643 ms (main: 1552 -> 1009 ms by a better sign of a load's end, below) | exp/text_index-pair_runs at 91611df |
 | vector_scan | prepared (exp/vector_scan-prepared): a bulk load also measures what CREATE VECTOR INDEX measures (the estimate's numbers, ivf_rank's slacks) | dropped (2026-12-24) | vec_index_build 41 -> 0.3 ms, but the load takes as much longer: load + index 645-697 -> 653-731 ms | exp/vector_scan-prepared at 599b8cc |
 | vector_index | flat (exact scan, no index data) | kept (default before 2026-12-19) | quick vec_index_query 0.28 s (30 queries) | main |
@@ -1243,6 +1247,25 @@ Strengths: large gains for selective numeric filters, no planner change
 first query pays the read (same as one scan); text, IN, BETWEEN terms
 not covered yet.
 Decision: new default; rows kept.
+
+## filter_scan: copies of expressions' values (computed.c, 2026-12-26)
+Idea: what a filter works out per row (a JSON field, lower(), LIKE) costs
+50-300 ns a row and is the same for the next query; stored columns cost 1.
+The value of any deterministic expression over one table's columns is kept
+as a column copy with a number from COMPUTED on; WHERE's terms are rewritten
+to name it (`computed_term`), so every user of the copies (searches, scans,
+aggregates, groups, orders) has it at once. Rows that change are worked out
+again when next read. A value that fails (malformed JSON, 'now') is
+"unknown": the row itself is asked.
+When: a query is about to work the expression out for most of the rows (the
+sample of the other terms says how many they leave) and it costs something:
+at once, on all cores; else once earlier queries did so for half the table.
+Counting uses alone made a copy for `cat = 'x' AND <JSON>` (3% left):
+0.7 → 5 ms the first time; ORDER BY … LIMIT 5, which tests a few rows, too.
+Results: see the table; 32 bytes a row and copy (1M rows: 32 MB), 8 at most.
+Weaknesses: groups by texts of more than 16 bytes still read the rows; a
+pattern that is new each time (LIKE '%…%') is worked out each time.
+Decision: default; `stored` (without) and `rows` kept.
 
 ## storage_commit: one sync per commit (2026-12-20)
 Idea: a commit synced twice (data pages, then the meta page) so the meta

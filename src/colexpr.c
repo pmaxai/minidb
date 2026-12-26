@@ -29,6 +29,7 @@ typedef struct Build {
     EvalCtx *ctx;
     Table *t;
     ColExpr *x;
+    size_t rows;
     int nodes;
 } Build;
 
@@ -109,7 +110,7 @@ static const ExprNode *of_parts(Build *b, const Expr *e) {
 
 /* computed: over the copies of the values of its expressions. */
 static ExprNode *cond_node(Build *b, NodeKind kind, const Expr *w, bool computed, const ExprNode *l, const ExprNode *r) {
-    const Expr *x = computed ? computed_term(b->ctx, w, b->t, b->t->rows.len) : w;
+    const Expr *x = computed ? computed_term(b->ctx, w, b->t, b->rows) : w;
     const ColTree *c = x ? coltree_of(b->ctx, x, b->t) : NULL;
     if (!c) return NULL;
     for (int i = 0; i < c->ncols; i++) {
@@ -165,7 +166,7 @@ static const ExprNode *of(Build *b, const Expr *e) {
     const ExprNode *n = of_nodes(b, e);
     if (n || e->kind == EX_COLUMN) return n;
     *b->x = was;
-    const Expr *c = computed_numbers(b->ctx, e, b->t); /* (its values may have a copy of their own) */
+    const Expr *c = computed_numbers(b->ctx, e, b->t, b->rows); /* (its values may have a copy of their own) */
     return c ? column_node(b, c->col) : NULL;
 }
 
@@ -225,10 +226,10 @@ static int texts_of(const ColExpr *x, const ExprNode *n) {
     return a == -1 || a == b ? b : b == -1 ? a : -2;
 }
 
-const ColExpr *colexpr_of(EvalCtx *ctx, const Expr *e, Table *t) {
+const ColExpr *colexpr_of(EvalCtx *ctx, const Expr *e, Table *t, size_t rows) {
     if (!colcache_on() || t->rows.len >= CC_UNDECIDED || expr_collation(e)) return NULL;
     ColExpr *x = arena_alloc(ctx->arena, sizeof *x);
-    Build b = {ctx, t, x, 0};
+    Build b = {ctx, t, x, rows, 0};
     x->root = of(&b, e);
     if (!x->root || x->root->kind == EN_CONST || !x->ncols) return NULL;
     x->e = e;

@@ -146,7 +146,9 @@ def main():
                 more = "" if r.random() < 0.6 else " WHERE " + r.choice([w, "n > 10", "s <> 'red'"])
                 asks += ["SELECT %s, count(*), sum(n) FROM t%s GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 6" % (e, more), "SELECT %s AS k, %s AS l, count(*), min(id) FROM t%s GROUP BY k, l ORDER BY 3 DESC, 4 LIMIT 6" % (e, r.choice([x[0] for x in pool if x[0][0] != "("]), more),
                          "SELECT sum(%s), max(%s), count(%s), avg(%s), min(%s) FROM t%s" % (e, e, e, e, e, more), "SELECT id FROM t%s ORDER BY %s%s, id LIMIT 6" % (more, e, r.choice(["", " DESC"])),
-                         "SELECT c, sum(%s), count(*) FILTER (WHERE %s) FROM t%s GROUP BY c ORDER BY 3 DESC, 2, 1 LIMIT 6" % (e, w, more), "SELECT count(DISTINCT %s) FROM t%s" % (e, more), "SELECT %s, id, count(*) FROM t%s GROUP BY 1 HAVING count(*) = 1 ORDER BY id LIMIT 6" % (e, more),
+                         "SELECT c, sum(%s), count(*) FILTER (WHERE %s) FROM t%s GROUP BY c ORDER BY 3 DESC, 2, 1 LIMIT 6" % (e, w, more), "SELECT count(DISTINCT %s), count(DISTINCT s), %s FROM t%s" % (e, r.choice(["max(n)", "count(*)", "count(DISTINCT n), min(id)"]), more),
+                         "SELECT DISTINCT %s FROM t%s ORDER BY 1 LIMIT 9" % (e, more), "SELECT DISTINCT %s, %s FROM t%s" % (e, r.choice(["1", "s", "n % 7", "d", "'x', n > 20"]), more),
+                         "SELECT %s, count(DISTINCT %s), count(*) FROM t%s GROUP BY 1 ORDER BY 3 DESC, 1 LIMIT 6" % (r.choice(["s", "n % 5", "d", e]), r.choice([e, "s", "d", "n"]), more), "SELECT %s, id, count(*) FROM t%s GROUP BY 1 HAVING count(*) = 1 ORDER BY id LIMIT 6" % (e, more),
                          "SELECT sum(CASE WHEN %s THEN 1 ELSE 0 END), total(iif(%s, n, 1)) FROM t" % (w, w)] * 2
             if vector:
                 asks = [asks[0], "SELECT id FROM t WHERE %s ORDER BY vec_distance_l2(v, '[%d,%d,3,9]'), id LIMIT 8" % (w, r.randint(0, 20), r.randint(0, 20))]
@@ -183,6 +185,8 @@ def main():
             failed += want is None or not g["ok"]
             if odd and (want is None or not g["ok"]):
                 continue  # (which rows with malformed JSON are looked at is left open)
+            if want is not None and g["ok"] and " ORDER BY " not in s and any(x.startswith("CREATE INDEX") for x in script[:i]):
+                want, g["rows"] = (sorted(x, key=repr) for x in (want, g["rows"]))  # (SQLite may walk the index)
             if (want is None) != (not g["ok"]) or (want is not None and not (len(want) == len(g["rows"]) and all(same(x, y) for p, q in zip(want, g["rows"]) for x, y in zip(p, q)))):
                 wrong += 1
                 print("seed %d: %s\n  minidb %s\n  wanted %s" % (seed, s[:600], line[:300], str(want)[:300]))

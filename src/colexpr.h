@@ -20,8 +20,9 @@ typedef struct ColExpr {
     int text;           /* its texts are this column's (their rows'), or -1: it has none */
 } ColExpr;
 
-/* NULL: not such an expression over t's columns. */
-const ColExpr *colexpr_of(EvalCtx *ctx, const Expr *e, Table *t);
+/* NULL: not such an expression over t's columns. rows: for how many e is
+ * about to be worked out otherwise (0: not known, or few; computed.h). */
+const ColExpr *colexpr_of(EvalCtx *ctx, const Expr *e, Table *t, size_t rows);
 /* False: it cannot be had this way (nothing is reported). */
 bool colexpr_view(EvalCtx *ctx, const ColExpr *x, Table *t, ColView *out);
 

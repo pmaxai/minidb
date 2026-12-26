@@ -89,12 +89,71 @@ static Value key_value(const GroupKey *k, const Table *t, size_t at, Arena *a) {
     }
     default: {
         if (k->col < COMPUTED) return t->rows.items[at]->vals[k->col];
-        char *s = arena_alloc(a, 9); /* (a text that its key has all of) */
-        uint32_t n = 0;
-        for (uint64_t p = (uint64_t)k->v.iv[at]; n < 8 && p; p <<= 8) s[n++] = (char)(p >> 56);
+        char *s = arena_alloc(a, 17); /* (a text that its key has all of) */
+        const uint64_t half[2] = {(uint64_t)k->v.iv[at], k->i2 ? (uint64_t)k->i2[at] : 0};
+        for (int i = 0; i < 16; i++) s[i] = (char)(half[i / 8] >> (56 - i % 8 * 8));
+        uint32_t n = 16;
+        while (n && !s[n - 1]) n--;
         return v_text(s, n);
     }
     }
+}
+
+/* The rows of a scan numbered by the values of some expressions. */
+typedef struct Keyed {
+    Table *t;
+    const uint32_t *ix; /* the rows are ix[lo …] (NULL: lo …), m of them */
+    size_t lo, m;
+    GroupKey key[AGG_KEYS_MAX];
+    GroupNumbers g;
+} Keyed;
+
+static inline size_t row_of(const Keyed *k, size_t x) { return k->ix ? k->ix[k->lo + x] : k->lo + x; }
+
+/* … and the aggregates' arguments made ready. False: it cannot be done this
+ * way, nothing was read. */
+static bool keyed_rows(Scan *sc, const Expr *where, Expr *const *keys, int nk, Expr *const *calls, const AggKind *kinds, int nagg, int *cols, ColView *view, Keyed *o) {
+    if (nk < 1 || nk > AGG_KEYS_MAX || sc->sl->n != 1) return false;
+    int kcols[AGG_KEYS_MAX], op[AGG_KEYS_MAX];
+    int64_t by[AGG_KEYS_MAX];
+    ColView kvs[AGG_KEYS_MAX];
+    size_t hi = 0;
+    Table *t = sc->sl->src[0].t;
+    for (int k = 0; k < nk; k++) {
+        if (!key_form(keys[k], t, &kcols[k], &op[k], &by[k])) kcols[k] = -1, op[k] = 0, by[k] = 1; /* (computed: agg_copy_setup) */
+    }
+    *o = (Keyed){.t = t};
+    if (!agg_copy_setup(sc, where, calls, kinds, nagg, cols, view, keys, kcols, nk, kvs, &o->ix, &o->lo, &hi, NULL, NULL)) return false;
+    /* (scan_next ends at a row that is not there, too) */
+    const size_t rows = t->rows.len;
+    if (!o->ix && hi > rows) hi = rows;
+    for (size_t x = o->lo; o->ix && x < hi; x++) {
+        if (o->ix[x] >= rows) hi = x;
+    }
+    o->m = hi - o->lo;
+    for (int k = 0; k < nk; k++) {
+        o->key[k] = group_key_of(t, &kvs[k], kcols[k]);
+        o->key[k].op = op[k];
+        o->key[k].c = by[k];
+    }
+    return group_numbers(t, o->key, nk, o->ix, o->lo, o->m, &o->g);
+}
+
+/* Per group the number of different values of column col (copy w), malloc'd;
+ * NULL: they are not told apart that way. */
+static int64_t *different(const Keyed *k, const ColView *w, int col) {
+    const GroupKey of = group_key_of(k->t, w, col);
+    GroupNumbers d, g = k->g;
+    if (!group_numbers(k->t, &of, 1, k->ix, k->lo, k->m, &d)) return NULL;
+    g.of = xmalloc(sizeof *g.of * (k->m + 1));
+    g.first = xmalloc(sizeof *g.first * (g.n + 1));
+    memcpy(g.of, k->g.of, sizeof *g.of * k->m);
+    memcpy(g.first, k->g.first, sizeof *g.first * g.n);
+    group_numbers_divide(&d, &g, k->m);
+    int64_t *n = xcalloc(k->g.n + 1, sizeof *n);
+    for (size_t j = 0; j < d.n; j++) n[k->g.of[d.first[j]]] += w->kind[row_of(k, d.first[j])] != 0;
+    group_numbers_free(&d);
+    return n;
 }
 
 bool group_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, int bare_agg,
@@ -102,51 +161,69 @@ bool group_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggK
     *ok = true;
     *out = (GroupOut){0};
     const int nk = s->ngroup;
-    if (nk < 1 || nk > AGG_KEYS_MAX) return false;
-    int cols[AGG_COPIES_MAX], kcols[AGG_KEYS_MAX];
-    ColView view[AGG_COPIES_MAX], kvs[AGG_KEYS_MAX];
-    GroupKey key[AGG_KEYS_MAX];
-    size_t lo = 0, hi = 0;
-    Table *t = sc->sl->src[0].t;
-    for (int k = 0; k < nk; k++) {
-        if (!key_form(s->group[k], t, &kcols[k], &key[k].op, &key[k].c)) kcols[k] = -1, key[k].op = 0, key[k].c = 1; /* (computed: agg_copy_setup) */
+    int cols[AGG_COPIES_MAX];
+    ColView view[AGG_COPIES_MAX];
+    int64_t *distinct[AGG_COPIES_MAX] = {NULL};
+    Keyed r;
+    if (!keyed_rows(sc, s->where, s->group, nk, calls, kinds, nagg, cols, view, &r)) return false;
+    bool can = true;
+    for (int i = 0; i < nagg && can; i++) {
+        if (counts_distinct(calls[i], kinds[i])) can = (distinct[i] = different(&r, &view[i], cols[i])) != NULL;
     }
-    const uint32_t *ix = NULL;
-    if (!agg_copy_setup(sc, s, calls, kinds, nagg, cols, view, kcols, nk, kvs, &ix, &lo, &hi, NULL, NULL)) return false;
-    /* (scan_next ends at a row that is not there, too) */
-    const size_t rows = t->rows.len;
-    if (!ix && hi > rows) hi = rows;
-    for (size_t x = lo; ix && x < hi; x++) {
-        if (ix[x] >= rows) hi = x;
+    if (!can) {
+        for (int i = 0; i < nagg; i++) free(distinct[i]);
+        group_numbers_free(&r.g);
+        return false;
     }
-    const size_t m = hi - lo;
-    for (int k = 0; k < nk; k++) {
-        key[k].v = kvs[k];
-        key[k].col = kcols[k];
-        key[k].short_texts = kcols[k] >= 0 && colcache_short_texts(t, kcols[k]);
-    }
-    GroupNumbers g;
-    if (!group_numbers(t, key, nk, ix, lo, m, &g)) return false;
-    out->n = g.n;
-    out->row = xmalloc(sizeof *out->row * (g.n + 1));
-    out->keys = arena_alloc_raw(a, sizeof(Value) * (g.n * (size_t)nk + 1));
-    out->states = arena_alloc(a, sizeof(AggState) * (g.n * (size_t)nagg + 1));
-    for (size_t j = 0; j < g.n; j++) {
-        const size_t at = ix ? ix[lo + g.first[j]] : lo + g.first[j];
+    const size_t n = r.g.n;
+    out->n = n;
+    out->row = xmalloc(sizeof *out->row * (n + 1));
+    out->keys = arena_alloc_raw(a, sizeof(Value) * (n * (size_t)nk + 1));
+    out->states = arena_alloc(a, sizeof(AggState) * (n * (size_t)nagg + 1));
+    for (size_t j = 0; j < n; j++) {
+        const size_t at = row_of(&r, r.g.first[j]);
         out->row[j] = at;
-        for (int k = 0; k < nk; k++) out->keys[j * (size_t)nk + (size_t)k] = key_value(&key[k], t, at, a);
+        for (int k = 0; k < nk; k++) out->keys[j * (size_t)nk + (size_t)k] = key_value(&r.key[k], r.t, at, a);
     }
-    const Pass p = {.t = t, .ix = ix, .lo = lo, .m = m, .of = g.of, .states = out->states, .nagg = nagg, .row = out->row, .ctx = sc->ctx};
+    const Pass p = {.t = r.t, .ix = r.ix, .lo = r.lo, .m = r.m, .of = r.g.of, .states = out->states, .nagg = nagg, .row = out->row, .ctx = sc->ctx};
     for (int i = 0; i < nagg && *ok; i++) {
-        if (cols[i] < 0) {
-            for (size_t x = 0; x < m; x++) out->states[(size_t)g.of[x] * (size_t)nagg + (size_t)i].count++;
+        if (distinct[i]) {
+            for (size_t j = 0; j < n; j++) out->states[j * (size_t)nagg + (size_t)i].count = distinct[i][j];
             continue;
         }
-        TextBest *tb = kinds[i] == AGG_MIN || kinds[i] == AGG_MAX ? xcalloc(g.n + 1, sizeof(TextBest)) : NULL;
+        if (cols[i] < 0) {
+            for (size_t x = 0; x < r.m; x++) out->states[(size_t)r.g.of[x] * (size_t)nagg + (size_t)i].count++;
+            continue;
+        }
+        TextBest *tb = kinds[i] == AGG_MIN || kinds[i] == AGG_MAX ? xcalloc(n + 1, sizeof(TextBest)) : NULL;
         *ok = agg_pass_any(&p, kinds[i], i, i == bare_agg, calls[i], &view[i], cols[i], tb);
         free(tb);
     }
-    group_numbers_free(&g);
+    for (int i = 0; i < nagg; i++) free(distinct[i]);
+    group_numbers_free(&r.g);
     sc->done = true;
     return true;
+}
+
+void scan_different(Scan *sc, const Select *s, const ResultCol *rcs, int ncols) {
+    Expr *keys[AGG_KEYS_MAX];
+    int nk = 0;
+    if (sc->sl->n != 1 || sc->failed || sc->covering || sc->sl->src[0].t->rows.len < AGG_COPIES_MIN_ROWS * 8) return;
+    for (int i = 0; i < ncols; i++) {
+        if (rcs[i].e->konst) continue;
+        if (nk == AGG_KEYS_MAX || expr_collation(rcs[i].e)) return;
+        keys[nk++] = rcs[i].e;
+    }
+    Keyed r;
+    if (!nk || !keyed_rows(sc, s->where, keys, nk, NULL, NULL, 0, NULL, NULL, &r)) return;
+    uint32_t *pos = arena_alloc_raw(sc->ctx->arena, sizeof *pos * (r.g.n + 1));
+    for (size_t j = 0; j < r.g.n; j++) pos[j] = (uint32_t)row_of(&r, r.g.first[j]);
+    sc->ix = pos;
+    sc->ix_n = r.g.n;
+    sc->next = 0;
+    sc->ix_key = NULL;
+    sc->narrowed = sc->exact = true;
+    sc->cc_n = sc->cc_nlike = sc->cc_nexpr = 0;
+    sc->cc_where = NULL;
+    group_numbers_free(&r.g);
 }

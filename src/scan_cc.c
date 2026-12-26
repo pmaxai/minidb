@@ -57,7 +57,21 @@ static bool like_term(EvalCtx *ctx, const Expr *w, const Table *t, LikeTerm *x) 
  * they are. */
 enum { CC_FEW = ROWS_FROM(512) };
 
-void scan_cc_prepare(Scan *sc, const Table *t, const Expr *where) {
+static void prepare(Scan *sc, const Table *t, const Expr *where, size_t rows);
+
+void scan_cc_prepare(Scan *sc, const Table *t, const Expr *where) { prepare(sc, t, where, 0); }
+
+void scan_cc_now(Scan *sc, const Table *t) {
+    const Expr *where = sc->cc_where;
+    if (!where) return;
+    const size_t rows = sc->ix ? sc->ix_n : sc->reverse ? sc->rev_hi - sc->rev_lo : sc->narrowed && sc->end < t->rows.len ? sc->end - sc->next : t->rows.len;
+    prepare(sc, t, where, sc->may_stop ? rows / 4 + 1 : rows);
+    sc->cc_where = NULL;
+}
+
+/* rows: how many the scan is to test, 0 as long as that is open. */
+static void prepare(Scan *sc, const Table *t, const Expr *where, size_t rows) {
+    const bool known = rows > 0;
     if (!where || t->rows.len < CC_MIN_ROWS || !colcache_on()) return;
     if (sc->ix ? sc->ix_n < CC_FEW : sc->narrowed && !sc->reverse && sc->end < sc->next + CC_FEW) return;
     if (sc->first_rows >= 0) { /* (a few rows may be all: no list of a whole table's values for them) */
@@ -69,22 +83,26 @@ void scan_cc_prepare(Scan *sc, const Table *t, const Expr *where) {
     }
     NumTerm *nt = arena_alloc(sc->ctx->arena, sizeof(NumTerm) * CC_TERMS);
     bool all;
-    const int n = colcache_terms(sc->ctx, where, t, sc->ix ? sc->ix_n : t->rows.len, nt, CC_TERMS, &all);
+    const Expr *w[AND_TERMS];
+    const int m = narrow_terms(where, w, 0);
+    if (m == AND_TERMS) return; /* (there may be more) */
+    uint64_t done;
+    const int n = colcache_terms_of(sc->ctx, w, m, t, &rows, nt, CC_TERMS, &done);
+    all = n == m;
     LikeTerm *like = NULL;
     const ColExpr **expr = NULL;
     int nlike = 0, nexpr = 0;
+    if (!all && !known) sc->cc_where = where;
     if (!all) {
-        const Expr *w[AND_TERMS];
-        const int m = narrow_terms(where, w, 0);
         const bool whole = !sc->ix && !sc->narrowed && !sc->reverse && !sc->may_stop;
         like = arena_alloc(sc->ctx->arena, sizeof *like * AND_TERMS);
         expr = arena_alloc(sc->ctx->arena, sizeof *expr * AND_TERMS);
-        for (int i = n; m < AND_TERMS && i < m; i++) {
+        for (int i = 0; i < m; i++) {
+            if (done >> i & 1) continue;
             if (like_term(sc->ctx, w[i], t, &like[nlike])) nlike++;
-            else if (whole && (expr[nexpr] = colexpr_of(sc->ctx, w[i], (Table *)t)) != NULL) nexpr++;
-            else break;
+            else if (whole && (expr[nexpr] = colexpr_of(sc->ctx, w[i], (Table *)t, rows)) != NULL) nexpr++;
         }
-        all = m < AND_TERMS && n + nlike + nexpr == m;
+        all = n + nlike + nexpr == m;
     }
     if (n + nlike + nexpr == 0) return;
     sc->cc_all = all;
@@ -145,6 +163,7 @@ enum { CC_BLOCK = 4096 };
 void scan_cc_start(Scan *sc, Table *t) {
     size_t n = t->rows.len;
     if (n < CC_MIN_ROWS || n >= CC_UNDECIDED || sc->exact || sc->covering) return;
+    scan_cc_now(sc, t);
     if (sc->cc_nexpr && (sc->ix || sc->narrowed || sc->reverse || sc->may_stop)) sc->cc_nexpr = 0, sc->cc_all = false; /* (a scan of all rows then) */
     if (sc->cc_nexpr) open_exprs(sc, t);
     if (!scan_cc_any(sc)) return;
@@ -238,6 +257,7 @@ size_t scan_cc_next(Scan *sc, Table *t) {
 
 bool scan_cc_list(Scan *sc, Table *t, Expr *where, uint32_t **pos, size_t *m) {
     const size_t n = t->rows.len;
+    if (!sc->ix && !sc->narrowed) scan_cc_now(sc, t);
     if (!scan_cc_any(sc) || !sc->cc_all || sc->ix || sc->narrowed || n >= CC_UNDECIDED) return false;
     if (sc->cc_nexpr) open_exprs(sc, t);
     if (!sc->cc_all) return false;

@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-26 13:38 UTC
+Updated: 2026-12-26 14:13 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (13:38 UTC 26 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (14:13 UTC 26 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,10 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 14:13 UTC (26 Dec) Copies of expressions' values are made at the first use, on all cores, when most rows need them (JSON filter
+  8 -> 4-7 ms the first time, 0.1 then), judged by what the other terms of WHERE leave; terms on columns are tested before
+  them wherever they stand. DISTINCT and count(DISTINCT x) from the copies (60,000 rows: 3.4 -> 0.35 ms, per group 7.6 -> 0.9),
+  groups by texts of up to 16 bytes without looking at the rows (day 1.6 -> 0.5), `(a, b) IN ((1, 'x'), …)` on the copies.
 - 13:38 UTC (26 Dec) Filters of searches, 60 ways to write them (60,000 rows x 64, all now 0.05-0.15 ms when asked again): the
   values of expressions (`json_extract(meta, '$.lang') = 'en'`, `lower(name)`, `LIKE`, `strftime`) are kept as column copies
   once they were worked out for a table's worth of rows (computed.c: 7-16 -> 0.1 ms; also sums, GROUP BY, ORDER BY … LIMIT:
@@ -109,6 +113,5 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   30 lines) tests every such way at once with the probes that are there: cheaper than new probes.
 - Wasted: two gates stopped by random seeds that showed old, rare differences.
 - Speed: nothing slower than on 25 Dec (nine alternating quick runs).
-- Next: 1. DISTINCT and count(DISTINCT) of expressions, groups by long texts from the copies; 2. first use of a filter
-  (JSON 8 ms for 60,000: on both cores); 3. the same sets of forms for keyword and hybrid searches; 4. INTERSECT/EXCEPT …
-  LIMIT ended early; 5. DELETE of all rows, INSERT OR REPLACE.
+- Next: 1. the same sets of forms for keyword and hybrid searches; 2. INTERSECT/EXCEPT … LIMIT ended early; 3. DELETE of
+  all rows, INSERT OR REPLACE; 4. groups by long texts from the copies.

@@ -136,12 +136,14 @@ static inline __attribute__((always_inline)) bool step_one(AggState *st, AggKind
 
 /* The checks both files share: one table scanned in scan_next's
  * order without a WHERE left to test (or one the copies decide: *ixp
- * lists its rows), simple aggregates (cols: their
+ * lists its rows), simple aggregates and count(DISTINCT x) (cols: their
  * argument columns) whose copies are cheap to read (view), the copies of
  * the nk key columns kcols too (into kviews), and the rows
  * as lo … hi (positions, or indexes into *ixp). */
-bool agg_copy_setup(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, int *cols,
-                    ColView *view, int *kcols, int nk, ColView *kviews, const uint32_t **ixp, size_t *lo,
+bool agg_copy_setup(Scan *sc, const Expr *where, Expr *const *calls, const AggKind *kinds, int nagg, int *cols,
+                    ColView *view, Expr *const *keys, int *kcols, int nk, ColView *kviews, const uint32_t **ixp, size_t *lo,
                     size_t *hi, OrdView *ord, bool *ordered);
+/* count(DISTINCT x): by the numbers of x's values (groupkeys.h), not row by row. */
+static inline bool counts_distinct(const Expr *call, AggKind kind) { return kind == AGG_COUNT && call->distinct && !call->nagg_order && call->nargs == 1; }
 
 #endif

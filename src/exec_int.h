@@ -633,6 +633,8 @@ typedef struct Scan {
     struct ColCond **cc_conds;             /* … ready */
     int cc_nexpr;
     bool cc_all;        /* … they are all of WHERE */
+    const Expr *cc_where; /* WHERE has terms that only copies of expressions' values could test: such are made when it is
+                           * known that the scan reads its rows (scan_cc_now) */
     bool cc_on;         /* … in use: rows come from cc_buf */
     bool may_stop;      /* the caller may need only the first few rows that come (LIMIT without a sort): no copies made for them, */
     bool cc_later;      /* … these rows are tested by WHERE itself */
@@ -782,6 +784,8 @@ int access_src_of_col(const SourceList *sl, int col);
  * SIZE_MAX at the end. */
 void scan_cc_prepare(Scan *sc, const Table *t, const Expr *where);
 void scan_cc_start(Scan *sc, Table *t);
+/* The scan is about to test all its rows: the copies of values that are worth it (computed.h) join its terms. */
+void scan_cc_now(Scan *sc, const Table *t);
 size_t scan_cc_next(Scan *sc, Table *t);
 /* Does it test anything there? */
 static inline bool scan_cc_any(const Scan *sc) { return sc->cc_n || sc->cc_nlike || sc->cc_nexpr; }
@@ -900,6 +904,9 @@ typedef struct GroupOut {
 } GroupOut;
 bool group_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, int bare_agg,
                        Arena *a, GroupOut *out, bool *ok);
+/* SELECT DISTINCT over one table, before the first scan_next: if copies tell
+ * the results apart, the scan reads only the first row with each. */
+void scan_different(Scan *sc, const Select *s, const ResultCol *rcs, int ncols);
 /* joincount.c, after scan_narrow: of the last level of the join s reads,
  * nothing is wanted but how many rows there are (Scan.counts, alike). */
 bool scan_counts(Scan *sc, const Select *s, const ResultCol *rcs, int ncols, const int *ref, Expr *const *calls, const AggKind *kinds, int nagg);

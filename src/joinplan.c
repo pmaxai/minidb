@@ -335,6 +335,7 @@ void access_plan_outer(Scan *sc) {
     Scan *o = access_alone(sc, k);
     o->may_stop = sc->may_stop;
     scan_narrow(o, own);
+    if (!o->narrowed) scan_cc_now(o, t);
     if (o->failed) sc->failed = true;
     else if (o->narrowed || scan_cc_any(o)) sc->outer = o;
     sc->own = own;

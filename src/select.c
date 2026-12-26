@@ -272,6 +272,7 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
         if (!s->where || sc.exact) kept += scan_skip(&sc, -kept);
     }
     const bool any = s->distinct && !s->norder && limit >= 0; /* (the first different ones will do) */
+    if (ok && s->distinct && !any && !first && !presorted && !er.on) scan_different(&sc, s, rcs, ncols);
     while (ok && !(any && (int64_t)c.rows.len >= most) && scan_next(&sc, &ok)) {
         bool pass = true;
         if (!sc.exact) ok = scan_where_ok(&sc, ctx, s->where, &pass);

@@ -45,7 +45,7 @@ typedef struct CacheSet {
     struct VCache *vcache;
     struct ColCache *colcache;
     struct ComputedSeen *computed_seen; /* computed.c: expressions that may be worth a copy, */
-    int ncomputed;                      /* copies of them made so far, */
+    int ncomputed;                      /* copies of them made so far (atomic), */
     uint64_t computed_uses;             /* … asked for so often */
     struct FtsIndex *fts;
     VEC(IvfSlot *) ivf;

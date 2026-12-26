@@ -24,8 +24,12 @@ struct Computed {
     ComputedRun *run;
     uint64_t hash;
     uint64_t used; /* CacheSet.computed_uses then */
+    const Db *db;  /* the run of a query it was made for, */
+    uint64_t run_nr;
+    bool again;    /* … and asked for by another */
     /* Of its values so far (atomic): there was one that is neither a number
-     * nor NULL; and one that is no text of at most 8 bytes either */
+     * nor NULL; and one that is no text either that its key tells (of
+     * at most 16 bytes) */
     bool others, longer;
 };
 
@@ -166,7 +170,7 @@ bool computed_value(Computed *x, ComputedRun *r, const Row *row, Value *v) {
     if (json_marks_made() != marks) json_marks_drop(marks, any_mark, NULL);
     if (!ok || (v->type != VT_NULL && v->type != VT_INT && v->type != VT_REAL)) {
         __atomic_store_n(&x->others, true, __ATOMIC_RELAXED);
-        if (!ok || v->type != VT_TEXT || !text_key(v->u.s, v->n).one) __atomic_store_n(&x->longer, true, __ATOMIC_RELAXED);
+        if (!ok || v->type != VT_TEXT || !text_key(v->u.s, v->n).whole) __atomic_store_n(&x->longer, true, __ATOMIC_RELAXED);
     }
     return ok;
 }
@@ -195,8 +199,11 @@ static ColCache *copy_of(CacheSet *cs, uint64_t hash, const Expr *e) {
     return NULL;
 }
 
-/* Is it time to have one? (It was worked out for the table's rows before.) */
-static bool wanted(CacheSet *cs, const Table *t, const Db *db, uint64_t hash, size_t rows) {
+/* Is it time to have one? It was worked out for the table's rows before; or
+ * is about to be (all, or most) and costs something: then the copy is made
+ * on all cores, faster than row after row on one. */
+static bool wanted(CacheSet *cs, const Table *t, const Db *db, uint64_t hash, size_t rows, bool costly) {
+    enum { SHARED = 4 * CC_B };
     if (!cs->computed_seen) cs->computed_seen = xcalloc(SEEN, sizeof *cs->computed_seen);
     ComputedSeen *s = cs->computed_seen;
     int i = 0;
@@ -208,7 +215,7 @@ static bool wanted(CacheSet *cs, const Table *t, const Db *db, uint64_t hash, si
         now.run = db->runs;
     }
     if (now.rows < now.before + (double)rows) now.rows = now.before + (double)rows;
-    const bool yes = now.before * 2 >= (double)t->rows.len;
+    const bool yes = now.before * 2 >= (double)t->rows.len || (costly && rows * 2 >= t->rows.len && t->rows.len >= SHARED && threads_max() > 1);
     memmove(s + 1, s, sizeof *s * (size_t)(i < SEEN ? i : SEEN - 1)); /* (the latest first) */
     s[0] = now;
     return yes;
@@ -238,14 +245,15 @@ static ColCache *copy_new(CacheSet *cs, const Table *t, uint64_t hash, const Exp
     for (ColCache **p = &cs->colcache; *p; p = &(*p)->next) {
         if (!(*p)->of) continue;
         n++;
-        if (!oldest || (*p)->of->used < (*oldest)->of->used) oldest = p;
+        const Computed *x1 = (*p)->of, *x0 = oldest ? (*oldest)->of : NULL; /* (first those that no other query asked for) */
+        if (!x0 || (x1->again == x0->again ? x1->used < x0->used : !x1->again)) oldest = p;
     }
     if (n >= MOST_COMPUTED) { /* (others may be reading it) */
         ColCache *gone = *oldest;
         *oldest = gone->next;
         cache_retire_copy(cs, gone);
     }
-    ColCache *c = cc_new(cs, t, COMPUTED + cs->ncomputed++);
+    ColCache *c = cc_new(cs, t, COMPUTED + __atomic_fetch_add(&cs->ncomputed, 1, __ATOMIC_RELAXED));
     c->of = x;
     return c;
 }
@@ -263,8 +271,16 @@ typedef struct Swap {
     CacheSet *cs;
     size_t rows;
     bool numbers; /* only copies of numbers and NULLs are of use, */
-    bool keys;    /* … of texts that their first 8 bytes tell, too */
+    bool keys;    /* … of texts that their keys tell, too */
 } Swap;
+
+/* (else it is as good as none: using it means to work out the values.) */
+static bool mostly_read(const ColCache *c) {
+    size_t unread = 0;
+    const size_t nb = cc_nblocks(c->n);
+    for (size_t b = 0; b < nb; b++) unread += __atomic_load_n(&c->bver[b], __ATOMIC_RELAXED) == UINT64_MAX;
+    return c->n && unread * 4 <= nb;
+}
 
 /* The column that stands for e's values, or NULL. */
 static Expr *column_for(const Swap *s, const Expr *e) {
@@ -274,8 +290,17 @@ static Expr *column_for(const Swap *s, const Expr *e) {
     const uint64_t hash = hash_expr(1, e);
     cache_build_lock(s->cs);
     ColCache *c = copy_of(s->cs, hash, e);
-    if (!c && s->rows && (costly || has_vectors(s->t)) && wanted(s->cs, s->t, s->ctx->db, hash, s->rows)) c = copy_new(s->cs, s->t, hash, e);
-    if (c) c->of->used = ++s->cs->computed_uses;
+    if (!c || !mostly_read(c)) {
+        const bool now = s->rows && (costly || has_vectors(s->t)) && wanted(s->cs, s->t, s->ctx->db, hash, s->rows, costly);
+        c = !now ? NULL : c ? c : copy_new(s->cs, s->t, hash, e);
+    }
+    if (c) {
+        Computed *x = c->of;
+        const Db *db = s->ctx->db;
+        x->used = ++s->cs->computed_uses;
+        if (!x->db) x->db = db, x->run_nr = db->runs;
+        else x->again = x->again || x->db != db || x->run_nr != db->runs;
+    }
     if (c && ((s->numbers && __atomic_load_n(&c->of->others, __ATOMIC_RELAXED)) || (s->keys && __atomic_load_n(&c->of->longer, __ATOMIC_RELAXED)))) c = NULL;
     const int col = c ? c->col : -1;
     cache_build_unlock(s->cs);
@@ -321,7 +346,7 @@ static bool may_have(EvalCtx *ctx, const Table *t, size_t rows, Swap *s) {
     if (!on || t->rows.len < FEW || t->gen || t->stream || t->origin || !ctx->db) return false;
     CacheSet *cs = rows ? cache_use(t) : cache_peek(t);
     *s = (Swap){.ctx = ctx, .t = t, .cs = cs, .rows = rows};
-    return cs && (rows || cs->ncomputed);
+    return cs && (rows || __atomic_load_n(&cs->ncomputed, __ATOMIC_RELAXED));
 }
 
 Expr *computed_term(EvalCtx *ctx, const Expr *w, const Table *t, size_t rows) {
@@ -329,16 +354,16 @@ Expr *computed_term(EvalCtx *ctx, const Expr *w, const Table *t, size_t rows) {
     return may_have(ctx, t, rows, &s) ? swapped(&s, w) : NULL;
 }
 
-Expr *computed_numbers(EvalCtx *ctx, const Expr *e, const Table *t) {
+Expr *computed_numbers(EvalCtx *ctx, const Expr *e, const Table *t, size_t rows) {
     Swap s;
-    if (!may_have(ctx, t, t->rows.len, &s)) return NULL;
+    if (!may_have(ctx, t, rows, &s)) return NULL;
     s.numbers = true;
     return column_for(&s, e);
 }
 
-int computed_key(EvalCtx *ctx, const Expr *e, const Table *t) {
+int computed_key(EvalCtx *ctx, const Expr *e, const Table *t, size_t rows) {
     Swap s;
-    if (expr_collation(e) || !may_have(ctx, t, t->rows.len, &s)) return -1;
+    if (expr_collation(e) || !may_have(ctx, t, rows, &s)) return -1;
     s.keys = true;
     const Expr *c = column_for(&s, e);
     return c ? c->col : -1;
@@ -347,4 +372,15 @@ int computed_key(EvalCtx *ctx, const Expr *e, const Table *t) {
 bool computed_keys_told(const Table *t, int col) {
     const ColCache *c = col < COMPUTED ? NULL : cc_find(cache_use(t), col);
     return col < COMPUTED || (c && !__atomic_load_n(&c->of->longer, __ATOMIC_RELAXED));
+}
+
+bool computed_possible(EvalCtx *ctx, const Expr *e, const Table *t) {
+    Swap s;
+    bool costly = false;
+    if (!may_have(ctx, t, 1, &s) || expr_collation(e) || !suits(e, t, &costly) || !reads_column(e) || !(costly || has_vectors(t))) return false;
+    cache_build_lock(s.cs);
+    const ColCache *c = copy_of(s.cs, hash_expr(1, e), e);
+    const bool ok = !c || !__atomic_load_n(&c->of->longer, __ATOMIC_RELAXED);
+    cache_build_unlock(s.cs);
+    return ok;
 }

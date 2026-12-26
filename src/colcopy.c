@@ -337,6 +337,11 @@ void colcache_kinds(const ColView *v, const uint32_t *ix, size_t lo, size_t m, s
     }
 }
 
+const int64_t *colcache_told_texts(Table *t, int col) {
+    const ColCache *c = cc_find(cache_use(t), col);
+    return c && c->i2 && !__atomic_load_n(&c->long_key, __ATOMIC_RELAXED) && !__atomic_load_n(&c->nul_key, __ATOMIC_RELAXED) ? c->i2 : NULL;
+}
+
 bool colcache_short_texts(Table *t, int col) {
     const ColCache *c = cc_find(cache_use(t), col);
     return c && !__atomic_load_n(&c->long_text, __ATOMIC_RELAXED);
@@ -371,6 +376,9 @@ bool colcache_views(Table *t, const int *cols, int n, ColView *out) {
     }
     Row *const *items = t->rows.items;
     size_t len = t->rows.len;
+    for (int k = 0; k < m; k++) {
+        if (cs[k]->of) cc_first_fill(cs[k], t);
+    }
     if (m) cache_build_lock(cs[0]->cs);
     for (size_t b = 0; b < cc_nblocks(len); b++) {
         ColCache *need[MAXC];
@@ -509,11 +517,10 @@ static void *cc_fill_run(void *arg) {
 }
 
 void cc_first_fill(ColCache *c, const Table *t) {
-    enum { MIN_BLOCKS = 32 };
-    size_t nb = cc_nblocks(c->n);
+    const size_t nb = cc_nblocks(c->n), least = c->of ? 2 : 8; /* blocks per thread */
     int nt = threads_shared_jobs();
-    if ((size_t)nt > nb / 8) nt = (int)(nb / 8);
-    if (nb < MIN_BLOCKS || nt < 2) return;
+    if ((size_t)nt > nb / least) nt = (int)(nb / least);
+    if (nb < least * 4 - (c->of ? 4 : 0) || nt < 2) return;
     if (__atomic_load_n(&c->bver[0], __ATOMIC_ACQUIRE) != UINT64_MAX) return; /* (read before) */
     cache_build_lock(c->cs);
     bool empty = true;

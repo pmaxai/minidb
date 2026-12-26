@@ -50,3 +50,14 @@
 {"ok": true, "columns": ["count(*)"], "rows": [[0]]}
 {"ok": true, "columns": ["count(*)"], "rows": [[0]]}
 {"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["json_extract(meta, '$.lang')"], "rows": [[null], ["dE"], ["en"], ["fr"], ["it"]]}
+{"ok": true, "columns": ["count(DISTINCT json_extract(meta, '$.lang'))", "count(DISTINCT day)", "count(DISTINCT n)"], "rows": [[4, 501, 1009]]}
+{"ok": true, "columns": ["l", "count(DISTINCT n % 7)", "count(DISTINCT day)", "max(n)"], "rows": [[null, 7, 5, 1002], ["dE", 7, 120, 1008], ["en", 7, 126, 1008], ["fr", 7, 125, 1007], ["it", 7, 125, 1008]]}
+{"ok": true, "columns": ["n % 3", "substr(day, 1, 7)"], "rows": [[0, "2024-01"], [0, "2024-02"], [0, "2024-03"], [0, "2024-04"], [0, "2024-05"]]}
+{"ok": true, "columns": ["date(day, 'start of month')"], "rows": [["2024-01-01"], ["2024-02-01"], ["2024-03-01"]]}
+{"ok": true, "columns": ["m", "count(*)"], "rows": [["2024-01-01", 318], ["2024-02-01", 300], ["2024-03-01", 319]]}
+{"ok": true, "columns": ["m", "count(*)"], "rows": [["2024-01-01", 318], ["2024-02-01", 300], ["2024-03-01", 319]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[1, 7000]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[5133, 15408284]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[307, 859118]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[44]]}

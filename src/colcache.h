@@ -92,15 +92,15 @@ bool colcache_tests(Table *t, const NumTerm *nt, int n, ColTests *out);
  * that is not a number). Returns how many. */
 size_t colcache_pass(const ColTests *c, const uint32_t *pos, size_t m, uint32_t *out);
 
-/* The leading `column op constant` terms of WHERE's AND chain, and those
- * that a tree holds (OR, IN, NOT, BETWEEN …: coltree.h), in the
- * order they are evaluated (at most max); *all: every term is one. Other
- * expressions than columns count once their values have copies (computed.h);
- * rows: how many rows w is about to be tested for if they have not (0: that
- * is not known, or few). A row
- * whose leading terms are false never evaluates the rest (AND stops), so
- * skipping it skips nothing; with NULL the rest still runs. */
+/* The `column op constant` terms of WHERE's AND chain, and those that a tree
+ * holds (OR, IN, NOT, BETWEEN …: coltree.h), at most max; *all: every term
+ * is one. Other expressions than columns count once their values have copies
+ * (computed.h); rows: how many rows w is about to be tested for if they
+ * have not (0: that is not known, or few). A row for which one of them is
+ * false is not looked at, whatever a term before it might report. */
 struct EvalCtx;
+/* … of n terms, into *done which; *rows: about how many the terms on columns leave. */
+int colcache_terms_of(struct EvalCtx *ctx, const Expr *const *terms, int n, const Table *t, size_t *rows, NumTerm *out, int max, uint64_t *done);
 int colcache_terms(struct EvalCtx *ctx, const Expr *w, const Table *t, size_t rows, NumTerm *out, int max, bool *all);
 /* The rows at pos (colcache_filter's output) that WHERE keeps: undecided
  * ones are tested in full, *m = how many are left. False on an error
@@ -145,6 +145,9 @@ bool colcache_view(Table *t, int col, ColView *v);
 /* How many of the m rows at lo and after it (of those that ix lists from
  * there) have values of each kind. */
 void colcache_kinds(const ColView *v, const uint32_t *ix, size_t lo, size_t m, size_t count[5]);
+/* The second halves of the keys of the column's texts (TextKey.b), whose view
+ * is up to date, if the keys tell all of them (at most 16 bytes); else NULL. */
+const int64_t *colcache_told_texts(Table *t, int col);
 /* No text of the column, whose view is up to date, is longer than its prefix. */
 bool colcache_short_texts(Table *t, int col);
 /* colcache_view, true only when every value is an integer and they are in

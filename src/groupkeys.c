@@ -214,6 +214,13 @@ static void number_texts(const Texts *t, size_t m, GroupNumbers *g) {
     free(s);
 }
 
+GroupKey group_key_of(Table *t, const ColView *v, int col) {
+    GroupKey k = {.v = *v, .col = col, .c = 1};
+    k.short_texts = col >= 0 && colcache_short_texts(t, col);
+    k.i2 = col >= 0 && !k.short_texts ? colcache_told_texts(t, col) : NULL;
+    return k;
+}
+
 int64_t group_key_int(const GroupKey *k, int64_t v) {
     return k->op == OP_MOD ? mod_by_recip(v, k->c, 1.0 / (double)k->c) : k->op == OP_DIV ? v / k->c : v;
 }
@@ -225,6 +232,16 @@ static bool number_key(const Table *t, const GroupKey *k, const uint32_t *ix, si
     const size_t some = m - count[0];
     const int class = count[1] == some ? 1 : count[2] == some ? 2 : count[4] == some ? 4 : 3;
     if (class == 3 || (class != 1 && k->op) || (class == 4 && k->col < 0)) return false;
+    if (class == 4 && !k->short_texts && k->i2) { /* (the first halves, then the second) */
+        GroupKey half = *k;
+        half.short_texts = true;
+        GroupNumbers rest;
+        if (!number_key(t, &half, ix, lo, m, g)) return false;
+        half.v.iv = k->i2;
+        number_key(t, &half, ix, lo, m, &rest);
+        group_numbers_divide(g, &rest, m);
+        return true;
+    }
     numbers_init(g, m);
     if (class == 4 && !k->short_texts) {
         number_texts(&(Texts){t->rows.items, ix, lo, k->col}, m, g);
@@ -253,8 +270,7 @@ static bool number_key(const Table *t, const GroupKey *k, const uint32_t *ix, si
     return true;
 }
 
-/* a's groups divided by b's. */
-static void divide(GroupNumbers *a, GroupNumbers *b, size_t m) {
+void group_numbers_divide(GroupNumbers *a, GroupNumbers *b, size_t m) {
     if (b->n > 1 && a->n > 1) {
         int64_t *key = xmalloc(sizeof *key * (m + 1));
         for (size_t x = 0; x < m; x++) key[x] = (int64_t)((uint64_t)a->of[x] * b->n + b->of[x]);
@@ -278,7 +294,7 @@ bool group_numbers(const Table *t, const GroupKey *k, int nk, const uint32_t *ix
             group_numbers_free(out);
             return false;
         }
-        divide(out, &next, m);
+        group_numbers_divide(out, &next, m);
     }
     return true;
 }
