@@ -275,7 +275,7 @@ bool fold_named(Fold *f, const FromItem *it, size_t scope, Named *n) {
         const Cte *c = f->db->ctes.items[i];
         if (!same(c->name, it->name)) continue;
         if (cte_is_recursive(c)) return false;
-        if (c->stored || c->busy || c->working) return false;
+        if (c->stored || c->busy || c->working || (c->sel->ran && cte_correlated(c))) return false; /* (ran: its names of queries outside are resolved, as seen from where it stands) */
         n->q = c->sel;
         n->scope = c->scope;
         n->cols = c->cols;
@@ -569,6 +569,7 @@ void fold_from(Db *db, Select *s, Arena *a, const EvalCtx *outer) {
     }
     if (!any || s->nested) return;
     Fold f = {db, a, 0, outer};
+    if (fold_totals(&f, s) || fold_rows(&f, s)) return;
     FromItem *items = arena_alloc(a, sizeof *items * (size_t)(s->nfrom + ITEMS * s->nfrom));
     int n = 0;
     bool folded = false;

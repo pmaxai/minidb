@@ -482,7 +482,11 @@ INSERT INTO u (email) VALUES ('ann@X.org');
 - Every other condition of a join is tested as soon as its tables have a
   row, also `LIKE`, `IN`, `OR`, functions and subqueries.
 - `… UNION ALL … ORDER BY day DESC LIMIT 20` reads the first rows of each
-  part only (through its index if it has one); `UNION`, too.
+  part only (through its index if it has one); `UNION`, too. A query on
+  such a subquery, view or `WITH` table goes into its parts, if their
+  columns have the same types: `SELECT count(*) FROM all_events`, `… WHERE
+  user = 7 LIMIT 10`, joins, and `ORDER BY vec_distance_cosine(emb, …)
+  LIMIT 10` over the vectors of several tables, whose indexes are used.
 - `ORDER BY a, b … LIMIT k` on one table stops after `k` (+ `OFFSET`)
   rows when the rows already come in that order (index columns then
   rowid, or rowid order), and `ORDER BY col LIMIT k` reads an index on

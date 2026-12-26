@@ -15,13 +15,13 @@ static bool same(const char *a, const char *b) { return ascii_casecmp_n(a, strle
 
 /* Calls fn for each expression that s has by itself; deep: and for those of
  * its FROM subqueries, for which the queries outside are as far. */
-static bool each(Select *s, bool deep, bool (*fn)(void *ud, Expr **e), void *ud) {
+bool fold_each(Select *s, bool deep, bool (*fn)(void *ud, Expr **e), void *ud) {
     for (int i = 0; i < s->ncols; i++) {
         if (s->cols[i].e && !fn(ud, &s->cols[i].e)) return false;
     }
     for (int i = 0; i < s->nfrom; i++) {
         if (s->from[i].on && !fn(ud, &s->from[i].on)) return false;
-        if (deep && s->from[i].sub && !each(s->from[i].sub, true, fn, ud)) return false;
+        if (deep && s->from[i].sub && !fold_each(s->from[i].sub, true, fn, ud)) return false;
     }
     for (int i = 0; i < s->ngroup; i++) {
         if (!fn(ud, &s->group[i])) return false;
@@ -37,7 +37,7 @@ static bool each(Select *s, bool deep, bool (*fn)(void *ud, Expr **e), void *ud)
 }
 
 /* … and for those right below e, the sides and arguments. */
-static bool below(Expr *e, bool (*fn)(void *ud, Expr **e), void *ud) {
+bool fold_below(Expr *e, bool (*fn)(void *ud, Expr **e), void *ud) {
     Expr **one[3] = {&e->a, &e->b, &e->c};
     for (int i = 0; i < 3; i++) {
         if (*one[i] && !fn(ud, one[i])) return false;
@@ -128,7 +128,7 @@ static bool name_one(void *ud, Expr **at) {
             if (!d || d->nondet || same(e->name, "embed")) return false;
         }
     }
-    if (e->kind == EX_MATCH || e->kind == EX_FTS_AUX || !below(e, name_one, &in)) return false;
+    if (e->kind == EX_MATCH || e->kind == EX_FTS_AUX || !fold_below(e, name_one, &in)) return false;
     return !e->sub || rename_in(n->t, e->sub, n->in, n->depth + 1);
 }
 
@@ -152,7 +152,7 @@ static bool rename_in(const SubTaking *t, Select *s, const Inner *out, int depth
         it->real = true;
     }
     Naming n = {t, &in, depth, false};
-    return each(s, false, name_one, &n);
+    return fold_each(s, false, name_one, &n);
 }
 
 Expr *fold_take_sub(const SubTaking *t, const Expr *e) {
@@ -174,8 +174,8 @@ typedef struct Placing {
 static bool shift_one(void *ud, Expr **at) {
     Expr *e = *at;
     if (e->star && !e->star_out) e->star_src += ((const Placing *)ud)->by;
-    if (e->sub) each(e->sub, true, shift_one, ud);
-    return below(e, shift_one, ud);
+    if (e->sub) fold_each(e->sub, true, shift_one, ud);
+    return fold_below(e, shift_one, ud);
 }
 
 void fold_shift(Expr *e, int by) {
@@ -190,10 +190,10 @@ static bool place_one(void *ud, Expr **at) {
     if (e->star) e->star_depth = p->depth + e->star_out;
     if (e->sub) {
         p->depth++;
-        each(e->sub, true, place_one, p);
+        fold_each(e->sub, true, place_one, p);
         p->depth--;
     }
-    return below(e, place_one, p);
+    return fold_below(e, place_one, p);
 }
 
 void fold_placed(Expr *e, uint32_t off, uint32_t end, int depth) {
@@ -203,8 +203,8 @@ void fold_placed(Expr *e, uint32_t off, uint32_t end, int depth) {
 static bool out_one(void *ud, Expr **at) {
     Expr *e = *at;
     if (e->star) e->star_out += *(const int *)ud;
-    if (e->sub) each(e->sub, true, out_one, ud);
-    return below(e, out_one, ud);
+    if (e->sub) fold_each(e->sub, true, out_one, ud);
+    return fold_below(e, out_one, ud);
 }
 
 void fold_outwards(Expr *e, int depth) { out_one(&depth, &e); }
@@ -222,7 +222,7 @@ typedef struct Asking {
 static bool holds_sub(void *ud, Expr **at) {
     bool *found = ud;
     *found = *found || (*at)->sub;
-    return !*found && below(*at, holds_sub, ud);
+    return !*found && fold_below(*at, holds_sub, ud);
 }
 
 bool fold_has_sub(Expr *e) {
@@ -238,8 +238,8 @@ static bool named(void *ud, Expr **at) {
         if ((e->table && !same(e->table, q->table)) || !same(e->name, q->names[i])) continue;
         q->found = q->found || fold_has_sub(q->cols[i]);
     }
-    if (e->sub) each(e->sub, true, named, q);
-    return !q->found && below(e, named, q);
+    if (e->sub) fold_each(e->sub, true, named, q);
+    return !q->found && fold_below(e, named, q);
 }
 
 bool fold_subs_named(const Select *s, Expr *where, const char *table, const char **names, Expr *const *cols, int ncols) {

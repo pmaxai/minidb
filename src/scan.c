@@ -73,7 +73,7 @@ static Table *cte_table(Db *db, Cte *c, const FromItem *it, EvalCtx *ctx, bool l
         }
         if (!ok) return NULL;
     }
-    if (c->table) return c->table;
+    if (c->table && !(db->changing && item_reads_changing(db, ctx->sel, it))) return c->table;
     Select *w = c->sel;
     if (c->busy) {
         db_error(ctx->err, "syntax_error", ERR_AT_STATEMENT, "circular reference: %s", c->name);
@@ -420,7 +420,7 @@ static int lateral_args(Db *db, Select *s, FromItem *it, SourceList *sl, int k, 
  * within the statement? As SQLite: views, WITH tables and subqueries that
  * depend on no row are made once (but for random() and the like). */
 static bool same_again(Db *db, const FromItem *it, const Table *t, const EvalCtx *ctx) {
-    if (db->dry || t->gen) return false;
+    if (db->dry || t->gen || (db->changing && item_reads_changing(db, ctx->sel, it))) return false;
     if (it->sub) {
         if (it->sub->correlated || it->sub->no_memo) return false;
         for (size_t i = 0; i < db->ctes.len; i++) { /* (a recursion's rows of this step) */
@@ -455,6 +455,7 @@ bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
     Arena *a = ctx->arena;
     memset(sl, 0, sizeof *sl);
     fold_from(db, s, a, ctx->parent);
+    if (s->compound) return true; /* (fold_union.c) */
     sl->n = s->nfrom;
     sl->src = arena_alloc(a, sizeof(Source) * (size_t)(s->nfrom + 1));
     for (int k = 0; k < s->nfrom; k++) {

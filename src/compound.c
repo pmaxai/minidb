@@ -426,9 +426,20 @@ void compound_affinities(const Select *first, int ncols, int *affs, Arena *a) { 
 static bool run_cores(Db *db, Select *w, size_t need, RowSink *sink, DbError *err, EvalCtx *outer);
 
 bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer) {
-    const bool one = first_row_only(w, sink);
-    const size_t need = one ? 1 : db->dry ? 0 : rows_needed(db, w);
-    if (one || !need || (!w->norder && all_appended(w))) return run_cores(db, w, need, sink, err, outer);
+    const bool one = first_row_only(w, sink), appended = !w->norder && all_appended(w);
+    size_t need = one ? 1 : db->dry ? 0 : rows_needed(db, w);
+    if (appended && !db->dry && !w->limit && !w->offset && (sink->one || sink->few)) need = 1; /* (EXISTS, a scalar subquery) */
+    if (appended && need && !(outer && w->correlated)) { /* (each core knows, too, that a few rows will do) */
+        for (Select *c = w->compound; c; c = c->next) {
+            if (!c->values && !c->compound && !c->limit) c->limit = number(&db->stmt_arena, (int64_t)need), c->limit->bound = true;
+        }
+        const bool ok = run_cores(db, w, need, sink, err, outer);
+        for (Select *c = w->compound; c; c = c->next) {
+            if (c->limit && c->limit->bound) c->limit = NULL;
+        }
+        return ok;
+    }
+    if (one || !need || appended) return run_cores(db, w, need, sink, err, outer);
     int n = 0;
     for (const Select *c = w->compound; c; c = c->next) n++;
     CoreWas *was = arena_alloc(&db->stmt_arena, sizeof *was * (size_t)n);

@@ -490,6 +490,7 @@ static bool run_query(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *o
                    .parent = outer, .sel = s};
     SourceList sl;
     if (!build_sources(db, s, &sl, &ctx)) return false;
+    if (s->compound) return run_compound(db, s, sink, err, outer);
     ctx.scope = &sl;
     return select_on(db, s, &sl, sink, &ctx);
 }

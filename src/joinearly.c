@@ -393,7 +393,7 @@ static bool look(Scan *sc) {
             continue;
         }
         const int first = sc->ord ? sc->ord[0] : 0;
-        if (!e.level && e.usual < 0 && e.w->kind == EX_IN && !e.w->rown && !e.w->sub->correlated && access_local_to(sc->sl, first, e.w->a)) {
+        if (!e.level && e.usual < 0 && e.w->kind == EX_IN && !e.w->rown && e.w->sub && !e.w->sub->correlated && access_local_to(sc->sl, first, e.w->a)) {
             e.alone = access_rebased(sc->ctx->arena, e.w, &sc->sl->src[first]);
             sc->early_first = true;
         }

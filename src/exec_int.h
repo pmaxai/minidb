@@ -68,7 +68,8 @@ struct Db {
     VEC(Table *) temps; /* temporary tables of the running statement,
                            freed when it ends (rows may point into them) */
     VEC(Cte *) ctes;    /* WITH tables in scope (innermost last) */
-    const struct Table *changing; /* … this one's do now: no set of its values is kept */
+    const struct Table *changing; /* … this one's do now: no set of its values is kept, nor a view of it (item_reads_changing) */
+    bool rows_first;    /* … and SQLite finds all rows to change first, in a pass of its own */
     bool steady;        /* no table is replaced by another version of it, though its rows may change (update_rows) */
     bool memo;          /* a query runs that nothing changes the data of: memo.c may keep subqueries' results */
     int dry;            /* > 0: dry run of a subquery that never ran, to report
@@ -490,6 +491,12 @@ Expr *fold_copy(Db *db, Arena *a, const Expr *e, bool columns);
  * which of its rows that one can use, before it runs for the first time.
  * names: its columns' as a view or WITH table lists them (nnames 0: its own). */
 void push_into(EvalCtx *ctx, const FromItem *it, struct Select *sub, const char *const *names, int nnames);
+/* What it knows of a query that is not bound yet: result column number pos
+ * of q (*name: what q calls it; NULL: none, or not known), the stored column
+ * that x, in q, is (or NULL), and the collation of x, a result of q. */
+const Expr *push_core_column(Db *db, Arena *a, const struct Select *q, int pos, const char **name);
+const Column *push_stored_column(Db *db, Arena *a, const struct Select *q, const Expr *x);
+int push_collation(Db *db, Arena *a, const struct Select *q, const Expr *x);
 /* Written alike (compound.c; a column's table may be left out on either
  * side): in one query, the same value. */
 bool expr_alike(const Expr *x, const Expr *y);
@@ -556,6 +563,9 @@ bool table_sink_row(RowSink *k, const Value *vals);
 /* Opens the FROM tables of s (temporary ones go to db->temps), turns USING
  * into ON conditions and binds the ON conditions. */
 bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx);
+/* dml_self.c: item it of s reads the table an UPDATE is changing row by row,
+ * and in every run of s anew. */
+bool item_reads_changing(Db *db, const Select *s, const FromItem *it);
 
 /* Iterates over the rows of a FROM list, setting ctx->row (and ctx->rowid
  * with one source). With several sources ctx->row is one shared wide-row

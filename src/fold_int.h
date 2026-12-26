@@ -51,6 +51,10 @@ void fold_placed(Expr *e, uint32_t off, uint32_t end, int depth);
  * the one it is folded into. */
 void fold_outwards(Expr *e, int depth);
 bool fold_has_sub(Expr *e);
+/* fn for each expression that s has by itself (deep: and its FROM
+ * subqueries), and for those right below e; false: fn said so. */
+bool fold_each(Select *s, bool deep, bool (*fn)(void *ud, Expr **e), void *ud);
+bool fold_below(Expr *e, bool (*fn)(void *ud, Expr **e), void *ud);
 /* Does WHERE or an ON of s name one of the columns with a subquery in it? */
 bool fold_subs_named(const Select *s, Expr *where, const char *table, const char **names, Expr *const *cols, int ncols);
 
@@ -66,5 +70,11 @@ bool fold_limit_out(Fold *f, Select *s, Named *n, Expr **limit);
 bool fold_same_names(const Db *db, const Select *q, size_t scope);
 /* What was found as n, now with the query sub instead, as a FROM item. */
 FromItem *fold_read_as(Fold *f, const FromItem *it, const Named *n, Select *sub);
+
+/* ---- fold_union.c ---- */
+/* s asks for totals of a UNION ALL alone: it reads those of its cores now. */
+bool fold_totals(Fold *f, Select *s);
+/* s shows rows of a UNION ALL alone: it is a UNION ALL now itself. */
+bool fold_rows(Fold *f, Select *s);
 
 #endif

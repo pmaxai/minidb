@@ -1790,6 +1790,11 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 07:50 UTC (26 Dec) views, WITH tables and FROM subqueries with subqueries among their columns (posts with
+  `(SELECT count(*) FROM comments …) AS n`) are folded into the query like others (fold_sub.c): the first 12 of 60,000 rows
+  92 -> 0.07 ms, and rows come in SQLite's order. Scalar subqueries and EXISTS on one table whose rows an index finds are
+  answered without a run (sublookup.c): 20,000 of them 18 -> 4.5 ms (SQLite 4.8), counts 15 -> 3.6, latest row 8 -> 1.9.
+  Two warnings of other compilers fixed (tools/warnings.sh). `tools/probe_fold_subs.py`, unittests fold_subs, sub_lookup.
 - 06:35 UTC (26 Dec) joins loop by the tables' real sizes also where the order of the rows shows (joinsort.c: all rows are
   found first and handed out as SQLite's loops would): `group_concat(name) … o JOIN l JOIN p WHERE cust = 5` 82 -> 0.13 ms
   (SQLite 100), window functions 85 -> 0.2, DISTINCT 45 -> 1.5, a LIMIT without ORDER BY 57 -> 0.2 ms; correlated ones, too.

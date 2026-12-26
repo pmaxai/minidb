@@ -56,6 +56,7 @@ class Q:
         if lv < 0: return self.lit()
         al, cols = r.choice(sc[lv])
         c = r.choice(cols)
+        if al is None: return c
         own = [1 for a, cs in sc[lv] if c in cs]
         if lv == len(sc) - 1 and len(own) == 1 and r.random() < 0.3: return c
         return f"{al}.{c}"
@@ -190,6 +191,9 @@ class Q:
                     if r.random() < 0.6 else self.ex(inner, 1) for _ in range(n)]
         else:
             cols = [self.ex(inner, d) for _ in range(n)]
+            if names is None and r.random() < 0.3 and 'SELECT' not in cols[0]:  # a result column's alias in WHERE, and in its subqueries
+                names = [self.name('z') for _ in range(n)]
+                w = f" WHERE {self.cond(sc + [own + [(None, names[:1])]], d)}"
         dist = 'DISTINCT ' if r.random() < 0.12 else ''
         return f"SELECT {dist}" + ', '.join(c + (f" AS {names[i]}" if names else '') for i, c in enumerate(cols)) + f" FROM {frm}{w}{tail}"
 

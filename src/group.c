@@ -1,6 +1,7 @@
 /* GROUP BY and aggregates. */
 #include "select_int.h"
 #include "cold.h"
+#include "fold_int.h"
 #include "colindex.h"
 
 #include <string.h>
@@ -500,6 +501,7 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
             vec_free(&calls);
             return false;
         }
+        fold_no_number(core); /* (nor is it one the next time it is bound) */
         if (has_aggregate(s->group[i])) {
             vec_free(&calls);
             db_error(err, "misuse_of_aggregate", s->group[i]->off,

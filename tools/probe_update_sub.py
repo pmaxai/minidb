@@ -20,10 +20,14 @@ def main():
     ap.add_argument("--bin", default="./minidb")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--statements", type=int, default=200)
+    ap.add_argument("--show", type=int, default=5)
     a = ap.parse_args()
     r = random.Random(a.seed)
     setup = ["CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER, b TEXT, c REAL);",
-             "CREATE INDEX t_a ON t (a);"]
+             "CREATE INDEX t_a ON t (a);", "CREATE TABLE o (id INTEGER PRIMARY KEY, x INTEGER);",
+             "INSERT INTO o VALUES (1, 3), (2, 5), (3, 7), (4, 3);",
+             "CREATE VIEW g AS SELECT a, count(*) AS n, max(c) AS m, min(id) AS i FROM t GROUP BY a;",
+             "CREATE VIEW h AS SELECT n, sum(i) AS s FROM g GROUP BY n;", "CREATE VIEW p AS SELECT id, a FROM t WHERE a > 0;"]
     vals = []
     for i in range(1, 31):
         vals.append(f"({i}, {r.choice(['NULL', str(r.randint(-5, 20))])}, '{r.choice('xyz')}{r.randint(0, 3)}', "
@@ -42,6 +46,21 @@ def main():
         "(EXISTS (SELECT 1 FROM t AS u WHERE u.a = t.a + 1))",
         "(t.a IN (SELECT a + 1 FROM t))",
         "(SELECT group_concat(b, '') FROM t AS u WHERE u.id BETWEEN t.id - 1 AND t.id + 1)",
+        # read through views and subqueries that are not folded into the query: in step with it if they are its first loop
+        "(SELECT n FROM g WHERE g.a = t.a)",
+        "(SELECT max(g.i) FROM g WHERE g.a < t.a)",
+        "(SELECT sum(q.n) FROM (SELECT a, count(*) AS n FROM t GROUP BY a) AS q WHERE q.a >= t.a)",
+        "(SELECT count(*) FROM g JOIN o ON o.x = g.n WHERE g.a <= t.a)",
+        "(SELECT count(*) FROM o LEFT JOIN g ON o.x = g.a AND g.i > t.id)",
+        "(SELECT s FROM h WHERE h.n = t.a % 4)",
+        "(SELECT max(n) FROM g)",
+        "(SELECT count(*) FROM p WHERE p.a < t.a)",
+        "(SELECT count(*) FROM g AS g1 JOIN g AS g2 ON g1.a = g2.a + 1 WHERE g1.i < t.id)",
+        "(SELECT q.a FROM (SELECT DISTINCT a FROM t WHERE a IS NOT NULL ORDER BY a DESC LIMIT 5) AS q WHERE q.a < t.a LIMIT 1)",
+        "(WITH w AS (SELECT a, count(*) AS n FROM t GROUP BY a) SELECT n FROM w WHERE w.a = t.a)",
+        "(SELECT count(*) FROM (SELECT a FROM t WHERE id < 9 UNION SELECT x FROM o) AS q WHERE q.a > t.a)",
+        "(EXISTS (SELECT 1 FROM g WHERE g.a = t.a + 1 AND g.n > 1))",
+        "(t.a IN (SELECT n FROM g WHERE g.a < t.id))",
     ]
     stmts = []
     for _ in range(a.statements):
@@ -55,7 +74,10 @@ def main():
             e = r.choice([f"c + {sub}", f"{sub} * 0.5"])
         where = r.choice(["", " WHERE id % 2 = 0", " WHERE a > 3", " WHERE b LIKE 'x%'", " WHERE id > 20",
                           f" WHERE a = {r.randint(-5, 20)}"])
-        stmts.append(f"UPDATE t SET {col} = {e}{where};")
+        # (undone, so that one difference does not make others)
+        stmts += ["BEGIN;", f"UPDATE t SET {col} = {e}{where};", "SELECT * FROM t ORDER BY id;", "ROLLBACK;"]
+        if r.random() < 0.3:
+            stmts.append(f"UPDATE t SET a = {r.randint(-5, 20)}, c = {round(r.uniform(-3, 3), 2)} WHERE id % {r.randint(5, 11)} = {r.randint(0, 5)};")
         if r.random() < 0.15:
             stmts.append(f"INSERT INTO t (a, b, c) VALUES ({r.randint(-5, 20)}, 'n', {round(r.uniform(-3, 3), 2)});")
         stmts.append("SELECT * FROM t ORDER BY id;")
@@ -85,7 +107,7 @@ def main():
                      else p == q) for p, q in zip(x, y)) for x, y in zip(want, got))
             if not same:
                 bad += 1
-                if bad <= 5:
+                if bad <= a.show:
                     print("DIFF after", prev)
                     print("   sqlite", want[:8])
                     print("   minidb", got[:8])

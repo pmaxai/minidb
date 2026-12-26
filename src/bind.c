@@ -1,5 +1,6 @@
 /* Name binding: see exec_int.h. */
 #include "exec_int.h"
+#include "fold_int.h"
 #include "aggregate.h"
 #include "functions.h"
 #include "fts_query.h"
@@ -270,6 +271,52 @@ static bool bind_outer(Expr *e, const BindScope *sc, int k, int c) {
     return true;
 }
 
+/* A copy of x, of the result of query o `depth` levels out, whose columns
+ * say whose they are; NULL: it has subqueries, aggregates or windows. */
+static Expr *from_result(const Expr *x, const EvalCtx *o, int depth) {
+    if (x->sub || x->win || x->rown || x->kind == EX_FTS_AUX || x->kind == EX_MATCH || (x->kind == EX_FUNC && aggregate_kind(x) != AGG_NONE)) return NULL;
+    Expr *e = arena_alloc(o->arena, sizeof *e);
+    *e = *x;
+    if (x->kind == EX_COLUMN) {
+        int d, k, c;
+        if (x->star) { /* (0: of o itself) */
+            e->star_depth += depth;
+            return e;
+        }
+        if (!bind_find_outer(o, e, &d, &k, &c)) return NULL;
+        const EvalCtx *of = o;
+        for (int i = 1; i < d; i++) of = of->parent;
+        const SourceList *sl = of->scope;
+        if (sl->src[k].flat) return flat_column(sl->src[k].flat, c, e, e->off, e->end, depth + d - 1);
+        e->star = c < 0 ? -1 : c + 1;
+        e->star_src = k;
+        e->star_depth = depth + d - 1;
+        return e;
+    }
+    e->cache = NULL;
+    if ((x->a && !(e->a = from_result(x->a, o, depth))) || (x->b && !(e->b = from_result(x->b, o, depth))) || (x->c && !(e->c = from_result(x->c, o, depth)))) return NULL;
+    e->args = arena_alloc(o->arena, sizeof *e->args * (size_t)(x->nargs + 1));
+    for (int i = 0; i < x->nargs; i++) {
+        if (!(e->args[i] = from_result(x->args[i], o, depth))) return NULL;
+    }
+    return e;
+}
+
+/* e, in a subquery, may name a result column of the query o around it, as
+ * bind_alias says; not in its result columns themselves. */
+static bool outer_alias(Expr *e, const BindScope *sc, const EvalCtx *o, int depth) {
+    const Select *q = o->sel;
+    const ResultCol *rc = NULL;
+    for (int i = 0; q && !e->table && i < q->ncols; i++) {
+        const ResultCol *x = &q->cols[i];
+        if (sc->sel && sc->sel->off >= x->e->off && sc->sel->off < x->e->end) return false;
+        if (!rc && x->alias && x->e->kind != EX_STAR && same_name(x->alias, e->name)) rc = x;
+    }
+    Expr *y = rc ? from_result(rc->e, o, depth) : NULL;
+    if (y) *e = *y, fold_no_number(e);
+    return y;
+}
+
 static bool bind_column(Expr *e, const BindScope *sc, DbError *err) {
     int k, c;
     if (e->star) {
@@ -304,6 +351,7 @@ static bool bind_column(Expr *e, const BindScope *sc, DbError *err) {
     for (const EvalCtx *o = sc->outer; o; o = o->parent, depth++) {
         r = lookup(o->scope, e, &k, &c, err);
         if (r < 0) return false;
+        if (r == 0 && outer_alias(e, sc, o, depth)) return bind_scoped(e, sc, err);
         if (r == 0) continue;
         const SourceList *sl = o->scope;
         if (sl->src[k].flat) {

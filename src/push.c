@@ -733,6 +733,21 @@ static void conditions(Push *p) {
     }
 }
 
+const Expr *push_core_column(Db *db, Arena *a, const Select *q, int pos, const char **name) {
+    const Push p = {.db = db, .a = a};
+    return column_at(&p, q, pos, name);
+}
+
+const Column *push_stored_column(Db *db, Arena *a, const Select *q, const Expr *x) {
+    const Push p = {.db = db, .a = a};
+    return stored_column(&p, q, x);
+}
+
+int push_collation(Db *db, Arena *a, const Select *q, const Expr *x) {
+    const Push p = {.db = db, .a = a};
+    return result_coll(&p, q, x);
+}
+
 void push_into(EvalCtx *ctx, const FromItem *it, Select *sub, const char *const *names, int nnames) {
     const Select *s = ctx->sel;
     if (!s || !sub || sub->pushed || sub->ran || sub->nested || name_probe) return;

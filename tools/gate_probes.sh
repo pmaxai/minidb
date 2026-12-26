@@ -50,6 +50,12 @@ done << 'LIST'
 ./minidb probe_search_filters.py --rounds 5
 ./minidb probe_collations.py --rounds 10
 ./minidb probe_own_index.py --rounds 12
+./minidb probe_nested.py --rounds 20
+./minidb probe_nested.py --rounds 12 --rows 40
+./minidb-check probe_nested.py --rounds 4 --rows 40
+./minidb probe_union_all.py --rounds 25
+./minidb-check probe_union_all.py --rounds 3
+./minidb probe_update_sub.py --statements 200
 ./minidb-check probe_own_index.py --rounds 2 --rows 1000
 ./minidb probe_affinity_lookup.py --rounds 80
 ./minidb-check probe_search_filters.py --rounds 1 --queries 40
@@ -92,6 +98,8 @@ tools/cold_shell.py probe_sub_joins.py --rounds 1 --queries 30
 ./minidb probe_cold_counts.py --rounds 5
 ./minidb-check probe_cold_counts.py --rounds 1
 tools/rowid_shell.py probe_exists_in.py --rounds 3
+tools/warm_shell.py probe_mixed.py --rounds 12
+tools/warm_shell.py probe_index_values.py --rounds 8
 tools/rowid_shell.py probe_sub_joins.py --rounds 8
 tools/procs_shell.py probe_alter.py --rounds 4
 tools/procs_shell.py probe_txn.py --statements 300

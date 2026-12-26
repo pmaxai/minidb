@@ -126,6 +126,8 @@ def query(r):
 
 
 def known(s, new):
+    if "-0.0" in stmts[1] and re.search("count|DISTINCT|GROUP", s): return True  # (0 in an INTEGER column to 3.45, -0.0 to 3.55)
+    if big and "IN (SELECT c" in s: return True  # (IN makes an integer beyond 2^53 a REAL where the column is one)
     return "OVER" in s and "FOLLOWING" in s and re.search("sum|avg|total", s) and big  # (in and out of a sum in another order)
 
 

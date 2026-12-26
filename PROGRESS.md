@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-26 17:26 UTC
+Updated: 2026-12-26 19:35 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (17:26 UTC 26 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (19:35 UTC 26 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,15 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 19:35 UTC (26 Dec) Queries on a UNION ALL (view, subquery, WITH table), alone or joined, go into its parts (fold_union.c), whose
+  indexes, copies and searches then answer: two tables of 200,000 rows: count(*) 70 -> 0.1 ms, `… LIMIT 10` with any
+  condition 9-87 -> 0.1; the nearest 10 of two tables with vectors 10 -> 0.6. **Two old crashes fixed**: `(subquery) NOT IN
+  (0, 'b')` as a condition of a join with some rows; a correlated WITH table read twice at different depths. Also fixed: a
+  result column's alias is known in the subqueries of WHERE, HAVING and ORDER BY; an UPDATE whose subquery reads the table
+  through a view or a grouped subquery sees the rows changed before, where SQLite does; GROUP BY an alias or number that
+  stands for a number, bound twice. Found by probe_nested.py with aliases and `--rows 40`, which was in no gate: now it is
+  (both builds), as are tools/probe_union_all.py and probe_update_sub.py. New: tools/warm_shell.py (indexes and copies of
+  our own before each query). unittests union_all, outer_alias, with_outer_names, update_through_view.
 - 17:26 UTC (26 Dec) **Wrong order fixed** (since 13:38 today): on tables of up to 4,096 rows for which minidb had made an index of its
   own (joins had looked the column up), `WHERE e IN (…) ORDER BY e LIMIT n` gave the rows by rowid. Also: `ORDER BY x DESC`
   over such an index gave equal rows last to first (SQLite, which has no such index, sorts them), `max(x), id` the last
@@ -66,11 +75,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   building a tree, and texts are marked as JSON only where the parser cannot see who reads them: 60,000 nested objects
   68 -> 19 ms (SQLite 21), json_group_array(json_object(…)) 47 -> 13. Sets of app-like queries (forum, bank, shop: 150
   statements on 100,000-300,000 rows) agree with sqlite3. Fuzzer on the new code: 8,064 scripts, 0 problems.
-- 07:50 UTC (26 Dec) views, WITH tables and FROM subqueries with subqueries among their columns (posts with
-  `(SELECT count(*) FROM comments …) AS n`) are folded into the query like others (fold_sub.c): the first 12 of 60,000 rows
-  92 -> 0.07 ms, and rows come in SQLite's order. Scalar subqueries and EXISTS on one table whose rows an index finds are
-  answered without a run (sublookup.c): 20,000 of them 18 -> 4.5 ms (SQLite 4.8), counts 15 -> 3.6, latest row 8 -> 1.9.
-  Two warnings of other compilers fixed (tools/warnings.sh). `tools/probe_fold_subs.py`, unittests fold_subs, sub_lookup.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

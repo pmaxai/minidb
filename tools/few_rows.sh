@@ -25,15 +25,20 @@ if [ $short ]; then
     build fast "-O1 -march=native"
     while read -r args; do
         # shellcheck disable=SC2086
-        python3 tools/$args --bin "$tmp/fast" --seed "$seed" > "$tmp/out" 2>&1 || { echo "few_rows: $args --seed $seed: $(grep -v ' 0 differ' "$tmp/out" | tail -n 5 | cut -c1-300)"; bad=1; }
+        case $args in *warm_shell*) b=;; *) b="--bin $tmp/fast";; esac
+        MINIDB_BIN=$tmp/fast python3 tools/$args $b --seed "$seed" > "$tmp/out" 2>&1 || { echo "few_rows: $args --seed $seed: $(grep -v ' 0 differ' "$tmp/out" | tail -n 5 | cut -c1-300)"; bad=1; }
     done << 'LIST'
 around.py --each 1
-around.py --tables --each 1
+around.py --tables --each 1 --bin tools/warm_shell.py
+probe_mixed.py --rounds 8 --bin tools/warm_shell.py
+probe_push.py --bin tools/warm_shell.py
 probe_mixed.py --rounds 12
 probe_own_index.py --rounds 12
 probe_own_index.py --rounds 12 --rows 40
 probe_collations.py --rounds 6
 probe_search_filters.py --rounds 3
+probe_nested.py --rounds 15
+probe_union_all.py --rounds 15
 probe_computed.py --rounds 4
 probe_affinity_lookup.py --rounds 60
 LIST

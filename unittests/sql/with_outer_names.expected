@@ -1,0 +1,19 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id"], "rows": [[1]]}
+{"ok": true, "columns": ["id"], "rows": [[1]]}
+{"ok": true, "columns": ["id"], "rows": [[2]]}
+{"ok": true, "columns": ["id"], "rows": [[1]]}
+{"ok": true, "columns": ["id"], "rows": [[2]]}
+{"ok": true, "columns": ["id"], "rows": [[2]]}
+{"ok": true, "columns": ["id"], "rows": [[2]]}
+{"ok": true, "columns": ["id"], "rows": [[1]]}
+{"ok": true, "columns": ["id"], "rows": [[1]]}
+{"ok": true, "columns": ["a"], "rows": []}
+{"ok": true, "columns": ["z", "count(*)"], "rows": [[5, 2]]}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM (SELECT 3 AS y FROM t1 GROUP BY 1))"], "rows": [[1, 1], [2, 1]]}
+{"ok": true, "columns": ["z2"], "rows": [[0]]}

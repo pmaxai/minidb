@@ -501,6 +501,7 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         for (int i = 0; i < u->n; i++) two_pass |= key[k] == target[i];
     }
     if (two_pass) in_table_order(a, order, n, t->rows.len);
+    db->rows_first = two_pass;
     /* embed() texts of the SET expressions computed together first */
     const bool plain = exprs && update_is_plain(db, u, t, target, n);
     if (n >= 2 && exprs && !plain) {
