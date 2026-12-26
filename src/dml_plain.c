@@ -14,7 +14,7 @@
 #include "rowmem.h"
 #include "rows.h"
 
-enum { MANY_ROWS = 512, AHEAD = 6 };
+enum { MANY_ROWS = ROWS_FROM(512), AHEAD = 6 };
 
 bool update_is_plain(Db *db, const Update *u, const Table *t, const int *target, size_t n) {
     if (n < MANY_ROWS || u->from || u->at || u->conflict != OC_NONE || t->conflicts || t->norowid || t->origin || t->stream || t->fts || db->ret ||

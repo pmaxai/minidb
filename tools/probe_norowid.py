@@ -72,6 +72,10 @@ def change(r):
     if k < 0.62:
         if r.random() < 0.3:
             return "INSERT INTO t AS q VALUES %s ON CONFLICT DO UPDATE SET c = excluded.c, d = q.a || 'q' WHERE q.b IS NOT excluded.d;" % rows(r.choice([1, 3]))
+        if r.random() < 0.5:  # (the key changes, too: later rows meet the changed ones)
+            sets = r.sample(["a = excluded.c", "a = excluded.b", "b = excluded.a", "a = t.a || 'k'", "b = t.b + 1", "a = %s" % key(r), "c = excluded.d", "d = t.c"], r.choice([1, 2]))
+            sets = [x for i, x in enumerate(sets) if x.split()[0] not in [y.split()[0] for y in sets[:i]]]
+            return "INSERT INTO t %s ON CONFLICT DO UPDATE SET %s%s;" % (r.choice(["VALUES " + rows(r.choice([2, 4, 7])), "SELECT a, b, c, d FROM t WHERE true LIMIT 6", "SELECT a, b, d, c FROM t WHERE %s" % cond(r)]), ", ".join(sets), r.choice(["", "", " RETURNING a, b, c"]))
         return "INSERT INTO t VALUES %s ON CONFLICT DO UPDATE SET c = excluded.c, d = 'up';" % rows(r.choice([1, 3]))
     if k < 0.85:
         s = r.sample(["a = %s" % key(r), "b = %s" % key(r), "c = %s" % value(r), "d = %s" % value(r), "a = a + 1", "a = a || 'z'", "b = c", "c = a"], r.choice([1, 1, 2]))

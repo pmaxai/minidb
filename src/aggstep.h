@@ -10,7 +10,7 @@
 #include "colexpr.h"
 #include "exec_int.h"
 
-enum { AGG_COPIES_MAX = 16, AGG_COPIES_MIN_ROWS = 32, AGG_KEYS_MAX = 4 };
+enum { AGG_COPIES_MAX = 16, AGG_COPIES_MIN_ROWS = ROWS_FROM(32), AGG_KEYS_MAX = 4 };
 
 /* agg_step_value for an integer input where it is plain, inline: count,
  * sum/total/avg while the sum is still an exact integer, min/max against

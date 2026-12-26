@@ -16,6 +16,7 @@
 #ifndef MINIDB_ROWNOTES_H
 #define MINIDB_ROWNOTES_H
 
+#include "util.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -23,7 +24,7 @@
 struct Table;
 
 #ifndef NOTES_ROWS /* (small_limits.sh makes it small) */
-#define NOTES_ROWS 2048
+#define NOTES_ROWS ROWS_FROM(2048)
 #endif
 
 enum {

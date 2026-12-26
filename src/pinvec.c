@@ -156,7 +156,7 @@ static void pin_call(const Pinning *p, Expr *e) {
         const Table *t = p->sl->src[p->sl->n == 1 ? 0 : src].t;
         const int col = p->sl->n == 1 ? c->col : access_level_col(p->sl, src, c);
         if (col < 0 || col >= t->ncols || (t->cols[col].vec_dims <= 0 && !t->auto_index)) continue;
-        if (t->rows.len < 64 && !t->origin) continue; /* (nothing to be saved) */
+        if (t->rows.len < ROWS_FROM(64) && !t->origin) continue; /* (nothing to be saved) */
         const Expr *y = steady(p, x);
         Value v;
         if (!y || !eval_quietly(p->ctx, y, &v) || (v.type != VT_VECTOR && v.type != VT_TEXT)) continue;

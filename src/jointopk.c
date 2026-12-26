@@ -134,7 +134,7 @@ static bool best_joined(JoinTopk *j, Scan *sc, const Select *s, bool *all) {
     const bool cold = src->t->origin && !src->t->fts; /* (its rows first: those of the others go by them) */
     if (cold) access_terms(sc, s->where);
     else scan_narrow(sc, s->where);
-    if (!cold && (sc->failed || (sc->ord ? sc->ord[0] : 0) != k || sc->fills[k] || src->t->stream || src->t->rows.len < 256)) return false;
+    if (!cold && (sc->failed || (sc->ord ? sc->ord[0] : 0) != k || sc->fills[k] || src->t->stream || src->t->rows.len < ROWS_FROM(256))) return false;
     Source *one = arena_alloc(a, sizeof *one);
     *one = *src;
     one->base = 0;

@@ -79,7 +79,7 @@ static void take(Scan *sc, Table *t, const Terms *ts, const Pick *p, const Found
 /* A correlated subquery runs once per outer row: an automatic index (sorted
  * the second time it is wanted) beats a scan each. */
 static bool automatic(Table *t, const Terms *ts, Pick *p) {
-    if (t->auto_index || t->rows.len < 256) return false;
+    if (t->auto_index || t->rows.len < ROWS_FROM(256)) return false;
     for (int i = 0; i < ts->n; i++) {
         const Term *x = &ts->t[i];
         if (!x->e || x->how != T_EQ || x->col < 0 || x->coll || x->eq->konst || x->converts) continue;

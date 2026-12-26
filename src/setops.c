@@ -79,7 +79,7 @@ static inline uint64_t row_hash(const SetOrder *o, const Value *r) {
 /* Leaves out most of the rows that came before, by a small table of rows
  * seen: far fewer to sort where a few values come again and again. */
 static size_t drop_seen(const SetOrder *o, Value **rows, size_t n) {
-    enum { SLOTS = 1 << 14, TRIAL = 8192 };
+    enum { SLOTS = 1 << 14, TRIAL = ROWS_FROM(8192) };
     if (n < TRIAL) return n;
     Value **seen = xcalloc(SLOTS, sizeof *seen);
     size_t out = 0;

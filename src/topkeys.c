@@ -12,7 +12,7 @@
 #include "astwalk.h"
 #include "exec_int.h"
 
-enum { MOST_KEYS = 1024, SAMPLE = 512 };
+enum { MOST_KEYS = 1024, SAMPLE = ROWS_FROM(512), MIN_ROWS = ROWS_FROM(LARGE_TABLE_ROWS) };
 
 typedef struct TopKey {
     uint64_t u;      /* numbers in the order of their values; the first bytes of texts */
@@ -155,10 +155,10 @@ bool scan_top_keys(Scan *sc, Expr *where, const Expr *e, const OrderTerm *by, in
     const Db *db = ctx->db;
     const size_t n = t->rows.len;
     if (expr_collation(e) || expr_collation(by->e)) return false;
-    if (t->fts || t->gen || t->stream || (db && (db->plan || db->dry)) || n < LARGE_TABLE_ROWS || n >= CC_UNDECIDED) return false;
+    if (t->fts || t->gen || t->stream || (db && (db->plan || db->dry)) || n < MIN_ROWS || n >= CC_UNDECIDED) return false;
     const uint32_t *ix = sc->ix;
     size_t lo = !ix && sc->narrowed ? sc->next : 0, hi = ix ? sc->ix_n : sc->narrowed && sc->end < n ? sc->end : n;
-    if (hi < lo + LARGE_TABLE_ROWS) return false;
+    if (hi < lo + MIN_ROWS) return false;
     TopKeys w = {.t = t, .desc = by->desc, .k = (size_t)k};
     if (!keys_view(sc, e, t, hi - lo, &w)) return false;
     bool exact = !where || (sc->narrowed && sc->exact);

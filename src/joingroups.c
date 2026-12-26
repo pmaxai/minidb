@@ -17,7 +17,7 @@
 #include <string.h>
 
 #ifndef OWN_ROWS
-#define OWN_ROWS 4096
+#define OWN_ROWS ROWS_FROM(4096)
 #endif
 
 enum { KEYS = 2 };

@@ -1,0 +1,34 @@
+#!/bin/bash
+# Builds programs that do for tables of 4 rows and more what others do from
+# some hundred or thousand rows on (column copies, key lookups, hash tables,
+# indexes made on the way, bulk changes, notes of changes: ROWS_FROM in
+# util.h), and runs the tests and the probes with their small tables on them.
+# Rows keep SQLite's order (tools/small_limits.sh takes that away, too).
+#   tools/few_rows.sh [SEED, default from the clock]
+set -o pipefail
+bad=0
+cd "$(dirname "$0")/.." || exit 1
+seed=${1:-$(($(date +%s) % 1000000))}
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+build() { # NAME FLAGS
+    mkdir "$tmp/o"
+    ls src/*.c | xargs -P "$(nproc)" -I{} sh -c \
+        'gcc -std=c17 -D_GNU_SOURCE -DFROM_FEW_ROWS -DCOLIDX_EAGER=4 -DXVALS_EAGER=4 -DSUB_GROUPS_ROWS=2 -DSPARE_MIN_ROWS=4 -DROW_PIECE=4 -DCLUSTER_ROWS=16 -Isrc '"$2"' -c -o "$0/$(basename "$1" .c).o" "$1"' "$tmp/o" {}
+    gcc $2 -o "$tmp/$1" "$tmp"/o/*.o -lm -lpthread
+    rm -r "$tmp/o"
+}
+build fast "-O2 -march=native"
+build check "-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all"
+python3 tests/run.py --bin "$tmp/fast" | tail -n 1 || bad=1
+for b in fast check; do
+    each=$([ $b = fast ] && echo 5 || echo 1)
+    python3 tools/around.py --bin "$tmp/$b" --each "$each" --seed "$seed" | tail -n 4 | cut -c1-600 || bad=1
+    python3 tools/around.py --bin "$tmp/$b" --tables --each "$each" --seed "$seed" | tail -n 4 | cut -c1-600 || bad=1
+    python3 tools/around_changes.py --bin "$tmp/$b" --tables --seed "$seed" | tail -n 4 | cut -c1-600 || bad=1
+    python3 tools/around_changes.py --bin "$tmp/$b" --seed "$seed" | tail -n 4 | cut -c1-600 || bad=1
+done
+sed "s#^\./minidb-check #$tmp/check #; s#^\./minidb #$tmp/fast #; s#/tmp/gate\.probe#$tmp/probe#g; s#\$(dirname \"\$0\")/\.\.#$PWD#" tools/gate_probes.sh > "$tmp/probes.sh"
+bash "$tmp/probes.sh" "$seed" || bad=1
+echo "few_rows: $([ $bad = 0 ] && echo ok || echo differences) (seed $seed)"
+exit $bad

@@ -9,7 +9,7 @@
 #include "astwalk.h"
 #include "select_int.h"
 
-enum { MANY_GROUPS = 2048, MOST_BEST = 1000 };
+enum { MANY_GROUPS = ROWS_FROM(2048), MOST_BEST = 1000 };
 
 /* a before b by the ORDER BY term? */
 static inline int by_term(const OrderTerm *by, const Value *a, const Value *b) {

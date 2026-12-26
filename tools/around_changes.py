@@ -272,7 +272,8 @@ def main():
                     # (SQLite: "x" is a text then; json_each's own columns in its arguments; no vectors; it does not look at the MATCH; a row whose rowid
                     # is there already is left out before its types are looked at)
                 else:
-                    same = not ok or (ref == [] if got is None else same_rows(st, ref, got)) or bool(TWICE.search(st))
+                    same = not ok or (ref == [] if got is None else same_rows(st, ref, got)) or bool(TWICE.search(st)) or bool(re.search(r"\b\w*vec(tor)?\w* *([<>=!]|IS|IN|BETWEEN)", st))
+                    # (a vector's column has no affinity here, in SQLite NUMERIC)
                 if same:
                     continue
                 old = old or old_answers(stmts)

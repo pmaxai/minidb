@@ -448,6 +448,7 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     eval_ctx_for(&ctx, db, &sl, err);
     const bool keyed = t->origin && (rowid_set || sets_unique(db, t, target, u->n)); /* (the rows its new keys may meet come later) */
     if (keyed && t->unsorted) db_sort_tables(db);
+    if (key_set && t->unsorted) table_sort_rows(t); /* (new labels need the order: before the positions are known) */
     bool ok_cold = u->from ? cold_write_ids(db, t, &from_vals, false, err) : cold_write_rows(t, &sl, where, asked, &ctx, !where);
     if (!ok_cold) {
         if (u->from) hm_free(&from_vals);

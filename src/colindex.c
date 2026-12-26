@@ -402,7 +402,7 @@ static ColIndex *make_index(Table *t, const TableKey *k) {
 }
 
 ColIndex *colidx_usable(Table *t, const TableKey *k, bool view) {
-    const size_t min = t->auto_index ? 16 : COLIDX_MIN_ROWS;
+    const size_t min = t->auto_index ? ROWS_FROM(16) : COLIDX_MIN_ROWS;
     if (!k || k->cols[0] < 0 || t->rows.len < min || t->rows.len > UINT32_MAX) return NULL;
     ColIndex *ci = first_node(t, k);
     if (valid(t, ci) && (colidx_current(t, ci) || (view && view_pays(t, ci)))) return ci;

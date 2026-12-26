@@ -1,0 +1,44 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[3]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[1]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[1]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "changes": 9000}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 9000}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[1]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[9000]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[3]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[3]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}

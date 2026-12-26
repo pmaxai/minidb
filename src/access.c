@@ -158,7 +158,7 @@ static bool eq_term(const SourceList *sl, const int *lvl, int k, const Expr *w, 
             /* a stored table without an index on col: an automatic one
              * (SQLite builds a transient automatic index here); it is
              * sorted the second time a lookup wants it */
-            if (t->rows.len < 256) continue;
+            if (t->rows.len < ROWS_FROM(256)) continue;
             colidx_auto_add(t, col);
         }
         memset(p, 0, sizeof *p);
@@ -225,7 +225,7 @@ static void find_terms(const Scan *sc, int k, const Expr *w, LevelPath *best) {
 static void find_hash(Scan *sc, int k, const Expr *where, LevelPath *p) {
     const SourceList *sl = sc->sl;
     const Table *t = sl->src[k].t;
-    if (t->rows.len < 16 || t->gen || t->stream) return;
+    if (t->rows.len < ROWS_FROM(16) || t->gen || t->stream) return;
     for (int j = 1; j < sl->n; j++) hash_term(sc, k, access_cond(sc, where, k, j), p);
     hash_term(sc, k, access_cond(sc, where, k, 0), p);
 }

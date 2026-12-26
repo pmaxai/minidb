@@ -557,7 +557,7 @@ static bool key_match(const Table *t, int k, const Value *v, int64_t rid, const 
     return keys_equal(t, v, vi, &t->keys.items[k]);
 }
 
-enum { NEWKEYS_MIN_ROWS = 16 }; /* (a few new rows are compared one by one) */
+enum { NEWKEYS_MIN_ROWS = ROWS_FROM(16) }; /* (a few new rows are compared one by one) */
 
 /* The constraints find_among looks at: all, or those (not) written ON
  * CONFLICT REPLACE. */

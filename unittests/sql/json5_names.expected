@@ -1,0 +1,24 @@
+{"ok": true, "columns": ["json('{a\\u0062:1}')"], "rows": [["{\"a\\u0062\":1}"]]}
+{"ok": true, "columns": ["json('{\"x\":{a\\u0062:1}}')"], "rows": [["{\"x\":{\"a\\u0062\":1}}"]]}
+{"ok": true, "columns": ["json_valid('{a\\u0062:1}', 6)"], "rows": [[1]]}
+{"ok": true, "columns": ["'{a\\u0062:1}' ->> 'ab'"], "rows": [[1]]}
+{"ok": true, "columns": ["'{a\\u0062:1}' ->> -2"], "rows": [[null]]}
+{"ok": true, "columns": ["'{ab:1}' ->> -2"], "rows": [[null]]}
+{"ok": true, "columns": ["'{\"x\":{a\\u0062:1}}' ->> -2"], "rows": [[null]]}
+{"ok": true, "columns": ["'{\"x\":{a\\u0062:1}}' ->> 1"], "rows": [[null]]}
+{"ok": true, "columns": ["'{\"x\":{a\\u0062:1}}' -> 'x'"], "rows": [["{\"a\\u0062\":1}"]]}
+{"ok": true, "columns": ["'{\"x\":{a\\u0062:1}, \"y\": 2}' -> 'y'"], "rows": [["2"]]}
+{"ok": true, "columns": ["json('{a : 1, äb : 2}')"], "rows": [["{\"a\":1,\"äb\":2}"]]}
+{"ok": true, "columns": ["json('{\\u0062c\\u0063: 1}')"], "rows": [["{\"\\u0062c\\u0063\":1}"]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "malformed JSON", "line": 14, "column": 8, "hint": "expected JSON text such as '{\"a\": 1}' or '[1, 2]'"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "malformed JSON", "line": 15, "column": 8, "hint": "expected JSON text such as '{\"a\": 1}' or '[1, 2]'"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "malformed JSON", "line": 16, "column": 8, "hint": "expected JSON text such as '{\"a\": 1}' or '[1, 2]'"}}
+{"ok": true, "columns": ["json_extract('{x: {a\\u0062:1, c: 2}}', '$.x.ab')"], "rows": [[1]]}
+{"ok": true, "columns": ["json_set('{x: {a\\u0062:1, c: 2}}', '$.x.ab', 5)"], "rows": [["{\"x\":{\"a\\u0062\":5,\"c\":2}}"]]}
+{"ok": true, "columns": ["jsonb('{a\\u0062:1}')"], "rows": [[{"blob": "ac78615c75303036321331"}]]}
+{"ok": true, "columns": ["key", "value", "fullkey"], "rows": [["ab", 1, "$.\"a\\u0062\""]]}
+{"ok": true, "columns": ["json_valid('{a\\u0062:1}', 1)", "json_valid('{a\\u0062:1}', 2)", "json_valid('{a\\u0062:1}', 4)"], "rows": [[0, 1, 0]]}
+{"ok": true, "columns": ["json_error_position('{a\\u006:1}')", "json_error_position('{a\\u0062 1}')"], "rows": [[3, 10]]}
+{"ok": true, "columns": ["json_patch('{a\\u0062:1}', '{\"ab\": 2}')"], "rows": [["{\"a\\u0062\":2}"]]}
+{"ok": true, "columns": ["json_group_object(key, value)"], "rows": [["{\"ab\":1}"]]}
+{"ok": true, "columns": ["json_remove('{a\\u0062:1, z:2}', '$.ab')"], "rows": [["{\"z\":2}"]]}

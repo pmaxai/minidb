@@ -10,3 +10,10 @@
 {"ok": true, "changes": 2}
 {"ok": true, "columns": ["count(*)", "sum(d = 'twice')"], "rows": [[69, 0]]}
 {"ok": true, "columns": ["integrity_check"], "rows": [["ok"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["a", "b", "c"], "rows": [[5, "x", 5], [6, "y", 6], [6, "x", 6]]}
+{"ok": true, "columns": ["a", "b", "c"], "rows": [[5, "x", 5], [6, "x", 6], [6, "y", 6]]}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["a", "b", "c"], "rows": [[8, "y", 6], [10, "x", 6], [11, "x", 5]]}
+{"ok": true, "columns": ["integrity_check"], "rows": [["ok"]]}

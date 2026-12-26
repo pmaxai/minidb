@@ -14,7 +14,7 @@
  * with `column op number` terms walks only the rows those terms do not
  * reject (found in contiguous column copies when the scan starts, after
  * the other access decisions); WHERE still runs on each row. */
-enum { CC_MIN_ROWS = 2048, CC_TERMS = 8 };
+enum { CC_MIN_ROWS = ROWS_FROM(2048), CC_TERMS = 8 };
 
 typedef struct LikeTerm {
     int col;
@@ -56,7 +56,7 @@ static bool like_term(EvalCtx *ctx, const Expr *w, const Table *t, LikeTerm *x) 
 
 /* Fewer rows than this found by an index or a range of rowids are tested as
  * they are. */
-enum { CC_FEW = 512 };
+enum { CC_FEW = ROWS_FROM(512) };
 
 void scan_cc_prepare(Scan *sc, const Table *t, const Expr *where) {
     if (!where || t->rows.len < CC_MIN_ROWS || !colcache_on()) return;

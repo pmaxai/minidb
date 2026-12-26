@@ -10,6 +10,15 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+/* So many rows make something worth its while. tools/few_rows.sh builds with
+ * these numbers small: then the tests' tables of a few rows go through what
+ * is done for larger ones, too. */
+#ifdef FROM_FEW_ROWS
+#define ROWS_FROM(n) ((n) < 4 ? (n) : 4)
+#else
+#define ROWS_FROM(n) (n)
+#endif
+
 _Noreturn void die(const char *msg);
 void *xmalloc(size_t n);
 /* Ascending (one that is sorted already costs next to nothing). */

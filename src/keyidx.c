@@ -123,7 +123,7 @@ void keyidx_free(KeyIdx *ki) {
     hm_free(&ki->map);
 }
 
-enum { KEYIDX_MIN_ROWS = 64 }; /* (smaller tables: a scan is as fast) */
+enum { KEYIDX_MIN_ROWS = ROWS_FROM(64) }; /* (smaller tables: a scan is as fast) */
 
 /* The rows after the first ki->nrows into ki. */
 static void index_rows(const Table *t, const TableKey *key, KeyIdx *ki) {

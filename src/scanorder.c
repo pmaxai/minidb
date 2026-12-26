@@ -118,7 +118,7 @@ static bool keys_soon(const Scan *sc, const Table *t, const Expr *w, const int *
 bool scan_first_keys(Scan *sc, const Expr *const *cols, int n, bool desc, int64_t keys, const Expr *where) {
     if (sc->sl->n != 1 || n < 1 || keys < 1 || sc->done || sc->failed || sc->covering || sc->reverse) return false;
     Table *t = sc->sl->src[0].t;
-    if (t->stream || t->gen || t->origin || t->rows.len < 1024) return false;
+    if (t->stream || t->gen || t->origin || t->rows.len < ROWS_FROM(1024)) return false;
     int *c = arena_alloc(sc->ctx->arena, sizeof(int) * (size_t)n);
     for (int i = 0; i < n; i++) {
         const Expr *e = cols[i];

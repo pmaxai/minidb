@@ -231,7 +231,7 @@ static Table *in_index_table(EvalCtx *ctx, const Expr *e) {
     Table *t = only_table(ctx, sub);
     if (!sub->xstate) {
         sub->xstate = -1;
-        if (!t || t->rows.len < 1024 || (!sub->ran && !check_unrun(ctx, (Expr *)e))) return NULL;
+        if (!t || t->rows.len < ROWS_FROM(1024) || (!sub->ran && !check_unrun(ctx, (Expr *)e))) return NULL;
         const Expr *col = sub->res0;
         if (!col || col->kind != EX_COLUMN || col->depth || in_select_coll(e) != COLL_BINARY || narrow_converts(e->a, col->aff)) return NULL;
         if (col->col >= 0 && col->col != t->ipk && !colidx_of(t, col->col)) return NULL;

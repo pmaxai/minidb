@@ -24,7 +24,7 @@ struct RangeLevel {
     size_t cap;
 };
 
-enum { MOST = 8, INDEX_MIN = 256 };
+enum { MOST = 8, INDEX_MIN = ROWS_FROM(256) };
 
 typedef struct Finding {
     const Scan *sc;
@@ -73,7 +73,7 @@ static void find(Finding *f, const Expr *w) {
 
 RangeLevel *range_level_find(Scan *sc, int k, const Expr *where) {
     Table *t = sc->sl->src[k].t;
-    if (t->gen || t->stream || t->rows.len < 16) return NULL;
+    if (t->gen || t->stream || t->rows.len < ROWS_FROM(16)) return NULL;
     Finding f = {.sc = sc, .k = k};
     for (int j = 1; j < sc->sl->n; j++) find(&f, access_cond(sc, where, k, j));
     find(&f, access_cond(sc, where, k, 0));

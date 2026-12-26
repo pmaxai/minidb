@@ -243,7 +243,7 @@ static bool scan_to_end(Scan *sc, const Select *s, Expr *const *calls, const Agg
     if (kinds[0] == AGG_MAX && (bare || x->coll) && x->kind == EX_COLUMN && !x->depth && goes_down(t, x->col)) return false;
     if (x->kind != EX_COLUMN || x->depth != 0 || x->coll) { /* (an index on the expression, or with the collation) */
         const bool shows = bare || x->coll; /* (equal texts differ: 'b' and 'B') */
-        if (nagg > 1 || calls[0]->agg_filter || (t->rows.len < 64 && !shows) || !scan_order_index(sc, s->where, &x, 1, shows)) return false;
+        if (nagg > 1 || calls[0]->agg_filter || (t->rows.len < ROWS_FROM(64) && !shows) || !scan_order_index(sc, s->where, &x, 1, shows)) return false;
         if (kinds[0] == AGG_MAX) scan_reverse(sc);
         return true;
     }
@@ -251,7 +251,7 @@ static bool scan_to_end(Scan *sc, const Select *s, Expr *const *calls, const Agg
         const Expr *y = calls[i]->nargs == 1 ? calls[i]->args[0] : NULL;
         if (kinds[i] != kinds[0] || calls[i]->agg_filter || !y || y->kind != EX_COLUMN || y->col != x->col || y->depth != 0) return false;
     }
-    if (t->stream || t->gen || t->origin || (t->rows.len < 64 && !bare)) return false;
+    if (t->stream || t->gen || t->origin || (t->rows.len < ROWS_FROM(64) && !bare)) return false;
     const bool rowid = x->col == -1 || x->col == t->ipk;
     if (!sc->narrowed && s->where) { /* (an index that finds the rows, too) */
         sc->only_used = true;

@@ -8,7 +8,7 @@
 
 #include <string.h>
 
-enum { TERMS = 32, MORE = 16, BIG_ROWS = 2048 };
+enum { TERMS = 32, MORE = 16, BIG_ROWS = ROWS_FROM(2048) };
 
 /* ---- the conditions one by one ---- */
 

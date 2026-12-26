@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-25 22:36 UTC
+Updated: 2026-12-26 00:08 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (22:36 UTC 25 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (00:08 UTC 26 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,12 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 00:08 UTC (26 Dec) tools/few_rows.sh, new: the tests, around probes and gate probes on programs
+  that do from 4 rows on what others do from hundreds or thousands (`ROWS_FROM(n)`, util.h): what
+  would go wrong in large tables alone shows in the tests' small ones (3 seeds, 0 differ now). Wrong
+  answers fixed: `a IN (SELECT textcolumn …)` over 2048 rows or more of a recursion or subquery whose a
+  is an expression found nothing; INSERT … ON CONFLICT DO UPDATE of several rows that sets a key column of
+  a WITHOUT ROWID table changed the wrong rows; JSON5 names with \uXXXX were "malformed JSON".
 - 22:36 UTC (25 Dec) speed: pages of groups and different rows, many groups, set operations,
   bulk changes (300,000 rows, before -> after): SELECT DISTINCT a, b … LIMIT 5 44 -> 0.04 ms;
   GROUP BY note ORDER BY note LIMIT 5 120 -> 3 (src/topkeys.c: only rows with the k best keys);

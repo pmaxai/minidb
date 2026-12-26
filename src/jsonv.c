@@ -359,16 +359,37 @@ static Jv *parse_number(JP *p) {
 
 static Jv *parse_value(JP *p);
 
+/* \uXXXX at i (a part of a name without quotes, too). */
+static bool escape_at(const JP *p, size_t i) {
+    if (i + 6 > p->n || p->s[i] != '\\' || p->s[i + 1] != 'u') return false;
+    for (size_t k = 2; k < 6; k++) {
+        if (hexv(p->s[i + k]) < 0) return false;
+    }
+    return true;
+}
+
 static Jv *parse_key(JP *p) {
     if (p->i >= p->n) return NULL;
     char c = p->s[p->i];
     if (c == '"' || c == '\'') return parse_string(p);
     /* JSON5: an identifier */
     size_t st = p->i;
-    if ((unsigned char)c < 0x80 && !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$')) {
+    if ((unsigned char)c < 0x80 && !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$') && !escape_at(p, st)) {
         return NULL;
     }
-    while (p->i < p->n && ident_char((unsigned char)p->s[p->i])) p->i++;
+    while (p->i < p->n) {
+        const size_t at = p->i;
+        if ((unsigned char)p->s[at] >= 0x80) { /* (white space of more than a byte ends the name) */
+            ws(p);
+            if (p->i > at) {
+                p->i = at;
+                break;
+            }
+        }
+        if (escape_at(p, at)) p->i += 6;
+        else if (ident_char((unsigned char)p->s[at])) p->i++;
+        else break;
+    }
     p->json5 = true;
     Jv *v = jv_new(p->a, JV_TEXT);
     v->s = p->s + st;
