@@ -1770,6 +1770,14 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 03:15 UTC (26 Dec) wrong answers fixed, found by the gate's random seeds: in a file, count(*) with
+  equalities on three columns of one index (`a = 1 AND b = 2 AND c = 1`) counted the rows of the first two
+  (tools/probe_cold_counts.py, new, finds it at once); EXISTS (… json_each(outer.j) x WHERE x.value =
+  outer.k) took the first row's array for all rows; OR REPLACE put a DEFAULT of another type into a STRICT
+  column; a trigger body or foreign key action that writes a generated column is an error at once.
+  Speed (300,000 rows): WHERE cust > qty * 100 12 -> 2.7 ms (conditions between columns and expressions on
+  the column copies, colexpr.c), (a, b) > (x, y) 18 -> 7, upsert of all rows 181 -> 97 (bound once),
+  percentiles 59 -> 27 (selection instead of a sort), replace() 29 -> 21, quiet errors no longer clear 1 KB.
 - 01:49 UTC (26 Dec) speed: correlated subqueries with bounds on a value, several equalities, or
   ORDER BY … LIMIT 1 are answered from one sort of the inner rows (src/subranges.c, new; 200,000 to 300,000
   rows, before -> after): sum of the last 30 days per row 193 s -> 0.24 s; count of rows with the same two

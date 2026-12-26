@@ -3,10 +3,12 @@
  * m.receiver). Each side finds its rows as a level with that condition alone
  * does (access.c); one that reads only tables before the level is true for
  * all of its rows or none, one that reads only this table for the same rows
- * each time. Every row comes once. Where SQLite does the same and the table
+ * each time; one that asks for a subquery's values (c.id IN (SELECT …)) finds
+ * the rows of each. Every row comes once. Where SQLite does the same and the table
  * is small (Scan.or_order), the rows come as there: side by side, those of
  * each in the order of its index; else in the order of the table. */
 #include "access_int.h"
+#include "narrow_int.h"
 #include "util.h"
 
 #include <string.h>
@@ -14,10 +16,11 @@
 enum { SIDES = 32, SMALL = ROWS_FROM(16), SHARE = 4 /* a side with more than every 4th row is not worth it */ };
 
 typedef struct Side {
-    enum { SIDE_FINDS, SIDE_ASKS, SIDE_LISTS } how;
+    enum { SIDE_FINDS, SIDE_ASKS, SIDE_LISTS, SIDE_VALUES } how;
     int group;            /* which of the OR's sides this is (part of): an IN list has several */
     const Expr *w;
-    LevelPath path;       /* SIDE_FINDS */
+    LevelPath path;       /* SIDE_FINDS, SIDE_VALUES: by one of them */
+    Expr *value;          /* SIDE_VALUES: … this */
     const uint32_t *own;  /* SIDE_LISTS: its nown rows, once made */
     size_t nown;
 } Side;
@@ -34,6 +37,22 @@ struct SidesLevel {
 
 static bool is(const Expr *e, OpKind op) { return e->kind == EX_BINARY && e->op == op; }
 
+/* own column IN (SELECT …), of the levels before or of no row: finds its
+ * rows as `own column = value` for each of the values. */
+static bool by_values(Scan *sc, int k, Side *s, const Expr *w) {
+    if (w->kind != EX_IN || !w->sub || w->negated || w->rown || w->coll || w->a->kind != EX_COLUMN || access_level_col(sc->sl, k, w->a) < 0) return false;
+    const uint32_t need = access_sub_reads(sc->sl, w->sub);
+    for (int i = 0; i < sc->sl->n; i++) {
+        if ((need >> i & 1) && (sc->lvl ? sc->lvl[i] >= sc->lvl[k] : i >= k)) return false;
+    }
+    Arena *a = sc->ctx->arena;
+    Expr *eq = arena_alloc(a, sizeof *eq);
+    s->value = arena_alloc(a, sizeof *s->value);
+    *s->value = (Expr){.kind = EX_LITERAL, .off = w->off, .end = w->end};
+    *eq = (Expr){.kind = EX_BINARY, .op = OP_EQ, .a = w->a, .b = s->value, .off = w->off, .end = w->end};
+    return level_path_for(sc, k, eq, &s->path);
+}
+
 static bool add_side(Scan *sc, int k, struct SidesLevel *o, const Expr *w) {
     if (o->n == SIDES) return false;
     Side *s = &o->at[o->n++];
@@ -43,6 +62,8 @@ static bool add_side(Scan *sc, int k, struct SidesLevel *o, const Expr *w) {
         s->how = SIDE_ASKS;
     } else if (level_path_for(sc, k, w, &s->path)) {
         s->how = SIDE_FINDS;
+    } else if (by_values(sc, k, s, w)) {
+        s->how = SIDE_VALUES;
     } else if (access_local_to(sc->sl, k, w) && early_plain(w)) {
         s->how = SIDE_LISTS;
     } else {
@@ -161,6 +182,40 @@ static void add_rows(Scan *sc, struct SidesLevel *o, const uint32_t *list, size_
     o->len += n;
 }
 
+/* The rows that p finds now; false: not known. */
+static bool add_found(Scan *sc, int k, struct SidesLevel *o, LevelPath *p) {
+    level_path_rows(sc, k, p);
+    if (p->mode == LM_ALL) return false;
+    if (p->mode == LM_LIST) add_rows(sc, o, p->list, 0, p->n);
+    else add_rows(sc, o, NULL, p->from, p->to - p->from);
+    return true;
+}
+
+/* … for each value of the subquery. One that reads no row has the same
+ * each time: its rows are kept. */
+static bool add_values_found(Scan *sc, int k, struct SidesLevel *o, Side *s) {
+    const Table *t = sc->sl->src[k].t;
+    const int col = access_level_col(sc->sl, k, s->w->a);
+    const size_t from = o->len;
+    Value *vals;
+    int n;
+    if (s->own) {
+        add_rows(sc, o, s->own, 0, s->nown);
+        return true;
+    }
+    if (!narrow_in_values(sc->ctx, s->w, col == t->ncols || col == t->ipk ? AFF_INTEGER : s->w->a->aff, narrow_lookups_max(t), true, &vals, &n)) return false;
+    for (int i = 0; i < n; i++) {
+        s->value->lit = vals[i];
+        if (!add_found(sc, k, o, &s->path)) return false;
+    }
+    if (s->w->sub->correlated) return true;
+    uint32_t *own = arena_alloc_raw(sc->ctx->arena, sizeof *own * (o->len - from + 1));
+    if (o->len > from) memcpy(own, o->rows + from, sizeof *own * (o->len - from));
+    s->own = own;
+    s->nown = o->len - from;
+    return true;
+}
+
 /* The rows from `from` on, a side's, as SQLite has them: without those that
  * it does not hold for (another one may find them) and those of the sides
  * before it, in the order of its index. */
@@ -221,12 +276,8 @@ bool sides_level_rows(Scan *sc, int k, struct SidesLevel *o, const uint32_t **li
                 return false;
             }
             add_rows(sc, o, s->own, 0, s->nown);
-        } else {
-            LevelPath *p = &s->path;
-            level_path_rows(sc, k, p);
-            if (p->mode == LM_ALL) return false;
-            if (p->mode == LM_LIST) add_rows(sc, o, p->list, 0, p->n);
-            else add_rows(sc, o, NULL, p->from, p->to - p->from);
+        } else if (!(s->how == SIDE_VALUES ? add_values_found(sc, k, o, s) : add_found(sc, k, o, &s->path))) {
+            return false;
         }
         if (o->order && (i + 1 == o->n || o->at[i + 1].group != s->group)) {
             in_its_order(sc, k, o, s, from);
@@ -244,7 +295,7 @@ void sides_level_note(const Scan *sc, int k, const struct SidesLevel *o, const c
     StrBuf how = {0};
     for (int i = 0; i < o->n && i < SHOWN; i++) {
         char one[400] = "a condition";
-        if (o->at[i].how == SIDE_FINDS) level_path_describe(sc, k, &o->at[i].path, one, sizeof one);
+        if (o->at[i].how == SIDE_FINDS || o->at[i].how == SIDE_VALUES) level_path_describe(sc, k, &o->at[i].path, one, sizeof one);
         else if (o->at[i].how == SIDE_LISTS) memcpy(one, "SCAN", sizeof "SCAN");
         sb_printf(&how, "%s%s", i ? ", " : "", one);
     }

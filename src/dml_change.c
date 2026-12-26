@@ -479,18 +479,18 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         for (size_t x = 0; x < n; x++) sel[order[x]] = true;
     } else {
         bool by_expr = false;
-        bool in_order = db->ret || u->conflict == OC_IGNORE || u->conflict == OC_FAIL;
+        bool in_order = u->conflict == OC_IGNORE || u->conflict == OC_FAIL;
         /* (which rows a subquery in SET sees changed, and whether two meet in a unique column) */
         for (int i = 0; i < u->n && t->rows.len < LARGE_TABLE_ROWS && !in_order; i++) in_order = expr_has_subquery(u->exprs[i]);
         in_order = in_order || (t->rows.len < LARGE_TABLE_ROWS && sets_unique(db, t, target, u->n));
         if (!match_rows(&ctx, &sl, u->where, in_order, sel, &n, &order, &key, &nkey, &by_expr) || !check_unrun(&ctx, u->where)) return false;
-        if (in_order && !by_expr) change_order(&ctx, &sl, u->where, u->exprs, u->n, order, n, &key, &nkey);
+        if (in_order && !by_expr) change_order(&ctx, &sl, u->where, order, n, &key, &nkey);
     }
     /* SQLite updates in its scan's order in one pass, but collects the
      * rowids first (and then goes in rowid order) when the scan's index
-     * holds a changed column, WHERE has a subquery, the rowid changes or
-     * OR REPLACE may delete rows */
-    bool two_pass = rowid_set || key_set || u->conflict == OC_REPLACE || (!u->from && expr_has_subquery(u->where));
+     * holds a changed column, WHERE has a subquery, the rowid changes,
+     * OR REPLACE may delete rows or there is a RETURNING */
+    bool two_pass = db->ret || rowid_set || key_set || u->conflict == OC_REPLACE || (!u->from && expr_has_subquery(u->where));
     for (size_t k = 0; t->conflicts && u->conflict == OC_NONE && k < t->keys.len; k++) {
         const TableKey *own = &t->keys.items[k]; /* (UNIQUE … ON CONFLICT REPLACE) */
         for (int i = 0; own->conflict == OC_REPLACE && i < u->n; i++) {

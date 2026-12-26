@@ -1,0 +1,24 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 200}
+{"ok": true, "changes": 1000}
+{"ok": true, "changes": 9}
+{"ok": true, "columns": ["id"], "rows": [[358], [675], [399], [257]]}
+{"ok": true, "columns": ["id"], "rows": [[358], [675], [399], [257]]}
+{"ok": true, "columns": ["id"], "rows": [[358], [675], [399], [257]]}
+{"ok": true, "columns": ["id", "(SELECT c.id FROM chunks c ORDER BY vec_distance_cosine(c.emb, q.emb) LIMIT 1)"], "rows": [[1, 362], [2, 784], [3, 917], [4, 414], [5, 358], [6, 660], [7, 981], [8, 181], [9, 80]]}
+{"ok": true, "columns": ["id", "(SELECT id FROM (SELECT c.id AS id, vec_distance_cosine(c.emb, q.emb) AS d FROM chunks c) ORDER BY d LIMIT 1)"], "rows": [[1, 362], [2, 784], [3, 917], [4, 414], [5, 358], [6, 660], [7, 981], [8, 181], [9, 80]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[1, 362], [1, 570], [2, 64], [2, 784], [3, 816], [3, 917], [4, 414], [4, 791], [5, 358], [5, 675], [6, 660], [6, 761], [7, 14], [7, 981], [8, 154], [8, 181], [9, 80], [9, 160]]}
+{"ok": true, "columns": ["id", "count(c.id)"], "rows": [[1, 5], [2, 5], [3, 0], [4, 0], [5, 0], [6, 0], [7, 0], [8, 0], [9, 0]]}
+{"ok": true, "columns": ["doc", "id"], "rows": [[72, 358], [136, 675], [80, 399], [52, 257]]}
+{"ok": true, "columns": ["doc", "id"], "rows": [[72, 358], [136, 675], [80, 399], [52, 257], [60, 298]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3000}
+{"ok": true, "columns": ["id", "v"], "rows": [[2229, null], [1220, null], [211, null], [2783, 1008]]}
+{"ok": true, "columns": ["id", "v"], "rows": [[1009, 0], [2018, 0], [244, 1], [1253, 1]]}
+{"ok": true, "columns": ["id", "v"], "rows": [[211, null], [1220, null], [2229, null], [1009, 0]]}
+{"ok": true, "columns": ["g", "id", "v"], "rows": [[5, 765, 1008], [14, 1774, 1008], [23, 2783, 1008], [1, 521, 1007], [10, 1530, 1007]]}
+{"ok": true, "columns": ["g", "id", "v"], "rows": [[29, 2229, null], [9, 1009, 0], [18, 2018, 0], [4, 244, 1], [13, 1253, 1], [22, 2262, 1]]}
+{"ok": true, "columns": ["id", "(SELECT max(z) FROM (SELECT a.v + d.id AS z FROM a WHERE a.g = d.id))", "(SELECT sum(k) FROM (SELECT d.id AS k FROM a WHERE a.g = d.id AND a.v < 100))"], "rows": [[1, 1008, 7], [2, 1007, 12], [3, 1006, 24], [4, 1005, 32]]}

@@ -93,7 +93,9 @@ def query(r, n):
         col = r.choice(["t.a", "u.x", "t.c"])
         ids, tail = "%s, count(*)" % col, " GROUP BY " + col
     elif k < 0.35:
-        tail = " ORDER BY " + r.choice(["t.a", "u.y", "t.b DESC", "u.id DESC", "t.c, u.x"])
+        tail = " ORDER BY " + r.choice(["t.a", "u.y", "t.b DESC", "u.id DESC", "t.c, u.x", "t.b NULLS LAST", "u.y DESC NULLS FIRST", "u.x NULLS FIRST, t.b DESC NULLS LAST"])
+        if r.random() < 0.3:
+            tail += " LIMIT %d" % r.randint(1, 20)
     elif k < 0.45:
         tail = " LIMIT %d" % r.randint(1, 9)
     elif k < 0.5:
@@ -104,8 +106,10 @@ def query(r, n):
 def setup(r):
     n = r.choice([20, 60, 200])
     m = {t: r.choice([n, n, max(5, n // 5)]) for t in TABLES}
-    rows = {"t": lambda i: "(%d, %d, %d, 'c%d', %d)" % (i, r.randint(0, 9), r.randint(0, 30), r.randint(0, 12), r.randint(1, n)),
-            "u": lambda i: "(%d, %d, %d, 'c%d')" % (i, r.randint(0, 9), r.randint(0, 30), r.randint(0, 12))}
+    nulls = r.choice([0, 0, 0.05])
+    some = lambda v: "NULL" if r.random() < nulls else str(v)
+    rows = {"t": lambda i: "(%d, %s, %s, 'c%d', %d)" % (i, some(r.randint(0, 9)), some(r.randint(0, 30)), r.randint(0, 12), r.randint(1, n)),
+            "u": lambda i: "(%d, %s, %s, 'c%d')" % (i, some(r.randint(0, 9)), some(r.randint(0, 30)), r.randint(0, 12))}
     rows["v"] = rows["u"]
     load = ["CREATE TABLE %s (%s)" % x for x in TABLES.items()]
     load += ["INSERT INTO %s VALUES %s" % (t, ", ".join(rows[t](i) for i in range(1, m[t] + 1))) for t in TABLES]

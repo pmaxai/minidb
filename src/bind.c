@@ -324,6 +324,15 @@ static bool bind_column(Expr *e, const BindScope *sc, DbError *err) {
     return false;
 }
 
+bool bind_find_outer(const EvalCtx *o, Expr *e, int *depth, int *k, int *c) {
+    DbError scratch = {0};
+    for (*depth = 1; o; o = o->parent, ++*depth) {
+        const int r = o->scope ? lookup(o->scope, e, k, c, &scratch) : 0;
+        if (r) return r > 0;
+    }
+    return false;
+}
+
 static bool no_such_window(const char *name, uint32_t off, DbError *err) {
     db_error(err, "syntax_error", off, "no such window: %s", name);
     db_error_hint(err, "define it after HAVING: WINDOW %s AS (PARTITION BY … ORDER BY …)", name);

@@ -454,7 +454,7 @@ static Table *open_item(Db *db, FromItem *it, EvalCtx *ctx) {
 bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
     Arena *a = ctx->arena;
     memset(sl, 0, sizeof *sl);
-    fold_from(db, s, a);
+    fold_from(db, s, a, ctx->parent);
     sl->n = s->nfrom;
     sl->src = arena_alloc(a, sizeof(Source) * (size_t)(s->nfrom + 1));
     for (int k = 0; k < s->nfrom; k++) {

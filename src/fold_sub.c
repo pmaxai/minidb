@@ -173,7 +173,7 @@ typedef struct Placing {
 
 static bool shift_one(void *ud, Expr **at) {
     Expr *e = *at;
-    if (e->star) e->star_src += ((const Placing *)ud)->by;
+    if (e->star && !e->star_out) e->star_src += ((const Placing *)ud)->by;
     if (e->sub) each(e->sub, true, shift_one, ud);
     return below(e, shift_one, ud);
 }
@@ -187,7 +187,7 @@ static bool place_one(void *ud, Expr **at) {
     Expr *e = *at;
     e->off = p->off;
     e->end = p->end;
-    if (e->star) e->star_depth = p->depth;
+    if (e->star) e->star_depth = p->depth + e->star_out;
     if (e->sub) {
         p->depth++;
         each(e->sub, true, place_one, p);
@@ -199,6 +199,15 @@ static bool place_one(void *ud, Expr **at) {
 void fold_placed(Expr *e, uint32_t off, uint32_t end, int depth) {
     if (e) place_one(&(Placing){off, end, depth, 0}, &e);
 }
+
+static bool out_one(void *ud, Expr **at) {
+    Expr *e = *at;
+    if (e->star) e->star_out += *(const int *)ud;
+    if (e->sub) each(e->sub, true, out_one, ud);
+    return below(e, out_one, ud);
+}
+
+void fold_outwards(Expr *e, int depth) { out_one(&depth, &e); }
 
 /* ---- who reads them ---- */
 

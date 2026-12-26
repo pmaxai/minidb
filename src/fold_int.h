@@ -12,6 +12,7 @@ typedef struct Fold {
     Db *db;
     Arena *a;
     int nodes; /* expressions copied so far */
+    const EvalCtx *outer; /* the query around the one that things are folded into (NULL: none, or that is not looked at) */
 } Fold;
 
 /* What a FROM item names: a table, or a query to fold (with the names a
@@ -46,6 +47,9 @@ Expr *fold_take_sub(const SubTaking *t, const Expr *e);
 void fold_shift(Expr *e, int by);
 /* e stands at off now, in a query `depth` levels inside. */
 void fold_placed(Expr *e, uint32_t off, uint32_t end, int depth);
+/* The numbered columns in e are those of a query `depth` levels out from
+ * the one it is folded into. */
+void fold_outwards(Expr *e, int depth);
 bool fold_has_sub(Expr *e);
 /* Does WHERE or an ON of s name one of the columns with a subquery in it? */
 bool fold_subs_named(const Select *s, Expr *where, const char *table, const char **names, Expr *const *cols, int ncols);

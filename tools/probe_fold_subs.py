@@ -2,7 +2,8 @@
 """Views, WITH tables and FROM subqueries whose columns or WHERE hold
 subqueries (fold_sub.c), against sqlite3: counts and lookups per row,
 EXISTS, IN (SELECT …), subqueries in them, names with and without a table,
-the same names inside and outside; read alone, joined, one from another,
+the same names inside and outside, FROM subqueries that read columns of the
+query around theirs; read alone, joined, one from another,
 in WHERE, ORDER BY, GROUP BY, aggregates, windows, UPDATE and DELETE.
 
   tools/probe_fold_subs.py [--bin ./minidb] [--rounds N] [--queries N] [--rows N] [--seed N]
@@ -22,6 +23,19 @@ SCHEMA = ["CREATE TABLE a (id INTEGER PRIMARY KEY, k INT, name TEXT, x)",
 INDEXES = ["CREATE INDEX b_aid ON b (aid)", "CREATE INDEX b_k ON b (k, v)", "CREATE INDEX c_b ON c (bid)", "CREATE INDEX a_k ON a (k)"]
 
 
+# FROM subqueries that read the row around the query that they are in
+OUTER = ["(SELECT max(v) FROM (SELECT v FROM b WHERE aid = p.id))", "(SELECT max(t.z) FROM (SELECT v + p.k AS z, k FROM b) t WHERE t.k = 3)",
+         "(SELECT z FROM (SELECT v AS z, b.id AS bid FROM b WHERE b.aid = p.id) ORDER BY z DESC, bid LIMIT 1)", "(SELECT count(*) FROM (SELECT b.k AS k, name FROM b WHERE b.v > p.k) t WHERE t.k = p.k)",
+         "(SELECT sum(k) FROM (SELECT p.k AS k FROM b WHERE aid = p.id))", "(SELECT count(y) FROM (SELECT x AS y FROM b))", "(SELECT group_concat(q, ',') FROM (SELECT p.name || b.v AS q FROM b WHERE aid = p.id ORDER BY b.id))",
+         "EXISTS (SELECT 1 FROM (SELECT aid AS z, v FROM b WHERE v > p.k) t WHERE t.z = p.id)", "p.k IN (SELECT z FROM (SELECT k + p.id AS z FROM b) WHERE z < 9)",
+         "(SELECT count(*) FROM (SELECT aid, k FROM b WHERE v > p.k) t LEFT JOIN (SELECT bid, p.k AS pk FROM c) u ON u.bid = t.aid WHERE u.pk IS NULL)",
+         "(SELECT min(t.name) FROM (SELECT * FROM b WHERE aid = p.id) t JOIN (SELECT p.k AS k, id FROM a WHERE a.k = p.k) s ON s.k = t.k)",
+         "(SELECT max(n) FROM (SELECT (SELECT count(*) FROM c WHERE c.bid = b.id AND c.v > p.k) AS n FROM b WHERE b.aid = p.id))",
+         "(SELECT m FROM (SELECT max(v) AS m FROM b WHERE aid = p.id))", "(SELECT count(*) FROM (SELECT DISTINCT k FROM b WHERE aid = p.id))",
+         "(SELECT max(n) FROM (SELECT p.id AS n, p.k AS k, v FROM b) t WHERE t.k = p.k AND t.v > t.n)", "(SELECT sum(w) FROM (SELECT z + p.k AS w FROM (SELECT v + p.id AS z, aid FROM b) WHERE aid = p.k))",
+         "(SELECT count(*) FROM (SELECT * FROM (SELECT * FROM b WHERE k = p.k) WHERE aid > p.id))", "(SELECT p.k + max(id) FROM (SELECT id, p.name AS name FROM b) t WHERE t.name = 'n3')"]
+
+
 def value(r):
     """A result column or condition with a subquery; the folded query reads a as p."""
     return r.choice([
@@ -32,7 +46,7 @@ def value(r):
         "(SELECT count(*) FROM b JOIN c ON c.bid = b.id WHERE aid = p.id)", "(SELECT count(*) FROM b WHERE aid = p.id AND EXISTS (SELECT 1 FROM c WHERE bid = b.id AND c.v > p.k))",
         "(SELECT count(*) FROM b WHERE b.name = x)", "(SELECT min(name) FROM b WHERE k = p.k)", "(SELECT max(b.v) - p.k FROM b WHERE b.aid = p.id GROUP BY b.k ORDER BY b.k LIMIT 1)",
         "CASE WHEN p.k > 3 THEN (SELECT count(*) FROM c WHERE bid = p.id) ELSE -1 END", "(SELECT group_concat(v) FROM (SELECT v FROM b WHERE aid = p.id ORDER BY v))", "(SELECT count(DISTINCT k) FROM b WHERE aid IN (p.id, p.k))",
-        "(SELECT v FROM c WHERE code = 'c' || p.id)", "(SELECT json_group_array(v) FROM b WHERE aid = p.id AND v IS NOT NULL)", "(SELECT n FROM (SELECT count(*) AS n FROM b))", "(SELECT p.k + 1)"])
+        "(SELECT v FROM c WHERE code = 'c' || p.id)", "(SELECT json_group_array(v) FROM b WHERE aid = p.id AND v IS NOT NULL)", "(SELECT n FROM (SELECT count(*) AS n FROM b))", "(SELECT p.k + 1)"] + OUTER)
 
 
 def source(r, name, depth=0):

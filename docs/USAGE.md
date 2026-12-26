@@ -538,7 +538,11 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   `ORDER BY … LIMIT 10` does, through an index, a vector index (`OVER
   (ORDER BY vec_distance_cosine(…))`) or the posting lists; with
   `PARTITION BY`, `WHERE rn <= n` keeps the first n rows of each partition
-  in one pass. The nearest rows for each row of another table (`SELECT … FROM
+  in one pass; if the query around it wants only the first of those by the
+  same value (the best chunk of each of the ten nearest documents: `… OVER
+  (PARTITION BY doc ORDER BY d) AS rn …) WHERE rn = 1 ORDER BY d LIMIT 10`),
+  it reads the first rows of all, more of them if they are not enough. The
+  nearest rows for each row of another table (`SELECT … FROM
   (SELECT a.id, b.title, row_number() OVER (PARTITION BY a.id ORDER BY
   vec_distance_cosine(a.emb, b.emb)) AS rn FROM chunks a JOIN chunks b ON b.id
   <> a.id) WHERE rn <= 3`) are found by a search per row, not from the
@@ -625,9 +629,11 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   or more constants, test each row against a hash set of the values
   (built once per statement, converted as the comparison converts them),
   instead of comparing with every value.
-- Not yet: `IN (SELECT …)` index lookups, `IN` lists on inner join
-  levels (the outermost table of a join uses them), `OR` terms, mixed
-  ASC/DESC index order.
+- A join by the values of a subquery looks each of them up: the three
+  nearest chunks of every query are `FROM queries q JOIN chunks c ON c.id IN
+  (SELECT b.id FROM chunks b ORDER BY vec_distance_cosine(b.emb, q.emb) LIMIT
+  3)`: one search per query.
+- Not yet: mixed ASC/DESC index order.
 
 `EXPLAIN QUERY PLAN SELECT …` shows which of these paths a query took. The
 query runs (its rows are thrown away) and each decision is listed once, in

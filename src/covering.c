@@ -253,19 +253,12 @@ static void mark_columns(const Expr *e, bool *used, int ncols) {
     for (int i = 0; i < e->nargs; i++) mark_columns(e->args[i], used, ncols);
 }
 
-void change_order(EvalCtx *ctx, const SourceList *sl, const Expr *where, Expr *const *set, int nset, size_t *pos, size_t n, const int **key, int *nkey) {
+void change_order(EvalCtx *ctx, const SourceList *sl, const Expr *where, size_t *pos, size_t n, const int **key, int *nkey) {
     const Table *t = sl->src[0].t;
     if (n < 2 || t->rows.len > SMALL) return;
     Source src = sl->src[0];
     src.used = arena_alloc(ctx->arena, (size_t)t->ncols + 1);
-    mark_columns(where, src.used, t->ncols);
-    DbError *err = ctx->err, scratch = {0}; /* (the UPDATE finds it, too) */
-    ctx->err = &scratch;
-    for (int i = 0; i < nset; i++) {
-        check_unrun(ctx, set[i]);
-        mark_columns(set[i], src.used, t->ncols);
-    }
-    ctx->err = err;
+    mark_columns(where, src.used, t->ncols); /* (SQLite does not count what SET reads) */
     const SourceList one = {&src, 1, sl->width};
     static const FromItem none;
     Scan sc;

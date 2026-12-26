@@ -30,7 +30,7 @@ static bool inner(const Pinning *p, int m) {
     return true;
 }
 
-/* The rowid that WHERE fixes for source m, a constant. */
+/* The rowid that w fixes for source m, a constant. */
 static bool fixed_rowid(const Pinning *p, int m, const Expr *w, int64_t *id) {
     if (!w) return false;
     if (w->kind == EX_BINARY && w->op == OP_AND) return fixed_rowid(p, m, w->a, id) || fixed_rowid(p, m, w->b, id);
@@ -44,6 +44,15 @@ static bool fixed_rowid(const Pinning *p, int m, const Expr *w, int64_t *id) {
         if (!eval_quiet(p->ctx, k, &v) || v.type != VT_INT) return false;
         *id = v.u.i;
         return true;
+    }
+    return false;
+}
+
+/* … WHERE or the ON of an inner join. */
+static bool fixed_id(const Pinning *p, int m, int64_t *id) {
+    if (fixed_rowid(p, m, p->s->where, id)) return true;
+    for (int k = 1; k < p->s->nfrom; k++) {
+        if (p->s->from[k].join != JOIN_LEFT && fixed_rowid(p, m, p->s->from[k].on, id)) return true;
     }
     return false;
 }
@@ -68,7 +77,7 @@ static bool on_value(void *ud, int64_t rowid, const uint8_t *data, uint32_t len)
 static bool file_value(const Pinning *p, int m, int col, Value *v) {
     const Table *t = p->sl->src[m].t->origin;
     int64_t id;
-    if (t->fts || !inner(p, m) || !fixed_rowid(p, m, p->s->where, &id)) return false;
+    if (t->fts || !inner(p, m) || !fixed_id(p, m, &id)) return false;
     FileValue f = {p->ctx->arena, col, v_null()};
     if (!bt_get(((Db *)p->ctx->db)->pager, t->root, id, on_value, &f)) return false;
     *v = f.v;
@@ -81,7 +90,7 @@ static const Row *only_row(const Pinning *p, int m) {
     if (t->origin || t->stream || t->gen || t->unsorted || !inner(p, m)) return NULL;
     if (t->rows.len == 1) return t->rows.items[0];
     int64_t id;
-    if (!t->rows.len || t->auto_index || !fixed_rowid(p, m, p->s->where, &id)) return NULL;
+    if (!t->rows.len || t->auto_index || !fixed_id(p, m, &id)) return NULL;
     size_t lo = 0, hi = t->rows.len;
     while (lo < hi) {
         const size_t mid = lo + (hi - lo) / 2;
@@ -179,9 +188,11 @@ static void pin_in(const Pinning *p, Expr *e) {
     for (int i = 0; i < e->win->norder; i++) pin_in(p, e->win->order[i].e);
 }
 
+/* … a distance to something else than a constant. (Whether the query is
+ * correlated is not known before its first run.) */
 static bool has_distance(const Expr *e) {
     if (!e || e->konst) return false;
-    if (e->kind == EX_FUNC && e->nargs == 2 && e->fdef && strncmp(e->fdef->name, "vec_distance_", 13) == 0) return true;
+    if (e->kind == EX_FUNC && e->nargs == 2 && e->fdef && strncmp(e->fdef->name, "vec_distance_", 13) == 0) return !e->args[0]->konst && !e->args[1]->konst;
     if (has_distance(e->a) || has_distance(e->b) || has_distance(e->c)) return true;
     for (int i = 0; i < e->nargs; i++) {
         if (has_distance(e->args[i])) return true;
@@ -196,7 +207,7 @@ static bool has_distance(const Expr *e) {
 }
 
 bool may_pin(const Select *s, const SourceList *sl, const ResultCol *rcs, int ncols) {
-    if ((!s->subs && !s->correlated && sl->n < 2) || !sl->n) return false;
+    if (!sl->n) return false;
     bool any = has_distance(s->where);
     for (int i = 0; i < ncols && !any; i++) any = has_distance(rcs[i].e);
     for (int i = 0; i < s->norder && !any; i++) any = has_distance(s->order[i].e);
@@ -204,7 +215,7 @@ bool may_pin(const Select *s, const SourceList *sl, const ResultCol *rcs, int nc
 }
 
 void pin_vectors(EvalCtx *ctx, const SourceList *sl, const Select *s, const ResultCol *rcs, int ncols, Pins *pins) {
-    if ((!s->subs && !s->correlated && sl->n < 2) || ((const Db *)ctx->db)->dry || !sl->n) return;
+    if (((const Db *)ctx->db)->dry || !sl->n) return;
     const Pinning p = {ctx, sl, s, pins};
     for (int i = 0; i < ncols; i++) pin_in(&p, rcs[i].e);
     pin_in(&p, s->where);

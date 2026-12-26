@@ -351,6 +351,7 @@ bool ready_kind(Select *s, EvalCtx *ctx, ReadySelect *r) {
     const BindScope base = {r->sl, NULL, 0, ctx->parent, s};
     const bool ok = resolve_order(s, &base, r->rcs, r->ncols, r->ref, ctx->err);
     if (ok) {
+        r->pins = may_pin(s, r->sl, r->rcs, r->ncols); /* (the functions in ORDER BY are known now) */
         drop_repeated(s, r);
         drop_fixed(s, r);
         if (s->order_idle && !r->wins.len) s->norder = 0;

@@ -26,6 +26,8 @@ bool narrow_converted(EvalCtx *ctx, const Expr *k, int aff, Value *v);
  * comparison converts them, NULLs left out; false also when a subquery
  * gives more than max of them. */
 bool narrow_in_list(EvalCtx *ctx, const Expr *w, int caff, size_t max, Value **vals, int *n);
+/* … each: also of a subquery that reads the current row. */
+bool narrow_in_values(EvalCtx *ctx, const Expr *w, int caff, size_t max, bool each, Value **vals, int *n);
 /* Lookups beat a scan for at most this many values of a subquery. */
 size_t narrow_lookups_max(const Table *t);
 /* The rowids of an IN list on the rowid, sorted, each once. */

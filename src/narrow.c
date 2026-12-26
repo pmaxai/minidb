@@ -213,7 +213,8 @@ static const Expr *in_term(const Expr *w, const Table *t) {
     return w;
 }
 
-/* The values of the IN term w on a column of affinity caff, as the
+/* (each: a subquery that depends on the row runs for the current one.)
+ * The values of the IN term w on a column of affinity caff, as the
  * comparison converts them, NULLs left out: a list's take the column's
  * affinity (they have none); a subquery (not one that depends on the row:
  * a dry run binds it first, as check_unrun) runs once for the statement
@@ -221,7 +222,7 @@ static const Expr *in_term(const Expr *w, const Table *t) {
  * when the comparison would convert the column's side, the values are not
  * to be had now (the WHERE reports errors), or a subquery gives more than
  * max of them (lookups would cost more than a scan). */
-bool narrow_in_list(EvalCtx *ctx, const Expr *w, int caff, size_t max, Value **vals, int *n) {
+bool narrow_in_values(EvalCtx *ctx, const Expr *w, int caff, size_t max, bool each, Value **vals, int *n) {
     DbError *saved = ctx->err, scratch = {0};
     ctx->err = &scratch;
     const Value *src = NULL;
@@ -230,7 +231,7 @@ bool narrow_in_list(EvalCtx *ctx, const Expr *w, int caff, size_t max, Value **v
     bool ok = true;
     if (w->sub) {
         Select *sub = w->sub;
-        ok = ctx->subquery && (sub->ran || check_unrun(ctx, (Expr *)w)) && !sub->correlated &&
+        ok = ctx->subquery && (sub->ran || check_unrun(ctx, (Expr *)w)) && (each || !sub->correlated) &&
              ctx->subquery(ctx, w, 0, &src, &m) && m <= max && m < INT32_MAX;
         const Expr *r0 = ok ? sub->res0 : NULL;
         if (r0 && r0->kind == EX_SUBQUERY) ok = false; /* (its affinity is another query's) */
@@ -254,6 +255,8 @@ bool narrow_in_list(EvalCtx *ctx, const Expr *w, int caff, size_t max, Value **v
     *n = o;
     return true;
 }
+
+bool narrow_in_list(EvalCtx *ctx, const Expr *w, int caff, size_t max, Value **vals, int *n) { return narrow_in_values(ctx, w, caff, max, false, vals, n); }
 
 bool narrow_rowids(EvalCtx *ctx, const Expr *w, size_t max, int64_t **ids, int *n) {
     Value *vals;

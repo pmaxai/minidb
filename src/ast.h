@@ -104,6 +104,7 @@ struct Expr {
     int depth;             /* EX_COLUMN: 0 = own query, d = d queries out */
     int star, star_src;    /* EX_COLUMN from a * or a folded subquery (fold.c): 1 + the column's number (-1: the rowid) and its place in FROM (else 0) */
     int star_depth;        /* … of the query so many levels out */
+    int star_out;          /* … where that one is so many out from the query that a subquery was folded into (0: that one itself) */
     const char *as;        /* it stands for this column of a folded subquery (its name in the result), else NULL */
     /* Row values (parser): on EX_ROWCMP, EX_IN, EX_BETWEEN and EX_CASE the
      * size of the row values compared (operands may then be EX_ROW, or row
@@ -339,7 +340,9 @@ typedef struct Select {
     bool subs;             /* its expressions have subqueries in them (set when they bind) */
     bool pushed;           /* push_into has told it what the query reading it wants: conditions, a LIMIT, and */
     const Expr *rn;        /* only rows whose result rn, a row_number() or rank(), is … */
-    int64_t rn_most;       /* … at most this (0: all) */
+    int64_t rn_most;       /* … at most this (0: all); */
+    int64_t rn_lead;       /* … of these the first so many (0: all) in the order `lead` of one of its results */
+    struct OrderTerm *lead;
     bool near_all;         /* correlated: the last run's min(distance) had so few rows that all were looked at (group.c) */
     const struct Expr *res0; /* first result column as last run (bound;
                               its affinity is a scalar subquery's), or NULL */

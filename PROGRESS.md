@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-26 09:58 UTC
+Updated: 2026-12-26 10:54 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (09:58 UTC 26 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (10:54 UTC 26 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,7 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 10:54 UTC (26 Dec) Search, all ways to write it (new tools/probe_vec_forms.py, in the gate: 51 forms, same rows, none slower than 12 times the plain one): with the distance only in ORDER BY, a query vector from a joined row, a WITH table, a subquery or an enclosing query was not put in as a constant, so all distances were computed (40,000 x 32: 3.8 -> 0.14 ms; one search per row of another table 122 -> 1.4 ms for 50); also through CROSS JOIN and `ON q.id = 5`; the best chunk of each of the nearest documents by row_number() (wintop.c `rn_lead`: 2.2 -> 0.1 ms); `c.id IN (SELECT … ORDER BY distance LIMIT 3)` per query by lookups (joinor.c: 12,300 -> 2.4 ms); FROM subqueries that read the row around their query are folded (fold.c `star_out`). Bugs found by it: a join's `ORDER BY v NULLS LAST LIMIT n` gave the NULLs first where an index on v was walked; UPDATE … RETURNING gives rows by rowid, as SQLite; the index an UPDATE goes by counts WHERE's columns only; `x IN (5)` is `x = 5` for the order of joins. New tools/probe_window_lead.py; unittests/sql/vec_forms.sql, update_order.sql.
 - 09:58 UTC (26 Dec) Joins by an OR or a list with columns (joinor.c): each side is looked up by its index, the rowid, a hash table or a range (20,000 × 20,000 rows: `u.y = t.b OR u.id = t.u` 20,843 -> 7 ms, LEFT JOIN 22,282 -> 13, `u.x IN (t.a, t.b)` 4,033 -> 3, users/messages by `u.id IN (m.sender, m.receiver)` 593 -> 0.9; sqlite3 8, 13, 4, 42); joinown.c counts such lookups; correlated subqueries on one table, too (sublookup.c: UPDATE with a count 200 -> 0.6 ms, sqlite3 137; EXISTS 44 -> 5). Order of the rows as SQLite's where nothing sorts them: constants put in the place of equal columns (`u.x = t.a WHERE t.a = 2`), lists out of ORs, ORs over several indexes at every level, loops walked backwards at every level: 590 -> 12 of 3,600 random joins in another order. New tools/probe_join_or.py (in the gate), unittests/sql/or_joins.sql.
 - 08:49 UTC (26 Dec) small tables give the rows of an OR over several indexes in SQLite's order (its MULTI-INDEX OR: side by side,
   joinsides.c; what follows from ORs and lists of row values in the model of its planner: jointerms.c): of 24,000 random
@@ -53,14 +54,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   side of an OR, `(a.x = b.y AND …) OR (a.x = b.y AND …)`, tried all pairs; it joins by a.x = b.y now
   (over 30 s -> 0.05 s; WHERE and ON, parse_expr.c or_common_terms). Row numbers of a damaged WITHOUT ROWID
   file no longer overflow (fuzz_file).
-- 03:15 UTC (26 Dec) wrong answers fixed, found by the gate's random seeds: in a file, count(*) with
-  equalities on three columns of one index (`a = 1 AND b = 2 AND c = 1`) counted the rows of the first two
-  (tools/probe_cold_counts.py, new, finds it at once); EXISTS (… json_each(outer.j) x WHERE x.value =
-  outer.k) took the first row's array for all rows; OR REPLACE put a DEFAULT of another type into a STRICT
-  column; a trigger body or foreign key action that writes a generated column is an error at once.
-  Speed (300,000 rows): WHERE cust > qty * 100 12 -> 2.7 ms (conditions between columns and expressions on
-  the column copies, colexpr.c), (a, b) > (x, y) 18 -> 7, upsert of all rows 181 -> 97 (bound once),
-  percentiles 59 -> 27 (selection instead of a sort), replace() 29 -> 21, quiet errors no longer clear 1 KB.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

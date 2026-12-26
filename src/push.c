@@ -7,7 +7,8 @@
  *   customer, sum(amount) … GROUP BY customer) x WHERE x.customer = 5;
  * - conditions on its aggregates, added to its HAVING;
  * - WHERE rn <= 3 for its row_number() or rank() rn (Select.rn_most,
- *   wintop.c);
+ *   wintop.c), and the ORDER BY one of its columns with a LIMIT over what
+ *   that leaves (Select.rn_lead);
  * - the LIMIT of a query that does nothing else with it.
  *
  * Of a compound each core is told on its own (which core's column a
@@ -676,6 +677,49 @@ static void limit_too(Push *p, bool ordered) {
     q->limit = literal(p->a, n + skip, s->limit);
 }
 
+/* Does t say no more than that rn is at most rn_most? */
+static bool only_rn(const Push *p, const Expr *t) {
+    const Expr *c = t->kind == EX_BINARY && (t->op == OP_EQ || t->op == OP_LE || t->op == OP_LT) ? t->a : NULL;
+    if (!c || c->kind != EX_COLUMN || c->star || (c->table && !same(called(p->it), c->table)) || result_column(p, c->name) != p->sub->rn) return false;
+    return t->op != OP_EQ || p->sub->rn_most == 1;
+}
+
+/* SELECT … FROM (… row_number() OVER (PARTITION BY doc ORDER BY d) AS rn …)
+ * WHERE rn = 1 ORDER BY d LIMIT 10: the subquery hears of the rest, too. */
+static void lead_too(Push *p) {
+    const Select *s = p->by;
+    Select *q = p->sub;
+    int64_t n, skip = 0;
+    if (!q->rn_most || s->nfrom != 1 || !s->limit || !s->norder || s->compound || s->distinct || s->ngroup || s->having || !s->where || !only_rn(p, s->where)) return;
+    if (!number(s->limit, &n) || (s->offset && !number(s->offset, &skip)) || n > 10000 || skip > 10000) return;
+    for (int i = 0; i < s->ncols; i++) {
+        if (agg_find(s->cols[i].e) || has_window(s->cols[i].e)) return;
+    }
+    const Expr *e = s->order[0].e;
+    int64_t at;
+    if (term_number(e, &at)) {
+        for (int i = 0; i < s->ncols; i++) {
+            if (s->cols[i].e->kind == EX_STAR) return;
+        }
+        if (at < 1 || at > s->ncols) return;
+        e = s->cols[at - 1].e;
+    }
+    for (int i = 0; i < s->ncols && e->kind == EX_COLUMN && !e->table; i++) { /* (a result's name comes before the subquery's) */
+        if (!s->cols[i].alias || !same(s->cols[i].alias, e->name)) continue;
+        e = s->cols[i].e;
+        break;
+    }
+    if (e->kind != EX_COLUMN || e->star || (e->table && !same(called(p->it), e->table))) return;
+    const Expr *own = result_column(p, e->name);
+    bool there = false; /* (else it is a copy, which nobody binds) */
+    for (int i = 0; i < q->ncols; i++) there = there || q->cols[i].e == own;
+    if (!own || !there) return;
+    q->lead = arena_alloc(p->a, sizeof *q->lead);
+    *q->lead = s->order[0];
+    q->lead->e = (Expr *)own;
+    q->rn_lead = n + skip;
+}
+
 static void conditions(Push *p) {
     const Select *s = p->by;
     bool filled = p->it->join == JOIN_LEFT;
@@ -696,6 +740,7 @@ void push_into(EvalCtx *ctx, const FromItem *it, Select *sub, const char *const 
     Push p = {.db = ctx->db, .a = ctx->arena, .by = s, .it = it, .sub = sub, .names = names, .nnames = nnames, .all = true, .sure = true};
     if (!sub->compound) {
         conditions(&p);
+        lead_too(&p);
         if (!s->where || p.sure) limit_too(&p, false);
         return;
     }

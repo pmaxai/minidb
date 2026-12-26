@@ -34,25 +34,42 @@ static uint32_t reads_but(const SourceList *sl, const Expr *e, const FixedCols *
 
 uint32_t access_reads(const SourceList *sl, const Expr *e) { return reads_but(sl, e, NULL); }
 
+uint32_t access_sub_reads(const SourceList *sl, const Select *q) {
+    uint32_t r = 0;
+    if (!q->ran || (q->correlated && q->no_memo)) return UINT32_MAX;
+    for (int i = 0; i < q->nouter; i++) r |= reads_but(sl, q->outer[i], NULL);
+    return r;
+}
+
 uint32_t jc_reads(const Plan *p, const Expr *e) { return reads_but(p->sc->sl, e, &p->fixed); }
 
 bool jc_is_fixed(const Plan *p, const Expr *e) { return is_fixed(&p->fixed, e, true); }
 
+/* x IN (5), which SQLite's parser makes x = +5. */
+static bool one_listed(const Expr *w) { return w->kind == EX_IN && !w->negated && !w->rown && !w->sub && w->nargs == 1 && w->args[0]->konst; }
+
+static void fix(FixedCols *f, const Expr *c, const Expr *value) {
+    if (c->kind != EX_COLUMN || c->depth || f->n == sizeof f->at / sizeof *f->at) return;
+    for (int i = 0; i < f->n; i++) {
+        if (f->at[i]->col == c->col) return;
+    }
+    if (access_expr_aff(value) >= 0) return;
+    f->at[f->n++] = c;
+    f->blob |= c->aff == AFF_NONE;
+}
+
 void jc_find_fixed(Plan *p, const Expr *w) {
-    FixedCols *f = &p->fixed;
-    if (!w || w->kind != EX_BINARY || w->factored) return;
+    if (!w || w->factored) return;
+    if (one_listed(w) && !w->coll) fix(&p->fixed, w->a, w->args[0]);
+    if (w->kind != EX_BINARY) return;
     if (w->op == OP_AND) {
         jc_find_fixed(p, w->a);
         jc_find_fixed(p, w->b);
         return;
     }
-    const Expr *c = w->a->konst ? w->b : w->a, *value = w->a->konst ? w->a : w->b;
-    if (w->op != OP_EQ || w->rown || w->coll || !value->konst || c->kind != EX_COLUMN || c->depth || access_expr_aff(value) >= 0 || f->n == sizeof f->at / sizeof *f->at) return;
-    for (int i = 0; i < f->n; i++) {
-        if (f->at[i]->col == c->col) return;
-    }
-    f->at[f->n++] = c;
-    f->blob |= c->aff == AFF_NONE;
+    if (w->op != OP_EQ || w->rown || w->coll) return;
+    if (w->b->konst) fix(&p->fixed, w->a, w->b);
+    else if (w->a->konst) fix(&p->fixed, w->b, w->a);
 }
 
 /* The column of source s that e is (its number of columns: the rowid), or -1. */
@@ -164,10 +181,11 @@ static void find_handles(const Plan *p, Term *t) {
     } else if (starts_alike(w)) {
         add_handle(p, t, &t->h[0], w->a, H_BETWEEN, 0, false);
         t->h[0].coll = w->glob ? COLL_BINARY : COLL_NOCASE;
-    } else if (w->kind == EX_IN && !w->negated && !w->rown && !(w->sub && w->sub->correlated)) {
-        uint32_t need = 0;
+    } else if (w->kind == EX_IN && !w->negated && !w->rown) {
+        uint32_t need = w->sub ? access_sub_reads(p->sc->sl, w->sub) : 0;
         for (int i = 0; i < w->nargs; i++) need |= reads(p, t, w->args[i]);
-        add_handle(p, t, &t->h[0], w->a, H_IN, need, false);
+        add_handle(p, t, &t->h[0], w->a, one_listed(w) ? H_EQ : H_IN, need, false);
+        if (one_listed(w)) return;
         t->h[0].many = w->sub ? 46 : jc_l((uint64_t)w->nargs);
     }
 }
@@ -205,6 +223,10 @@ void jc_add_terms(Plan *p, const Expr *w, int outer, bool derived) {
         const Expr *k = w->b->konst ? w->b : w->a;
         t->eq = true;
         t->small = k->kind == EX_LITERAL && k->lit.type == VT_INT && k->lit.u.i >= -1 && k->lit.u.i <= 1;
+    } else if (one_listed(w) && w->a->kind == EX_COLUMN && !w->a->depth) {
+        const Value *v = w->args[0]->kind == EX_LITERAL ? &w->args[0]->lit : NULL;
+        t->eq = true;
+        t->small = v && v->type == VT_INT && v->u.i >= -1 && v->u.i <= 1;
     }
     find_handles(p, t);
     for (int x = 0; x < 2 && derived; x++) { /* (a = b and b = 1 is a = 1 already, where b is fixed) */

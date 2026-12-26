@@ -54,6 +54,7 @@ typedef struct Taking {
     const Reach *r; /* names are looked up here (NULL: the expression has none left) */
     int nr;
     bool subs;      /* subqueries may come along */
+    const Select *q; /* the query it stands in, whose names for its results come before those outside (NULL: none) */
     size_t scope;   /* … with so many WITH tables in sight */
 } Taking;
 
@@ -92,6 +93,30 @@ static int reach_column(const Reach *r, const char *name) {
     return -1;
 }
 
+/* e names nothing in its query: a column of one around that which it is
+ * folded into? */
+static Expr *outer_column(const Taking *t, const Expr *e) {
+    int depth, k, c;
+    Expr *x = arena_alloc(t->f->a, sizeof *x);
+    *x = *e;
+    for (int i = 0; t->q && i < t->q->ncols && !e->table; i++) {
+        if (t->q->cols[i].alias && same(t->q->cols[i].alias, e->name)) return NULL;
+    }
+    if (!t->q || !t->f->outer || !bind_find_outer(t->f->outer, x, &depth, &k, &c)) return NULL;
+    const EvalCtx *o = t->f->outer;
+    for (int d = 1; d < depth; d++) o = o->parent;
+    const SourceList *sl = o->scope;
+    const Source *s = &sl->src[k];
+    if (s->flat) {
+        x = flat_column(s->flat, c, e, e->off, e->end, depth);
+        fold_outwards(x, depth);
+        return x;
+    }
+    if (c >= 0 && s->using_k && s->using_k[c]) return NULL;
+    *x = (Expr){.kind = EX_COLUMN, .off = e->off, .end = e->end, .name = e->name, .table = e->table, .star = c >= 0 ? c + 1 : -1, .star_src = k, .star_depth = depth, .star_out = depth};
+    return x;
+}
+
 static Expr *take_column(const Taking *t, const Expr *e, int height) {
     const Reach *hit = NULL;
     int col = -1;
@@ -111,9 +136,9 @@ static Expr *take_column(const Taking *t, const Expr *e, int height) {
             hit = &t->r[i];
         }
     }
-    if (!hit) return NULL;
+    if (!hit) return outer_column(t, e);
     if (hit->sub) {
-        const Taking all = {t->f, NULL, 0, true, 0};
+        const Taking all = {t->f, NULL, 0, true, NULL, 0};
         return as_column(t->f->a, e, take(&all, hit->sub->cols[col], height));
     }
     Expr *c = arena_alloc(t->f->a, sizeof *c);
@@ -178,9 +203,9 @@ static Expr *take(const Taking *t, const Expr *e, int height) {
 }
 
 Expr *fold_copy(Db *db, Arena *a, const Expr *e, bool columns) {
-    Fold one = {db, a, 0};
+    Fold one = {db, a, 0, NULL};
     static const Reach none;
-    const Taking t = {&one, columns ? NULL : &none, 0, false, 0};
+    const Taking t = {&one, columns ? NULL : &none, 0, false, NULL, 0};
     return take(&t, e, 0);
 }
 
@@ -200,8 +225,8 @@ void fold_no_number(Expr *e) {
 }
 
 Expr *flat_column(const Flat *f, int c, const Expr *as, uint32_t off, uint32_t end, int depth) {
-    Fold one = {NULL, f->a, 0};
-    const Taking all = {&one, NULL, 0, true, 0};
+    Fold one = {NULL, f->a, 0, NULL};
+    const Taking all = {&one, NULL, 0, true, NULL, 0};
     Expr *e;
     if (!depth && f->shared[c]) { /* (a subquery in it runs once for all places in a row of the query) */
         e = arena_alloc(f->a, sizeof *e);
@@ -277,7 +302,7 @@ bool fold_named(Fold *f, const FromItem *it, size_t scope, Named *n) {
 
 static bool plain_columns(const Folded *q) {
     for (int i = 0; i < q->ncols; i++) {
-        if (!q->cols[i]->star) return false;
+        if (!q->cols[i]->star || q->cols[i]->star_out) return false;
     }
     return true;
 }
@@ -341,7 +366,7 @@ static bool foldable(const Select *q) {
 
 /* Column c of r. */
 static Expr *reached(Fold *f, const Reach *r, int c) {
-    const Taking all = {f, NULL, 0, true, 0};
+    const Taking all = {f, NULL, 0, true, NULL, 0};
     if (r->sub) return take(&all, r->sub->cols[c], 0);
     Expr *e = arena_alloc(f->a, sizeof *e);
     e->kind = EX_COLUMN;
@@ -390,7 +415,7 @@ static bool fold_query(Fold *f, const Named *n, int level, Folded *out) {
     memset(out, 0, sizeof *out);
     if (level > LEVELS || !foldable(q)) return false;
     Reach *r = arena_alloc(f->a, sizeof *r * (size_t)q->nfrom);
-    const Taking t = {f, r, 0, true, n->scope};
+    const Taking t = {f, r, 0, true, q, n->scope};
     Taking in = t;
     out->items = arena_alloc(f->a, sizeof(FromItem) * (ITEMS * 2));
     int cap = 0;
@@ -438,7 +463,7 @@ static bool fold_query(Fold *f, const Named *n, int level, Folded *out) {
     cap += q->ncols;
     out->names = arena_alloc(f->a, sizeof(char *) * (size_t)cap);
     out->cols = arena_alloc(f->a, sizeof(Expr *) * (size_t)cap);
-    const Taking all = {f, NULL, 0, true, 0};
+    const Taking all = {f, NULL, 0, true, NULL, 0};
     for (int i = 0; i < q->ncols; i++) {
         const ResultCol *rc = &q->cols[i];
         if (rc->e->kind != EX_STAR) {
@@ -530,7 +555,7 @@ void fold_idle_order(const Select *q, Select *sub) {
     sub->order_idle = own;
 }
 
-void fold_from(Db *db, Select *s, Arena *a) {
+void fold_from(Db *db, Select *s, Arena *a, const EvalCtx *outer) {
     if (s->fold_tried || name_probe) return; /* (that one collects places in one text) */
     s->fold_tried = true;
     bool any = false;
@@ -541,7 +566,7 @@ void fold_from(Db *db, Select *s, Arena *a) {
         any = any || it->sub || db->ctes.len || (t && t->view_sql);
     }
     if (!any || s->nested) return;
-    Fold f = {db, a, 0};
+    Fold f = {db, a, 0, outer};
     FromItem *items = arena_alloc(a, sizeof *items * (size_t)(s->nfrom + ITEMS * s->nfrom));
     int n = 0;
     bool folded = false;

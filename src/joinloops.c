@@ -300,7 +300,8 @@ void jc_source_loops(Plan *p, int s) {
     const Source *src = &sc->sl->src[s];
     const Table *t = src->t;
     const FromItem *it = &sc->items[s];
-    uint32_t before = sc->fills[s] || (it->join == JOIN_CROSS && !it->comma && s) ? (1u << s) - 1 : 0;
+    const bool fixed = it->join == JOIN_CROSS && !it->comma && s && (!sc->first || sc->led); /* (else the nearest rows of one table are to come first: jointopk.c) */
+    uint32_t before = sc->fills[s] || fixed ? (1u << s) - 1 : 0;
     for (int i = 0; i < sc->sl->n; i++) before |= i != s && sc->items[i].leads ? 1u << i : 0;
     const bool stored = t->auto_index && !(it->sub && folded(it->sub));
     const int rows = p->rows[s], halves = jc_log(rows);

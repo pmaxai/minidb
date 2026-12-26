@@ -11,7 +11,7 @@
 static int level(const Expr *e) {
     if (!e) return -1;
     if (e->sub || e->win) return 0;
-    if (e->kind == EX_COLUMN) return e->depth;
+    if (e->kind == EX_COLUMN) return e->depth - e->star_out; /* (what a folded subquery showed is the query's own) */
     int d = level(e->a);
     const int b = level(e->b), c = level(e->c);
     if (b >= 0 && (d < 0 || b < d)) d = b;

@@ -476,8 +476,9 @@ typedef struct Flat {
     Arena *a;
     Expr **shared; /* per column with a subquery in it: the expression that the places in the query itself have in common */
 } Flat;
-/* Folds what it can of s's FROM (once; before its tables open). */
-void fold_from(Db *db, struct Select *s, Arena *a);
+/* Folds what it can of s's FROM (once; before its tables open).
+ * outer: the query around s (NULL: none), whose columns they may read. */
+void fold_from(Db *db, struct Select *s, Arena *a, const EvalCtx *outer);
 /* sub is what q reads, stored: does it need its order (Select.order_idle)? */
 void fold_idle_order(const struct Select *q, struct Select *sub);
 /* A copy of e, or NULL if something in it cannot be moved (a subquery, an
@@ -521,6 +522,9 @@ bool source_named(const Source *s, const char *table);
 /* Resolves column references against sl (may be NULL). */
 bool bind_expr(Expr *e, const SourceList *sl, DbError *err);
 bool bind_scoped(Expr *e, const BindScope *sc, DbError *err);
+/* The column (of source k) that e names in the nearest query that has one,
+ * from o on outwards, *depth 1 for o itself; false: none, or several. */
+bool bind_find_outer(const EvalCtx *o, Expr *e, int *depth, int *k, int *c);
 /* Adds "columns of t: a, b, ..." as the error hint. */
 void column_list_hint(DbError *err, const Table *t, const char *want);
 void source_list_hint(DbError *err, const Source *s, const char *want);
@@ -723,8 +727,8 @@ bool rows_in_key_order(const Table *t, const TableKey *k, const uint32_t *pos, s
 const uint32_t *key_order(Arena *a, const Table *t, const TableKey *k);
 /* The n rows an UPDATE of a small table changes, in the order SQLite finds
  * them in: what OR IGNORE keeps depends on it. *key: the columns of the
- * index it does so by (not: NULL). set: the new values' expressions. */
-void change_order(EvalCtx *ctx, const SourceList *sl, const Expr *where, Expr *const *set, int nset, size_t *pos, size_t n, const int **key, int *nkey);
+ * index it does so by (not: NULL). */
+void change_order(EvalCtx *ctx, const SourceList *sl, const Expr *where, size_t *pos, size_t n, const int **key, int *nkey);
 /* A join whose rows come by the rowid of its outermost table: is e that
  * rowid? desc: the outermost table is walked backwards from now on. Also
  * an indexed column of that table, when the first keep rows are wanted (0:
@@ -988,6 +992,8 @@ bool access_reorders(const Scan *sc);
 const Expr *access_cond(const Scan *sc, const Expr *where, int k, int j);
 /* The sources whose columns e names, a bit each (with a subquery in it: all). */
 uint32_t access_reads(const SourceList *sl, const Expr *e);
+/* … those that a subquery reads (it has been bound; not known: all). */
+uint32_t access_sub_reads(const SourceList *sl, const struct Select *q);
 /* The conditions (bits, 0: none) that hold for exactly the rows level k's
  * index lookup finds; whether no others name source k; the rows left of its
  * current round, which ends (1: they have to be tested). */

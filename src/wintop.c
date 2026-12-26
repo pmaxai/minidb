@@ -9,7 +9,12 @@
  *   ORDER BY day DESC) AS rn … WHERE rn <= 1. One pass over the rows keeps
  *   the best k per partition.
  *
- * Both only if every window function of the query shares one window and
+ * - of those only the ones that come first themselves: … WHERE rn = 1 ORDER
+ *   BY distance LIMIT 10 (Select.rn_lead: the best chunk of each of the ten
+ *   nearest documents): the first few dozen of all rows, more if that is not
+ *   enough of them.
+ *
+ * All only if every window function of the query shares one window and
  * looks at no later row. The rows left are numbered as all of them would
  * be (window_finish). */
 #include "aggregate.h"
@@ -153,6 +158,10 @@ typedef struct Parts {
     int64_t *ints; /* one integer key: open addressing, which[i] = the partition + 1 */
     uint32_t *which;
     size_t cap;
+    const WinNeed *need;
+    SortSpec by;
+    Value *keys; /* of the row that comes in */
+    int *coll;   /* PARTITION BY's */
 } Parts;
 
 static size_t int_slot(const Parts *p, int64_t k) {
@@ -228,43 +237,128 @@ static void part_add(Part *p, const SortSpec *by, const Value *keys, size_t k, b
     while (ties && p->n > k && compare_keys(by, p->v[p->n - 1].keys, p->v[k - 1].keys) > 0) p->n--;
 }
 
-bool window_first_of_each(Select *s, const SourceList *sl, EvalCtx *ctx, const WinNeed *need, WinRows *rows) {
-    Arena *a = ctx->arena;
-    const int width = sl->n > 1 ? sl->width : 0;
-    const SortSpec by = {need->by + need->npart, need->nby - need->npart};
-    Value *keys = arena_alloc(a, sizeof *keys * (size_t)(need->nby + 1));
-    Value *order = keys + need->npart;
-    int *coll = arena_alloc(a, sizeof *coll * (size_t)(need->npart + 1));
-    for (int i = 0; i < need->npart; i++) coll[i] = expr_collation(need->by[i].e);
-    Parts parts = {0};
-    hm_init(&parts.by_key, false);
-    sb_init(&parts.key);
-    bool ok = true;
-    Scan sc;
-    struct Nearest *near = nearest_begin(s, sl, ctx, need);
-    if (!near) scan_to_sort(&sc, s, sl, ctx, need->by, need->nby);
-    while (ok && (near ? nearest_next(near, &ok) : scan_next(&sc, &ok))) {
-        bool keep = true;
-        if (!near && !sc.exact) ok = scan_where_ok(&sc, ctx, s->where, &keep);
-        if (!ok || !keep) continue;
-        for (int i = 0; ok && i < need->nby; i++) ok = eval_expr(ctx, need->by[i].e, &keys[i]);
-        for (int i = 0; ok && i < need->npart; i++) {
-            if (coll[i] && keys[i].type == VT_TEXT) keys[i] = value_coll_key(a, keys[i], coll[i]);
-        }
-        if (ok) part_add(part_of(&parts, keys, need->npart, a), &by, order, (size_t)need->each, need->ties, ctx, width);
+static void parts_begin(Parts *p, const WinNeed *need, Arena *a) {
+    *p = (Parts){.need = need, .by = {need->by + need->npart, need->nby - need->npart}};
+    p->keys = arena_alloc(a, sizeof *p->keys * (size_t)(need->nby + 1));
+    p->coll = arena_alloc(a, sizeof *p->coll * (size_t)(need->npart + 1));
+    for (int i = 0; i < need->npart; i++) p->coll[i] = expr_collation(need->by[i].e);
+    hm_init(&p->by_key, false);
+    sb_init(&p->key);
+}
+
+static void parts_end(Parts *p) {
+    vec_free(&p->all);
+    hm_free(&p->by_key);
+    sb_free(&p->key);
+    free(p->ints);
+    free(p->which);
+}
+
+/* The current row into its partition. */
+static bool parts_add(Parts *p, EvalCtx *ctx, int width) {
+    const WinNeed *need = p->need;
+    for (int i = 0; i < need->nby; i++) {
+        if (!eval_expr(ctx, need->by[i].e, &p->keys[i])) return false;
+        if (i < need->npart && p->coll[i] && p->keys[i].type == VT_TEXT) p->keys[i] = value_coll_key(ctx->arena, p->keys[i], p->coll[i]);
     }
-    nearest_end(near);
+    part_add(part_of(p, p->keys, need->npart, ctx->arena), &p->by, p->keys + need->npart, (size_t)need->each, need->ties, ctx, width);
+    return true;
+}
+
+static size_t parts_rows(const Parts *p) {
     size_t n = 0;
+    for (size_t i = 0; i < p->all.len; i++) n += p->all.items[i].n;
+    return n;
+}
+
+/* The order `lead` that the query around it wants is the window's own: by the
+ * same value, or by scores of the same distance. */
+static bool leads_so(EvalCtx *ctx, const OrderTerm *lead, const OrderTerm *in) {
+    if (nulls_first(lead) && !nulls_first(in)) return false; /* (the other way round: kept_before) */
+    if (same_value(lead->e, in->e)) return lead->desc == in->desc;
+    Score a, b;
+    if (!score_of(ctx, lead->e, &a) || !score_of(ctx, in->e, &b) || a.agg || b.agg || !same_value(a.in, b.in)) return false;
+    return (lead->desc == a.down) == (in->desc == b.down);
+}
+
+/* How many of the rows, the first of more, come before all that were left
+ * out in the order `lead`: those that are not equal to the last one there.
+ * 0: a NULL, which comes last there and first here. */
+static bool kept_before(EvalCtx *ctx, const OrderTerm *lead, const WinRows *rows, size_t *n) {
+    const SortSpec by = {lead, 1};
+    Value last, v;
+    *n = rows->len;
+    for (size_t i = rows->len; i-- > 0;) {
+        ctx->row = rows->items[i].row;
+        ctx->rowid = rows->items[i].rowid;
+        if (!eval_expr(ctx, lead->e, &v)) return false;
+        if (i + 1 == rows->len) last = v;
+        if (compare_keys(&by, &v, &last) != 0) break;
+        *n = i;
+    }
+    if (!*n || nulls_first(lead)) return true;
+    ctx->row = rows->items[0].row;
+    ctx->rowid = rows->items[0].rowid;
+    if (!eval_expr(ctx, lead->e, &v)) return false;
+    if (v.type == VT_NULL) *n = 0;
+    return true;
+}
+
+/* The first rows of all by the window's order, if they are enough for what
+ * the query around it wants (*got; else all have to be read). */
+static bool lead_rows(Select *s, const SourceList *sl, EvalCtx *ctx, const WinNeed *need, int width, Parts *parts, bool *got) {
+    const OrderTerm *in = need->by + need->npart;
+    size_t all = 1;
+    *got = false;
+    if (!s->rn_lead || need->nby == need->npart || !leads_so(ctx, s->lead, in)) return true;
+    for (int k = 0; k < sl->n; k++) all = sl->src[k].t->rows.len > all ? sl->src[k].t->rows.len : all;
+    WinRows rows = {0};
+    bool ok = true;
+    for (size_t take = (size_t)(s->rn_lead * need->each) * 4 + 32; ok && !*got && take <= all / 8; take *= 8) {
+        size_t n = 0;
+        rows.len = 0;
+        ok = select_first_rows(s, sl, ctx, in, need->nby - need->npart, (int64_t)take, &rows);
+        const bool whole = ok && rows.len < take;
+        if (whole) n = rows.len;
+        else ok = ok && kept_before(ctx, s->lead, &rows, &n);
+        if (!n && !whole) break;
+        parts_end(parts);
+        parts_begin(parts, need, ctx->arena);
+        for (size_t i = 0; ok && i < n; i++) {
+            ctx->row = rows.items[i].row;
+            ctx->rowid = rows.items[i].rowid;
+            ok = parts_add(parts, ctx, width);
+        }
+        *got = ok && (whole || parts_rows(parts) >= (size_t)s->rn_lead);
+    }
+    vec_free(&rows);
+    return ok;
+}
+
+bool window_first_of_each(Select *s, const SourceList *sl, EvalCtx *ctx, const WinNeed *need, WinRows *rows) {
+    const int width = sl->n > 1 ? sl->width : 0;
+    Parts parts;
+    parts_begin(&parts, need, ctx->arena);
+    bool got;
+    bool ok = lead_rows(s, sl, ctx, need, width, &parts, &got);
+    if (ok && !got) {
+        parts_end(&parts);
+        parts_begin(&parts, need, ctx->arena);
+        Scan sc;
+        struct Nearest *near = nearest_begin(s, sl, ctx, need);
+        if (!near) scan_to_sort(&sc, s, sl, ctx, need->by, need->nby);
+        while (ok && (near ? nearest_next(near, &ok) : scan_next(&sc, &ok))) {
+            bool keep = true;
+            if (!near && !sc.exact) ok = scan_where_ok(&sc, ctx, s->where, &keep);
+            if (ok && keep) ok = parts_add(&parts, ctx, width);
+        }
+        nearest_end(near);
+    }
     for (size_t i = 0; ok && i < parts.all.len; i++) {
         const Part *p = &parts.all.items[i];
         for (size_t j = 0; j < p->n; j++) vec_push(rows, p->v[j].row);
-        n += p->n;
     }
-    if (ok) plan_note(ctx->db, "WINDOW OVER THE FIRST %lld ROWS OF EACH PARTITION: %zu rows of %zu partitions", (long long)need->each, n, parts.all.len);
-    vec_free(&parts.all);
-    hm_free(&parts.by_key);
-    sb_free(&parts.key);
-    free(parts.ints);
-    free(parts.which);
+    if (ok) plan_note(ctx->db, "WINDOW OVER THE FIRST %lld ROWS OF EACH PARTITION: %zu rows of %zu partitions", (long long)need->each, parts_rows(&parts), parts.all.len);
+    parts_end(&parts);
     return ok;
 }

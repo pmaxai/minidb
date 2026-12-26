@@ -205,7 +205,8 @@ int sorted_prefix(const Select *s, const SourceList *sl, const ResultCol *rcs, c
     int *cols = arena_alloc(ctx->arena, sizeof(int) * (size_t)s->norder), n = 0, m = 0;
     if (sl->n > 1) {
         const Expr *e = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
-        if (e->kind != EX_COLUMN || e->depth != 0 || !scan_join_by(sc, e, desc, s->order[0].nulls ? 0 : keep)) return 0;
+        if (s->order[0].nulls && (s->order[0].nulls == 1) == desc) return 0; /* (no index has the NULLs at that end) */
+        if (e->kind != EX_COLUMN || e->depth != 0 || !scan_join_by(sc, e, desc, keep)) return 0;
         *all = s->norder == 1;
         return 1;
     }

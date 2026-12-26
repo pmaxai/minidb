@@ -50,7 +50,7 @@ def query(r, days):
     if "c." in frm and r.random() < 0.3:
         w.append(r.choice(["c.vip = 1", "c.name = 'n3'", "c.name IS NULL"]))
     desc = r.choice(["", " DESC"])
-    keys = ["o.day" + desc] + r.choice([[], [], ["o.kind"], ["o.amount DESC"], ["o.id" + desc]])
+    keys = ["o.day" + desc + r.choice(["", "", "", " NULLS FIRST", " NULLS LAST"])] + r.choice([[], [], ["o.kind"], ["o.amount DESC"], ["o.id" + desc]])
     full = r.random() < 0.5
     if full:
         keys += [i for i in ids if i not in [k.split()[0] for k in keys]]
