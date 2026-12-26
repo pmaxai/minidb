@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-26 22:05 UTC
+Updated: 2026-12-26 23:00 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (22:05 UTC 26 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (23:00 UTC 26 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,7 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 23:00 UTC (26 Dec) bulk changes of WITHOUT ROWID tables: the order found for the new rows also tells which keys are alone, so none is hashed, sorted input is not sorted again, and the table is merged instead of sorted (300,000 rows INSERT … SELECT 146 -> 70 ms, among as many others 339 -> 94, UPDATE of 50,000 keys 137 -> 33); probe_norowid.py with statements of up to 60 rows. Deep checks meanwhile: full checking run, fuzzer 10 min (6,260 scripts), few_rows.sh, 90 probes with new seeds: no difference
 - 22:05 UTC (26 Dec) fixed parts of conditions go before they are planned (wherefix.c): `(5 IS NULL OR cat = 5)`, `cat = coalesce(5, cat)`, CASE, iif, NOT … use the index (nearest 10 of 100,000 vectors with such a filter 6.9 -> 0.05 ms); LIMIT 0 and WHERE 1 = 0 read nothing (norows.c: 5-290 -> 0.1 ms); fixes: wrong rows by (a, b) IN (a correlated SELECT) of more than 32 rows (a regression of 6293b21), unknown names in subqueries of UNION … ORDER BY … LIMIT and behind FALSE AND are errors again; tools/probe_where_fix.py in the gate
 - 20:54 UTC (26 Dec) memory of correlated subqueries: what a run of a compound, of a query on a subquery in FROM (windows, DISTINCT, GROUP BY) or of an IN list allocates goes with it (20,000 runs over 300 rows: 100-1400 -> 11 MB, some ended with "needs more than 1536 MB" before) and later runs start from what the first bound (20-45% faster); tools/probe_memory.py in the gate; probe_own_index.py no longer counts ties
 - 19:35 UTC (26 Dec) Queries on a UNION ALL (view, subquery, WITH table), alone or joined, go into its parts (fold_union.c), whose
@@ -67,7 +68,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   `WHERE EXISTS (… a.doc = t.rowid)` could give none. New: `tools/rowid_shell.py` reads `x.id` as `x.rowid` for any probe
   (in the gate), `tools/probe_exists_in.py`, unittests exists_in.
 - 10:54 UTC (26 Dec) Search, all ways to write it (new tools/probe_vec_forms.py, in the gate: 51 forms, same rows, none slower than 12 times the plain one): with the distance only in ORDER BY, a query vector from a joined row, a WITH table, a subquery or an enclosing query was not put in as a constant, so all distances were computed (40,000 x 32: 3.8 -> 0.14 ms; one search per row of another table 122 -> 1.4 ms for 50); also through CROSS JOIN and `ON q.id = 5`; the best chunk of each of the nearest documents by row_number() (wintop.c `rn_lead`: 2.2 -> 0.1 ms); `c.id IN (SELECT … ORDER BY distance LIMIT 3)` per query by lookups (joinor.c: 12,300 -> 2.4 ms); FROM subqueries that read the row around their query are folded (fold.c `star_out`). Bugs found by it: a join's `ORDER BY v NULLS LAST LIMIT n` gave the NULLs first where an index on v was walked; UPDATE … RETURNING gives rows by rowid, as SQLite; the index an UPDATE goes by counts WHERE's columns only; `x IN (5)` is `x = 5` for the order of joins. New tools/probe_window_lead.py; unittests/sql/vec_forms.sql, update_order.sql.
-- 09:58 UTC (26 Dec) Joins by an OR or a list with columns (joinor.c): each side is looked up by its index, the rowid, a hash table or a range (20,000 × 20,000 rows: `u.y = t.b OR u.id = t.u` 20,843 -> 7 ms, LEFT JOIN 22,282 -> 13, `u.x IN (t.a, t.b)` 4,033 -> 3, users/messages by `u.id IN (m.sender, m.receiver)` 593 -> 0.9; sqlite3 8, 13, 4, 42); joinown.c counts such lookups; correlated subqueries on one table, too (sublookup.c: UPDATE with a count 200 -> 0.6 ms, sqlite3 137; EXISTS 44 -> 5). Order of the rows as SQLite's where nothing sorts them: constants put in the place of equal columns (`u.x = t.a WHERE t.a = 2`), lists out of ORs, ORs over several indexes at every level, loops walked backwards at every level: 590 -> 12 of 3,600 random joins in another order. New tools/probe_join_or.py (in the gate), unittests/sql/or_joins.sql.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

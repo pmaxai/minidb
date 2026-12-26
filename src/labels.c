@@ -66,10 +66,22 @@ static int by_key(const void *a, const void *b, void *ud) {
     return c ? c : (x > y) - (x < y);
 }
 
-/* The first row of t that is not before row. */
-static size_t place_of(const Table *t, const TableKey *k, const Value *row, size_t lo) {
+/* The first row of t, from lo on, that is not before row; near: it is
+ * likely close to lo. */
+static size_t place_of(const Table *t, const TableKey *k, const Value *row, size_t lo, bool near) {
     size_t hi = t->rows.len;
-    if (hi > lo && labels_compare(t, k, t->rows.items[hi - 1]->vals, row) < 0) return hi; /* (often: the end) */
+    if (near) {
+        for (size_t step = 1; lo < hi; step *= 2) {
+            const size_t at = hi - lo > step ? lo + step - 1 : hi - 1;
+            if (labels_compare(t, k, t->rows.items[at]->vals, row) >= 0) {
+                hi = at;
+                break;
+            }
+            lo = at + 1;
+        }
+    } else if (hi > lo && labels_compare(t, k, t->rows.items[hi - 1]->vals, row) < 0) {
+        return hi; /* (often: the end) */
+    }
     while (lo < hi) {
         const size_t mid = lo + (hi - lo) / 2;
         if (labels_compare(t, k, t->rows.items[mid]->vals, row) < 0) lo = mid + 1;
@@ -81,7 +93,7 @@ static size_t place_of(const Table *t, const TableKey *k, const Value *row, size
 Row *labels_row(Table *t, const Value *row) {
     const TableKey *k = labels_key(t);
     if (t->unsorted) table_sort_rows(t);
-    const size_t p = place_of(t, k, row, 0);
+    const size_t p = place_of(t, k, row, 0, false);
     return p < t->rows.len && labels_compare(t, k, t->rows.items[p]->vals, row) == 0 ? t->rows.items[p] : NULL;
 }
 
@@ -125,7 +137,22 @@ static void spread(Table *t, size_t n) {
     table_touch(t);
 }
 
-bool labels_find(Table *t, Value **rows, const bool *need, size_t n, bool same, int64_t *labels, Arena *a) {
+/* The rows order[0 … m) by their keys; dup[i]: i has the key of i - 1. */
+static void by_keys(New *w, size_t *order, size_t m, bool *dup) {
+    bool sorted = true;
+    for (int pass = 0; pass < 2; pass++) {
+        for (size_t i = 1; i < m && sorted; i++) {
+            const int c = labels_compare(w->t, w->k, w->rows[order[i - 1]], w->rows[order[i]]);
+            dup[i] = c == 0;
+            sorted = c <= 0;
+        }
+        if (sorted) return;
+        sort_with(order, m, sizeof *order, by_key, w);
+        sorted = true;
+    }
+}
+
+bool labels_find(Table *t, Value **rows, const bool *need, size_t n, bool same, int64_t *labels, LabelKeys *keys, Arena *a) {
     const TableKey *k = labels_key(t);
     if (t->unsorted) table_sort_rows(t);
     size_t *order = arena_alloc_raw(a, sizeof *order * (n + 1)), m = 0;
@@ -134,19 +161,34 @@ bool labels_find(Table *t, Value **rows, const bool *need, size_t n, bool same, 
     }
     if (!k || !m) return true;
     New w = {t, k, rows};
-    if (m > 1) sort_with(order, m, sizeof *order, by_key, &w);
+    bool *dup = arena_alloc(a, m + 1);
+    by_keys(&w, order, m, dup);
     size_t *place = arena_alloc_raw(a, sizeof *place * (m + 1));
-    for (size_t i = 0, lo = 0; i < m; i++) place[i] = lo = place_of(t, k, rows[order[i]], lo);
+    for (size_t i = 0, lo = 0; i < m; i++) place[i] = lo = i && dup[i] ? lo : place_of(t, k, rows[order[i]], lo, i && m > t->rows.len / 64);
+    bool *there = arena_alloc(a, m + 1); /* the row at place[i] has its key */
+    for (size_t i = 0; i < m; i++) {
+        there[i] = i && dup[i] ? there[i - 1] : place[i] < t->rows.len && labels_compare(t, k, t->rows.items[place[i]]->vals, rows[order[i]]) == 0;
+    }
+    if (keys) {
+        keys->alone = arena_alloc(a, n + 1);
+        keys->at = arena_alloc_raw(a, sizeof *keys->at * (n + 1));
+        for (size_t i = 0; i < n; i++) keys->at[i] = SIZE_MAX;
+        keys->shared = 0;
+        for (size_t i = 0; i < m; i++) {
+            const bool alone = !there[i] && !dup[i] && !(i + 1 < m && dup[i + 1]);
+            keys->alone[order[i]] = alone;
+            keys->at[order[i]] = there[i] ? place[i] : SIZE_MAX;
+            keys->shared += !alone;
+        }
+    }
     for (int again = 0; again < 2; again++) {
         bool ok = true;
         for (size_t i = 0, j; i < m && ok; i = j) {
             const size_t p = place[i];
             j = i;
-            if (same && p < t->rows.len) {
-                while (j < m && place[j] == p && labels_compare(t, k, t->rows.items[p]->vals, rows[order[j]]) == 0) labels[order[j++]] = t->rows.items[p]->rowid;
-            }
+            while (same && j < m && place[j] == p && there[j]) labels[order[j++]] = t->rows.items[p]->rowid;
             if (j > i) continue;
-            while (j < m && place[j] == p && !(same && p < t->rows.len && labels_compare(t, k, t->rows.items[p]->vals, rows[order[j]]) == 0)) j++;
+            while (j < m && place[j] == p && !(same && there[j])) j++;
             ok = between(t, p, order + i, j - i, labels);
         }
         if (ok) return true;

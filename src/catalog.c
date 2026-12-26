@@ -404,13 +404,24 @@ static int cmp_rowid(const void *x, const void *y) {
     return (a > b) - (a < b);
 }
 
-/* The rows from position m on, a few in any order, into the sorted ones
- * before them. */
+/* The rows from position m on, in any order, into the sorted ones before
+ * them. */
 static void merge_tail(Row **rows, size_t m, size_t n) {
     const size_t k = n - m;
     Row **tail = xmalloc(sizeof(Row *) * k);
     memcpy(tail, rows + m, sizeof(Row *) * k);
-    qsort(tail, k, sizeof(Row *), cmp_rowid);
+    size_t up = 1;
+    while (up < k && tail[up - 1]->rowid < tail[up]->rowid) up++;
+    if (up < k) qsort(tail, k, sizeof(Row *), cmp_rowid);
+    if (k > m / 16) {
+        for (size_t i = m, j = k; j > 0;) {
+            const bool old = i > 0 && rows[i - 1]->rowid > tail[j - 1]->rowid;
+            rows[i + j - 1] = old ? rows[i - 1] : tail[j - 1];
+            i -= old, j -= !old;
+        }
+        free(tail);
+        return;
+    }
     size_t end = m; /* rows [0, end) are not moved yet */
     for (size_t i = k; i-- > 0;) {
         size_t lo = 0, hi = end;
@@ -431,7 +442,6 @@ void table_sort_rows(Table *t) {
     t->unsorted = false;
     const size_t n = t->rows.len;
     size_t m = t->sorted_len < n ? t->sorted_len : 0;
-    if (m > 0 && (n - m) * 16 > m) m = 0; /* (not few) */
     size_t i = m ? m : 1;
     while (i < n && t->rows.items[i - 1]->rowid < t->rows.items[i]->rowid) i++;
     if (i < n) {

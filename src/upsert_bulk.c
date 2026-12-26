@@ -248,7 +248,7 @@ bool upsert_bulk(Db *db, InsertBuf *b, long long *changes, DbError *err) {
     k.met = arena_alloc_raw(a, sizeof *k.met * n);
     bool *not_asked = arena_alloc(a, t->keys.len + 1);
     for (size_t x = 0; x < t->keys.len; x++) not_asked[x] = !k.any && &t->keys.items[x] != k.key;
-    k.keys = newkeys_new(t, n, k.full, k.rowids, k.skip, not_asked);
+    k.keys = newkeys_new(t, n, k.full, k.rowids, k.skip, not_asked, NULL);
     int64_t last = 0;
     ok = work_out(&k, changes, &last);
     newkeys_free(k.keys);

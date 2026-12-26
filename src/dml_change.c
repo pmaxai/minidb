@@ -343,7 +343,7 @@ static void unflag(Db *db, bool *sel, const size_t *order, size_t n, bool *gone,
 
 /* An UPDATE of a WITHOUT ROWID table: where the rows at order[0 … n) go whose
  * keys change (labels.h). False: none does. */
-static bool new_labels(Table *t, const size_t *order, Value **vals, size_t n, const bool *changed, Arena *a) {
+static bool new_labels(Table *t, const size_t *order, Value **vals, size_t n, const bool *changed, Cons *cs, Arena *a) {
     const TableKey *k = labels_key(t);
     bool any = false;
     for (int j = 0; j < k->n; j++) any |= changed[k->cols[j]];
@@ -353,7 +353,9 @@ static bool new_labels(Table *t, const size_t *order, Value **vals, size_t n, co
     any = false;
     for (size_t j = 0; j < n; j++) any |= moves[j] = labels_compare(t, k, t->rows.items[order[j]]->vals, vals[j]) != 0;
     if (!any) return false;
-    labels_find(t, vals, moves, n, false, labels, a);
+    LabelKeys *keys = arena_alloc(a, sizeof *keys);
+    labels_find(t, vals, moves, n, false, labels, keys, a);
+    if (!t->partial) cs->labels = keys; /* (else rows with these keys may be read yet) */
     for (size_t j = 0; j < n; j++) vals[j][t->ncols] = v_int(moves[j] ? labels[j] : t->rows.items[order[j]]->rowid);
     return true;
 }
@@ -623,7 +625,7 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         }
     }
     if (t->norowid && !cons_key_defaults(&cs, vals, n, labels_key(t), oc, stmt_off, err)) return false;
-    if (t->norowid && new_labels(t, order, vals, n, changed, a)) {
+    if (t->norowid && new_labels(t, order, vals, n, changed, &cs, a)) {
         rowid_set = cs.rowid_given = changed[t->ncols] = true;
         v_start = t->version; /* (all rows may have new labels: what was made from the old ones does not follow) */
         for (j = 0; j < n; j++) rowids[j] = t->rows.items[order[j]]->rowid;

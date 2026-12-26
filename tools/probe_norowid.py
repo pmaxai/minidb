@@ -66,8 +66,12 @@ def change(r):
     rows = lambda n: ", ".join("(%s, %s, %s, %s)" % (key(r), key(r), value(r), value(r)) for _ in range(n))
     k = r.random()
     if k < 0.5:
-        return "INSERT %sINTO t VALUES %s;" % (r.choice(["", "", "OR REPLACE ", "OR IGNORE ", "OR FAIL "]), rows(r.choice([1, 1, 2, 6])))
+        return "INSERT %sINTO t VALUES %s;" % (r.choice(["", "", "OR REPLACE ", "OR IGNORE ", "OR FAIL "]), rows(r.choice([1, 1, 2, 6, 40])))
     if k < 0.55:
+        if r.random() < 0.5:  # (many rows, by the key or not, some with the same one)
+            return "INSERT %sINTO t SELECT %s, %s, c, d FROM t WHERE %s ORDER BY %s LIMIT %d;" % (
+                r.choice(["", "OR REPLACE ", "OR IGNORE ", "OR IGNORE ", "OR FAIL ", "OR ABORT "]), r.choice(["a + 1000", "a || 'n'", "a", "abs(a) % 40", "c"]), r.choice(["b", "b || 'm'", "a", "c", "'x'"]),
+                cond(r), r.choice(["a, b", "a, b", "a DESC, b", "c, a, b", "d, b, a"]), r.choice([20, 60, 60]))
         return "INSERT OR IGNORE INTO t(a, b, c) SELECT %s, %s, d FROM t LIMIT 5;" % (r.choice(["a + 1", "b", "c"]), r.choice(["b", "a", "7"]))
     if k < 0.62:
         if r.random() < 0.3:
@@ -79,7 +83,7 @@ def change(r):
         return "INSERT INTO t VALUES %s ON CONFLICT DO UPDATE SET c = excluded.c, d = 'up';" % rows(r.choice([1, 3]))
     if k < 0.85:
         s = r.sample(["a = %s" % key(r), "b = %s" % key(r), "c = %s" % value(r), "d = %s" % value(r), "a = a + 1", "a = a || 'z'", "b = c", "c = a"], r.choice([1, 1, 2]))
-        return "UPDATE %st%s SET %s WHERE %s;" % (r.choice(["", "", "OR IGNORE "]), r.choice(["", "", " AS q", " NOT INDEXED"]), ", ".join(s), cond(r))
+        return "UPDATE %st%s SET %s WHERE %s;" % (r.choice(["", "", "OR IGNORE ", "OR REPLACE ", "OR FAIL "]), r.choice(["", "", " AS q", " NOT INDEXED"]), ", ".join(s), cond(r))
     if r.random() < 0.2:
         return "DELETE FROM t AS q WHERE q.%s;" % cond(r)
     return "DELETE FROM t WHERE %s;" % cond(r)

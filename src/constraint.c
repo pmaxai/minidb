@@ -5,6 +5,7 @@
 #include "xindex.h"
 #include "dml.h"
 #include "keyidx.h"
+#include "labels.h"
 #include "newkeys.h"
 #include "colindex.h"
 #include "embed.h"
@@ -612,6 +613,14 @@ static bool find_among(Cons *cs, Value **vals, const int64_t *rowids, size_t i, 
                 *r_out = (long)lo;
                 return true;
             }
+        } else if (k >= 0 && cs->labels && (*key)->primary) { /* (its order has told) */
+            if (cs->labels->alone[i]) continue;
+            const size_t r = cs->labels->at[i];
+            used = true;
+            if (r != SIZE_MAX && !(gone && gone[r])) {
+                *r_out = (long)r;
+                return true;
+            }
         } else if (k >= 0) { /* a unique key: the table's lookup for it */
             uint64_t h;
             if (nk && !newkeys_hash(nk, k, i, &h)) continue; /* (a NULL in it) */
@@ -827,7 +836,7 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
             continue;
         }
         /* a rowid above every rowid so far is unique without a scan */
-        bool check_rowid = (assign || rowid_set) && rowids[i] <= max_before;
+        bool check_rowid = (assign || rowid_set) && rowids[i] <= max_before && !cs->labels;
         if (!check_rowid && nkeys == 0 && cs->nxkeys == 0) {
             if (!nany || rowids[i] > nmax) nmax = rowids[i];
             nany = true;
@@ -837,7 +846,7 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
             continue;
         }
         if (!cs->newkeys && i >= NEWKEYS_MIN_ROWS) {
-            cs->newkeys = newkeys_new(t, n, vals, rowids, skip, cs->same_key);
+            cs->newkeys = newkeys_new(t, n, vals, rowids, skip, cs->same_key, cs->labels ? cs->labels->alone : NULL);
             for (size_t x = 0; x < i; x++) {
                 if (!(skip && skip[x])) newkeys_add(cs->newkeys, x);
             }
@@ -889,6 +898,10 @@ bool cons_check(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *gone, b
             cs->same_key[k] = true;
             for (int j = 0; j < key->n; j++) cs->same_key[k] &= key->cols[j] >= 0 && !cs->changed[key->cols[j]];
         }
+    }
+    if (cs->labels && !cs->labels->shared) { /* (no two rows have the same PRIMARY KEY) */
+        if (!cs->same_key) cs->same_key = arena_alloc(cs->ctx.arena, cs->t->keys.len + 1);
+        for (size_t k = 0; k < cs->t->keys.len; k++) cs->same_key[k] |= cs->t->keys.items[k].primary;
     }
     cs->newkeys = NULL; /* (made when they are needed) */
     xkeys_free(cs->xkeys, cs->nxkeys); /* (each call starts from the table's rows) */

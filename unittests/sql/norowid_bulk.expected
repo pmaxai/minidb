@@ -1,0 +1,29 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 60}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 60}
+{"ok": true, "columns": ["count(*)", "sum(a)", "group_concat(c)"], "rows": [[19, 190, "33,5,38,10,43,15,48,20,53,25,58,30,2,35,7,40,12,45,17"]]}
+{"ok": false, "error": {"code": "primary_key_violation", "message": "UNIQUE constraint failed: t.a, t.b", "line": 7, "column": 1, "hint": "table t already has a row with t.a, t.b = 31, \"V5\""}}
+{"ok": true, "changes": 55}
+{"ok": true, "columns": ["count(*)", "sum(c)"], "rows": [[115, 8942]]}
+{"ok": true, "columns": ["a", "b", "c", "d"], "rows": [[40, "v4", 39, "x"], [40, "V3", 125, "x"], [41, "v4", 11, "x"], [42, "V5", 130, "x"], [42, "v2", 44, "x"], [43, "V6", 102, "x"], [43, "v2", 16, "x"], [44, "v0", 49, "x"]]}
+{"ok": true, "changes": 60}
+{"ok": true, "columns": ["count(*)", "sum(c)"], "rows": [[133, 13826]]}
+{"ok": true, "columns": ["a", "b", "c", "d"], "rows": [[0, "v1", 250, "x"], [1, "v5", 33, "x"], [1, "v1", 233, "x"], [2, "v5", 5, "x"], [2, "v1", 255, "x"], [3, "v3", 38, "x"], [3, "v1", 238, "x"], [4, "v3", 10, "x"], [4, "v1", 260, "x"], [5, "v1", 243, "x"]]}
+{"ok": true, "changes": 60}
+{"ok": true, "columns": ["count(*)", "max(a)", "sum(c)"], "rows": [[193, 260, 33521]]}
+{"ok": false, "error": {"code": "primary_key_violation", "message": "UNIQUE constraint failed: t.a, t.b", "line": 16, "column": 1, "hint": "table t already has a row with t.a, t.b = 330, \"K\""}}
+{"ok": true, "columns": ["count(*)"], "rows": [[193]]}
+{"ok": true, "changes": 30}
+{"ok": true, "columns": ["count(*)", "min(c)", "max(c)", "sum(c)"], "rows": [[30, 501, 558, 15885]]}
+{"ok": false, "error": {"code": "primary_key_violation", "message": "UNIQUE constraint failed: t.a, t.b", "line": 20, "column": 1, "hint": "table t already has a row with t.a, t.b = 501, \"k\""}}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(a)"], "rows": [[30, 15436]]}
+{"ok": true, "changes": 30}
+{"ok": true, "columns": ["count(*)", "sum(a)", "sum(c)"], "rows": [[16, 8240, 8507]]}
+{"ok": true, "changes": 133}
+{"ok": true, "columns": ["count(*)", "sum(a)", "sum(c)"], "rows": [[209, 149656, 42028]]}
+{"ok": false, "error": {"code": "primary_key_violation", "message": "UNIQUE constraint failed: t.a, t.b", "line": 27, "column": 1, "hint": "table t already has a row with t.a, t.b = 7, \"one\""}}
+{"ok": true, "columns": ["a", "b", "c"], "rows": [[1000, "v1z", 250], [999, "v1z", 233], [999, "v5z", 33], [998, "v1z", 255]]}
+{"ok": true, "columns": ["a", "b", "c", "d"], "rows": [[201, "k", 301, "x"], [202, "k", 302, "x"], [203, "k", 303, "x"], [204, "k", 304, "x"], [205, "k", 305, "x"]]}
+{"ok": true, "columns": ["integrity_check"], "rows": [["ok"]]}

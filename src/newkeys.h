@@ -13,9 +13,10 @@ typedef struct NewKeys NewKeys;
 
 /* For n rows of t: their values, rowids and which of them are skipped (NULL:
  * none; rows may become skipped later, never the other way). same_key[k]:
- * key k is not asked for (NULL: all are). */
+ * key k is not asked for (NULL: all are). alone[j]: no other row has row j's
+ * PRIMARY KEY (NULL: not known). */
 NewKeys *newkeys_new(const Table *t, size_t n, Value *const *vals, const int64_t *rowids, const bool *skip,
-                     const bool *same_key);
+                     const bool *same_key, const bool *alone);
 void newkeys_free(NewKeys *nk);
 /* Row j (added in ascending order) passed its checks. */
 void newkeys_add(NewKeys *nk, size_t j);

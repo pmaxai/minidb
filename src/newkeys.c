@@ -15,7 +15,7 @@ struct NewKeys {
     const Table *t;
     Value *const *vals;
     const int64_t *rowids;
-    const bool *skip, *same_key;
+    const bool *skip, *same_key, *alone;
     int nkeys;
     size_t cap, added; /* rows [0, added) are in the tables */
     Slot **slot;       /* per key, then the rowids' (made when one is asked for) */
@@ -26,9 +26,9 @@ struct NewKeys {
 };
 
 NewKeys *newkeys_new(const Table *t, size_t n, Value *const *vals, const int64_t *rowids, const bool *skip,
-                     const bool *same_key) {
+                     const bool *same_key, const bool *alone) {
     NewKeys *nk = xcalloc(1, sizeof *nk);
-    *nk = (NewKeys){.t = t, .vals = vals, .rowids = rowids, .skip = skip, .same_key = same_key, .nkeys = (int)t->keys.len, .cap = 64, .at = SIZE_MAX};
+    *nk = (NewKeys){.t = t, .vals = vals, .rowids = rowids, .skip = skip, .same_key = same_key, .alone = alone, .nkeys = (int)t->keys.len, .cap = 64, .at = SIZE_MAX};
     while (nk->cap < 2 * n) nk->cap *= 2;
     nk->slot = xcalloc((size_t)nk->nkeys + 1, sizeof *nk->slot);
     nk->hash = xcalloc((size_t)nk->nkeys + 1, sizeof *nk->hash);
@@ -78,7 +78,7 @@ static void add(NewKeys *nk, int k, size_t j) {
 
 void newkeys_add(NewKeys *nk, size_t j) {
     for (int k = 0; k < nk->nkeys; k++) {
-        if (nk->same_key && nk->same_key[k]) continue;
+        if ((nk->same_key && nk->same_key[k]) || (nk->alone && nk->alone[j] && nk->t->keys.items[k].primary)) continue;
         if (!nk->slot[k]) nk->slot[k] = xcalloc(nk->cap, sizeof(Slot));
         add(nk, k, j);
     }

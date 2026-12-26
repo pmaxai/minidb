@@ -10,13 +10,23 @@
 
 #include "exec_int.h"
 
+/* Which of the new rows (those with need[i]) share their key: alone[i]: no other new row and no row
+ * of the table has row i's; at[i]: the table's row (its position) that has it,
+ * SIZE_MAX: none. (So nothing else need look for the PRIMARY KEY.) */
+typedef struct LabelKeys {
+    bool *alone;
+    size_t *at;
+    size_t shared; /* rows that are not alone */
+} LabelKeys;
+
 /* The labels of n new versions of rows (all columns), whose keys need not be
  * in the table yet: labels[i]; those with need[i] false are left alone
  * (need NULL: all). same: a row with the key of one that is there gets its
  * label (it takes its place). The table may get new labels itself: its rows
  * stay where they are, and the values of rows then lie in a. False: it would,
- * but it is a stand-in with some of its rows (cold_write.h). */
-bool labels_find(Table *t, Value **rows, const bool *need, size_t n, bool same, int64_t *labels, Arena *a);
+ * but it is a stand-in with some of its rows (cold_write.h). keys: filled in,
+ * NULL: not wanted. */
+bool labels_find(Table *t, Value **rows, const bool *need, size_t n, bool same, int64_t *labels, LabelKeys *keys, Arena *a);
 /* The row with the PRIMARY KEY that row (all columns) has; NULL: none. */
 Row *labels_row(Table *t, const Value *row);
 /* The PRIMARY KEY of t; is column c of a WITHOUT ROWID table (no other) in it? */
