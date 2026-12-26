@@ -190,7 +190,7 @@ static SubLookup *plan(const EvalCtx *ctx, const Expr *e) {
     const Select *sub = e->sub;
     SubLookup *l = arena_alloc(eval_kept(ctx), sizeof *l);
     const ReadySelect *r = sub->ready;
-    if (sub->compound || sub->next || sub->values || r->sl->n != 1 || (r->ncols != 1 && e->kind != EX_EXISTS) || sub->ngroup || sub->having || sub->nwin || sub->offset || sub->nctes || sub->outer_aggs || !sub->where || r->embeds || r->funcs || sub->from[0].indexed_by) return l;
+    if (sub->compound || sub->next || sub->values || r->sl->n != 1 || (r->ncols != 1 && e->kind != EX_EXISTS) || sub->ngroup || sub->having || sub->nwin || sub->offset || sub->nctes || sub->outer_aggs || !sub->where || r->embeds || r->made || sub->from[0].indexed_by) return l;
     if (sub->limit && !(sub->limit->kind == EX_LITERAL && sub->limit->lit.type == VT_INT && sub->limit->lit.u.i > 0)) return l;
     l->t = r->sl->src[0].t;
     l->res = r->rcs[0].e;

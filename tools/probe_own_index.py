@@ -10,6 +10,7 @@ and DISTINCT, joins and correlated subqueries, and a few changes.
 """
 import argparse
 import random
+import re
 import sys
 
 import two_sqlites
@@ -65,7 +66,10 @@ def query(r, few):
     if k < 0.73:
         return "SELECT DISTINCT %s FROM t WHERE %s ORDER BY 1%s%s" % (by, w, way, lim)
     if k < 0.79:
-        return "SELECT %s FROM t WHERE %s" % (r.choice(["max(id)", "min(id)", "max(id), min(id)", "max(%s), id" % by, "min(%s), id" % by, "max(%s)" % by, "count(*), max(%s)" % by]), w)
+        what = r.choice(["max(id)", "min(id)", "max(id), min(id)", "max(%s), id" % by, "min(%s), id" % by, "max(%s)" % by, "count(*), max(%s)" % by])
+        if " OR " in w:  # (sqlite3 may read the rows index by index: another of the equal ones comes first)
+            what = what.replace("(%s), id" % by, "(%s)" % by).replace("max(e)", "lower(max(e))").replace("min(e)", "lower(min(e))")
+        return "SELECT %s FROM t WHERE %s" % (what, w)
     if k < 0.88:
         c = r.choice("abcde")
         w = term(r, few, "t.")
@@ -98,7 +102,10 @@ def main():
             if r.random() < 0.7:
                 stmts += ["SELECT count(*) FROM t x JOIN t y ON y.%s = x.%s WHERE x.id < 60" % (c, c)] * 2
         for _ in range(a.queries):
-            stmts.append(query(r, few))
+            q = query(r, few)
+            if any(s.startswith("CREATE INDEX") for s in stmts):  # (it may read that one: another of the equal rows)
+                q = re.sub(r"(SELECT (max|min)\(\w\)), id FROM", r"\1 FROM", q)
+            stmts.append(q)
             if r.random() < 0.05:
                 stmts.append(r.choice(["UPDATE t SET a = a + 1 WHERE id = %d" % r.randrange(300), "DELETE FROM t WHERE id = %d" % r.randrange(300),
                                        "INSERT INTO t (a, b, e) VALUES (%s, %s, %s)" % (value(r, "a", few), value(r, "b", few), value(r, "e", few))]))

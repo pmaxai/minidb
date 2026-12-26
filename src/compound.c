@@ -300,8 +300,7 @@ static bool all_appended(const Select *w) {
     return true;
 }
 
-static bool finish(Db *db, Select *w, RowBuf *acc, const int *colls, RowSink *sink, DbError *err) {
-    Arena *a = &db->stmt_arena;
+static bool finish(Db *db, Arena *a, Select *w, RowBuf *acc, const int *colls, RowSink *sink, DbError *err) {
     EvalCtx ctx;
     eval_ctx_for(&ctx, db, NULL, err);
     int64_t limit = -1, offset = 0;
@@ -423,7 +422,29 @@ static const char **compound_types(const Select *first, const char *const *decl0
 
 void compound_affinities(const Select *first, int ncols, int *affs, Arena *a) { compound_types(first, NULL, ncols, affs, a); }
 
-static bool run_cores(Db *db, Select *w, size_t need, RowSink *sink, DbError *err, EvalCtx *outer);
+static bool run_cores(Db *db, Select *w, size_t need, bool again, RowSink *sink, DbError *err, EvalCtx *outer);
+
+/* A correlated compound runs again, but its cores bind once more only: from
+ * the third run on they are as they were (select_ready). Not the cores as
+ * bound with a LIMIT or an ORDER BY of this run. */
+static void cores_later(Db *db, Select *w) {
+    if (!w->correlated || w->nctes || db->dry || db->plan) return;
+    for (const Select *c = w->compound; c; c = c->next) {
+        if (c->part_again || c->values || c->compound) return;
+    }
+    for (Select *c = w->compound; c; c = c->next) {
+        c->part_again = true;
+        c->ready = NULL;
+        c->plan = NULL;
+    }
+}
+
+bool compound_again(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer) {
+    db->rerun = NULL;
+    size_t need = first_row_only(w, sink) ? 1 : !w->norder && all_appended(w) ? rows_needed(db, w) : 0;
+    if (!w->norder && !w->limit && !w->offset && all_appended(w) && (sink->one || sink->few)) need = 1;
+    return run_cores(db, w, need, true, sink, err, outer);
+}
 
 bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer) {
     const bool one = first_row_only(w, sink), appended = !w->norder && all_appended(w);
@@ -433,19 +454,25 @@ bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer
         for (Select *c = w->compound; c; c = c->next) {
             if (!c->values && !c->compound && !c->limit) c->limit = number(&db->stmt_arena, (int64_t)need), c->limit->bound = true;
         }
-        const bool ok = run_cores(db, w, need, sink, err, outer);
+        const bool ok = run_cores(db, w, need, false, sink, err, outer);
         for (Select *c = w->compound; c; c = c->next) {
             if (c->limit && c->limit->bound) c->limit = NULL;
         }
+        cores_later(db, w);
         return ok;
     }
-    if (one || !need || appended) return run_cores(db, w, need, sink, err, outer);
+    if (one || !need || appended) {
+        const bool ok = run_cores(db, w, need, false, sink, err, outer);
+        cores_later(db, w);
+        return ok;
+    }
     int n = 0;
     for (const Select *c = w->compound; c; c = c->next) n++;
     CoreWas *was = arena_alloc(&db->stmt_arena, sizeof *was * (size_t)n);
     const bool given = !(outer && w->correlated) && limit_cores(db, w, need, sink->typed, outer, was);
-    const bool ok = run_cores(db, w, 0, sink, err, outer);
+    const bool ok = run_cores(db, w, 0, false, sink, err, outer);
     if (given) cores_back(w, was);
+    cores_later(db, w);
     return ok;
 }
 
@@ -464,15 +491,16 @@ static short cores_expected(const Select *w) {
 
 /* need: the first so many rows of the cores one after another are the
  * result (0: all are combined as their operators say). */
-static bool run_cores(Db *db, Select *w, size_t need, RowSink *sink, DbError *err, EvalCtx *outer) {
-    Arena *a = &db->stmt_arena;
+static bool run_cores(Db *db, Select *w, size_t need, bool again, RowSink *sink, DbError *err, EvalCtx *outer) {
+    Arena *a = again ? &db->run_arena : &db->stmt_arena;
     RowBuf acc = {.a = a, .ncols = -1, .op = "UNION", .enough = need};
     RowSink ask = {.begin = buf_begin, .row = buf_row, .ud = &acc, .err = err, .typed = sink->typed};
     Select *core = w->compound;
+    if (again) db->rerun = core;
     bool ok = run_select(db, core, &ask, err, outer) || (acc.rows.len && !err->set);
     size_t have = acc.rows.len;
     w->correlated |= core->correlated;
-    outer_merge(w, core, a);
+    if (!again) outer_merge(w, core, a);
     /* every core runs first: the columns' collations (for UNION, INTERSECT,
      * EXCEPT and the order) come from the leftmost core that has one */
     VEC(RowBuf) bufs = {0};
@@ -482,12 +510,14 @@ static bool run_cores(Db *db, Select *w, size_t need, RowSink *sink, DbError *er
         RowSink rsk = {.begin = buf_begin, .row = buf_row, .ud = &rb, .err = err, .typed = sink->typed};
         const bool full = need && have >= need;
         rb.enough = need && !full ? need - have : 0;
+        if (again && full) break; /* (it is bound) */
+        if (again) db->rerun = right;
         db->dry += full; /* (it only binds then) */
         ok = run_select(db, right, &rsk, err, outer) || (rb.rows.len && !err->set);
         db->dry -= full;
         have += rb.rows.len;
         w->correlated |= right->correlated;
-        outer_merge(w, right, a);
+        if (!again) outer_merge(w, right, a);
         vec_push(&bufs, rb);
     }
     int *colls = compound_colls(core, ok ? acc.ncols : 0, a);
@@ -518,7 +548,7 @@ static bool run_cores(Db *db, Select *w, size_t need, RowSink *sink, DbError *er
     w->nres = core->nres;
     sink->types = types;
     sink->colls = own;
-    if (ok) ok = finish(db, w, &acc, colls, sink, err);
+    if (ok) ok = finish(db, a, w, &acc, colls, sink, err);
     sink->types = NULL;
     sink->colls = NULL;
     vec_free(&acc.rows);

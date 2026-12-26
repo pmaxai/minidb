@@ -139,7 +139,7 @@ bool view_run(Db *db, Select *s, Table **out, DbError *err) {
     ctes_show(db, hidden);
     if (!ok) return false;
     *out = ts.t;
-    if (ts.t) ts.t->expected = s->expected;
+    if (ts.t) ts.t->expected = s->expected, ts.t->unsteady = s->no_memo;
     return ts.t != NULL;
 }
 
@@ -440,7 +440,7 @@ static bool same_again(Db *db, const FromItem *it, const Table *t, const EvalCtx
         if (c->working == t) return false;
     }
     const Table *v = it->schema || !it->name ? NULL : catalog_find(&db->catalog, it->name);
-    return v && v != t && v->view_sql && !(ctx->sel && ctx->sel->no_memo);
+    return v && v != t && v->view_sql && !t->unsteady;
 }
 
 /* The table that item it of a query stands for. */

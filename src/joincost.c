@@ -501,7 +501,7 @@ RowOrder access_row_order(Scan *sc, const Expr *where) {
     if (!t->indexes.len && !t->keys.len && !(q && q->ngroup) && !has_or(where)) return o;
     if (q && q->plan && q->plan->where == where && q->from == sc->items) return q->plan->one;
     if (!bind_subqueries(sc)) return o;
-    const bool keep = q && q->correlated && q->from == sc->items;
+    const bool keep = q && (q->correlated || q->part_again) && q->from == sc->items;
     Arena *a = keep ? eval_kept(sc->ctx) : sc->ctx->arena;
     sc->fills = none;
     Plan p;
@@ -590,7 +590,7 @@ void access_plan_order(Scan *sc, const Expr *where) {
     }
     plan_order(sc, where);
     if (!sc->failed) place_ons(sc);
-    if (!q || !q->correlated || sc->failed || eval_kept(sc->ctx) != sc->ctx->arena) return; /* (what it points to has to stay) */
+    if (!q || !(q->correlated || q->part_again) || sc->failed || eval_kept(sc->ctx) != sc->ctx->arena) return; /* (what it points to has to stay) */
     q->plan = arena_alloc(sc->ctx->arena, sizeof *q->plan);
     q->plan->where = where;
     take_plan(&q->plan->as, sc);

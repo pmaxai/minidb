@@ -1185,6 +1185,10 @@ void outer_merge(struct Select *q, const struct Select *inner, Arena *a);
 void outer_unsteady(const EvalCtx *ctx);
 bool memo_find(EvalCtx *ctx, struct Select *q, const Value **vals, size_t *n);
 void memo_keep(EvalCtx *ctx, struct Select *q, const Value *vals, size_t n);
+/* Will it, for good, a result of n values? (Else the last one at most: it
+ * forgets that before its values are written over.) */
+bool memo_keeps(const EvalCtx *ctx, const struct Select *q, size_t n);
+void memo_drop_last(const struct Select *q);
 /* Binds the subqueries of ctx's query that did not run yet; false on an
  * unknown name in one. */
 bool bind_unrun(EvalCtx *ctx);

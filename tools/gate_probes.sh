@@ -56,6 +56,7 @@ done << 'LIST'
 ./minidb probe_union_all.py --rounds 25
 ./minidb-check probe_union_all.py --rounds 3
 ./minidb probe_update_sub.py --statements 200
+./minidb probe_memory.py
 ./minidb-check probe_own_index.py --rounds 2 --rows 1000
 ./minidb probe_affinity_lookup.py --rounds 80
 ./minidb-check probe_search_filters.py --rounds 1 --queries 40

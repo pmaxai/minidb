@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-26 19:35 UTC
+Updated: 2026-12-26 20:54 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (19:35 UTC 26 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (20:54 UTC 26 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,7 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 20:54 UTC (26 Dec) memory of correlated subqueries: what a run of a compound, of a query on a subquery in FROM (windows, DISTINCT, GROUP BY) or of an IN list allocates goes with it (20,000 runs over 300 rows: 100-1400 -> 11 MB, some ended with "needs more than 1536 MB" before) and later runs start from what the first bound (20-45% faster); tools/probe_memory.py in the gate; probe_own_index.py no longer counts ties
 - 19:35 UTC (26 Dec) Queries on a UNION ALL (view, subquery, WITH table), alone or joined, go into its parts (fold_union.c), whose
   indexes, copies and searches then answer: two tables of 200,000 rows: count(*) 70 -> 0.1 ms, `… LIMIT 10` with any
   condition 9-87 -> 0.1; the nearest 10 of two tables with vectors 10 -> 0.6. **Two old crashes fixed**: `(subquery) NOT IN
@@ -71,10 +72,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   conditions 2 differ (before: two of three with such an OR). Speed: ORs of more than 256 sides 237 -> 0.5 ms, each side tests
   its own rows (300 cities 211 -> 1.6 ms), 10,000 pairs in `(a, b) IN (…)` 18 s -> 41 ms. `tools/probe_or_order.py`,
   unittests or_sides.
-- 08:20 UTC (26 Dec) json_object(), json_array() and the json_group_… aggregates write their text at once (jsonput.c) instead of
-  building a tree, and texts are marked as JSON only where the parser cannot see who reads them: 60,000 nested objects
-  68 -> 19 ms (SQLite 21), json_group_array(json_object(…)) 47 -> 13. Sets of app-like queries (forum, bank, shop: 150
-  statements on 100,000-300,000 rows) agree with sqlite3. Fuzzer on the new code: 8,064 scripts, 0 problems.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

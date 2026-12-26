@@ -347,7 +347,7 @@ typedef struct SubRun {
 
 static SubRun run_begin(Db *db, const Select *sub) {
     SubRun r = {.a = &db->run_arena};
-    if (!sub->ready || sub->ready->of != sub) return r;
+    if (!select_ready(sub)) return r;
     if (!r.a->head) arena_alloc(r.a, 16); /* (a block that stays) */
     r.sub = db->rerun = sub;
     r.m = arena_mark(r.a);
@@ -363,13 +363,14 @@ static bool in_run(void *ud, const char *p) {
 /* The values v stay. */
 static void run_end(EvalCtx *ctx, SubRun *r, Value *v, size_t n) {
     if (!r->sub) return;
+    const bool made = ready_makes_rows(r->sub);
     for (size_t i = 0; i < n; i++) {
-        if ((v[i].type != VT_TEXT && v[i].type != VT_BLOB && v[i].type != VT_VECTOR) || (!r->sub->ready->funcs && !in_run(r, v[i].u.s))) continue;
+        if ((v[i].type != VT_TEXT && v[i].type != VT_BLOB && v[i].type != VT_VECTOR) || (!made && !in_run(r, v[i].u.s))) continue;
         const bool json = json_is_marked(v[i]);
         v[i] = value_copy(ctx->arena, v[i]);
         if (json) json_mark(v[i].u.s);
     }
-    if (r->sub->ready->funcs) ready_put_away(r->sub);
+    if (made) ready_put_away(r->sub);
     json_marks_drop(r->marks, in_run, r);
     arena_release(r->a, r->m);
 }
@@ -385,6 +386,22 @@ static bool bind_dry(EvalCtx *ctx, const Expr *e) {
     db->dry--;
     vec_free(&ls.vals);
     return ok || !ctx->err->set;
+}
+
+/* Room for n values of e, an IN (SELECT …), until it is asked for its next
+ * row: a list per row would fill the memory. */
+static Value *for_now(EvalCtx *ctx, const Expr *e, size_t n) {
+    Select *sub = e->sub;
+    if (n > sub->out_cap) {
+        sub->out_cap = n < 32 ? 32 : 2 * n;
+        sub->out = arena_alloc_raw(ctx->arena, sizeof *sub->out * sub->out_cap);
+    }
+    memo_drop_last(sub);
+    if (e->in) { /* (it knows a list by its place) */
+        e->in->src = NULL;
+        e->in->built = false;
+    }
+    return sub->out;
 }
 
 /* e->sub with ctx as the enclosing query. Uncorrelated results are
@@ -438,7 +455,8 @@ static bool subquery_values(EvalCtx *ctx, const Expr *e, size_t max, const Value
         vec_free(&ls.vals);
         return false;
     }
-    Value *copy = arena_alloc_raw(ctx->arena, sizeof(Value) * (ls.vals.len + 1));
+    Value *copy = e->kind == EX_IN && sub->correlated && !((Db *)ctx->db)->dry && !memo_keeps(ctx, sub, ls.vals.len) ? for_now(ctx, e, ls.vals.len + 1)
+                                                                                                                 : arena_alloc_raw(ctx->arena, sizeof(Value) * (ls.vals.len + 1));
     if (ls.vals.len) memcpy(copy, ls.vals.items, sizeof(Value) * ls.vals.len);
     run_end(ctx, &r, copy, ls.vals.len);
     sub_release(ctx, colds, copy, ls.vals.len);

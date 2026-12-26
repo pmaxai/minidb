@@ -483,7 +483,7 @@ bool run_select(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) 
 
 static bool run_query(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) {
     db->runs++;
-    if (db->rerun == s) return run_again(db, s, sink, err, outer);
+    if (db->rerun == s) return s->compound ? compound_again(db, s, sink, err, outer) : run_again(db, s, sink, err, outer);
     if (s->compound) return run_compound(db, s, sink, err, outer);
     if (s->values) return run_values(db, s, sink, err, outer);
     EvalCtx ctx = {.arena = &db->stmt_arena, .err = err, .subquery = subquery_hook, .db = db,
@@ -599,19 +599,34 @@ static bool ready_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, i
     return ok;
 }
 
+bool select_ready(const Select *s) {
+    if (!s->compound) return s->ready && s->ready->of == s;
+    if (!s->correlated || s->nctes) return false;
+    for (const Select *c = s->compound; c; c = c->next) {
+        if (!c->part_again || c->compound || !select_ready(c)) return false;
+    }
+    return true;
+}
+
 /* Every run after the first of a correlated subquery that reads tables in
  * memory: what the first one bound and looked up holds for all of them
  * (nothing changes while the statement runs), and what a run allocates goes
  * with it (Db.run_arena; subquery.c run_sub). */
 static bool can_run_again(Db *db, const Select *s, ReadySelect *r) {
-    if (s->ready || !(db->memo || db->steady) || db->dry || db->plan || !s->correlated || s->nested || s->nctes || s->next) return false;
+    if (s->ready || !(db->memo || db->steady) || db->dry || db->plan || s->nested || s->nctes) return false;
+    if (!s->part_again && (!s->correlated || s->next)) return false;
     if (r->sl->n > 1 && !s->plan) return false;
     for (int k = 0; k < r->sl->n; k++) {
         const Source *src = &r->sl->src[k];
         const Table *t = src->t;
         if (s->from[k].is_func && s->from[k].lateral && t != s->from[k].kept) {
             if (!table_function_refills(&s->from[k])) return false;
-            r->funcs = true;
+            r->made = true;
+            continue;
+        }
+        if (s->from[k].sub && t != s->from[k].kept) {
+            if (!s->from[k].sub->correlated || !select_ready(s->from[k].sub)) return false;
+            r->made = true;
             continue;
         }
         if (src->lateral || t->fts || table_cold(t) || t->stream || t->origin || t->partial || t->view_sql) return false;
@@ -620,16 +635,41 @@ static bool can_run_again(Db *db, const Select *s, ReadySelect *r) {
     return true;
 }
 
+/* Item it's rows for this run: is it such an item? */
+static bool made_item(const FromItem *it) { return (it->is_func && it->lateral) || (it->sub && !it->kept); }
+
+static void put_away(Table *t);
+
+static bool as_it_is(RowSink *k, int ncols, const char *const *names) {
+    (void)k, (void)ncols, (void)names;
+    return true;
+}
+
+/* The rows of a correlated subquery in FROM, for the current row of the
+ * queries around ctx's. */
+static bool subquery_again(FromItem *it, EvalCtx *ctx, Table *t) {
+    Db *db = ctx->db;
+    put_away(t);
+    t->last_rowid = 0;
+    table_touch(t);
+    TableSink ts = {.db = db, .t = t};
+    for (int c = 0; c < t->ncols; c++) ts.reals = ts.reals || (t->cols[c].aff == AFF_REAL && !t->cols[c].no_aff);
+    RowSink sink = {.begin = as_it_is, .row = table_sink_row, .ud = &ts, .err = ctx->err, .typed = true};
+    db->rerun = it->sub;
+    return run_select(db, it->sub, &sink, ctx->err, ctx->parent);
+}
+
 static bool run_again(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) {
     ReadySelect *r = s->ready;
     db->rerun = NULL;
     EvalCtx ctx = {.arena = &db->run_arena, .keep = &db->stmt_arena, .err = err, .subquery = subquery_hook, .db = db,
                    .parent = outer, .sel = s, .scope = r->sl};
-    for (int k = 0; k < r->sl->n && r->funcs; k++) {
+    for (int k = 0; k < r->sl->n && r->made; k++) {
         bool ok = true;
         FromItem *it = &s->from[k];
-        if (!it->is_func || !it->lateral || r->sl->src[k].lateral) continue; /* (that one runs for each row: scan.c) */
-        table_function_again(it, &ctx, r->sl->src[k].t, &ok);
+        if (!made_item(it) || r->sl->src[k].lateral) continue; /* (that one runs for each row: scan.c) */
+        if (it->sub) ok = subquery_again(it, &ctx, r->sl->src[k].t);
+        else table_function_again(it, &ctx, r->sl->src[k].t, &ok);
         if (!ok) return false;
     }
     int64_t limit, offset;
@@ -652,8 +692,8 @@ static void put_away(Table *t) {
 static void keep_first(Db *db, const Select *s) {
     for (int k = 0; k < s->nfrom; k++) {
         const FromItem *it = &s->from[k];
-        if (!it->is_func || !it->lateral) continue;
-        Table *from[2] = {s->ready->sl->src[k].t, it->past}, *stay = table_function_shape(it);
+        if (!made_item(it)) continue;
+        Table *from[2] = {s->ready->sl->src[k].t, it->past}, *stay = table_new("(rows)");
         for (int j = 0; j < 2; j++) {
             for (size_t i = 0; from[j] && i < from[j]->rows.len; i++) rows_push(stay, from[j]->rows.items[i]);
             if (from[j]) from[j]->rows.len = 0;
@@ -662,10 +702,22 @@ static void keep_first(Db *db, const Select *s) {
     }
 }
 
+bool ready_makes_rows(const Select *s) {
+    if (!s->compound) return s->ready->made;
+    for (const Select *c = s->compound; c; c = c->next) {
+        if (c->ready->made) return true;
+    }
+    return false;
+}
+
 void ready_put_away(const Select *s) {
+    for (const Select *c = s->compound; c; c = c->next) {
+        if (c->ready->made) ready_put_away(c);
+    }
     for (int k = 0; k < s->nfrom; k++) {
         const FromItem *it = &s->from[k];
-        if (!it->is_func || !it->lateral) continue;
+        if (!made_item(it)) continue;
+        if (it->sub && ready_makes_rows(it->sub)) ready_put_away(it->sub);
         put_away(s->ready->sl->src[k].t);
         put_away(it->past);
     }
@@ -688,7 +740,7 @@ static bool select_on(Db *db, Select *s, const SourceList *sl, RowSink *sink, Ev
         s->ready = arena_alloc(ctx.arena, sizeof r);
         *s->ready = r;
         s->ready->sl = list;
-        if (r.funcs) keep_first(db, s);
+        if (r.made) keep_first(db, s);
     }
     return ok;
 }

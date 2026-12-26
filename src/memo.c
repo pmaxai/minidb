@@ -141,6 +141,15 @@ static void grow(struct Memo *m, Arena *a) {
     m->mask = mask;
 }
 
+bool memo_keeps(const EvalCtx *ctx, const Select *q, size_t n) {
+    const struct Memo *m = q->memo;
+    return m && wanted(ctx, q) && m->usable && m->nkey == q->nouter && n <= VALUES_MAX && !m->off && m->n < MOST;
+}
+
+void memo_drop_last(const Select *q) {
+    if (q->memo) q->memo->vals = NULL;
+}
+
 void memo_keep(EvalCtx *ctx, Select *q, const Value *vals, size_t n) {
     struct Memo *m = q->memo;
     if (!m || !wanted(ctx, q) || !m->usable || m->nkey != q->nouter || n > VALUES_MAX) return;

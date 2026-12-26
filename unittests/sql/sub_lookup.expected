@@ -19,3 +19,17 @@
 {"ok": true, "changes": 5}
 {"ok": true, "columns": ["id", "r"], "rows": [[9, 5.0], [18, 5.0], [27, 5.0], [36, 5.0], [45, 5.0], [54, null]]}
 {"ok": true, "columns": ["oid", "v"], "rows": [[0, 6], [1, 6], [2, 6], [3, 6], [4, 6]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 60}
+{"ok": true, "changes": 90}
+{"ok": true, "columns": ["id"], "rows": [[3], [9], [12], [18], [21], [27], [42], [57]]}
+{"ok": true, "columns": ["id", "(SELECT k + rr.id FROM rs WHERE v = rr.a UNION SELECT v FROM rs WHERE k = rr.b ORDER BY 1 DESC LIMIT 1)"], "rows": [[1, 62], [2, 64], [3, 66], [4, 68], [5, 70], [6, 72], [7, 97], [8, 69], [9, 71], [10, 73], [11, 75]]}
+{"ok": true, "columns": ["id", "(SELECT group_concat(q, ',') FROM (SELECT DISTINCT w || rr.a AS q FROM rs WHERE k BETWEEN rr.id AND rr.id + 4 ORDER BY 1))"], "rows": [[1, "w11,w21,w31,w41,w51"], [2, "w22,w32,w42,w52,w62"], [3, "w33,w43,w53,w63,w73"], [4, "w44,w54,w64,w74,w84"], [5, "w55,w65,w75,w85,w95"], [6, "w106,w66,w76,w86,w96"], [7, "w100,w110,w70,w80,w90"], [8, "w101,w111,w121,w81,w91"], [9, "w02,w102,w112,w122,w92"], [10, "w03,w103,w113,w123,w13"], [11, "w04,w114,w124,w14,w24"]]}
+{"ok": true, "columns": ["id", "(SELECT max(r || s) FROM (SELECT row_number() OVER (ORDER BY v + rr.id, k) AS r, w AS s FROM rs WHERE v < rr.a) WHERE r < 5)"], "rows": [[1, "3w12"], [2, "4w1"], [3, "4w1"], [4, "4w1"], [5, "4w1"], [6, "4w1"], [7, null], [8, "3w12"], [9, "4w1"], [10, "4w1"], [11, "4w1"]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3], [4], [9], [10], [11], [12], [13], [17], [18], [19], [20], [21], [25], [26], [27], [28], [34], [35], [42]]}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM (SELECT w FROM rs WHERE k < rr.id INTERSECT SELECT w FROM rs WHERE k > 60 + rr.a) x JOIN rs ON rs.w = x.w)"], "rows": [[1, 0], [2, 7], [3, 14], [4, 21], [5, 28], [6, 35], [7, 42], [8, 49], [9, 56], [10, 63], [11, 70]]}
+{"ok": true, "columns": ["id", "(SELECT value FROM json_each('[\"a' || rr.id || '\",\"b\"]') UNION ALL SELECT w FROM rs WHERE k = rr.id ORDER BY 1 LIMIT 1)"], "rows": [[1, "a1"], [2, "a2"], [3, "a3"], [4, "a4"], [5, "a5"], [6, "a6"], [7, "a7"], [8, "a8"], [9, "a9"], [10, "a10"], [11, "a11"]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["id", "(SELECT group_concat(v || x, ',') FROM (SELECT value AS v, y || '-' AS x FROM (SELECT value, key AS y FROM json_each('[\"' || rr.a || '\",\"' || rr.b || '\"]')) UNION ALL SELECT w, k FROM rs WHERE k = rr.id))"], "rows": [[1, "10-,71-,w11"], [2, "20-,141-,w22"], [3, "30-,211-,w33"], [4, "40-,281-,w44"], [5, "50-,351-,w55"], [6, "60-,421-,w66"], [7, "00-,491-,w77"], [8, "10-,61-,w88"], [9, "20-,131-,w99"], [10, "30-,201-,w1010"], [11, "40-,271-,w1111"]]}
+{"ok": true, "columns": ["id", "(SELECT max(t.v) FROM (SELECT value AS v FROM json_each('[\"p' || rr.a || '\",\"q' || rr.id || '\"]') UNION SELECT value FROM json_each('[\"r' || rr.b || '\"]')) t)"], "rows": [[1, "r7"], [2, "r14"], [3, "r21"], [4, "r28"], [5, "r35"], [6, "r42"], [7, "r49"], [8, "r6"], [9, "r13"], [10, "r20"], [11, "r27"]]}
