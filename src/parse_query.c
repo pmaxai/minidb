@@ -308,7 +308,7 @@ bool parse_from(Parser *p, Select *s) {
         }
         if (!parse_from_item(p, &it)) break;
         if (items.len && accept_kw(p, "ON")) {
-            it.on = parse_expr(p, 0);
+            it.on = row_implied_terms(p, parse_expr(p, 0));
             if (!it.on) break;
         } else if (items.len && accept_kw(p, "USING")) {
             if (!parse_using(p, &it)) break;

@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-26 03:15 UTC
+Updated: 2026-12-26 04:10 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (03:15 UTC 26 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (04:10 UTC 26 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,11 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 04:10 UTC (26 Dec) a warehouse-like set of 22 questions (8 tables, 300,000 order lines, scripts not kept)
+  agrees with sqlite3 and is 1 to 4000 times as fast, but for one that never ended: a join written in every
+  side of an OR, `(a.x = b.y AND …) OR (a.x = b.y AND …)`, tried all pairs; it joins by a.x = b.y now
+  (over 30 s -> 0.05 s; WHERE and ON, parse_expr.c or_common_terms). Row numbers of a damaged WITHOUT ROWID
+  file no longer overflow (fuzz_file).
 - 03:15 UTC (26 Dec) wrong answers fixed, found by the gate's random seeds: in a file, count(*) with
   equalities on three columns of one index (`a = 1 AND b = 2 AND c = 1`) counted the rows of the first two
   (tools/probe_cold_counts.py, new, finds it at once); EXISTS (… json_each(outer.j) x WHERE x.value =
@@ -83,10 +88,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   works on views. Partial indexes WHERE x IS NOT NULL serve `x <> 5`, `x + 1 > y` … (1.08
   -> 0.14 s); rows that ranges of expression indexes, COLLATE or LIKE find, and ORDER BY 1 with *,
   come in SQLite's order (92 -> 99% of such queries).
-- 18:20 UTC (25 Dec) SELECT … FROM (SELECT … LIMIT n) ORDER BY x (or a window that sorts):
-  SQLite merges the two, so that the LIMIT counts the sorted rows of all; minidb does the
-  same now, under SQLite's conditions (src/fold.c limit_comes_out), through views, WITH and
-  UNION ALL: tools/around.py puts a LIMIT into every query, 0 of 900,000 statements differ.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

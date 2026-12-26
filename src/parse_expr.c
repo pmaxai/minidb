@@ -466,7 +466,52 @@ static Expr *parse_special(Parser *p, Expr *left, bool neg) {
     return e;
 }
 
-/* WHERE (a, b) > (x, y) [AND …]: a >= x holds too (<, <=: a <= x) when
+static bool same_operand(const Expr *a, const Expr *b) {
+    if (a->kind != b->kind) return false;
+    if (a->kind == EX_COLUMN) {
+        const size_t n = strlen(a->name);
+        if (strlen(b->name) != n || ascii_casecmp_n(a->name, n, b->name, n) != 0 || !a->table != !b->table) return false;
+        return !a->table || ascii_casecmp_n(a->table, strlen(a->table), b->table, strlen(b->table)) == 0;
+    }
+    return a->kind == EX_LITERAL && a->lit.type == b->lit.type && a->truefalse == b->truefalse && !a->bound && !b->bound && value_compare(a->lit, b->lit) == 0;
+}
+
+/* column = column, column = constant */
+static bool plain_equal(const Expr *e) {
+    if (e->kind != EX_BINARY || e->op != OP_EQ) return false;
+    const ExprKind a = e->a->kind, b = e->b->kind;
+    return (a == EX_COLUMN && (b == EX_COLUMN || b == EX_LITERAL)) || (a == EX_LITERAL && b == EX_COLUMN);
+}
+
+/* Is t one of the AND terms in every side of the OR e? */
+static bool in_all_sides(const Expr *e, const Expr *t) {
+    if (e->kind == EX_BINARY && e->op == OP_OR) return in_all_sides(e->a, t) && in_all_sides(e->b, t);
+    if (e->kind == EX_BINARY && e->op == OP_AND) return in_all_sides(e->a, t) || in_all_sides(e->b, t);
+    return plain_equal(e) && ((same_operand(e->a, t->a) && same_operand(e->b, t->b)) || (same_operand(e->a, t->b) && same_operand(e->b, t->a)));
+}
+
+/* (a = b AND x) OR (a = b AND y) says a = b, too: those terms of the first
+ * side of the OR e that all others have go to *add, for a join or an index
+ * to use. */
+static void or_common_terms(Parser *p, const Expr *e, const Expr *side, Expr **add) {
+    if (side->kind == EX_BINARY && side->op == OP_OR) {
+        or_common_terms(p, e, side->a, add);
+    } else if (side->kind == EX_BINARY && side->op == OP_AND) {
+        or_common_terms(p, e, side->a, add);
+        or_common_terms(p, e, side->b, add);
+    } else if (plain_equal(side) && in_all_sides(e, side)) {
+        Expr *l = new_expr(p, side->a->kind, side->a->off), *r = new_expr(p, side->b->kind, side->b->off);
+        *l = *side->a;
+        *r = *side->b;
+        Expr *t = make_binary(p, OP_EQ, l, r);
+        if (!t) return;
+        t->factored = true;
+        *add = *add ? make_binary(p, OP_AND, *add, t) : t;
+    }
+}
+
+/* w, of WHERE or ON, with the terms that follow from its row comparisons and
+ * ORs. (a, b) > (x, y) [AND …]: a >= x holds too (<, <=: a <= x) when
  * the row comparison does, so it is added as a term of its own for index
  * ranges (keyset pages); only a column against a constant first. */
 Expr *row_implied_terms(Parser *p, Expr *w) {
@@ -480,6 +525,7 @@ Expr *row_implied_terms(Parser *p, Expr *w) {
             vec_push(&stack, e->b);
             continue;
         }
+        if (e->kind == EX_BINARY && e->op == OP_OR) or_common_terms(p, e, e, &add);
         if (e->kind != EX_ROWCMP || e->op < OP_LT || e->a->kind != EX_ROW || e->b->kind != EX_ROW) continue;
         const Expr *c = e->a->args[0], *k = e->b->args[0];
         bool flip = false;

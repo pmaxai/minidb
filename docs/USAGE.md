@@ -540,6 +540,9 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   <> a.id) WHERE rn <= 3`) are found by a search per row, not from the
   distances of all pairs: `PARTITION BY` has the id of the one table, and no
   condition but `<>` ties it to the other.
+- `WHERE (a.x = b.y AND …) OR (a.x = b.y AND …)`, a join written in every side
+  of an `OR`, joins by `a.x = b.y`; so does an `ON`. (An equality with a
+  constant that all sides have finds rows by an index.)
 - A correlated subquery runs once for each different set of values of the
   outer columns it reads (up to 4 columns, 262,144 sets), not once per
   row: `(SELECT name FROM c WHERE c.id = o.cust)` over a million orders

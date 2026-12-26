@@ -1,0 +1,16 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2000}
+{"ok": true, "changes": 9000}
+{"ok": true, "columns": ["count(*)", "sum(line.id)", "sum(part.id)"], "rows": [[180, 805680, 158760]]}
+{"ok": true, "columns": ["count(*)", "sum(line.id)"], "rows": [[2850, 12802200]]}
+{"ok": true, "columns": ["count(*)", "sum(line.id)", "count(part.id)"], "rows": [[9000, 40504500, 5025]]}
+{"ok": true, "columns": ["count(*)", "sum(line.id)"], "rows": [[367, 54357]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SCAN line"], [3, 0, 0, "SEARCH part USING INTEGER PRIMARY KEY (rowid=?)"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[117, 609585]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SEARCH line USING INDEX line_qty (qty=?)"]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 15, "column": 46, "hint": "columns of line: id, part_id, qty, kind"}}
+{"ok": true, "changes": 117}
+{"ok": true, "changes": 150}
+{"ok": true, "columns": ["count(*)", "sum(qty)"], "rows": [[8850, 173898]]}

@@ -89,7 +89,10 @@ class Schema:
         for p, what in ((0.2, lambda: "NOT NULL" + r.choice(CONFLICTS)), (0.12, lambda: "UNIQUE" + r.choice(CONFLICTS)), (0.12, lambda: "CHECK (%s)" % self.check(cols)),
                         (0.3, lambda: "DEFAULT " + r.choice(DEFAULTS)), (0.12, lambda: "COLLATE " + r.choice(COLLATIONS)), (0.08, self.reference), (0.03, lambda: "NULL")):
             if r.random() < p:
-                out.append(named() + what())
+                more = what()
+                if more.startswith("UNIQUE") and any("PRIMARY KEY" in x for x in out):
+                    continue  # (without WITHOUT ROWID an index of its own in SQLite, whose place in index_list differs)
+                out.append(named() + more)
         if r.random() < 0.08 and len(cols) > 1:
             other = [c for c in cols if c != name]
             out.append(r.choice(["GENERATED ALWAYS ", ""]) + "AS (%s)" % self.expr(other) + r.choice(["", " STORED", " VIRTUAL"]))

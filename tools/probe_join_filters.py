@@ -34,6 +34,12 @@ def term(r, ts, depth=0):
            "%s.b < %s.b AND %s.b >= %s.a" % (t, u, t, u), "%s.s >= %s.s AND %s.s < %s.s || '2'" % (t, u, t, u), "%s.id >= %s.a * 1.5" % (t, u), "%s.id < %s.s" % (t, u), "%s.s > %s.a" % (t, u),
            "%s.a >= %s.s AND %s.a <= %s.id" % (t, u, t, u), "%s.b BETWEEN %s.s AND '%d'" % (t, u, m), "%s.id NOT BETWEEN %s.a AND %s.b" % (t, u, u), "%s.id > abs(%s.a - 6) AND %s.id < 9" % (t, u, t)]
     k = r.random()
+    if depth == 0 and len(ts) > 1 and r.random() < 0.08:  # a join written in every side of an OR
+        c = [(t + "." + r.choice(["a", "id", "b", "s"]), r.choice([u + "." + r.choice(["a", "id", "b", "s"]), str(m)])) for _ in range(r.choice([1, 1, 2]))]
+        def side():
+            ands = [" = ".join(r.sample(x, 2)) for x in c] + [term(r, ts, 2) for _ in range(r.choice([0, 1, 1, 2]))]
+            return "(%s)" % " AND ".join(r.sample(ands, len(ands)))
+        return "(%s)" % " OR ".join(side() for _ in range(r.choice([2, 2, 3])))
     if depth < 2 and k < 0.12:
         return "(%s OR %s)" % (term(r, ts, depth + 1), term(r, ts, depth + 1))
     if depth < 2 and k < 0.16:

@@ -86,6 +86,7 @@ struct Expr {
     Expr *a, *b, *c;       /* operands */
     bool negated;          /* NOT IN, NOT BETWEEN, NOT LIKE */
     bool joined;           /* AND of the conditions of two queries (fold.c), not the parser's */
+    bool factored;         /* EX_BINARY =: it stands in every side of an OR, and once more beside it (parse_expr.c) */
     bool glob;             /* EX_LIKE: GLOB instead of LIKE */
     int cast_aff;          /* EX_CAST: target Affinity */
     int agg;               /* EX_FUNC: 1 + aggregate slot, 0 if not one */

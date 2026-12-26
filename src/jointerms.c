@@ -158,7 +158,7 @@ void jc_add_terms(Plan *p, const Expr *w, int outer, bool derived) {
         jc_add_terms(p, w->b, outer, derived);
         return;
     }
-    if (p->nt == TERMS || w->konst || never_null(p, w)) return;
+    if (p->nt == TERMS || w->konst || w->factored || never_null(p, w)) return; /* (SQLite does not see what the sides of an OR have in common) */
     Term *t = &p->t[p->nt++];
     *t = (Term){.w = w, .reads = reads(p->sc->sl, w) | (outer ? 1u << outer : 0), .outer = outer, .derived = derived, .lowers = p->own ? 1 : lowers(w)};
     if (w->kind == EX_BINARY && (w->op == OP_EQ || (w->op == OP_IS && !jc_is_null(w))) && ((w->a->kind == EX_COLUMN && !w->a->depth) || (w->b->kind == EX_COLUMN && !w->b->depth))) {

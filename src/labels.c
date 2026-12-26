@@ -93,11 +93,13 @@ static bool between(const Table *t, size_t p, const size_t *order, size_t m, int
         from = p ? t->rows.items[p - 1]->rowid : 0;
         if (from > LABEL_MOST - APART * (n + 1)) return false;
     } else if (p == 0) {
-        from = t->rows.items[0]->rowid - APART * (n + 1);
-        if (from < -LABEL_MOST) return false;
+        from = t->rows.items[0]->rowid;
+        if (from < -LABEL_MOST + APART * (n + 1)) return false;
+        from -= APART * (n + 1);
     } else {
         from = t->rows.items[p - 1]->rowid;
-        const int64_t gap = t->rows.items[p]->rowid - from;
+        int64_t gap;
+        if (__builtin_sub_overflow(t->rows.items[p]->rowid, from, &gap)) gap = INT64_MAX; /* (only in a damaged file) */
         if (gap <= n) return false;
         if (gap / (n + 1) < step) step = gap / (n + 1);
     }

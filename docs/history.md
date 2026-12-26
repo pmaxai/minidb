@@ -1770,6 +1770,10 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 18:20 UTC (25 Dec) SELECT … FROM (SELECT … LIMIT n) ORDER BY x (or a window that sorts):
+  SQLite merges the two, so that the LIMIT counts the sorted rows of all; minidb does the
+  same now, under SQLite's conditions (src/fold.c limit_comes_out), through views, WITH and
+  UNION ALL: tools/around.py puts a LIMIT into every query, 0 of 900,000 statements differ.
 - 17:48 UTC (25 Dec) tools/around_vec.py, new: the same around the public tests of vectors, text
   models and hybrid search (sqlite3 gets the vector functions in Python, embed() from
   minidb): 60,000 statements, 0 differ. The ORDER BY of a subquery that is sorted or joined

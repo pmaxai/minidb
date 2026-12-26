@@ -75,6 +75,7 @@ def tail(r, cols):
         s += f" ORDER BY {r.choice(cols)}{r.choice(['', ' DESC'])}"
         if r.random() < 0.4:
             s += f", {r.choice(cols)}"
+        s += f", {cols[0]}"  # (which of equal rows is first may depend on the way they are found)
     if r.random() < 0.5:
         s += f" LIMIT {r.choice([0, 1, 3, 10, 200, 5000, -1])}"
         if r.random() < 0.3:
