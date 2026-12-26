@@ -35,8 +35,9 @@ void colidx_auto_add(Table *t, int col);
 
 /* What a lookup asks an index for: rows with its first neq columns equal
  * to eq[0..neq) under value_compare (NULL is equal to NULL) and the next
- * one between lo and hi (NULL pointers: no bound; with one, rows holding
- * NULL there are not among them; a bound holding NULL matches nothing). */
+ * one (after the last: the rowid) between lo and hi (NULL pointers: no
+ * bound; with one, rows holding NULL there are not among them; a bound
+ * holding NULL matches nothing). */
 typedef struct KeyProbe {
     const Value *eq;
     int neq;

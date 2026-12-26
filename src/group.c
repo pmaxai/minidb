@@ -595,7 +595,7 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
         const Expr *e = s->norder && ref[0] >= 0 ? rcs[ref[0]].e : by->e;
         bool key = false;
         for (int i = 0; i < s->ngroup; i++) key = key || expr_alike(e, s->group[i]);
-        part = key && scan_top_keys(&sc, s->where, e, by, wanted);
+        part = key && scan_top_keys(&sc, s->where, e, by, wanted, TOP_VALUES);
     }
     bool ok = !sc.failed && group_rows(&gs);
     if (pre) join_groups_end(pre);

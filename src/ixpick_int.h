@@ -54,7 +54,7 @@ typedef struct Pick {
     Index ix;
     int n;              /* its first items with one value or a list: by terms at[0..n) */
     int in;             /* the one with the list (-1: none) */
-    bool range;         /* the next item is bounded: by all bounds on it */
+    bool range;         /* the next item (after the last: the rowid) is bounded: by all bounds on it */
     bool whole;         /* a partial index without conditions on its items */
     uint32_t on_items;  /* the terms on its items, */
     uint32_t holds;     /* … those that are the condition of a partial index, */
@@ -84,7 +84,7 @@ void ix_terms_of(Arena *a, const Expr *const *w, int n, const Table *t, bool exp
  * show in the order of its rows: for an ORDER BY col. */
 void ix_or_bounds(Arena *a, const Table *t, int col, Terms *ts);
 /* Is e, a side of a condition or an ORDER BY term, col its column, item j
- * of ix, both under collation coll? */
+ * of ix (the last + 1: the rowid), both under collation coll? */
 bool ix_is_item(const Table *t, const Expr *e, int col, int coll, const Index *ix, int j);
 /* The term number that fixes item j, else one with a list (*list), else -1. */
 int ix_fixes(const Table *t, const Terms *ts, const Index *ix, int j, bool *list);

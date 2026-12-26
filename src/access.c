@@ -318,6 +318,33 @@ static bool many_found(Scan *sc, int k, const LevelPath *p) {
     return colidx_equal(t, p->col, key, sc->ctx->arena, &rows, &n) && n > t->rows.len / 16;
 }
 
+static bool ends_early(const Scan *sc) { /* (the first rows by a rowid or an index may be all that is asked for) */
+    const Expr *e = sc->sorts_by;
+    if (sc->may_stop) return true;
+    if (!e || !sc->ctx->sel || !sc->ctx->sel->limit || e->kind != EX_COLUMN || e->depth) return false;
+    const int s = access_src_of_col(sc->sl, e->col), c = s < 0 ? -1 : access_level_col(sc->sl, s, e);
+    const Table *t = c < 0 ? NULL : sc->sl->src[s].t;
+    return t && (c == t->ncols || c == t->ipk || colidx_of(t, c));
+}
+
+/* An index of long texts takes a dozen looks at rows all over memory to find
+ * one: a hash table, made in the time of some lookups per hundred rows, is
+ * better when a good part of as many rows as there are asks. */
+static void hash_long_texts(Scan *sc, int k, const Expr *where, LevelPath *p) {
+    const Table *t = sc->sl->src[k].t, *o = sc->sl->src[sc->ord ? sc->ord[0] : 0].t;
+    enum { MANY = ROWS_FROM(LARGE_TABLE_ROWS), LOOK = 16, SHORT = 7 };
+    if (t->rows.len < MANY || p->nulls || o->gen || o->stream || ends_early(sc)) return;
+    size_t longer = 0;
+    for (size_t i = 0; i < LOOK; i++) {
+        const Value *v = &t->rows.items[t->rows.len / LOOK * i]->vals[p->col];
+        longer += v->type == VT_TEXT && v->n > SHORT;
+    }
+    if (longer < LOOK / 2 || own_share(sc, sc->ord ? sc->ord[0] : 0) * (double)o->rows.len * 8 < (double)t->rows.len) return;
+    LevelPath h = {.kind = LP_SCAN};
+    find_hash(sc, k, where, &h);
+    if (h.kind == LP_HASH && h.col == p->col && !h.key->konst) *p = h;
+}
+
 void access_plan_join(Scan *sc, const Expr *where) {
     const SourceList *sl = sc->sl;
     LevelPath *paths = arena_alloc(sc->ctx->arena, sizeof(LevelPath) * (size_t)sl->n);
@@ -337,6 +364,7 @@ void access_plan_join(Scan *sc, const Expr *where) {
             KeyedLevel *by = keyed_level_find(sc, k, where, p->kind == LP_INDEX && colidx_of(sl->src[k].t, p->col) ? p->col : -1);
             if (by) *p = (LevelPath){.kind = LP_INDEX, .keyed = by};
         }
+        if (p->kind == LP_INDEX && !p->keyed && !p->by) hash_long_texts(sc, k, where, p);
         if (!p->by && !sc->rj && sl->src[k].t->rows.len > ORDERED_MAX && many_found(sc, k, p)) {
             LevelPath *h = arena_alloc(sc->ctx->arena, sizeof *h);
             find_hash(sc, k, where, h);

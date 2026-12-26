@@ -1,7 +1,7 @@
 /* The rows whose ORDER BY term is among its k best different values: all
  * that GROUP BY … ORDER BY key … LIMIT k and SELECT DISTINCT … ORDER BY
  * key … LIMIT k can need (every value of the term gives at least one row
- * of the result). Found from the term's column copy; WHERE is only
+ * of the result); of a query without either the k best rows by it. Found from the term's column copy; WHERE is only
  * evaluated for rows that would get in. The scan then visits these rows
  * alone. (Statement memory only.) */
 #include <stdlib.h>
@@ -17,6 +17,7 @@ enum { MOST_KEYS = 1024, SAMPLE = ROWS_FROM(512), MIN_ROWS = ROWS_FROM(LARGE_TAB
 typedef struct TopKey {
     uint64_t u;      /* numbers in the order of their values; the first bytes of texts */
     const Value *v;  /* a text that has more (else NULL) */
+    uint32_t x;      /* TopKeys.rows: whose it is, in the scan's order */
 } TopKey;
 
 typedef struct TopKeys {
@@ -25,6 +26,8 @@ typedef struct TopKeys {
     ColView view;
     uint8_t class;   /* the kind of all values: 1 integers, 2 reals, 4 texts */
     bool desc;
+    bool rows;       /* the k best rows are wanted, not values: of equal ones the first in the scan */
+    bool all;        /* the values are all in their u */
     size_t n, k;
     TopKey *best;    /* the n ≤ k best so far, best first */
 } TopKeys;
@@ -46,6 +49,31 @@ static inline bool key_at(const TopKeys *w, size_t p, TopKey *key) {
     return true;
 }
 
+enum { BLOCK = 64 };
+
+/* Which of the rows p … p + BLOCK - 1 could be as good as the worst of the
+ * k best (the others need no look): their places in the block; how many. */
+static size_t block_good(const TopKeys *w, size_t p, uint8_t *at) {
+    const uint64_t *v = (const uint64_t *)(const void *)w->view.iv + p, sign = 1ull << 63, turn = w->desc ? ~0ull : 0;
+    const uint64_t most = w->best[w->n - 1].u ^ turn, limit = w->class == 2 && most == ~sign ? sign : most; /* (-0.0 counts as 0.0) */
+    const uint64_t last = w->rows && w->all && limit ? limit - 1 : limit; /* (an equal one comes later) */
+    uint64_t u[BLOCK], any = 0;
+    if (w->class == 1) {
+        for (int i = 0; i < BLOCK; i++) u[i] = v[i] ^ sign ^ turn;
+    } else if (w->class == 2) {
+        for (int i = 0; i < BLOCK; i++) u[i] = v[i] ^ ((0 - (v[i] >> 63)) | sign) ^ turn;
+    } else {
+        for (int i = 0; i < BLOCK; i++) u[i] = v[i] ^ turn;
+    }
+    for (int i = 0; i < BLOCK; i++) any |= u[i] <= last;
+    size_t n = 0;
+    for (int i = 0; i < BLOCK && any; i++) {
+        at[n] = (uint8_t)i;
+        n += u[i] <= last;
+    }
+    return n;
+}
+
 /* < 0: a comes before b in the ORDER BY. (Texts are only looked at when their first bytes are the same.) */
 static inline int key_cmp(const TopKeys *w, const TopKey *a, const TopKey *b) {
     int c = (a->u > b->u) - (a->u < b->u);
@@ -60,7 +88,7 @@ static size_t place_of(const TopKeys *w, const TopKey *key, bool *found) {
     while (lo < hi) {
         const size_t mid = (lo + hi) / 2;
         const int c = key_cmp(w, key, &w->best[mid]);
-        if (!c) {
+        if (!c && !w->rows) {
             *found = true;
             return mid;
         }
@@ -108,6 +136,7 @@ static bool sample_varies(TopKeys *w, const uint32_t *ix, size_t lo, size_t hi, 
     const size_t some = w->k * 8 > SAMPLE ? w->k * 8 : SAMPLE, m = hi - lo;
     if (m < some * 4) return false;
     TopKeys all = *w;
+    all.rows = false;
     all.best = arena_alloc_raw(a, sizeof(TopKey) * (some + 1));
     all.k = some;
     for (size_t i = 0; i < some; i++) {
@@ -119,6 +148,20 @@ static bool sample_varies(TopKeys *w, const uint32_t *ix, size_t lo, size_t hi, 
         if (is_better(&all, &key, &at)) put_in(&all, &key, at);
     }
     return all.n >= w->k * 4;
+}
+
+/* Do more rows than it pays to pick out seem to have the best value? */
+static bool best_is_common(const TopKeys *w, const uint32_t *ix, size_t lo, size_t m) {
+    TopKey best = {0}, key;
+    size_t have = 0;
+    for (size_t i = 0; i < SAMPLE; i++) {
+        const size_t x = lo + spread(i, m), p = ix ? ix[x] : x;
+        if (!w->view.kind[p] || !key_at(w, p, &key)) continue;
+        const int c = have ? key_cmp(w, &key, &best) : -1;
+        if (c < 0) best = key;
+        have = c < 0 ? 1 : have + (c == 0);
+    }
+    return have > SAMPLE / 8;
 }
 
 /* The key's values from the copy of its column, or computed from copies. */
@@ -148,7 +191,7 @@ static bool filtered(Scan *sc, Expr *where, Table *t, const uint32_t **ix, size_
     return true;
 }
 
-bool scan_top_keys(Scan *sc, Expr *where, const Expr *e, const OrderTerm *by, int64_t k) {
+bool scan_top_keys(Scan *sc, Expr *where, const Expr *e, const OrderTerm *by, int64_t k, TopWant want) {
     if (sc->sl->n != 1 || sc->started || sc->done || sc->failed || sc->reverse || sc->covering || k < 1 || k > MOST_KEYS || !colcache_on()) return false;
     Table *t = sc->sl->src[0].t;
     EvalCtx *ctx = sc->ctx;
@@ -167,45 +210,72 @@ bool scan_top_keys(Scan *sc, Expr *where, const Expr *e, const OrderTerm *by, in
         lo = 0;
     }
     /* the kind of the values, and whether there are NULLs */
-    size_t nulls = 0, first = hi;
-    for (size_t x = lo; x < hi; x++) {
-        const size_t p = ix ? ix[x] : x;
-        if (p >= n) return false;
-        if (!w.view.kind[p]) nulls++;
-        else if (first == hi) first = x;
-        else if (w.view.kind[p] != w.view.kind[ix ? ix[first] : first]) return false; /* (mixed: whoever sorts them) */
+    for (size_t x = lo; x < hi && ix; x++) {
+        if (ix[x] >= n) return false;
     }
-    if (first == hi) return false;
-    w.class = w.view.kind[ix ? ix[first] : first];
-    if ((w.class != 1 && w.class != 2 && w.class != 4) || (w.class == 4 && w.col < 0)) return false;
+    const size_t m = hi - lo;
+    size_t count[5];
+    colcache_kinds(&w.view, ix, lo, m, count);
+    const size_t nulls = count[0], some = m - nulls;
+    w.class = count[1] == some ? 1 : count[2] == some ? 2 : count[4] == some ? 4 : 0;
+    if (!some || !w.class || (w.class == 4 && w.col < 0)) return false; /* (mixed: whoever sorts them) */
+    const bool with_nulls = nulls && (by->nulls ? by->nulls == 1 : !by->desc);
     w.best = arena_alloc_raw(ctx->arena, sizeof(TopKey) * (w.k + 1));
-    if (!sample_varies(&w, ix, lo, hi, ctx->arena)) return false;
+    w.rows = want != TOP_VALUES && !with_nulls;
+    w.all = w.class == 1 || (w.class == 4 && colcache_short_texts(t, w.col));
+    if (w.rows ? m / 8 < w.k || (want == TOP_EQUALS && best_is_common(&w, ix, lo, m)) : !sample_varies(&w, ix, lo, hi, ctx->arena)) return false;
     /* the best values: of a few rows from all over first, then of all */
     size_t tests = 0, passed = 0;
     const size_t trial = expr_has_subquery(where) ? 100 : 1000;
-    const size_t m = hi - lo;
-    for (size_t i = 0; i < SAMPLE + m; i++) {
-        const size_t x = i < SAMPLE ? lo + spread(i, m) : lo + (i - SAMPLE), p = ix ? ix[x] : x;
-        TopKey key;
-        size_t at;
-        if (!w.view.kind[p] || !key_at(&w, p, &key) || !is_better(&w, &key, &at)) continue;
-        if (!exact) {
-            if (++tests > trial && (tests > passed * 64 || tests > m / 16)) return false; /* (few rows pass WHERE) */
-            if (!row_passes(ctx, t, where, p)) continue;
-            passed++;
+    uint8_t good[BLOCK];
+    for (size_t i = w.rows ? SAMPLE : 0; i < SAMPLE + m;) { /* (a row is there but once) */
+        size_t some_good = 1, from = i;
+        good[0] = 0;
+        if (i >= SAMPLE && !ix && w.n == w.k && i + BLOCK <= SAMPLE + m) {
+            some_good = block_good(&w, lo + i - SAMPLE, good);
+            i += BLOCK;
+        } else {
+            i++;
         }
-        put_in(&w, &key, at);
+        for (size_t g = 0; g < some_good; g++) {
+            const size_t x = from < SAMPLE ? lo + spread(from, m) : lo + (from - SAMPLE) + good[g], p = ix ? ix[x] : x;
+            TopKey key;
+            size_t at;
+            if (!w.view.kind[p] || !key_at(&w, p, &key) || !is_better(&w, &key, &at)) continue;
+            if (!exact) {
+                if (++tests > trial && (tests > passed * 64 || tests > m / 16)) return false; /* (few rows pass WHERE) */
+                if (!row_passes(ctx, t, where, p)) continue;
+                passed++;
+            }
+            key.x = (uint32_t)(x - lo);
+            put_in(&w, &key, at);
+        }
     }
     if (w.n < w.k) return false;
     /* the rows with these values, and the NULLs if they come first (at most one value more) */
-    const bool with_nulls = nulls && (by->nulls ? by->nulls == 1 : !by->desc);
-    uint32_t *rows = arena_alloc_raw(ctx->arena, sizeof(uint32_t) * (m / 2 + 1));
+    const size_t most = want == TOP_VALUES ? m / 2 : m / 8; /* (one here and there costs more than one after the other) */
+    uint32_t *rows = arena_alloc_raw(ctx->arena, sizeof(uint32_t) * (most + w.k + 1));
     size_t got = 0;
-    for (size_t x = lo; x < hi; x++) {
-        const size_t p = ix ? ix[x] : x;
-        TopKey key;
-        if (w.view.kind[p] ? key_at(&w, p, &key) && key_cmp(&w, &key, &w.best[w.n - 1]) <= 0 : with_nulls) {
-            if (got == m / 2) return false;
+    const bool these = w.rows && want == TOP_ROWS;
+    for (; got < w.k && these; got++) rows[got] = w.best[got].x;
+    if (these) u32_sort(rows, got);
+    for (size_t g = 0; g < got; g++) rows[g] = ix ? ix[lo + rows[g]] : (uint32_t)lo + rows[g];
+    w.rows = false; /* (their equals, too) */
+    for (size_t x = these ? hi : lo; x < hi;) {
+        size_t some_good = 1;
+        const size_t from = x;
+        good[0] = 0;
+        if (!ix && !with_nulls && x + BLOCK <= hi) {
+            some_good = block_good(&w, x, good);
+            x += BLOCK;
+        } else {
+            x++;
+        }
+        for (size_t g = 0; g < some_good; g++) {
+            const size_t p = ix ? ix[from] : from + good[g];
+            TopKey key;
+            if (w.view.kind[p] ? !key_at(&w, p, &key) || key_cmp(&w, &key, &w.best[w.n - 1]) > 0 : !with_nulls) continue;
+            if (got == most) return false;
             rows[got++] = (uint32_t)p;
         }
     }

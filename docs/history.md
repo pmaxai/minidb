@@ -1770,6 +1770,12 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 14:25 UTC (25 Dec) random everyday queries on a file, a process each (tools/speed_fuzz.py
+  --file): 28 -> 13 of 250 slower than sqlite3, process start included. A join finds the
+  rows of a large table by the keys of a small one in one pass that keeps none of the
+  others; a table without a row that passes ends the reading of the others; conditions are
+  tested on the bytes of a row wherever they stand in WHERE (9.9 -> 2.7 ms); `id IS NULL`
+  on a column without NULLs reads nothing.
 - 13:25 UTC (25 Dec) a third serious fix in search: ORDER BY distance LIMIT with WHERE col
   IS NOT NULL AND …, without a vector index, let rows through that the rest of WHERE
   rejects if 512 rows or more had the same distance (or none). tools/probe_vec_topk.py

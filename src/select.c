@@ -240,8 +240,8 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
     const int prefix = ok && !presorted && limit > 0 && c.k && !er.on ? sorted_prefix(s, sl, rcs, ref, &sc, ctx, most, &all) : 0;
     presorted = presorted || all;
     const bool first = ok && !presorted && limit > 0 && !er.on && distinct_first(s, rcs, ncols, ref, &sc, most);
-    if (ok && s->distinct && !presorted && !first && limit > 0 && !er.on && s->norder && order_in_result(s, rcs, ncols, ref)) {
-        scan_top_keys(&sc, s->where, ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e, &s->order[0], most);
+    if (ok && !presorted && !first && !prefix && limit > 0 && !er.on && s->norder && shown) {
+        scan_top_keys(&sc, s->where, ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e, &s->order[0], most, s->distinct ? TOP_VALUES : s->norder > 1 ? TOP_EQUALS : TOP_ROWS);
     }
     if (presorted && !s->distinct) collector_sorted(&c);
     if (s->distinct) plan_note(ctx->db, "USE TEMP B-TREE FOR DISTINCT");

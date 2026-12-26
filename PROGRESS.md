@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-26 00:08 UTC
+Updated: 2026-12-26 00:49 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (00:08 UTC 26 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (00:49 UTC 26 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,11 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 00:49 UTC (26 Dec) speed (300,000 rows, before -> after): behind the columns of an index comes the
+  rowid, so `b.cust = a.cust AND b.id > a.id` reads only those rows, in lookups, joins and correlated
+  subqueries, as SQLite's plan does (the next row by id 1758 -> 594 ms, count of later rows 1703 ->
+  458, NOT EXISTS 697 -> 280); ORDER BY text, date or computed value LIMIT 10 8.8 -> 1 (topkeys.c); joins on
+  long texts with an index 520 -> 125 (a hash table instead, access.c hash_long_texts).
 - 00:08 UTC (26 Dec) tools/few_rows.sh, new: the tests, around probes and gate probes on programs
   that do from 4 rows on what others do from hundreds or thousands (`ROWS_FROM(n)`, util.h): what
   would go wrong in large tables alone shows in the tests' small ones (3 seeds, 0 differ now). Wrong
@@ -81,12 +86,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   `a.x IS b.y` finds its partners by index or hash table (30 -> 0.03 s) and in SQLite's
   order; subqueries and views with USING are merged into the query; equal rows of joins
   with ORDER BY … DESC come as in SQLite (now all of 11,000 with small tables).
-- 14:25 UTC (25 Dec) random everyday queries on a file, a process each (tools/speed_fuzz.py
-  --file): 28 -> 13 of 250 slower than sqlite3, process start included. A join finds the
-  rows of a large table by the keys of a small one in one pass that keeps none of the
-  others; a table without a row that passes ends the reading of the others; conditions are
-  tested on the bytes of a row wherever they stand in WHERE (9.9 -> 2.7 ms); `id IS NULL`
-  on a column without NULLs reads nothing.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

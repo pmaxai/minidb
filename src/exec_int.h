@@ -845,11 +845,15 @@ bool scan_past_cap(Scan *sc, const Expr *where, const Expr *e);
  * the collector picks the same rows as from a full scan. Leaves the scan
  * alone when it can't tell. */
 bool scan_col_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, int64_t k);
-/* topkeys.c: of a large table only the rows whose e, what the ORDER BY term
- * by sorts, is one of its k best values (or a NULL that comes before them):
- * enough for the first k groups or different rows in that order. False,
- * the scan as it was: it cannot tell, or not many rows would stay out. */
-bool scan_top_keys(Scan *sc, Expr *where, const Expr *e, const OrderTerm *by, int64_t k);
+/* topkeys.c: of a large table only the rows that can be among the first k in
+ * the order of e, what the (first) ORDER BY term by sorts: */
+typedef enum TopWant {
+    TOP_VALUES, /* with one of its k best values (or a NULL that comes before them), for the first k groups or different rows; */
+    TOP_EQUALS, /* the k best rows and those equal to the last of them, as other terms follow; */
+    TOP_ROWS,   /* the k best rows alone */
+} TopWant;
+/* False, the scan as it was: it cannot tell, or not many rows would stay out. */
+bool scan_top_keys(Scan *sc, Expr *where, const Expr *e, const OrderTerm *by, int64_t k, TopWant want);
 /* aggscan.c: one group (no GROUP BY) over one table whose rows all pass
  * WHERE as scanned (no WHERE, or an exact index or rowid slice), before
  * the first scan_next: count/sum/total/avg/min/max of plain columns read

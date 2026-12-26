@@ -12,7 +12,7 @@ typedef enum { ON_EQUAL, ON_LOW, ON_HIGH } KeyUse;
  * expression of its columns). */
 typedef struct {
     KeyUse use;
-    int col;              /* EXPRESSION: own */
+    int col;              /* ROWID; EXPRESSION: own */
     const Expr *own;
     int coll;
     const Expr *e, *term;
@@ -20,14 +20,14 @@ typedef struct {
     int converts;         /* values of its own side that it converts (XV_…) */
 } Key;
 
-enum { KEYS = 24, WIDE = 16, EXPRESSION = -2 };
+enum { KEYS = 24, WIDE = 16, ROWID = -1, EXPRESSION = -2 };
 
 struct KeyedLevel {
     const TableKey *k;    /* an index of the table's columns, or */
     const XPath *xp;      /* … one with values of its own */
     int nitems;
     int n;                /* its first items are equal to eq[0..n) */
-    Key eq[WIDE], lo, hi; /* and the next lies between lo and hi (e NULL: no bound) */
+    Key eq[WIDE], lo, hi; /* and the next (after the last: the rowid) lies between lo and hi (e NULL: no bound) */
 };
 
 typedef struct {
@@ -42,8 +42,11 @@ static void add_key(const Scan *sc, int k, const Expr *w, const Expr *own, const
     const Table *t = sc->sl->src[k].t;
     while (own->kind == EX_COLLATE) own = own->a;
     int col = access_level_col(sc->sl, k, own);
-    if (ks->n == KEYS || col == t->ncols || col == t->ipk) return;
-    if (col < 0) {
+    if (ks->n == KEYS) return;
+    if (col >= 0 && (col == t->ncols || col == t->ipk)) {
+        if (use == ON_EQUAL) return; /* (found by the rowid itself) */
+        col = ROWID;
+    } else if (col < 0) {
         if (!exprs || own->kind == EX_COLUMN || own->konst || narrow_fixed(own) || !access_local_to(sc->sl, k, own)) return;
         col = EXPRESSION;
     }
@@ -75,10 +78,17 @@ static void add_keys(const Scan *sc, int k, const Expr *w, bool exprs, Keys *ks)
     }
 }
 
-/* The first key for item j of index x (used so); keys that are columns of
- * enclosing queries or constants count as any other. */
+/* The first key for item j of index x (used so; after the last: for the
+ * rowid); keys that are columns of enclosing queries or constants count as
+ * any other. */
 static const Key *key_on(const Scan *sc, int k, const Keys *ks, const KeyedLevel *x, int j, KeyUse use) {
     const Table *t = sc->sl->src[k].t;
+    if (j == x->nitems) {
+        for (int i = 0; i < ks->n; i++) {
+            if (ks->at[i].use == use && ks->at[i].col == ROWID) return &ks->at[i];
+        }
+        return NULL;
+    }
     const int coll = x->xp ? x->xp->coll[j] : key_coll(t, x->k, j);
     const Expr *item = x->xp ? x->xp->e[j] : NULL;
     if (!x->xp && coll) return NULL; /* (column indexes are in BINARY order) */
@@ -111,7 +121,7 @@ static bool on_implies(Scan *sc, int k, const Expr *where, const Expr *p) {
 static int usage(Scan *sc, int k, const Keys *ks, KeyedLevel *x, bool unique) {
     for (const Key *q; x->n < x->nitems && x->n < WIDE - 1 && (q = key_on(sc, k, ks, x, x->n, ON_EQUAL)); x->n++) x->eq[x->n] = *q;
     if (!x->n) return 0;
-    if (x->n < x->nitems) {
+    if (x->n < x->nitems || !unique) {
         const Key *lo = key_on(sc, k, ks, x, x->n, ON_LOW), *hi = key_on(sc, k, ks, x, x->n, ON_HIGH);
         if (lo) x->lo = *lo;
         if (hi) x->hi = *hi;
@@ -139,9 +149,7 @@ KeyedLevel *keyed_level_find(Scan *sc, int k, const Expr *where, int col) {
     int nxp;
     const XPath *xp = xpaths_of(sc->ctx->db, t, &nxp);
     const size_t nk = t->keys.len, all = nk + t->indexes.len;
-    bool wide = nxp > 0;
-    for (size_t i = 0; i < all && !wide; i++) wide = (i < nk ? t->keys.items[i].n : t->indexes.items[i - nk].n) > 1 || col < 0;
-    if (!wide) return NULL;
+    if (!all && !nxp) return NULL;
     Keys ks;
     ks.n = 0;
     for (int j = 1; j < sl->n; j++) add_keys(sc, k, access_cond(sc, where, k, j), nxp > 0, &ks);
@@ -216,10 +224,14 @@ bool keyed_level_fixed(const KeyedLevel *p) {
 uint32_t keyed_level_bits(const Scan *sc, const KeyedLevel *p) {
     uint32_t bits = 0;
     for (int i = 0; i < p->n; i++) bits |= access_term_bit(sc, p->eq[i].term);
+    const Expr *lo = p->lo.e ? p->lo.term : NULL, *hi = p->hi.e ? p->hi.term : NULL;
+    if (lo && (lo->kind != EX_BETWEEN || lo == hi)) bits |= access_term_bit(sc, lo); /* (a BETWEEN holds if both its sides are looked up) */
+    if (hi && (hi->kind != EX_BETWEEN || lo == hi)) bits |= access_term_bit(sc, hi);
     return bits;
 }
 
 static const char *item_name(const Table *t, const KeyedLevel *p, int j) {
+    if (j == p->nitems) return "rowid";
     if (!p->xp) return t->cols[p->k->cols[j]].name;
     return p->xp->e[j]->kind == EX_COLUMN ? t->cols[p->xp->e[j]->col].name : "<expr>";
 }

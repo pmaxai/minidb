@@ -28,9 +28,12 @@ static Place place_of(const ColIndex *ci, const Value *v, int n) {
     return (Place){v, n, p, colidx_key_whole(ci, v[0], p) ? 1 : 0};
 }
 
-static int cmp_cols(const Row *r, const int *cols, const Value *v, int from, int n) {
+/* Column j of ci's entries as row r has it: the last one is the rowid. */
+static inline Value col_of(const ColIndex *ci, const Row *r, int j) { return j < ci->nkey ? r->vals[ci->key[j]] : v_int(r->rowid); }
+
+static int cmp_cols(const ColIndex *ci, const Row *r, const Value *v, int from, int n) {
     for (int j = from; j < n; j++) {
-        const int c = value_compare(r->vals[cols[j]], v[j]);
+        const int c = value_compare(col_of(ci, r, j), v[j]);
         if (c) return c;
     }
     return 0;
@@ -45,7 +48,7 @@ static int cmp_rows(const Table *t, const ColIndex *ci, size_t *i, const Place *
         const Row *r = entry_row(t, ci, m, &now);
         if (!r) continue;
         *i = m;
-        return cmp_cols(r, ci->key, w->v, w->from, w->n);
+        return cmp_cols(ci, r, w->v, w->from, w->n);
     }
     return 1;
 }
@@ -82,15 +85,15 @@ static size_t run_end(const Table *t, const ColIndex *ci, size_t lo, const Place
     return bound(t, ci, lo, hi < ci->nrows ? hi : ci->nrows, w, true);
 }
 
-/* Row r is one q asks for (key: the index's columns). */
-static bool asked(const KeyProbe *q, const int *key, const Row *r) {
-    if (cmp_cols(r, key, q->eq, 0, q->neq)) return false;
+/* Row r is one q asks ci for. */
+static bool asked(const KeyProbe *q, const ColIndex *ci, const Row *r) {
+    if (cmp_cols(ci, r, q->eq, 0, q->neq)) return false;
     if (q->lo) {
-        const int c = value_compare(r->vals[key[q->neq]], *q->lo);
+        const int c = value_compare(col_of(ci, r, q->neq), *q->lo);
         if (c < 0 || (c == 0 && q->lo_strict)) return false;
     }
     if (!q->hi) return true;
-    const int c = value_compare(r->vals[key[q->neq]], *q->hi);
+    const int c = value_compare(col_of(ci, r, q->neq), *q->hi);
     return c < 0 || (c == 0 && !q->hi_strict);
 }
 
@@ -111,7 +114,7 @@ static uint32_t *came_since(const Table *t, const ColIndex *ci, const KeyProbe *
             r = ci->redo[i] - g;
         }
         const uint64_t p = colidx_prefix(t->rows.items[r]->vals[ci->col]);
-        if (p < plo || p > phi || !asked(q, ci->key, t->rows.items[r])) continue;
+        if (p < plo || p > phi || !asked(q, ci, t->rows.items[r])) continue;
         if (!came) came = arena_alloc_raw(a, sizeof *came * behind);
         came[(*n)++] = (uint32_t)r;
         *last = *last && i >= ci->nredo;
@@ -207,7 +210,7 @@ bool colidx_find(Table *t, const TableKey *k, const KeyProbe *want, Arena *a, co
         return colidx_usable(t, k, true) != NULL;
     }
     const Value null = v_null();
-    if (q->hi && !q->lo) q->lo = &null, q->lo_strict = true;
+    if (q->hi && !q->lo && q->neq < k->n) q->lo = &null, q->lo_strict = true;
     ColIndex *ci = colidx_usable(t, k, !all);
     if (!ci) return false;
     size_t from, to;

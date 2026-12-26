@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Lookups in indexes of several columns (ixpick.c): random tables with
 random indexes, queries with equalities, IN lists, bounds and IS NULL on
-some of their columns, ORDER BY and LIMIT, correlated subqueries and joins,
-UPDATEs and DELETEs by such conditions, changes in between; every answer
-compared with sqlite3's. Rows without a full order are compared sorted, with
+some of their columns, bounds on the rowid, ORDER BY and LIMIT, correlated
+subqueries and joins, UPDATEs and DELETEs by such conditions, changes in
+between; every answer compared with sqlite3's. Rows without a full order are compared sorted, with
 a LIMIT by their ORDER BY columns.
 
 usage: tools/probe_index_pick.py [--bin B] [--seed S] [--rounds N] [--rows N] [--show N] [--file] [--script FILE]"""
@@ -47,6 +47,19 @@ def term(r, c, few, p="", outer=None):
     return "%s <> %s" % (c1, bound(r, c, few))
 
 
+def id_term(r, p, outer):
+    """A bound on the rowid, which every index holds last."""
+    def end():
+        if outer and r.random() < 0.7:
+            return "%s.%s%s" % (outer, r.choice(["id", "id", "id", "a", "b", "c"]), r.choice(["", "", " + 5", " * 20"]))
+        v = r.choice([r.randint(0, 40), r.randint(0, 400), r.randint(0, 9000)])
+        return r.choice(["%d"] * 8 + ["%d.5", "'%d'", "'x%d'", "NULL"]).replace("%d", str(v))
+    c = p + r.choice(["id", "id", "rowid"])
+    if r.random() < 0.3:
+        return "%s BETWEEN %s AND %s" % (c, end(), end())
+    return "%s %s %s" % ((c, r.choice(["<", "<=", ">", ">="]), end()) if r.random() < 0.8 else (end(), r.choice("<>"), c))
+
+
 def where(r, few, p="", outer=None):
     cs = [r.choice(COLS) for _ in range(r.choice([1, 2, 2, 2, 3, 3, 4]))]
     ts = [term(r, c, few, p, outer) for c in cs]
@@ -59,6 +72,8 @@ def where(r, few, p="", outer=None):
         else:
             a, b = r.sample(COLS, 2)
             ts[r.randrange(len(ts))] = "(%s, %s) IN (%s)" % (p + a, p + b, ", ".join("(%s, %s)" % (value(r, a, few), value(r, b, few)) for _ in range(r.randint(1, 4))))
+    if r.random() < 0.35:
+        ts += [id_term(r, p, outer) for _ in range(r.choice([1, 1, 2]))]
     elif r.random() < 0.1:
         ts.append("%sb GLOB '%s'" % (p, r.choice(["x*", "abcdefgh*", "k1*", "k?", "*", "zz", "k[12]*", "abcdefgh?*"])))
     return " AND ".join(ts)

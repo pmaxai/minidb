@@ -220,20 +220,10 @@ int64_t group_key_int(const GroupKey *k, int64_t v) {
 
 /* One key's numbers. */
 static bool number_key(const Table *t, const GroupKey *k, const uint32_t *ix, size_t lo, size_t m, GroupNumbers *g) {
-    size_t nulls = 0, ints = 0, reals = 0, texts = 0;
-    for (size_t x = 0; x < m && ix; x++) {
-        const uint8_t is = k->v.kind[ix[lo + x]];
-        nulls += is == 0, ints += is == 1, reals += is == 2, texts += is == 4;
-    }
-    for (size_t at = 0; at < m && !ix; at += 128) { /* (sums of bytes: SIMD) */
-        const uint8_t *is = k->v.kind + lo + at;
-        const size_t n = m - at < 128 ? m - at : 128;
-        uint8_t c0 = 0, c1 = 0, c2 = 0, c4 = 0;
-        for (size_t x = 0; x < n; x++) c0 += is[x] == 0, c1 += is[x] == 1, c2 += is[x] == 2, c4 += is[x] == 4;
-        nulls += c0, ints += c1, reals += c2, texts += c4;
-    }
-    const size_t some = m - nulls;
-    const int class = ints == some ? 1 : reals == some ? 2 : texts == some ? 4 : 3;
+    size_t count[5];
+    colcache_kinds(&k->v, ix, lo, m, count);
+    const size_t some = m - count[0];
+    const int class = count[1] == some ? 1 : count[2] == some ? 2 : count[4] == some ? 4 : 3;
     if (class == 3 || (class != 1 && k->op) || (class == 4 && k->col < 0)) return false;
     numbers_init(g, m);
     if (class == 4 && !k->short_texts) {

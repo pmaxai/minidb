@@ -104,18 +104,20 @@ static int bounded(int rows, int how, bool from_null) { /* a range: a quarter fo
 }
 
 /* The loops over index l.key (or the rowids: NULL) from its column number
- * l.neq on, l's columns before it fixed. at: L-cost of an entry, many: of
+ * l.neq on (after the last: the rowid), l's columns before it fixed. at: L-cost of an entry, many: of
  * the IN lists so far. */
 static void index_loops(Plan *p, Loop l, bool covers, int at, int many) {
     const TableKey *k = l.key;
     const Table *t = p->sc->sl->src[l.src].t;
-    const int nkey = k ? k->n : 1, c = k ? (k->cols[l.neq] == t->ipk ? t->ncols : k->cols[l.neq]) : t->ncols;
+    const int nkey = k ? k->n : 1, c = k && l.neq < nkey && k->cols[l.neq] != t->ipk ? k->cols[l.neq] : t->ncols;
     static const unsigned char fan[5] = {33, 32, 30, 28, 27}; /* rows of one key: 10, 9, 8, 7, 6 */
     const int found = l.out;
     for (int i = 0; i < p->nt; i++) {
         const Handle *h = l.terms >> i & 1 ? NULL : jc_handle(&p->t[i], l.src, c);
-        if (!h || (k && h->coll != key_coll(t, k, l.neq) && !(h->null && h->how == H_EQ))) continue;
+        const bool last = k && l.neq == nkey;
+        if (!h || (k && !last && h->coll != key_coll(t, k, l.neq) && !(h->null && h->how == H_EQ))) continue;
         const bool range = h->how < H_EQ;
+        if (last && !range) continue; /* (the rowid itself finds the row) */
         const int in = h->how == H_IN ? h->many : 0;
         Loop m = l;
         m.need |= h->need;
@@ -126,7 +128,7 @@ static void index_loops(Plan *p, Loop l, bool covers, int at, int many) {
             bool from_null = false;
             for (int j = i + 1; j < p->nt && both != H_BETWEEN; j++) { /* the other side */
                 const Handle *o = jc_handle(&p->t[j], l.src, c);
-                if (!o || o->how >= H_EQ || (o->how | both) != H_BETWEEN || (k && o->coll != h->coll)) continue;
+                if (!o || o->how >= H_EQ || (o->how | both) != H_BETWEEN || (k && !last && o->coll != h->coll)) continue;
                 m.need |= o->need;
                 m.terms |= 1ull << j;
                 if (o->how == H_BETWEEN) m.halves |= 1ull << j;
@@ -148,7 +150,7 @@ static void index_loops(Plan *p, Loop l, bool covers, int at, int many) {
         m.run += in + many;
         m.out += in + many;
         add_loop(p, m);
-        if (k && !range && m.neq < k->n) {
+        if (k && !range && m.neq < k->n + !t->norowid) {
             m.out = rows;
             m.order = BY_INDEX;
             index_loops(p, m, covers, at, many + in);

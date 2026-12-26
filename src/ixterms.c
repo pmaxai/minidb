@@ -271,7 +271,7 @@ int ix_bounded(int rows, bool both) {
 /* Is e, a side of a condition or an ORDER BY term, col its column, item j
  * of ix, both under collation coll? */
 bool ix_is_item(const Table *t, const Expr *e, int col, int coll, const Index *ix, int j) {
-    if (!ix->xp && !ix->k) return col == ROWID && !coll;
+    if ((!ix->xp && !ix->k) || j == ix->n) return col == ROWID && !coll;
     if (!ix->xp) return col >= 0 && col == ix->k->cols[j] && !coll && !key_coll(t, ix->k, j);
     const Expr *item = ix->xp->e[j];
     if (coll != ix->xp->coll[j]) return false;
@@ -367,9 +367,9 @@ Pick ix_pick(const Table *t, const Terms *ts, Index ix) {
         p.holds = 0;
         return p;
     }
-    for (int j = 0; j < ix.n && j < AND_TERMS - 1; j++) {
+    for (int j = 0; j <= ix.n && j < AND_TERMS - 1; j++) { /* (after the last one: the rowid) */
         bool list = false, both;
-        const int i = ix_fixes(t, ts, &ix, j, &list);
+        const int i = j < ix.n ? ix_fixes(t, ts, &ix, j, &list) : -1;
         if (i >= 0 && !(list && p.in >= 0)) {
             if (list) p.in = j, lists = ts->t[i].in->sub ? 46 : ix_log((uint64_t)ts->t[i].in->nargs);
             p.at[p.n++] = (unsigned char)i;
@@ -537,7 +537,7 @@ static int item_ranges(const Terms *ts, const Pick *p, int j, KeyRange *out) {
         } else {
             out[n++] = only(&x->v);
         }
-    } else if (j == p->n && p->range) {
+    } else if (j == p->n && p->range && j < p->ix.n) {
         KeyProbe q = {0};
         if (!ix_tighten(ts, p->on_items, &q)) return 0;
         for (int i = 0; i < ts->n; i++) {
@@ -670,6 +670,7 @@ int ix_picks(const Table *t, const XPath *xp, int nxp, const Terms *ts, Pick *ou
 }
 
 static const char *item_name(const Table *t, const Index *ix, int j) {
+    if (j == ix->n) return "rowid";
     const Expr *e = ix->xp ? ix->xp->e[j] : NULL;
     if (e) return e->kind == EX_COLUMN ? t->cols[e->col].name : "<expr>";
     return ix->k ? t->cols[ix->k->cols[j]].name : "rowid";

@@ -1,0 +1,18 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 9000}
+{"ok": true, "columns": ["id", "note"], "rows": [[574, "a long note 1"], [5740, "a long note 10"], [3394, "a long note 100"], [6937, "a long note 1000"]]}
+{"ok": true, "columns": ["id", "note"], "rows": [[5215, "a long note 997"], [4641, "a long note 996"], [4067, "a long note 995"]]}
+{"ok": true, "columns": ["id", "kind"], "rows": [[1, null], [6, null], [11, null]]}
+{"ok": true, "columns": ["id", "kind"], "rows": [[3, "sent"], [4, "sent"], [8, "sent"], [9, "sent"], [13, "sent"]]}
+{"ok": true, "columns": ["id", "kind"], "rows": [[5, "open"], [10, "open"], [15, "open"], [20, "open"], [25, "open"]]}
+{"ok": true, "columns": ["id", "day"], "rows": [[8558, "2021-11-29"], [7858, "2021-11-29"], [7158, "2021-11-29"], [6458, "2021-11-29"]]}
+{"ok": true, "columns": ["id", "x"], "rows": [[923, 124.875], [1923, 124.875], [2923, 124.875], [3923, 124.875], [4923, 124.875], [5923, 124.875]]}
+{"ok": true, "columns": ["id", "w"], "rows": [[999, 6045.375], [1999, 6045.375], [2999, 6045.375], [3999, 6045.375]]}
+{"ok": true, "columns": ["id", "length(note) + n"], "rows": [[599, 65], [649, 65], [699, 65], [749, 65]]}
+{"ok": true, "columns": ["id"], "rows": []}
+{"ok": true, "columns": ["id"], "rows": []}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)", "sum(a.id = b.id)"], "rows": [[9000, 9000]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[1, 1], [2, 2], [3, 3]]}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["id", "count(*)"], "rows": [[1, 4], [2, 4], [3, 4], [2870, 4]]}

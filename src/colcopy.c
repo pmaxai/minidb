@@ -295,6 +295,22 @@ bool colcache_view(Table *t, int col, ColView *v) {
     return true;
 }
 
+void colcache_kinds(const ColView *v, const uint32_t *ix, size_t lo, size_t m, size_t count[5]) {
+    memset(count, 0, sizeof *count * 5);
+    for (size_t x = 0; x < m && ix; x++) {
+        const uint8_t is = v->kind[ix[lo + x]];
+        for (int k = 0; k < 5; k++) count[k] += is == k;
+    }
+    for (size_t at = 0; at < m && !ix; at += 128) { /* (sums of bytes: SIMD) */
+        const uint8_t *is = v->kind + lo + at;
+        const size_t n = m - at < 128 ? m - at : 128;
+        uint8_t c0 = 0, c1 = 0, c2 = 0, c4 = 0;
+        for (size_t x = 0; x < n; x++) c0 += is[x] == 0, c1 += is[x] == 1, c2 += is[x] == 2, c4 += is[x] == 4;
+        count[0] += c0, count[1] += c1, count[2] += c2, count[4] += c4;
+        count[3] += n - c0 - c1 - c2 - c4;
+    }
+}
+
 bool colcache_short_texts(Table *t, int col) {
     const ColCache *c = cc_find(cache_use(t), col);
     return c && !has_long_text(c);

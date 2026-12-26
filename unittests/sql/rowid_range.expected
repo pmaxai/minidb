@@ -1,0 +1,26 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 600}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "amount"], "rows": [[584, 8], [591, 67], [598, 26]]}
+{"ok": true, "columns": ["id"], "rows": [[38], [31], [24]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [8], [2], [9]]}
+{"ok": true, "columns": ["id"], "rows": [[591], [598]]}
+{"ok": true, "columns": ["id"], "rows": []}
+{"ok": true, "columns": ["id"], "rows": []}
+{"ok": true, "columns": ["id"], "rows": [[591], [596]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[7]]}
+{"ok": true, "columns": ["id", "(SELECT b.id FROM o b WHERE b.cust = a.cust AND b.id < a.id ORDER BY b.id DESC LIMIT 1)"], "rows": [[3, null], [10, 3], [599, 592]]}
+{"ok": true, "columns": ["id", "(SELECT sum(b.amount) FROM o b WHERE b.cust = a.cust AND b.id <= a.id)"], "rows": [[3, 11], [10, 81], [599, 4173]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[591, 598], [592, 599], [593, 600]]}
+{"ok": true, "columns": ["id", "count(b.id)"], "rows": [[581, 2], [582, 2], [583, 2], [588, 1], [589, 1], [590, 1], [595, 0], [596, 0], [597, 0]]}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["id"], "rows": [[591], [597], [601], [700]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id"], "rows": [[597], [601], [650], [700]]}
+{"ok": true, "columns": ["id"], "rows": [[10], [17]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SEARCH o USING INDEX o_cust (cust=? AND rowid>?)"]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SEARCH a USING INTEGER PRIMARY KEY (rowid>?)"], [3, 0, 0, "SEARCH b USING INDEX o_cust (cust=? AND rowid>?)"]]}
