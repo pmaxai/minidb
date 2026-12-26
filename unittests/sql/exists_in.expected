@@ -1,0 +1,25 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6000}
+{"ok": true, "changes": 20000}
+{"ok": true, "changes": 9000}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[310, 3086629]]}
+{"ok": true, "columns": ["id"], "rows": [[16], [73], [187], [244], [358], [415]]}
+{"ok": true, "columns": ["id", "doc"], "rows": [[130, 2909], [301, 4701], [866, 1629], [1037, 3421], [1208, 5213], [1602, 349]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[157]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[77]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[20000]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["id", "EXISTS (SELECT 1 FROM acl a WHERE a.doc = c.doc AND a.usr = 42)"], "rows": [[1, 0], [2, 0], [3, 0], [4, 0]]}
+{"ok": true, "columns": ["id"], "rows": [[15772], [2623], [73], [6422], [8972]]}
+{"ok": true, "columns": ["id"], "rows": [[15772], [2623], [73], [6422], [8972]]}
+{"ok": true, "columns": ["id"], "rows": [[15772], [2623], [73], [6422], [8972]]}
+{"ok": true, "columns": ["id", "lang"], "rows": [[3872, "it"], [18094, "fr"], [15886, "it"], [6987, "fr"], [11294, "en"]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[93, 281451]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[93, 281451]]}
+{"ok": true, "columns": ["id"], "rows": [[2], [5], [6], [8]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[2997]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[3359]]}

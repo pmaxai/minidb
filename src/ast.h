@@ -328,6 +328,7 @@ typedef struct Select {
     bool fold_tried;       /* fold_from has seen it */
     short outermost;       /* 1 + the FROM item that was the outermost loop when it ran last */
     bool costly_last;      /* WHERE's terms with subqueries stand last (costly_last) */
+    bool exists_tried;     /* existsin.c has seen its WHERE */
     bool by_row;           /* every term of WHERE reads a row (narrow.c fixed_terms_hold) */
     /* correlated: the enclosing queries' columns it reads (as the next one out sees them), for the results kept by them (memo.c) */
     struct Expr **outer;

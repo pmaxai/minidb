@@ -281,7 +281,11 @@ bool ready_bind(Select *s, EvalCtx *ctx, ReadySelect *r) {
     bool flat = false; /* (columns of a folded subquery show what they cost now) */
     for (int k = 0; k < sl->n; k++) flat = flat || sl->src[k].flat;
     if (flat && !again) s->where = costly_last(a, s->where);
-    return true;
+    if (!s->where || !s->subs || s->exists_tried) return true;
+    EvalCtx in = *ctx;
+    in.sel = s;
+    in.scope = sl;
+    return exists_as_in(&in, s, sl, &where_scope);
 }
 
 static const Expr *order_expr(const Select *s, const ReadySelect *r, int i) { return r->ref[i] >= 0 ? r->rcs[r->ref[i]].e : s->order[i].e; }

@@ -1770,6 +1770,11 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 04:10 UTC (26 Dec) a warehouse-like set of 22 questions (8 tables, 300,000 order lines, scripts not kept)
+  agrees with sqlite3 and is 1 to 4000 times as fast, but for one that never ended: a join written in every
+  side of an OR, `(a.x = b.y AND …) OR (a.x = b.y AND …)`, tried all pairs; it joins by a.x = b.y now
+  (over 30 s -> 0.05 s; WHERE and ON, parse_expr.c or_common_terms). Row numbers of a damaged WITHOUT ROWID
+  file no longer overflow (fuzz_file).
 - 03:15 UTC (26 Dec) wrong answers fixed, found by the gate's random seeds: in a file, count(*) with
   equalities on three columns of one index (`a = 1 AND b = 2 AND c = 1`) counted the rows of the first two
   (tools/probe_cold_counts.py, new, finds it at once); EXISTS (… json_each(outer.j) x WHERE x.value =

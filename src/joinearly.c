@@ -84,6 +84,8 @@ static bool may_fail(const Expr *e) {
     return false;
 }
 
+bool early_may_fail(const Expr *e) { return may_fail(e); }
+
 static int level_of(const Scan *sc, int src) { return sc->lvl ? sc->lvl[src] : src; }
 
 /* The last loop level whose table e reads (0: none). */

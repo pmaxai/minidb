@@ -110,6 +110,9 @@ typedef struct SubKey {
 bool sub_key(const EvalCtx *ctx, const Select *sub, SubKey *k);
 /* A copy of sub to run once, without that term and ORDER BY. */
 Select *sub_without_key(const EvalCtx *ctx, const Select *sub, const SubKey *k);
+/* existsin.c: EXISTS among the AND terms of s's WHERE as IN (SELECT …), once,
+ * where that is faster; scope: WHERE's. False: an error. */
+bool exists_as_in(EvalCtx *ctx, Select *s, const SourceList *sl, const BindScope *scope);
 /* Are the rows of its FROM the same for every row of the query around it:
  * no json_each(outer.j), no subquery there that looks out? (It has run.) */
 bool sub_from_alone(const Select *sub);

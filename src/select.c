@@ -83,6 +83,16 @@ static bool emit_one(void *ud) {
     return em->sink->row(em->sink, em->row);
 }
 
+/* The best rows of one table that were joined were not enough: is to find
+ * the rows that the conditions on the other tables leave, by the join as any
+ * other, faster than to join more of the best? */
+static bool join_first(const Select *s, const SourceList *sl, EvalCtx *ctx, int64_t most, const JoinTopk *j) {
+    enum { SOME = 1000, SOME_NS = 600, ROW_NS = 4000, FOUND_NS = 500, MORE = 2 }; /* one of the best that is joined (up to SOME are cheap to find); a row that is found, and its distance; so many times more than on average */
+    double rows = 1;
+    const double ns = own_least(ctx, s, sl, &rows), all = (double)j->rows, share = (rows > 1 ? rows : 1) / all, needed = (double)most * MORE / share;
+    return ns + rows * FOUND_NS < (needed < all / 8 ? needed : all) * (needed < SOME ? SOME_NS : ROW_NS);
+}
+
 /* The first `most` rows of a join in the order of a distance or rank of one
  * of its tables (jointopk.c), in c: 1, or 0 if not so, -1 on an error. */
 static int join_topk(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most, Collector *c) {
@@ -96,6 +106,7 @@ static int join_topk(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most
     Score one;
     const Expr *own = NULL;
     double share = 0.5;
+    bool looked = false;
     if (sl->n == 1 && (e->kind == EX_COLUMN || !score_of(ctx, e, &one))) return 0;
     scan_init(&sc, sl, s->from, ctx);
     const bool late = sl->n == 1 && (one.in->kind == EX_FTS_AUX ? scan_rank_late(&sc, s->where, &own) : scan_vec_late(&sc, s->where, one.in, &own, &share));
@@ -126,6 +137,8 @@ static int join_topk(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most
         collector_free(c); /* too few came through the join */
         collector_init(c, s, rcs, ncols, ref, ctx, most, 0);
         if (keep) collector_keep(c, keep - 1);
+        if (sl->n > 1 && !looked && join_first(s, sl, ctx, most, &j)) return 0;
+        looked = true;
         scan_init(&sc, sl, s->from, ctx);
     }
 }

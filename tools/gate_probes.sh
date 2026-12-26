@@ -45,6 +45,8 @@ done << 'LIST'
 ./minidb probe_window_lead.py --rounds 40
 ./minidb-check probe_window_lead.py --rounds 6
 ./minidb probe_vec_forms.py
+./minidb probe_exists_in.py --rounds 4
+./minidb-check probe_exists_in.py --rounds 1 --rows 4200
 ./minidb probe_fold_subs.py --rounds 40
 ./minidb-check probe_fold_subs.py --rounds 10
 ./minidb-check probe_sub_joins.py --rounds 2 --rows 4500 --seed 50
@@ -81,6 +83,8 @@ tools/cold_shell.py probe_sub_ranges.py --rounds 1 --queries 40
 tools/cold_shell.py probe_sub_joins.py --rounds 1 --queries 30
 ./minidb probe_cold_counts.py --rounds 5
 ./minidb-check probe_cold_counts.py --rounds 1
+tools/rowid_shell.py probe_exists_in.py --rounds 3
+tools/rowid_shell.py probe_sub_joins.py --rounds 8
 tools/procs_shell.py probe_alter.py --rounds 4
 tools/procs_shell.py probe_txn.py --statements 300
 tools/param_shell.py probe_index_pick.py --rounds 8

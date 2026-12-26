@@ -939,6 +939,9 @@ double own_share(Scan *sc, int s);
 double own_passing(const Scan *sc, const Table *t, const Expr *own); /* the share of t's rows that pass own (NULL: all), tried on some */
 double own_per_key(const Table *t, int c, Arena *a);
 bool own_order(Scan *sc, int *ord); /* (also with Scan.sorts) */
+/* What s's join costs in the best order of its loops, in ns, and how many
+ * rows it gives; INFINITY: not known. */
+double own_least(EvalCtx *ctx, const struct Select *s, const SourceList *sl, double *rows);
 /* joinsort.c: scan_next where the loops have an order of their own that must
  * not show (Scan.resorts): all rows that step gives, sorted as SQLite's
  * loops would find them. */
@@ -1049,6 +1052,7 @@ uint32_t early_own(const Scan *sc, int k);
 /* Is e made of columns, constants, operators and functions that always give
  * the same for the same arguments, without subqueries? */
 bool early_plain(const Expr *e);
+bool early_may_fail(const Expr *e); /* … can it be an error for some row? */
 const uint32_t *early_list(Scan *sc, int k, uint32_t terms, const uint32_t *order, size_t *n);
 int access_on_passes(Scan *sc, int item);
 /* … for joins that are all inner: a.x = b.y and b.y < 5 give a.x < 5 (Scan.derived). */

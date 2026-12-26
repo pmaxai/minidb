@@ -555,6 +555,10 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   outer columns it reads (up to 4 columns, 262,144 sets), not once per
   row: `(SELECT name FROM c WHERE c.id = o.cust)` over a million orders
   of 10,000 customers makes 10,000 lookups.
+- `EXISTS (SELECT 1 FROM acl a WHERE a.doc = c.doc AND a.user = 42)` in the
+  `WHERE` of a large table is run as `c.doc IN (SELECT a.doc FROM acl a WHERE
+  a.user = 42)` where that finds few values and no other condition leaves few
+  rows: a search with permissions looks only at the rows allowed.
 - Where that has cost as much as reading the inner table once, the rest of
   the rows are answered from that: `EXISTS (SELECT 1 FROM t b WHERE b.k = a.k
   AND b.x > a.x)` (also `<>`, `BETWEEN`, up to 8 equalities), an aggregate
@@ -618,7 +622,9 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   c.doc_id ORDER BY vec_distance_cosine(c.emb, constant) LIMIT 10`, also
   with conditions on `docs`, finds the nearest chunks first (through a
   vector index if there is one) and joins only those, more of them if too
-  few pass; so do `ORDER BY rank` (or `bm25(f)`) `LIMIT k` of an fts5 table
+  few pass, or, where the other tables' conditions leave few rows, finds
+  those and compares their distances (`JOIN acl a ON a.doc = c.doc_id WHERE
+  a.user = 42`); so do `ORDER BY rank` (or `bm25(f)`) `LIMIT k` of an fts5 table
   joined to others, and `GROUP BY c.doc_id ORDER BY min(vec_distance_…)
   LIMIT k` (the nearest chunk of each document).
 - A join whose `WHERE` requires `a.x IS NOT NULL OR b.y IS NOT NULL`, with

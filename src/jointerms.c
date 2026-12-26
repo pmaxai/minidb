@@ -19,7 +19,8 @@ static bool is_comparison(const Expr *e) { return e->kind == EX_BINARY && (e->op
 static uint32_t reads_but(const SourceList *sl, const Expr *e, const FixedCols *f) {
     if (!e || e->konst || (f && is_fixed(f, e, false))) return 0;
     if (e->kind == EX_COLUMN) {
-        const int s = e->depth ? -1 : access_src_of_col(sl, e->col);
+        if (e->depth) return 0;
+        const int s = e->col < 0 ? 0 : access_src_of_col(sl, e->col); /* (-1: the rowid of the only table) */
         return s < 0 ? 0 : 1u << s;
     }
     if (e->kind == EX_MATCH && e->a && e->b && e->b->konst) return reads_but(sl, e->a, NULL);

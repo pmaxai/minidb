@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-26 10:54 UTC
+Updated: 2026-12-26 12:08 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (10:54 UTC 26 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (12:08 UTC 26 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,12 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 12:08 UTC (26 Dec) Permission filters: `EXISTS (SELECT 1 FROM acl a WHERE a.doc = c.doc AND a.usr = 42)` over a large table is
+  run as `c.doc IN (SELECT …)` where that finds few values (existsin.c), and a search joined with such a table starts from
+  the narrow side (select.c join_first): searches by EXISTS 2-8 -> 0.2 ms, by JOIN 3-28 -> 0.3-0.7. **Wrong rows fixed**
+  (old): a condition with a subquery that reads only `t.rowid` of the one table counted as reading no row, so
+  `WHERE EXISTS (… a.doc = t.rowid)` could give none. New: `tools/rowid_shell.py` reads `x.id` as `x.rowid` for any probe
+  (in the gate), `tools/probe_exists_in.py`, unittests exists_in.
 - 10:54 UTC (26 Dec) Search, all ways to write it (new tools/probe_vec_forms.py, in the gate: 51 forms, same rows, none slower than 12 times the plain one): with the distance only in ORDER BY, a query vector from a joined row, a WITH table, a subquery or an enclosing query was not put in as a constant, so all distances were computed (40,000 x 32: 3.8 -> 0.14 ms; one search per row of another table 122 -> 1.4 ms for 50); also through CROSS JOIN and `ON q.id = 5`; the best chunk of each of the nearest documents by row_number() (wintop.c `rn_lead`: 2.2 -> 0.1 ms); `c.id IN (SELECT … ORDER BY distance LIMIT 3)` per query by lookups (joinor.c: 12,300 -> 2.4 ms); FROM subqueries that read the row around their query are folded (fold.c `star_out`). Bugs found by it: a join's `ORDER BY v NULLS LAST LIMIT n` gave the NULLs first where an index on v was walked; UPDATE … RETURNING gives rows by rowid, as SQLite; the index an UPDATE goes by counts WHERE's columns only; `x IN (5)` is `x = 5` for the order of joins. New tools/probe_window_lead.py; unittests/sql/vec_forms.sql, update_order.sql.
 - 09:58 UTC (26 Dec) Joins by an OR or a list with columns (joinor.c): each side is looked up by its index, the rowid, a hash table or a range (20,000 × 20,000 rows: `u.y = t.b OR u.id = t.u` 20,843 -> 7 ms, LEFT JOIN 22,282 -> 13, `u.x IN (t.a, t.b)` 4,033 -> 3, users/messages by `u.id IN (m.sender, m.receiver)` 593 -> 0.9; sqlite3 8, 13, 4, 42); joinown.c counts such lookups; correlated subqueries on one table, too (sublookup.c: UPDATE with a count 200 -> 0.6 ms, sqlite3 137; EXISTS 44 -> 5). Order of the rows as SQLite's where nothing sorts them: constants put in the place of equal columns (`u.x = t.a WHERE t.a = 2`), lists out of ORs, ORs over several indexes at every level, loops walked backwards at every level: 590 -> 12 of 3,600 random joins in another order. New tools/probe_join_or.py (in the gate), unittests/sql/or_joins.sql.
 - 08:49 UTC (26 Dec) small tables give the rows of an OR over several indexes in SQLite's order (its MULTI-INDEX OR: side by side,
@@ -49,11 +55,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   Runs of a subquery for all keys at once are given up when they take 5 times as long as the runs before (`sub_run_all`; all
   pairs of two tables: 29 s and "too much memory" -> 0.8 s); the longest run does not count toward that decision (125 -> 33 ms);
   an index over rows in its order needs no sort (47 -> 15 ms). `tools/probe_sub_joins.py`, unittests sub_joins.
-- 04:10 UTC (26 Dec) a warehouse-like set of 22 questions (8 tables, 300,000 order lines, scripts not kept)
-  agrees with sqlite3 and is 1 to 4000 times as fast, but for one that never ended: a join written in every
-  side of an OR, `(a.x = b.y AND …) OR (a.x = b.y AND …)`, tried all pairs; it joins by a.x = b.y now
-  (over 30 s -> 0.05 s; WHERE and ON, parse_expr.c or_common_terms). Row numbers of a damaged WITHOUT ROWID
-  file no longer overflow (fuzz_file).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

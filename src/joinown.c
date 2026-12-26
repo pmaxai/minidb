@@ -426,17 +426,89 @@ static double first_cost(const Own *o, const int *ord, double ns, double rows) {
     return part < 1 ? ns * part + (walks ? 0 : 10 * o->rows[ord[0]]) : ns;
 }
 
+/* Can the tables' sizes say what the loops cost? */
+static bool plain_tables(const Scan *sc) {
+    const SourceList *sl = sc->sl;
+    if (sl->n < 2 || sl->n > TABLES || sc->rj || sc->first || !sc->terms) return false;
+    for (int s = 0; s < sl->n; s++) {
+        const Table *t = sl->src[s].t;
+        if (t->fts || t->stream || t->gen || t->origin || t->partial || sl->src[s].lateral || sc->items[s].indexed_by) return false;
+        if (sc->items[s].join == JOIN_CROSS && !sc->items[s].comma) return false; /* (the way to fix an order) */
+    }
+    return true;
+}
+
+/* If a table's other conditions let few rows through, subqueries hardly run. */
+static bool sets_count(const Scan *sc) {
+    for (int s = 0; s < sc->sl->n; s++) {
+        const Table *t = sc->sl->src[s].t;
+        const Expr *plain = access_own_plain(sc, s);
+        if (plain && own_passing(sc, t, plain) * (double)t->rows.len <= FEW) return false;
+    }
+    return true;
+}
+
+/* The tables' rows and the ways to find them; false: something that has a
+ * way of its own (joinloops.c). */
+static bool measure(Own *o, Scan *sc, bool sets) {
+    const SourceList *sl = sc->sl;
+    const int n = sl->n;
+    *o = (Own){.sc = sc, .n = n, .sets = sets};
+    for (int s = 0; s < n; s++) {
+        const Table *t = sl->src[s].t;
+        const Expr *own = access_own_terms(sc, s);
+        o->rows[s] = (double)t->rows.len;
+        o->pass[s] = own_passing(sc, t, own);
+        read_first(o, sc, s, sets ? own : access_own_plain(sc, s));
+        o->before[s] = sc->fills[s] ? (1u << s) - 1 : 0;
+    }
+    const Expr *w;
+    int from;
+    for (int i = 0; access_term(sc, i, &w, &from); i++) {
+        if (by_range(sc, w)) return false;
+        for (int s = 0; s < n; s++) {
+            if (near_level_needs(sc, s, w)) return false;
+        }
+        const bool sides = w->kind == EX_IN || (w->kind == EX_BINARY && w->op == OP_OR);
+        if (w->konst || (!sides && (w->kind != EX_BINARY || w->op != OP_EQ))) continue;
+        const int was = o->nways;
+        for (int s = 0; s < n && sides; s++) {
+            Way x = {.src = s};
+            if (way_by(o, s, w, &x) && o->nways < WAYS) o->way[o->nways++] = x;
+        }
+        if (!sides) {
+            add_way(o, w->a, w->b, w);
+            add_way(o, w->b, w->a, w);
+        }
+        for (int j = was; j < o->nways; j++) { /* (WHERE finds no rows of a LEFT JOIN's table, its ON none of the others) */
+            if (sc->fills[from] ? o->way[j].src != from : sc->fills[o->way[j].src]) o->way[j--] = o->way[--o->nways];
+        }
+    }
+    return true;
+}
+
+double own_least(EvalCtx *ctx, const Select *s, const SourceList *sl, double *rows) {
+    Scan sc;
+    Own o;
+    int at[TABLES], best[TABLES];
+    double least = INFINITY;
+    scan_init(&sc, sl, s->from, ctx);
+    if (sc.failed || !access_reorders(&sc)) return INFINITY;
+    access_drop_fills(&sc, s->where);
+    access_terms(&sc, s->where);
+    access_derive(&sc);
+    if (!plain_tables(&sc) || !measure(&o, &sc, sets_count(&sc))) return INFINITY;
+    try_all(&o, at, 0, 0, &least, best);
+    cost(&o, best, rows);
+    return least;
+}
+
 bool own_order(Scan *sc, int *ord) {
     const SourceList *sl = sc->sl;
     const int n = sl->n;
     size_t all = 0;
-    if (n < 2 || n > TABLES || sc->rj || sc->first || !sc->terms) return false;
-    for (int s = 0; s < n; s++) {
-        const Table *t = sl->src[s].t;
-        if (t->fts || t->stream || t->gen || t->origin || t->partial || sl->src[s].lateral || sc->items[s].indexed_by) return false;
-        if (sc->items[s].join == JOIN_CROSS && !sc->items[s].comma) return false; /* (the way to fix an order) */
-        all += t->rows.len;
-    }
+    if (!plain_tables(sc)) return false;
+    for (int s = 0; s < n; s++) all += sl->src[s].t->rows.len;
     if (all < OWN_ROWS) return false;
     const bool free = own_order_free(sc);
     /* (of large tables equal rows may come in any order: covering.c. The
@@ -444,46 +516,13 @@ bool own_order(Scan *sc, int *ord) {
      * a table inside takes most of them away) */
     bool inside = free;
     if (!free && (!sc->sorts || sl->src[ord[0]].t->rows.len <= 4096)) return false;
-    bool sets = true; /* (if a table's other conditions let few rows through, subqueries hardly run) */
-    for (int s = 0; s < n && sets; s++) {
-        const Expr *plain = access_own_plain(sc, s);
-        sets = !plain || own_passing(sc, sl->src[s].t, plain) * (double)sl->src[s].t->rows.len > FEW;
-    }
+    const bool sets = sets_count(sc);
     for (int s = 0; s < n && !inside; s++) inside = s != ord[0] && !sc->fills[s] && all_own(sc, s, access_own_terms(sc, s), sc->derived, sets);
     if (!inside) return false;
     const double few = found_first(sc, ord[0], all_own(sc, ord[0], sets ? access_own_terms(sc, ord[0]) : access_own_plain(sc, ord[0]), sc->derived, sets));
     if (few >= 0 && few <= (FEW < OWN_ROWS ? FEW : OWN_ROWS)) return false; /* (nothing to gain) */
-    Own o = {.sc = sc, .n = n, .sets = sets};
-    for (int s = 0; s < n; s++) {
-        const Table *t = sl->src[s].t;
-        const Expr *own = access_own_terms(sc, s);
-        o.rows[s] = (double)t->rows.len;
-        o.pass[s] = own_passing(sc, t, own);
-        read_first(&o, sc, s, sets ? own : access_own_plain(sc, s));
-        o.before[s] = sc->fills[s] ? (1u << s) - 1 : 0;
-    }
-    const Expr *w;
-    int from;
-    for (int i = 0; access_term(sc, i, &w, &from); i++) {
-        if (by_range(sc, w)) return false;
-        for (int s = 0; s < n; s++) {
-            if (near_level_needs(sc, s, w)) return false; /* (joinloops.c has a way for them) */
-        }
-        const bool sides = w->kind == EX_IN || (w->kind == EX_BINARY && w->op == OP_OR);
-        if (w->konst || (!sides && (w->kind != EX_BINARY || w->op != OP_EQ))) continue;
-        const int was = o.nways;
-        for (int s = 0; s < n && sides; s++) {
-            Way x = {.src = s};
-            if (way_by(&o, s, w, &x) && o.nways < WAYS) o.way[o.nways++] = x;
-        }
-        if (!sides) {
-            add_way(&o, w->a, w->b, w);
-            add_way(&o, w->b, w->a, w);
-        }
-        for (int j = was; j < o.nways; j++) { /* (WHERE finds no rows of a LEFT JOIN's table, its ON none of the others) */
-            if (sc->fills[from] ? o.way[j].src != from : sc->fills[o.way[j].src]) o.way[j--] = o.way[--o.nways];
-        }
-    }
+    Own o;
+    if (!measure(&o, sc, sets)) return false;
     int at[TABLES], best[TABLES];
     double least = INFINITY;
     double rows;
