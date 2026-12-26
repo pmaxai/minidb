@@ -170,6 +170,7 @@ Select *sub_without_key(const EvalCtx *ctx, const Select *sub, const SubKey *k) 
     d->ncache = 0;
     d->xstate = -1;
     d->per_key = NULL;
+    d->lookup = NULL;
     d->ranges = NULL;
     return d;
 }
@@ -219,7 +220,8 @@ static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off, bool *later) {
         each = 100;
         looks_up = true;
     }
-    if ((looks_up && rows > 4096 && sub->xspent < (int64_t)rows * each) || sub->xspent < sub->xagain) {
+    if (looks_up && rows > 4096 && sub->xagain < (int64_t)rows * each) sub->xagain = (int64_t)rows * each;
+    if (sub->xspent < sub->xagain) {
         *later = true; /* (few outer rows may be all there are: as long as running it for each costs less than the values) */
         return false;
     }
@@ -390,6 +392,10 @@ static bool bind_dry(EvalCtx *ctx, const Expr *e) {
 static bool subquery_values(EvalCtx *ctx, const Expr *e, size_t max, const Value **vals, size_t *n) {
     Select *sub = e->sub;
     /* (from the second row on: the first run bound it, and told whether it is correlated) */
+    if (e->kind == EX_EXISTS && sub->ready && !sub->xstate && sub->xspent < sub->xagain) {
+        const int done = sub_lookup(ctx, e, vals, n);
+        if (done) return done > 0;
+    }
     if (e->kind == EX_EXISTS && sub->ran && sub->correlated && sub->xstate >= 0 && !((Db *)ctx->db)->dry &&
         exists_by_set(ctx, e, vals, n)) {
         return true;
@@ -407,6 +413,10 @@ static bool subquery_values(EvalCtx *ctx, const Expr *e, size_t max, const Value
     }
     if (e->kind == EX_SUBQUERY && sub->ran && sub_groups_find(ctx, e, vals, n)) return true;
     if ((e->kind == EX_SUBQUERY || (e->kind == EX_EXISTS && sub->xstate < 0)) && sub->ran && sub_ranges_find(ctx, e, vals, n)) return true;
+    if (e->kind == EX_SUBQUERY && sub->ready && !e->rown && !e->setrow) {
+        const int done = sub_lookup(ctx, e, vals, n);
+        if (done) return done > 0;
+    }
     if (sub->ran && memo_find(ctx, sub, vals, n)) return true;
     /* row values: a row subquery's or `(a, b) IN (SELECT …)`'s columns, rows one after another */
     const int want = e->kind == EX_EXISTS ? 0 : e->rown;

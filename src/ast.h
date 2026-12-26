@@ -369,6 +369,7 @@ typedef struct Select {
     struct InCache *xset;
     const struct Expr *xouter, *xinner; /* (xouter: a column one level up) */
     int xcoll;
+    struct SubLookup *lookup;  /* … by an index, without a run (sublookup.c) */
     struct SubGroups *per_key; /* a scalar subquery: its results for all keys at once (subgroups.c) */
     struct SubRanges *ranges; /* … also by bounds, or an EXISTS: the rows that answer it, sorted (subranges.c) */
     struct Once *once;         /* a statement's rows run one by one, each a copy of this: its values are kept there (byrow.h) */

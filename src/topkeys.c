@@ -141,7 +141,7 @@ static bool sample_varies(TopKeys *w, const uint32_t *ix, size_t lo, size_t hi, 
     all.k = some;
     for (size_t i = 0; i < some; i++) {
         const size_t x = lo + spread(i, m), p = ix ? ix[x] : x;
-        TopKey key;
+        TopKey key = {0};
         size_t at;
         if (!w->view.kind[p]) continue;
         if (!key_at(w, p, &key)) return false;
@@ -152,7 +152,7 @@ static bool sample_varies(TopKeys *w, const uint32_t *ix, size_t lo, size_t hi, 
 
 /* Do more rows than it pays to pick out seem to have the best value? */
 static bool best_is_common(const TopKeys *w, const uint32_t *ix, size_t lo, size_t m) {
-    TopKey best = {0}, key;
+    TopKey best = {0}, key = {0};
     size_t have = 0;
     for (size_t i = 0; i < SAMPLE; i++) {
         const size_t x = lo + spread(i, m), p = ix ? ix[x] : x;
@@ -239,7 +239,7 @@ bool scan_top_keys(Scan *sc, Expr *where, const Expr *e, const OrderTerm *by, in
         }
         for (size_t g = 0; g < some_good; g++) {
             const size_t x = from < SAMPLE ? lo + spread(from, m) : lo + (from - SAMPLE) + good[g], p = ix ? ix[x] : x;
-            TopKey key;
+            TopKey key = {0};
             size_t at;
             if (!w.view.kind[p] || !key_at(&w, p, &key) || !is_better(&w, &key, &at)) continue;
             if (!exact) {
@@ -273,7 +273,7 @@ bool scan_top_keys(Scan *sc, Expr *where, const Expr *e, const OrderTerm *by, in
         }
         for (size_t g = 0; g < some_good; g++) {
             const size_t p = ix ? ix[from] : from + good[g];
-            TopKey key;
+            TopKey key = {0};
             if (w.view.kind[p] ? !key_at(&w, p, &key) || key_cmp(&w, &key, &w.best[w.n - 1]) > 0 : !with_nulls) continue;
             if (got == most) return false;
             rows[got++] = (uint32_t)p;

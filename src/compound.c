@@ -113,7 +113,7 @@ static bool alike(const char *a, const char *b) { return ascii_casecmp_n(a, strl
 bool expr_alike(const Expr *x, const Expr *y) {
     if (!x || !y) return x == y;
     if (x->kind != y->kind || x->op != y->op || x->negated != y->negated || x->glob != y->glob || x->cast_aff != y->cast_aff ||
-        x->nargs != y->nargs || x->distinct != y->distinct || x->star_arg != y->star_arg || x->sub || y->sub || x->win || y->win ||
+        x->nargs != y->nargs || x->distinct != y->distinct || x->star_arg != y->star_arg || x->sub != y->sub || x->win || y->win ||
         x->nagg_order || y->nagg_order) {
         return false;
     }

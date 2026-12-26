@@ -91,7 +91,7 @@ static int select_affinity(Fold *f, const Select *q, size_t scope, int pos, cons
                 const int aff = item_affinity(f, &q->from[k], scope, &pos, NULL, level);
                 if (pos < 0 || (q->from[k].sub && aff == NOT_KNOWN)) return aff;
             }
-        } else if (pos >= 0 ? pos-- == 0 : same(rc->alias ? rc->alias : rc->e->kind == EX_COLUMN ? rc->e->name : "", name)) {
+        } else if (pos >= 0 ? pos-- == 0 : name && same(rc->alias ? rc->alias : rc->e->kind == EX_COLUMN ? rc->e->name : "", name)) {
             e = rc->e;
         }
     }

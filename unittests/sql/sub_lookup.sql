@@ -1,0 +1,22 @@
+-- scalar subqueries and EXISTS on one table whose rows an index finds (sublookup.c)
+CREATE TABLE o (id INTEGER PRIMARY KEY, k, t TEXT, r REAL);
+CREATE TABLE u (id INTEGER PRIMARY KEY, email TEXT UNIQUE, name TEXT, mail TEXT COLLATE NOCASE UNIQUE);
+CREATE TABLE l (oid INT, n INT, v, w REAL, c TEXT, PRIMARY KEY (oid, n));
+WITH RECURSIVE g(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM g WHERE i < 60) INSERT INTO o SELECT i, CASE i % 5 WHEN 0 THEN NULL WHEN 1 THEN i WHEN 2 THEN i * 1.0 WHEN 3 THEN i || '' ELSE i + 0.5 END, 'U' || i, i FROM g;
+WITH RECURSIVE g(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM g WHERE i < 60) INSERT INTO u SELECT i, 'u' || i, CASE WHEN i % 7 THEN 'n' || i END, 'M' || i FROM g;
+WITH RECURSIVE g(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM g WHERE i < 300) INSERT INTO l SELECT i % 50, i / 50, CASE i % 6 WHEN 0 THEN NULL WHEN 1 THEN i * 1.0 ELSE i % 9 END, i / 7.0, substr('aAbB', 1 + i % 4, 1) FROM g;
+SELECT id, (SELECT name FROM u WHERE id = o.k), (SELECT name FROM u WHERE id = o.r), (SELECT name FROM u WHERE u.id = o.t) FROM o WHERE id < 15;
+SELECT id, (SELECT id FROM u WHERE email = lower(o.t)), (SELECT id FROM u WHERE mail = 'm' || o.id), (SELECT id FROM u WHERE email = o.t) FROM o WHERE id BETWEEN 10 AND 14;
+SELECT id, (SELECT count(*) FROM l WHERE oid = o.id), (SELECT count(v) || '/' || max(v) || '/' || coalesce(min(v), 'none') FROM l WHERE oid = o.id AND n > 2), (SELECT sum(w) FROM l WHERE oid = o.id) FROM o WHERE id > 45 ORDER BY id;
+SELECT id, (SELECT v FROM l WHERE oid = o.id AND n = 3), (SELECT v FROM l WHERE n = o.id % 4 AND o.id = oid AND v IS NOT NULL) FROM o WHERE id < 12;
+SELECT id, (SELECT n FROM l WHERE oid = o.id ORDER BY w DESC LIMIT 1), (SELECT n FROM l WHERE oid = o.id ORDER BY v, n DESC LIMIT 1), (SELECT v FROM l WHERE oid = o.id ORDER BY v DESC LIMIT 1) FROM o WHERE id < 8;
+SELECT id FROM o WHERE EXISTS (SELECT 1 FROM l WHERE oid = o.id AND v > 100) ORDER BY id;
+SELECT count(*) FROM o WHERE NOT EXISTS (SELECT * FROM l WHERE oid = o.id AND c = 'b' AND n > 4);
+SELECT id, (SELECT max(c) FROM l WHERE oid = o.id), (SELECT total(v) FROM l WHERE oid = o.id) FROM o WHERE id IN (1, 2, 50, 51);
+SELECT id, (SELECT abs(-9223372036854775807 - n) FROM l WHERE oid = o.id AND n = 1) FROM o WHERE id < 4;
+CREATE INDEX lc ON l (oid, c);
+SELECT id, (SELECT min(v) FROM l WHERE oid = o.id), (SELECT avg(w) FROM l WHERE oid = o.id), (SELECT count(*) FROM l WHERE oid = o.id AND c = 'a') FROM o WHERE id < 8;
+UPDATE o SET r = (SELECT max(n) FROM l WHERE oid = o.id) WHERE id % 9 = 0;
+UPDATE l SET v = (SELECT count(*) FROM l AS q WHERE q.oid = l.oid) WHERE n = 5 AND oid < 5;
+SELECT id, r FROM o WHERE id % 9 = 0;
+SELECT oid, v FROM l WHERE n = 5 AND oid < 5;

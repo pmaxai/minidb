@@ -270,13 +270,15 @@ def main():
         plans.append((seed, own + s.look()))
     total = bad = 0
     for seed, stmts in plans:
-        p = subprocess.run(run, input=";\n".join(stmts) + ";\n", capture_output=True, text=True, env=env)
+        p = subprocess.run(run, input=";\n".join(stmts) + ";\n", capture_output=True, text=True, errors="replace", env=env)
         out = p.stdout.splitlines()
         if len(out) != len(stmts):
             bad += 1
             print("seed %d: %d answers to %d statements: %s" % (seed, len(out), len(stmts), p.stderr[:600]))
             continue
         for s, line, (new, old) in zip(stmts, out, two_sqlites.both(stmts)):
+            if "\ufffd" in line:
+                break  # (the text of x'00ff': the drivers of SQLite read no such one)
             got = rows_of(line)
             new, old, got = ("error" if isinstance(x, str) else [[two_sqlites.alike(v) for v in row] for row in x] for x in (new, old, got))
             if any(x in line for x in ("stands in single quotes", "no such column", "cannot store", "generated column loop")):

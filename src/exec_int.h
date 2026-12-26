@@ -474,6 +474,7 @@ typedef struct Flat {
     Expr *const *cols;
     int ncols;
     Arena *a;
+    Expr **shared; /* per column with a subquery in it: the expression that the places in the query itself have in common */
 } Flat;
 /* Folds what it can of s's FROM (once; before its tables open). */
 void fold_from(Db *db, struct Select *s, Arena *a);

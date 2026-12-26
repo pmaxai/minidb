@@ -1770,6 +1770,17 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 22:36 UTC (25 Dec) speed: pages of groups and different rows, many groups, set operations,
+  bulk changes (300,000 rows, before -> after): SELECT DISTINCT a, b … LIMIT 5 44 -> 0.04 ms;
+  GROUP BY note ORDER BY note LIMIT 5 120 -> 3 (src/topkeys.c: only rows with the k best keys);
+  GROUP BY day, note HAVING count(*) > 1 222 -> 70, GROUP BY of texts and reals 110 -> 41,
+  15 -> 3 (groupkeys.c, aggroups.c: up to 4 columns numbered from the copies; groupcut.c: HAVING
+  and ORDER BY … LIMIT before the sort); UNION of ids 134 -> 29 (setops.c); WHERE x > 5 LIMIT 5 for the
+  first time 4.7 -> 0.35 (no column copy for it); UPDATE of all rows 128 -> 45 (dml_plain.c);
+  CREATE UNIQUE INDEX 188 -> 48. tools/probe_top_groups.py, new. Conditions on aggregates of a
+  subquery go into its HAVING. Wrong answers fixed: after an UPDATE of keys of a WITHOUT ROWID table
+  row by row, INSERT … ON CONFLICT could take a new key for an old one and drop the row;
+  rank() OVER (… ROWS n PRECEDING) next to other windows numbered equal rows otherwise.
 - 21:05 UTC (25 Dec) `--tables` for both around probes (the public tests' tables with other types,
   collations, constraints, keys), tools/probe_union_types.py and tools/around_errors.py (37,000
   broken statements: does the error fit SQLite's?), new. Wrong answers fixed: WITH RECURSIVE's

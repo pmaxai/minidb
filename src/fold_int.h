@@ -29,6 +29,27 @@ bool fold_named(Fold *f, const FromItem *it, size_t scope, Named *n);
  * number of a column (term_number). */
 void fold_no_number(Expr *e);
 
+/* ---- fold_sub.c ---- */
+/* Subqueries among what is taken: how their names of the folded query's
+ * columns are found (NULL: there are none left, e is a copy to be copied). */
+typedef struct SubTaking {
+    Db *db;
+    Arena *a;
+    size_t ctes; /* WITH tables in sight */
+    int *nodes;
+    Expr *(*column)(void *ud, const Expr *e);
+    void *ud;
+} SubTaking;
+/* A copy of e, a subquery, EXISTS or IN (SELECT …), but for its left side. */
+Expr *fold_take_sub(const SubTaking *t, const Expr *e);
+/* The tables e names, subqueries and all, get numbers that much higher. */
+void fold_shift(Expr *e, int by);
+/* e stands at off now, in a query `depth` levels inside. */
+void fold_placed(Expr *e, uint32_t off, uint32_t end, int depth);
+bool fold_has_sub(Expr *e);
+/* Does WHERE or an ON of s name one of the columns with a subquery in it? */
+bool fold_subs_named(const Select *s, Expr *where, const char *table, const char **names, Expr *const *cols, int ncols);
+
 /* ---- fold_limit.c ---- */
 /* The one thing s reads is a query with a LIMIT, but no ORDER BY, and s sorts
  * its rows (SELECT * FROM (SELECT v FROM t LIMIT 3) ORDER BY v): in SQLite,

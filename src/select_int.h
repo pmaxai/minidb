@@ -124,6 +124,11 @@ void sub_release(EvalCtx *ctx, uint64_t since, Value *v, size_t n);
  * how much more is to be spent before it is worth another try, else 0. */
 bool sub_run_all(EvalCtx *ctx, Select *d, RowSink *sink, int64_t spent, int64_t *again);
 
+/* sublookup.c: (SELECT name FROM t WHERE t.id = outer.c …), and count(*),
+ * sum(x) … of the rows that an index finds, from the second row outside on.
+ * 0: it is to be run; -1: an error. */
+int sub_lookup(EvalCtx *ctx, const Expr *e, const Value **vals, size_t *n);
+
 /* subgroups.c: (SELECT count(*) FROM t WHERE t.k = outer.c …) for every row
  * of the outer query: once running it for each has cost as much as one GROUP
  * BY t.k over all of t, that is done and its results are looked up. */

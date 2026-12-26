@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-26 06:35 UTC
+Updated: 2026-12-26 07:50 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (06:35 UTC 26 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (07:50 UTC 26 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,11 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 07:50 UTC (26 Dec) views, WITH tables and FROM subqueries with subqueries among their columns (posts with
+  `(SELECT count(*) FROM comments …) AS n`) are folded into the query like others (fold_sub.c): the first 12 of 60,000 rows
+  92 -> 0.07 ms, and rows come in SQLite's order. Scalar subqueries and EXISTS on one table whose rows an index finds are
+  answered without a run (sublookup.c): 20,000 of them 18 -> 4.5 ms (SQLite 4.8), counts 15 -> 3.6, latest row 8 -> 1.9.
+  Two warnings of other compilers fixed (tools/warnings.sh). `tools/probe_fold_subs.py`, unittests fold_subs, sub_lookup.
 - 06:35 UTC (26 Dec) joins loop by the tables' real sizes also where the order of the rows shows (joinsort.c: all rows are
   found first and handed out as SQLite's loops would): `group_concat(name) … o JOIN l JOIN p WHERE cust = 5` 82 -> 0.13 ms
   (SQLite 100), window functions 85 -> 0.2, DISTINCT 45 -> 1.5, a LIMIT without ORDER BY 57 -> 0.2 ms; correlated ones, too.
@@ -66,17 +71,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   answers fixed: `a IN (SELECT textcolumn …)` over 2048 rows or more of a recursion or subquery whose a
   is an expression found nothing; INSERT … ON CONFLICT DO UPDATE of several rows that sets a key column of
   a WITHOUT ROWID table changed the wrong rows; JSON5 names with \uXXXX were "malformed JSON".
-- 22:36 UTC (25 Dec) speed: pages of groups and different rows, many groups, set operations,
-  bulk changes (300,000 rows, before -> after): SELECT DISTINCT a, b … LIMIT 5 44 -> 0.04 ms;
-  GROUP BY note ORDER BY note LIMIT 5 120 -> 3 (src/topkeys.c: only rows with the k best keys);
-  GROUP BY day, note HAVING count(*) > 1 222 -> 70, GROUP BY of texts and reals 110 -> 41,
-  15 -> 3 (groupkeys.c, aggroups.c: up to 4 columns numbered from the copies; groupcut.c: HAVING
-  and ORDER BY … LIMIT before the sort); UNION of ids 134 -> 29 (setops.c); WHERE x > 5 LIMIT 5 for the
-  first time 4.7 -> 0.35 (no column copy for it); UPDATE of all rows 128 -> 45 (dml_plain.c);
-  CREATE UNIQUE INDEX 188 -> 48. tools/probe_top_groups.py, new. Conditions on aggregates of a
-  subquery go into its HAVING. Wrong answers fixed: after an UPDATE of keys of a WITHOUT ROWID table
-  row by row, INSERT … ON CONFLICT could take a new key for an old one and drop the row;
-  rank() OVER (… ROWS n PRECEDING) next to other windows numbered equal rows otherwise.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

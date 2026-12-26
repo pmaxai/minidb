@@ -1,0 +1,25 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 50}
+{"ok": true, "changes": 6000}
+{"ok": true, "changes": 9000}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "title"], "rows": [[1, "post 1"], [2, "post 2"], [3, "post 3"]]}
+{"ok": true, "columns": ["id", "user_id", "title", "score", "n", "author", "vs"], "rows": [[2, 15, "post 2", 62, 24, "user 15", "0,0,1,1,2,3,4,5,6,6,7,7,8,8,9,9,10,11,13,14,15,15,16,16"]]}
+{"ok": true, "columns": ["id", "n", "author"], "rows": [[26, 120, "user 33"], [1601, 120, "user 8"], [2026, 60, "user 33"], [2401, 60, "user 8"]]}
+{"ok": true, "columns": ["count(*)", "sum(n)", "max(author)"], "rows": [[6000, 9000, "user 9"]]}
+{"ok": true, "columns": ["n", "count(*)"], "rows": [[0, 5576], [12, 200], [24, 200], [30, 4]]}
+{"ok": true, "columns": ["id", "n", "author", "high"], "rows": [[5962, 13, "user 35", 0], [5957, 25, "user 50", 1], [5930, 25, "user 11", 1]]}
+{"ok": true, "columns": ["count(*)", "sum(high)", "max(n)"], "rows": [[0, null, null]]}
+{"ok": true, "columns": ["id", "n", "country"], "rows": [[1608, 0, "FR"], [2058, 0, "FR"], [2508, 0, "FR"], [2958, 0, "FR"], [3408, 0, "FR"]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[12, 10], [12, 37], [24, 2], [24, 5], [24, 17], [30, 1]]}
+{"ok": true, "columns": ["id", "(SELECT max(v) FROM comments WHERE post_id = s.id AND v < s.n)"], "rows": [[2, 16], [5, 16], [10, 11]]}
+{"ok": true, "columns": ["id", "total"], "rows": [[4226, 998], [401, 964], [3026, 964]]}
+{"ok": true, "columns": ["y", "sum(id)"], "rows": [["DE", 5760720], ["FR", 6122280], ["IT", 6120000]]}
+{"ok": true, "columns": ["id", "n"], "rows": [[1, 30], [2, 24], [3, 0]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nope", "line": 25, "column": 28, "hint": "columns of stats: id, user_id, title, score, n, author, vs"}}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["id", "score"], "rows": [[1, 30], [2, 24], [3, 0], [4, 0], [5, 155]]}

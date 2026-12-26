@@ -1,0 +1,280 @@
+/* Scalar subqueries on one table whose rows an index finds by values of the
+ * query around them, without running them as a query (select_int.h). */
+#include "colindex.h"
+#include "functions.h"
+#include "narrow_int.h"
+#include "select_int.h"
+
+#include <string.h>
+
+enum { TERMS = 16, KEYS = 8, CALLS = 8 };
+
+typedef struct SubLookup {
+    bool ok;
+    Table *t;
+    const TableKey *k;       /* NULL: by the rowid */
+    const Expr *key[KEYS];   /* the outer side for each of its first nkey columns */
+    int aff[KEYS], nkey;
+    Expr *rest[TERMS];       /* the other terms of WHERE */
+    int nrest;
+    const Expr *res;
+    Expr *call[CALLS];       /* its aggregates (0: it is a value of the one row) */
+    AggKind kind[CALLS];
+    int ncall;
+    const Expr *by[CALLS];   /* … or of the first one in this order, if there may be several */
+    bool desc[CALLS];
+    int nby;
+    bool one_way;            /* there is but one index for it: the rows come in the order of SQLite's */
+} SubLookup;
+
+enum { INNER = 1, OUTER = 2, OTHER = 4 };
+
+/* Whose columns e reads; OTHER: something in it is not for here. */
+static int reads(const Expr *e) {
+    if (!e) return 0;
+    if (e->kind == EX_COLUMN) return e->depth ? OUTER : INNER;
+    if (e->sub || e->win || e->kind == EX_SUBQUERY || e->kind == EX_EXISTS || e->kind == EX_STAR || e->kind == EX_ROW || e->kind == EX_MATCH) return OTHER;
+    if (e->kind == EX_FUNC && (!e->fdef || aggregate_kind(e) != AGG_NONE)) return OTHER;
+    int r = reads(e->a) | reads(e->b) | reads(e->c);
+    for (int i = 0; i < e->nargs; i++) r |= reads(e->args[i]);
+    return r;
+}
+
+/* The aggregates in e, whose values the order of the rows does not change;
+ * no column but in them. */
+static bool calls_in(SubLookup *l, Expr *e) {
+    if (!e) return true;
+    if (e->kind == EX_COLUMN) return e->depth > 0;
+    if (e->kind == EX_FUNC && !e->win && aggregate_kind(e) != AGG_NONE) {
+        const AggKind k = aggregate_kind(e);
+        if (l->ncall == CALLS || !e->agg || e->agg_out || e->distinct || e->nagg_order || k == AGG_GROUP_CONCAT || k == AGG_JSON_ARRAY || k == AGG_JSON_OBJECT || k == AGG_PERCENTILE) return false;
+        for (int i = 0; i < e->nargs; i++) {
+            if (k != AGG_COUNT_STAR && reads(e->args[i]) & OTHER) return false;
+        }
+        l->kind[l->ncall] = k;
+        l->call[l->ncall++] = e;
+        return true;
+    }
+    if (e->sub || e->win || e->kind == EX_SUBQUERY || e->kind == EX_EXISTS || e->kind == EX_STAR || e->kind == EX_ROW || e->kind == EX_MATCH) return false;
+    if (!calls_in(l, e->a) || !calls_in(l, e->b) || !calls_in(l, e->c)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!calls_in(l, e->args[i])) return false;
+    }
+    return true;
+}
+
+typedef struct Equal {
+    int col; /* -1: the rowid */
+    const Expr *own, *out;
+    Expr *term;
+} Equal;
+
+/* w is `own column = outer value`, compared byte by byte and without
+ * converting the column. */
+static bool equal(const Table *t, Expr *w, Equal *q) {
+    if (w->kind != EX_BINARY || w->op != OP_EQ || w->coll) return false;
+    for (int side = 0; side < 2; side++) {
+        const Expr *own = side ? w->b : w->a, *out = side ? w->a : w->b;
+        if (own->kind != EX_COLUMN || own->depth || reads(out) != OUTER) continue;
+        const int col = own->col < 0 || own->col == t->ipk || own->col == t->ncols ? -1 : own->col;
+        if (narrow_converts(out, col < 0 ? AFF_INTEGER : own->aff)) return false;
+        *q = (Equal){col, own, out, w};
+        return true;
+    }
+    return false;
+}
+
+/* The key (or index) most of whose first columns the equalities q give.
+ * Which one SQLite takes shows in the sums of reals, and in 1 or 1.0 as the
+ * least value: such are left to a run of the query if there are several. */
+static void choose(SubLookup *l, const Equal *q, int nq, bool *unique) {
+    const Table *t = l->t;
+    int best[KEYS], nbest = 0;
+    *unique = false;
+    for (int i = 0; i < nq; i++) {
+        if (q[i].col >= 0) continue;
+        *unique = l->one_way = true;
+        l->key[0] = q[i].out;
+        l->aff[0] = AFF_INTEGER;
+        l->nkey = 1;
+        for (int j = 0; j < nq; j++) {
+            if (j != i) l->rest[l->nrest++] = q[j].term;
+        }
+        return;
+    }
+    const size_t nk = t->keys.len;
+    int ways = 0;
+    for (size_t i = 0; i < nk + t->indexes.len; i++) {
+        const TableKey *k = i < nk ? &t->keys.items[i] : &t->indexes.items[i - nk];
+        int at[KEYS], n = 0;
+        for (; n < k->n && n < KEYS; n++) {
+            int j = 0;
+            while (j < nq && (q[j].col != k->cols[n] || key_coll(t, k, n))) j++;
+            if (j == nq) break;
+            at[n] = j;
+        }
+        const bool one = i < nk && n == k->n;
+        ways += n > 0;
+        if (!n || *unique > one || (*unique == one && n <= nbest)) continue;
+        l->k = k;
+        nbest = n;
+        *unique = one;
+        memcpy(best, at, sizeof(int) * (size_t)n);
+    }
+    l->one_way = ways == 1 && !t->xindexes.len;
+    for (int j = 0; j < nq; j++) {
+        bool used = false;
+        for (int n = 0; n < nbest; n++) used = used || best[n] == j;
+        if (!used) l->rest[l->nrest++] = q[j].term;
+    }
+    for (int n = 0; n < nbest; n++) {
+        l->key[n] = q[best[n]].out;
+        l->aff[n] = q[best[n]].own->aff;
+    }
+    l->nkey = nbest;
+}
+
+static bool terms(SubLookup *l, Expr *w, Equal *q, int *nq) {
+    if (w->kind == EX_BINARY && w->op == OP_AND) return terms(l, w->a, q, nq) && terms(l, w->b, q, nq);
+    if (*nq + l->nrest == TERMS || (reads(w) & OTHER)) return false;
+    if (equal(l->t, w, &q[*nq])) ++*nq;
+    else l->rest[l->nrest++] = w;
+    return true;
+}
+
+/* The first row by columns as they are (NULLs first, DESC: last). */
+static bool order_by(SubLookup *l, const Select *sub, const ReadySelect *r) {
+    if (sub->norder > CALLS) return false;
+    for (int i = 0; i < sub->norder; i++) {
+        const OrderTerm *o = &sub->order[i];
+        const Expr *e = r->ref && r->ref[i] >= 0 ? l->res : o->e;
+        if (e->kind != EX_COLUMN || e->depth || o->nulls || expr_collation(e)) return false;
+        l->by[i] = e;
+        l->desc[i] = o->desc;
+    }
+    l->nby = sub->norder;
+    return l->nby > 0;
+}
+
+static SubLookup *plan(const EvalCtx *ctx, const Expr *e) {
+    const Select *sub = e->sub;
+    SubLookup *l = arena_alloc(eval_kept(ctx), sizeof *l);
+    const ReadySelect *r = sub->ready;
+    if (sub->compound || sub->next || sub->values || r->sl->n != 1 || (r->ncols != 1 && e->kind != EX_EXISTS) || sub->ngroup || sub->having || sub->nwin || sub->offset || sub->nctes || sub->outer_aggs || !sub->where || r->embeds || r->funcs || sub->from[0].indexed_by) return l;
+    if (sub->limit && !(sub->limit->kind == EX_LITERAL && sub->limit->lit.type == VT_INT && sub->limit->lit.u.i > 0)) return l;
+    l->t = r->sl->src[0].t;
+    l->res = r->rcs[0].e;
+    if (l->t == ((const Db *)ctx->db)->changing) return l;
+    Equal q[TERMS];
+    int nq = 0;
+    bool unique;
+    if (!terms(l, sub->where, q, &nq) || !nq) return l;
+    choose(l, q, nq, &unique);
+    if (!l->nkey) return l;
+    if (e->kind == EX_EXISTS) {
+        if (r->grouped) return l;
+        l->res = NULL;
+    } else if (r->grouped) {
+        if (sub->limit || sub->norder || sub->distinct || !calls_in(l, (Expr *)l->res) || !l->ncall) return l;
+        for (int c = 0; c < l->ncall && !l->one_way; c++) {
+            if ((l->kind[c] == AGG_MIN || l->kind[c] == AGG_MAX) && !looks_alike(l->call[c]->args[0])) return l;
+        }
+    } else if ((!unique && !order_by(l, sub, r)) || (reads(l->res) & OTHER)) {
+        return l;
+    }
+    l->ok = true;
+    return l;
+}
+
+/* The rows for the current row outside, by position: *pos, or from *from on. */
+static bool find(EvalCtx *in, const SubLookup *l, const uint32_t **pos, size_t *from, size_t *n) {
+    Value v[KEYS];
+    *pos = NULL;
+    *from = *n = 0;
+    for (int i = 0; i < l->nkey; i++) {
+        if (!narrow_converted(in, l->key[i], l->aff[i], &v[i])) return false;
+        if (v[i].type == VT_NULL) return true; /* (equal to nothing) */
+    }
+    if (l->k) return colidx_find(l->t, l->k, &(KeyProbe){.eq = v, .neq = l->nkey}, in->arena, pos, n);
+    size_t to;
+    if (!colidx_rowid_span(l->t, v, false, v, false, from, &to)) return false;
+    *n = to - *from;
+    return true;
+}
+
+/* Is row r before best in the order asked for? 0: as good. */
+static int before(const SubLookup *l, const Row *r, const Row *best) {
+    for (int i = 0; i < l->nby; i++) {
+        const int col = l->by[i]->col;
+        const bool rowid = col < 0 || col == l->t->ncols;
+        const int c = rowid ? (r->rowid > best->rowid) - (r->rowid < best->rowid) : value_compare(r->vals[col], best->vals[col]);
+        if (c) return l->desc[i] ? c : -c;
+    }
+    return 0;
+}
+
+int sub_lookup(EvalCtx *ctx, const Expr *e, const Value **vals, size_t *n) {
+    Select *sub = e->sub;
+    if (!sub->ready || sub->ready->of != sub) return 0;
+    SubLookup *l = sub->lookup;
+    if (!l) l = sub->lookup = plan(ctx, e);
+    if (!l->ok) return 0;
+    EvalCtx in = {.arena = ctx->arena, .keep = ctx->keep, .err = ctx->err, .subquery = ctx->subquery, .db = ctx->db, .parent = ctx, .sel = sub, .scope = sub->ready->sl};
+    const uint32_t *pos;
+    size_t from, found;
+    if (!find(&in, l, &pos, &from, &found)) return 0;
+    AggState st[CALLS];
+    if (l->ncall) memset(st, 0, sizeof *st * (size_t)l->ncall);
+    const Row *best = NULL;
+    *n = l->ncall > 0;
+    bool rows = !l->ncall || l->nrest; /* (else they need not be read if they are only counted) */
+    for (int c = 0; c < l->ncall && !rows; c++) rows = l->kind[c] != AGG_COUNT_STAR;
+    for (int c = 0; c < l->ncall && !rows; c++) st[c].count = (int64_t)found;
+    for (size_t i = 0; i < found && rows; i++) {
+        const Row *r = l->t->rows.items[pos ? pos[i] : from + i];
+        in.row = r->vals;
+        in.rowid = r->rowid;
+        Value v;
+        int j = 0;
+        for (; j < l->nrest; j++) {
+            if (!eval_expr(&in, l->rest[j], &v)) return -1;
+            if (value_truth(v) != 1) break;
+        }
+        if (j < l->nrest) continue;
+        if (!l->ncall) {
+            const int first = best ? before(l, r, best) : 1;
+            if (!first) return 0; /* (which of the two is a matter of the way they are found) */
+            if (first > 0) best = r;
+            *n = 1;
+            if (l->nby) continue;
+            break;
+        }
+        for (int c = 0; c < l->ncall; c++) {
+            if (!agg_step(&st[c], l->kind[c], l->call[c], &in)) return -1;
+        }
+    }
+    sub->xspent += 150 + 40 * (int64_t)found; /* (about as many ns) */
+    if (!*n) return 1;
+    static const Value one = {.type = VT_INT, .u.i = 1};
+    if (!l->res) *vals = &one;
+    if (!l->res) return 1;
+    if (best) in.row = best->vals, in.rowid = best->rowid;
+    if (!l->ncall && l->res->kind == EX_COLUMN && !l->res->depth && l->res->col >= 0 && l->res->col < l->t->ncols) {
+        *vals = &in.row[l->res->col];
+        return 1;
+    }
+    Value fin[CALLS], *v = arena_alloc_raw(ctx->arena, sizeof *v);
+    for (int c = 0; c < l->ncall; c++) {
+        if (st[c].approx && !l->one_way) l->ok = false;
+        if (!l->ok) return 0;
+        if (!agg_final(&st[c], l->kind[c], l->call[c], &in, &fin[l->call[c]->agg - 1])) return -1;
+    }
+    if (l->ncall) {
+        in.agg_vals = fin;
+        in.row = NULL;
+    }
+    if (!eval_expr(&in, l->res, v)) return -1;
+    *vals = v;
+    if (l->ncall && !found) sub_groups_none(sub, v, 1);
+    return 1;
+}
