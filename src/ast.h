@@ -363,7 +363,9 @@ typedef struct Select {
     const OrderTerm *ref_order; /* … for these terms (a copy of the query may have others) */
     bool no_join_groups;   /* joingroups.c: tried, and its states could not be added */
     bool any_order;     /* its rows are a set to whoever runs it */
-    int64_t xspent;        /* … nanoseconds spent on running it per row before that is decided */
+    int64_t xspent, xlong; /* … nanoseconds spent on running it per row before that is decided, but
+                              for the longest run (it may have built an index) */
+    int64_t xagain;        /* … running it for all at once took too long: not again before that much is spent */
     struct InCache *xset;
     const struct Expr *xouter, *xinner; /* (xouter: a column one level up) */
     int xcoll;

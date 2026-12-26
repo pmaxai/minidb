@@ -57,7 +57,7 @@ void colidx_sort_rows(const Table *t, const TableKey *k, bool *ints, KeyAt *a) {
     enum { AHEAD = 8 };
     const size_t n = t->rows.len;
     const int col = k->cols[0];
-    bool ordered = true;
+    bool ordered = true, sorted = true; /* (by rowid; by the key: rows of a PRIMARY KEY often come so) */
     *ints = true;
     for (size_t i = 0; i < n; i++) {
         if (i + AHEAD < n) __builtin_prefetch(&t->rows.items[i + AHEAD]->vals[col]);
@@ -66,7 +66,14 @@ void colidx_sort_rows(const Table *t, const TableKey *k, bool *ints, KeyAt *a) {
         *ints = *ints && ((v.type != VT_INT && v.type != VT_REAL) || colidx_value_whole(v));
         a[i] = (KeyAt){colidx_prefix(v), (uint32_t)i};
         ordered = ordered && (!i || t->rows.items[i - 1]->rowid < r->rowid);
+        if (!sorted || !i || a[i - 1].p < a[i].p) continue;
+        sorted = a[i - 1].p == a[i].p;
+        for (int j = 0, c = 0; j < k->n && !c && sorted; j++) {
+            c = value_compare(t->rows.items[i - 1]->vals[k->cols[j]], r->vals[k->cols[j]]);
+            sorted = c <= 0;
+        }
     }
+    if (ordered && sorted) return;
     if (!ordered) {
         for (size_t i = 0; i < n; i++) a[i].p = (uint64_t)t->rows.items[i]->rowid ^ (uint64_t)1 << 63;
         key_sort_by_p(a, n);

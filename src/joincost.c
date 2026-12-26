@@ -531,6 +531,7 @@ short access_expected(EvalCtx *ctx, const SourceList *sl, const Select *s, bool 
 
 static void take_plan(Scan *sc, const Scan *from) {
     sc->ord = from->ord;
+    sc->sqlite_ord = from->sqlite_ord;
     sc->lvl = from->lvl;
     sc->on_lvl = from->on_lvl;
     sc->fills = from->fills;

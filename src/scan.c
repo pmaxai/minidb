@@ -12,6 +12,7 @@
 #include "labels.h"
 #include "rowidset.h"
 #include "rows.h"
+#include "pipeline.h"
 #include "pragma.h"
 #include "hub.h"
 #include "store.h"
@@ -719,7 +720,14 @@ static bool scan_next_join(Scan *sc, bool *ok) {
     } else {
         L = n - 1;
     }
+    const int64_t give_up = sc->ctx->db ? ((const Db *)sc->ctx->db)->give_up : 0;
     for (;;) {
+        if (give_up && !(++sc->steps & 1023) && pipeline_now() > give_up) {
+            db_error_none(sc->ctx->err);
+            sc->ctx->err->set = true;
+            *ok = false;
+            return false;
+        }
         int k = sc->ord ? sc->ord[L] : L;
         const Row *r = sc->empty >> (k & 63) & 1 ? NULL : level_next(sc, k);
         bool produced = false;

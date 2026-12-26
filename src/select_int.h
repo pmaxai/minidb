@@ -118,6 +118,11 @@ Table *sub_table(const EvalCtx *ctx, const Select *sub, int i);
 /* What a subquery read of tables in the file goes (cold.h); its values v
  * stay. since: Db.cold_uses before it ran. */
 void sub_release(EvalCtx *ctx, uint64_t since, Value *v, size_t n);
+/* Runs d, a subquery for all rows around it at once, after running it for
+ * some of them took `spent` ns. A join that takes far longer than that (all
+ * pairs of two tables, of which each row wants few) is given up: *again is
+ * how much more is to be spent before it is worth another try, else 0. */
+bool sub_run_all(EvalCtx *ctx, Select *d, RowSink *sink, int64_t spent, int64_t *again);
 
 /* subgroups.c: (SELECT count(*) FROM t WHERE t.k = outer.c …) for every row
  * of the outer query: once running it for each has cost as much as one GROUP

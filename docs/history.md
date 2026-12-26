@@ -1770,6 +1770,17 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 18:55 UTC (25 Dec) tools/around_changes.py, new: the public tests' tables with further
+  indexes and triggers, and changes of all kinds between the tests' statements, vs sqlite3;
+  over a million statements. Wrong answers fixed: on a table with a trigger, WITH in front of UPDATE,
+  DELETE and upserts was not found in their WHERE and SET ("no such table"), and a subquery in SET ran for every row
+  instead of once (UPDATE t SET n = (SELECT max(n) + 1 FROM t) numbered the rows; 6.7 ->
+  0.055 s for 2000 rows and 100,000 read); ORDER BY name with SELECT *, f(name) AS name
+  takes the column of *; a WITH table named like the table to change; changes() is 0 after
+  a function failed in a change; an aggregate of the outer query in WHERE or ON is an error; UPDATE … FROM
+  works on views. Partial indexes WHERE x IS NOT NULL serve `x <> 5`, `x + 1 > y` … (1.08
+  -> 0.14 s); rows that ranges of expression indexes, COLLATE or LIKE find, and ORDER BY 1 with *,
+  come in SQLite's order (92 -> 99% of such queries).
 - 18:20 UTC (25 Dec) SELECT … FROM (SELECT … LIMIT n) ORDER BY x (or a window that sorts):
   SQLite merges the two, so that the LIMIT counts the sorted rows of all; minidb does the
   same now, under SQLite's conditions (src/fold.c limit_comes_out), through views, WITH and

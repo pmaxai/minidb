@@ -51,6 +51,7 @@ typedef struct SubRanges {
     enum { NEVER, WAITING, DONE } state;
     enum { ANY_ROW, AGGREGATES, ONE_ROW } what;
     int64_t worth;       /* so many nanoseconds of runs one by one cost as much */
+    bool tried;
     Link key[LINKS];
     int nkey;
     const Expr *x;       /* the value with bounds (NULL: none) */
@@ -488,7 +489,7 @@ static void entries(SubRanges *g) {
     g->start[nkeys] = e;
 }
 
-static bool run_all(EvalCtx *ctx, const Select *sub, SubRanges *g) {
+static void run_all(EvalCtx *ctx, const Select *sub, SubRanges *g) {
     Db *db = ctx->db;
     Arena *a = ctx->arena;
     Select *d = sub_without_key(ctx, sub, &(SubKey){.rest = g->rest});
@@ -508,13 +509,17 @@ static bool run_all(EvalCtx *ctx, const Select *sub, SubRanges *g) {
         for (int i = 0; i < g->nmore; i++) d->cols[d->ncols++] = (ResultCol){g->more[i].e, NULL, "o"};
         g->width += 1 + g->nmore;
     }
+    if (!g->tried) vec_push(&db->sub_groups, &g->heap);
+    g->tried = true;
+    keymap_free(&g->heap.keys);
     keymap_init(&g->heap.keys);
-    vec_push(&db->sub_groups, &g->heap);
+    g->heap.results.len = 0;
     g->a = a;
+    int64_t again;
     DbError scratch = {0};
     RowSink sink = {.begin = begin, .row = add_row, .ud = g, .err = &scratch};
     const uint64_t colds = db->cold_uses;
-    bool ok = run_select(db, d, &sink, &scratch, ctx) && !d->correlated;
+    bool ok = sub_run_all(ctx, d, &sink, sub->xspent, &again);
     if (ok) {
         sub_release(ctx, colds, g->row.items, g->row.len);
         entries(g);
@@ -524,7 +529,8 @@ static bool run_all(EvalCtx *ctx, const Select *sub, SubRanges *g) {
     }
     vec_free(&g->of);
     vec_free(&g->row);
-    return ok;
+    if (again) g->worth = again;
+    g->state = ok ? DONE : again ? WAITING : NEVER;
 }
 
 /* ---- looking up ---- */
@@ -614,8 +620,8 @@ bool sub_ranges_find(EvalCtx *ctx, const Expr *e, const Value **vals, size_t *n)
     if (g->state == NEVER) return false;
     if (g->state == WAITING) {
         if (sub->xspent < g->worth) return false;
-        g->state = run_all(ctx, sub, g) ? DONE : NEVER;
-        if (g->state == NEVER) return false;
+        run_all(ctx, sub, g);
+        if (g->state != DONE) return false;
     }
     Span s;
     if (!asked(ctx, g, &s)) return false;

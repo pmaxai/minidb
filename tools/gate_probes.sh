@@ -37,6 +37,8 @@ done << 'LIST'
 ./minidb probe_sub_groups.py --rounds 3 --rows 2000
 ./minidb probe_sub_ranges.py --rounds 8
 ./minidb-check probe_sub_ranges.py --rounds 2 --seed 50
+./minidb probe_sub_joins.py --rounds 8
+./minidb-check probe_sub_joins.py --rounds 2 --rows 4500 --seed 50
 ./minidb-check probe_index_pick.py --rounds 8
 ./minidb-check probe_procs.py --rounds 5
 ./minidb probe_changes.py --steps 300
@@ -67,6 +69,7 @@ done << 'LIST'
 ./minidb-check probe_fts_cold.py --rounds 1
 tools/cold_shell.py probe_sub_groups.py --rounds 2 --queries 30
 tools/cold_shell.py probe_sub_ranges.py --rounds 1 --queries 40
+tools/cold_shell.py probe_sub_joins.py --rounds 1 --queries 30
 ./minidb probe_cold_counts.py --rounds 5
 ./minidb-check probe_cold_counts.py --rounds 1
 tools/procs_shell.py probe_alter.py --rounds 4

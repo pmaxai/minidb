@@ -103,7 +103,7 @@ static bool shows(const Scan *sc, const Select *q, const Expr *e) {
 
 bool own_order_free(const Scan *sc) {
     const Select *q = sc->ctx->sel;
-    if (!q || q->from != sc->items || !q->nres || q->distinct || q->outer_aggs || q->correlated) return false;
+    if (!q || q->from != sc->items || !q->nres || q->distinct || q->outer_aggs) return false;
     bool grouped = q->ngroup > 0;
     for (int i = 0; i < q->nres && !grouped; i++) grouped = agg_find(q->res[i]) != NULL;
     if (!grouped) return false;
@@ -121,12 +121,32 @@ bool own_order_free(const Scan *sc) {
 
 /* ---- sizes ---- */
 
+/* The i-th of `tries` rows of n: spread over all, but not evenly, or the
+ * values of generated rows would come up again and again. */
+static size_t sampled(size_t i, size_t tries, size_t n) {
+    const size_t at = (size_t)((double)i * (double)n / (double)tries), step = n / tries;
+    return step > 1 ? at + (size_t)(((uint32_t)i * 2654435761u) >> 8) % step : at;
+}
+
 /* (a term that is NULL ends it: the next ones may have subqueries) */
 static bool passes(EvalCtx *ctx, const Expr *w, bool *ok) {
     if (w->kind == EX_BINARY && w->op == OP_AND) return passes(ctx, w->a, ok) && passes(ctx, w->b, ok);
     Value v;
     *ok = *ok && eval_expr(ctx, w, &v);
     return *ok && value_truth(v) == 1;
+}
+
+/* The share of t's rows that an equality among the conditions own lets
+ * through, by the values of its column (1: there is none). */
+static double by_value(const Scan *sc, const Table *t, const Expr *own) {
+    if (own->kind != EX_BINARY || (own->op != OP_AND && own->op != OP_EQ)) return 1;
+    if (own->op == OP_AND) {
+        const double a = by_value(sc, t, own->a), b = by_value(sc, t, own->b);
+        return a < b ? a : b;
+    }
+    const Expr *c = own->b->konst || own->b->depth ? own->a : own->b;
+    if (c->kind != EX_COLUMN || c->depth) return 1;
+    return own_per_key(t, c->col < 0 ? t->ncols : c->col, sc->ctx->arena) / (double)t->rows.len;
 }
 
 double own_passing(const Scan *sc, const Table *t, const Expr *own) {
@@ -138,14 +158,16 @@ double own_passing(const Scan *sc, const Table *t, const Expr *own) {
     const size_t tries = n < SAMPLE ? n : SAMPLE;
     size_t pass = 0;
     for (size_t i = 0; i < tries; i++) {
-        const Row *r = t->rows.items[(size_t)((double)i * (double)n / (double)tries)];
+        const Row *r = t->rows.items[sampled(i, tries, n)];
         bool ok = true;
         ctx.row = r->vals;
         ctx.rowid = r->rowid;
         pass += passes(&ctx, own, &ok);
         if (!ok) return 1;
     }
-    return pass ? (double)pass / (double)tries : 0.4 / (double)tries;
+    if (pass) return (double)pass / (double)tries;
+    const double most = 0.4 / (double)tries, share = by_value(sc, t, own);
+    return share < most ? share : most;
 }
 
 double own_share(Scan *sc, int s) { return sc->fills[s] ? 1 : own_passing(sc, sc->sl->src[s].t, access_own_terms(sc, s)); }
@@ -172,10 +194,16 @@ double own_per_key(const Table *t, int c, Arena *a) {
     }
     /* the fewer values there are, the more pairs of a sample are equal */
     Value v[PAIRS];
+    int64_t whole[PAIRS];
     const size_t tries = n < PAIRS ? n : PAIRS;
-    size_t pairs = 0;
+    size_t pairs = 0, ints = 0;
     for (size_t i = 0; i < tries; i++) {
-        v[i] = t->rows.items[(size_t)((double)i * (double)n / (double)tries)]->vals[c];
+        v[i] = t->rows.items[sampled(i, tries, n)]->vals[c];
+        if (v[i].type == VT_INT) { /* (as most keys are) */
+            for (size_t j = 0; j < ints; j++) pairs += whole[j] == v[i].u.i;
+            whole[ints++] = v[i].u.i;
+            continue;
+        }
         for (size_t j = 0; j < i && v[i].type != VT_NULL; j++) pairs += v[j].type == v[i].type && value_compare(v[i], v[j]) == 0;
     }
     const double same = (double)n * (double)pairs * 2 / ((double)tries * (double)(tries - 1) + 1);
@@ -425,6 +453,7 @@ bool own_order(Scan *sc, int *ord) {
     try_all(&o, at, 0, 0, &least, best);
     if (!free) {
         now = first_cost(&o, ord, now, rows);
+        if (sc->may_stop && !sc->sorts_most && rows > 2) now *= 2 / rows; /* (the first row will do) */
         least += rows * 150; /* (what sorting takes) */
     }
     /* (with a LIMIT now stands on few rows passing or not, and could be

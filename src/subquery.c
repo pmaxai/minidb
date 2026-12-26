@@ -174,6 +174,17 @@ Select *sub_without_key(const EvalCtx *ctx, const Select *sub, const SubKey *k) 
     return d;
 }
 
+bool sub_run_all(EvalCtx *ctx, Select *d, RowSink *sink, int64_t spent, int64_t *again) {
+    enum { LEAST = 4000000, TIMES = 5 };
+    Db *db = ctx->db;
+    const int64_t was = db->give_up, end = pipeline_now() + (spent > LEAST ? spent : LEAST) * TIMES;
+    if (!was || end < was) db->give_up = end;
+    const bool ok = run_select(db, d, sink, sink->err, ctx);
+    *again = !ok && pipeline_now() > db->give_up ? (spent > LEAST ? spent : LEAST) * TIMES * TIMES : 0;
+    db->give_up = was;
+    return ok && !d->correlated;
+}
+
 /* EXISTS (SELECT … FROM one source or a join WHERE inner = outer AND rest),
  * the outer side a column of the query one level up and rest local: the
  * inner values of the rows that pass rest, found once (a query of their
@@ -208,7 +219,7 @@ static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off, bool *later) {
         each = 100;
         looks_up = true;
     }
-    if (looks_up && rows > 4096 && sub->xspent < (int64_t)rows * each) {
+    if ((looks_up && rows > 4096 && sub->xspent < (int64_t)rows * each) || sub->xspent < sub->xagain) {
         *later = true; /* (few outer rows may be all there are: as long as running it for each costs less than the values) */
         return false;
     }
@@ -221,7 +232,8 @@ static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off, bool *later) {
     DbError scratch = {0};
     RowSink sink = {.begin = list_begin, .row = list_row, .ud = &ls, .err = &scratch};
     const uint64_t colds = ((Db *)ctx->db)->cold_uses;
-    bool ok = run_select(ctx->db, d, &sink, &scratch, ctx) && !d->correlated;
+    bool ok = sub_run_all(ctx, d, &sink, sub->xspent, &sub->xagain);
+    *later = sub->xagain > 0;
     if (ok) sub_release(ctx, colds, ls.vals.items, ls.vals.len);
     Expr o = *out;
     o.depth = 0; /* (this context's own column) */
@@ -403,10 +415,14 @@ static bool subquery_values(EvalCtx *ctx, const Expr *e, size_t max, const Value
     const bool timed = (e->kind == EX_EXISTS && !sub->xstate) || (e->kind == EX_SUBQUERY && sub_groups_wait(sub)) || sub_ranges_wait(sub);
     const int64_t start = timed ? pipeline_now() : 0;
     const uint64_t colds = ((Db *)ctx->db)->cold_uses;
-    sub->any_order = e->kind == EX_IN;
+    sub->any_order = e->kind == EX_IN || e->kind == EX_EXISTS;
     SubRun r = run_begin(ctx->db, sub);
     bool ok = run_select(ctx->db, sub, &sink, ctx->err, ctx);
-    if (timed) sub->xspent += pipeline_now() - start;
+    if (timed) {
+        const int64_t took = pipeline_now() - start;
+        sub->xspent += took < sub->xlong ? took : sub->xlong;
+        if (took > sub->xlong) sub->xlong = took;
+    }
     if (!ok && ctx->err->set) {
         run_end(ctx, &r, NULL, 0);
         vec_free(&ls.vals);

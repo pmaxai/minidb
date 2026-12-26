@@ -13,6 +13,7 @@ typedef struct SubGroups {
     enum { NEVER, WAITING, DONE } state;
     SubKey k;
     int64_t worth;       /* so many nanoseconds of runs one by one cost as much */
+    bool tried;
     SubHeap at;
     const Value *none;   /* the result for a key without rows, once one was asked for */
 } SubGroups;
@@ -78,7 +79,7 @@ static bool add_row(RowSink *k, const Value *v) {
 }
 
 /* The results of all keys: SELECT in, … GROUP BY in. */
-static bool run_all(EvalCtx *ctx, const Select *sub, SubGroups *g) {
+static void run_all(EvalCtx *ctx, const Select *sub, SubGroups *g) {
     Db *db = ctx->db;
     Arena *a = ctx->arena;
     Select *d = sub_without_key(ctx, sub, &g->k);
@@ -89,14 +90,19 @@ static bool run_all(EvalCtx *ctx, const Select *sub, SubGroups *g) {
     d->group = arena_alloc(a, sizeof *d->group);
     d->group[0] = (Expr *)g->k.in;
     d->ngroup = 1;
+    if (!g->tried) vec_push(&db->sub_groups, &g->at);
+    g->tried = true;
+    keymap_free(&g->at.keys);
     keymap_init(&g->at.keys);
-    vec_push(&db->sub_groups, &g->at);
+    g->at.results.len = 0;
     DbError scratch = {0};
     RowSink sink = {.begin = begin, .row = add_row, .ud = g, .err = &scratch};
     const uint64_t colds = db->cold_uses;
-    const bool ok = run_select(db, d, &sink, &scratch, ctx) && !d->correlated;
+    int64_t again;
+    const bool ok = sub_run_all(ctx, d, &sink, sub->xspent, &again);
     if (ok) sub_release(ctx, colds, g->at.results.items, g->at.results.len);
-    return ok;
+    if (again) g->worth = again;
+    g->state = ok ? DONE : again ? WAITING : NEVER;
 }
 
 bool sub_groups_wait(const Select *sub) { return sub->per_key && sub->per_key->state == WAITING; }
@@ -110,8 +116,8 @@ bool sub_groups_find(EvalCtx *ctx, const Expr *e, const Value **vals, size_t *n)
     if (g->state == NEVER) return false;
     if (g->state == WAITING) {
         if (sub->xspent < g->worth) return false;
-        g->state = run_all(ctx, sub, g) ? DONE : NEVER;
-        if (g->state == NEVER) return false;
+        run_all(ctx, sub, g);
+        if (g->state != DONE) return false;
     }
     Expr o = *g->k.out;
     o.depth = 0;

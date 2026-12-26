@@ -14,17 +14,21 @@ static bool name_is(const Expr *e, const char *n) {
 
 AggKind aggregate_kind(const Expr *e) {
     if (e->kind != EX_FUNC) return AGG_NONE;
-    if (name_is(e, "count")) return e->star_arg || e->nargs == 0 ? AGG_COUNT_STAR : AGG_COUNT;
-    if (name_is(e, "sum")) return AGG_SUM;
-    if (name_is(e, "total")) return AGG_TOTAL;
-    if (name_is(e, "avg")) return AGG_AVG;
-    if (name_is(e, "min") && e->nargs == 1) return AGG_MIN;
-    if (name_is(e, "max") && e->nargs == 1) return AGG_MAX;
-    if (name_is(e, "group_concat") || name_is(e, "string_agg")) return AGG_GROUP_CONCAT;
-    if (name_is(e, "json_group_array") || name_is(e, "jsonb_group_array")) return AGG_JSON_ARRAY;
-    if (name_is(e, "json_group_object") || name_is(e, "jsonb_group_object")) return AGG_JSON_OBJECT;
-    if (name_is(e, "median") || name_is(e, "percentile") || name_is(e, "percentile_cont") || name_is(e, "percentile_disc")) return AGG_PERCENTILE;
-    return AGG_NONE;
+    switch (e->name[0] | 32) { /* (asked in every run of a subquery) */
+    case 'a': return name_is(e, "avg") ? AGG_AVG : AGG_NONE;
+    case 'c': return !name_is(e, "count") ? AGG_NONE : e->star_arg || e->nargs == 0 ? AGG_COUNT_STAR : AGG_COUNT;
+    case 'g': return name_is(e, "group_concat") ? AGG_GROUP_CONCAT : AGG_NONE;
+    case 'j':
+        if (name_is(e, "json_group_array") || name_is(e, "jsonb_group_array")) return AGG_JSON_ARRAY;
+        return name_is(e, "json_group_object") || name_is(e, "jsonb_group_object") ? AGG_JSON_OBJECT : AGG_NONE;
+    case 'm':
+        if (name_is(e, "median")) return AGG_PERCENTILE;
+        return e->nargs != 1 ? AGG_NONE : name_is(e, "min") ? AGG_MIN : name_is(e, "max") ? AGG_MAX : AGG_NONE;
+    case 'p': return name_is(e, "percentile") || name_is(e, "percentile_cont") || name_is(e, "percentile_disc") ? AGG_PERCENTILE : AGG_NONE;
+    case 's': return name_is(e, "sum") ? AGG_SUM : name_is(e, "string_agg") ? AGG_GROUP_CONCAT : AGG_NONE;
+    case 't': return name_is(e, "total") ? AGG_TOTAL : AGG_NONE;
+    default: return AGG_NONE;
+    }
 }
 
 bool agg_check_args(const Expr *e, AggKind kind, DbError *err) {

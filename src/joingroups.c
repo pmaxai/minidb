@@ -145,7 +145,7 @@ struct JoinGroups *join_groups_begin(Scan *sc, Select *s, Expr *const *calls, co
     EvalCtx *ctx = sc->ctx;
     Db *db = ctx->db;
     Arena *a = ctx->arena;
-    if (!s->ngroup || sl->n < 2 || sl->n > 30 || sc->rj || sc->first || !sc->terms || sc->failed || sc->done || s->no_join_groups || db->plan || db->dry || !own_order_free(sc)) return NULL;
+    if (!s->ngroup || s->correlated || sl->n < 2 || sl->n > 30 || sc->rj || sc->first || !sc->terms || sc->failed || sc->done || s->no_join_groups || db->plan || db->dry || !own_order_free(sc)) return NULL;
     const int k = one_read(sl, calls, kinds, nagg);
     if (k < 0 || !ordinary(sl, k) || sl->src[k].t->rows.len < OWN_ROWS) return NULL;
     for (int i = 0; i < sl->n; i++) {

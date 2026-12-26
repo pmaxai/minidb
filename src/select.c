@@ -209,7 +209,7 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
     sc.can_cover = !keep;
     sc.can_stream = !keep && !r->embeds; /* (rows of embed() wait in batches) */
     if (sl->n == 1 && any_desc(s) && ties_by_index(s, rcs, ref, sl->src[0].t)) sc.can_stream = false;
-    sc.sorts = sl->n > 1 && !keep && !r->embeds && shown && (!s->distinct || order_covers(s, rcs, ncols, ref)) && !s->correlated && limit < INT64_MAX - offset;
+    sc.sorts = sl->n > 1 && !keep && !r->embeds && shown && (!s->distinct || order_covers(s, rcs, ncols, ref)) && limit < INT64_MAX - offset;
     sc.sorts_most = sc.sorts && limit >= 0 ? limit + offset : 0;
     if (s->norder) sc.sorts_by = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
     scan_narrow(&sc, s->where);
@@ -495,7 +495,7 @@ static bool select_plain(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t 
     sc.can_cover = true;
     sc.can_stream = !r->embeds; /* (rows of embed() wait in batches) */
     sc.any_order = s->any_order && limit < 0 && !offset;
-    sc.sorts = r->sl->n > 1 && !r->embeds && !s->correlated && limit < 0;
+    sc.sorts = r->sl->n > 1 && !r->embeds && (!s->correlated || sc.any_order) && limit < 0;
     scan_narrow(&sc, s->where);
     if (sc.sqlite_ord && !sc.any_order) return join_sorted(s, r, ctx, &sc, limit, offset, sink);
     scan_covering(&sc, s);

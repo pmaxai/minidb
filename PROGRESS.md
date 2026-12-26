@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-26 04:10 UTC
+Updated: 2026-12-26 05:40 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (04:10 UTC 26 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (05:40 UTC 26 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,12 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 05:40 UTC (26 Dec) correlated subqueries that join large tables loop by the tables' real sizes, too (joinown.c; the first run decides
+  for all): `id NOT IN (SELECT part FROM o JOIN l … JOIN p … WHERE cust = c.id)` for 40 rows 3000 -> 1 ms, ORDER BY … LIMIT 1
+  250 -> 1 ms, report 15 220 -> 1.4 ms (SQLite 33). Equalities whose sample finds no row are estimated by the column's values.
+  Runs of a subquery for all keys at once are given up when they take 5 times as long as the runs before (`sub_run_all`; all
+  pairs of two tables: 29 s and "too much memory" -> 0.8 s); the longest run does not count toward that decision (125 -> 33 ms);
+  an index over rows in its order needs no sort (47 -> 15 ms). `tools/probe_sub_joins.py`, unittests sub_joins.
 - 04:10 UTC (26 Dec) a warehouse-like set of 22 questions (8 tables, 300,000 order lines, scripts not kept)
   agrees with sqlite3 and is 1 to 4000 times as fast, but for one that never ended: a join written in every
   side of an OR, `(a.x = b.y AND …) OR (a.x = b.y AND …)`, tried all pairs; it joins by a.x = b.y now
@@ -77,17 +83,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   tools/probe_recursion.py, new (0 of 80,000 differ): recursion goes by its columns' collations
   (duplicates, ORDER BY, the steps' joins); a graph walk written `edge e JOIN r` without an index
   8.7 -> 0.014 s; two reads of the table, aggregates and windows in a step, EXCEPT behind it are errors.
-- 18:55 UTC (25 Dec) tools/around_changes.py, new: the public tests' tables with further
-  indexes and triggers, and changes of all kinds between the tests' statements, vs sqlite3;
-  over a million statements. Wrong answers fixed: on a table with a trigger, WITH in front of UPDATE,
-  DELETE and upserts was not found in their WHERE and SET ("no such table"), and a subquery in SET ran for every row
-  instead of once (UPDATE t SET n = (SELECT max(n) + 1 FROM t) numbered the rows; 6.7 ->
-  0.055 s for 2000 rows and 100,000 read); ORDER BY name with SELECT *, f(name) AS name
-  takes the column of *; a WITH table named like the table to change; changes() is 0 after
-  a function failed in a change; an aggregate of the outer query in WHERE or ON is an error; UPDATE … FROM
-  works on views. Partial indexes WHERE x IS NOT NULL serve `x <> 5`, `x + 1 > y` … (1.08
-  -> 0.14 s); rows that ranges of expression indexes, COLLATE or LIKE find, and ORDER BY 1 with *,
-  come in SQLite's order (92 -> 99% of such queries).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

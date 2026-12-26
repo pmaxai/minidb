@@ -117,6 +117,7 @@ struct Db {
     VEC(struct ColdTable) colds;  /* stand-ins for tables not read yet (cold.h) */
     uint64_t cold_uses;           /* … taken so far */
     VEC(struct SubHeap *) sub_groups; /* of the running statement (subgroups.c, subranges.c) */
+    int64_t give_up;              /* joins stop with an error at this time (pipeline_now; 0: never): sub_run_all */
     bool all_ready;               /* every table of the current branch has its rows as of view */
     bool dirty;                   /* changes since the last commit */
     CommitGroup group;            /* commits.h */
@@ -644,6 +645,7 @@ typedef struct Scan {
     int *on_lvl;        /* … the level where item j's ON has all its tables */
     FillCols **cols;    /* … per source the columns the wide row takes (NULL: all; joinahead.c) */
     struct JoinAhead *ahead; /* … rows of the second level fetched ahead (NULL: none) */
+    uint32_t steps;     /* … made so far, for Db.give_up */
     uint64_t empty;     /* … levels without rows in their current round (early_start) */
     uint64_t none_wanted; /* … LEFT JOINs of which WHERE wants no row that ON lets through (joinearly.c) */
     bool *fills;        /* joins: source k gives a row of NULLs where nothing matches (LEFT JOIN, FULL) */
