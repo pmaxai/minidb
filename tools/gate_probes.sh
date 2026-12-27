@@ -35,6 +35,7 @@ done << 'LIST'
 ./minidb probe_index_alter.py --rounds 12
 ./minidb probe_join_groups.py --rounds 8
 ./minidb probe_key_filter.py --rounds 5
+./minidb probe_star_join.py --rounds 5
 ./minidb probe_sub_groups.py --rounds 3 --rows 2000
 ./minidb probe_sub_ranges.py --rounds 8
 ./minidb-check probe_sub_ranges.py --rounds 2 --seed 50

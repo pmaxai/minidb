@@ -567,11 +567,12 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     one_end = one_end || (!wins->len && !first && scan_to_end(&sc, s, calls.items, kinds, nagg, bare));
     if (!first) group_walk(&sc, s, rcs, ref, kinds, nagg, bare, a);
     const GroupOrder *order = lead && lead->part && !s->norder ? NULL : sc.groups; /* (the first groups by their keys) */
+    if (s->of_star) order = s->star_groups;
     const WindowSpec *first_win = wins->len ? window_first(wins, NULL, NULL) : NULL;
     if (sl->n == 1 && !first && order_shows(s, sl->src[0].t, first_win ? first_win->npart + first_win->norder : s->norder)) {
         Scan one;
         scan_init(&one, sl, s->from, ctx);
-        order = access_row_order(&one, s->where).groups;
+        if (!s->of_star) order = access_row_order(&one, s->where).groups;
         if (sc.planned && !first_win && walked_back(s, rcs, ref, order)) scan_reverse(&sc);
     }
     const int64_t wanted = !s->having ? most : lead ? lead->few : 0;
@@ -592,6 +593,11 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
         if (pre) {
             scan_init(&sc, sl, s->from, ctx);
             scan_narrow(&sc, s->where);
+        }
+        struct Star *star = pre || near || s->no_join_groups ? NULL : star_begin(&sc, s, rcs, ncols, ref);
+        if (star) {
+            vec_free(&calls);
+            return select_grouped(star->s, &star->sl, star->rcs, ncols, ref, &star->ctx, wins, limit, offset, sink);
         }
     }
     bool part = first_groups;

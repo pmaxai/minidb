@@ -41,6 +41,7 @@ probe_nested.py --rounds 15
 probe_union_all.py --rounds 15
 probe_where_fix.py --rounds 10
 probe_key_filter.py --rounds 12 --rows 300
+probe_star_join.py --rounds 12 --rows 300
 probe_computed.py --rounds 4
 probe_affinity_lookup.py --rounds 60
 LIST

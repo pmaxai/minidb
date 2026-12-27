@@ -173,6 +173,7 @@ typedef struct Table {
     struct CacheSet *caches; /* copies and indexes made from the rows, shared by
                                 the versions of the table (cacheset.h) */
     uint64_t version;   /* bumped by every change of rows (table_touch) */
+    uint64_t birth;     /* no other Table, of any time, has the same */
     /* since version grow_from rows were only appended (table_touch_grown):
      * what a cache read at a version from there on is right for the
      * positions it had (table_grown_since); grow_at, grow_len: the version

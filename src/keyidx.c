@@ -194,6 +194,18 @@ Row *key_find(Table *t, const TableKey *key, const Value *vals, bool many, bool 
     return NULL;
 }
 
+Row *key_find_still(const Table *t, const TableKey *key, const Value *vals, bool *used) {
+    uint64_t h;
+    *used = false;
+    for (int i = 0; i < t->nkeyidx && !*used; i++) {
+        const KeyIdx *ki = &t->keyidx[i];
+        if (ki->seq != key->seq || ki->version != t->version || ki->nrows != t->rows.len) continue;
+        *used = true;
+        if (key_hash(t, key, vals, &h)) return ki->slot[find_slot(t, key, ki, vals, h)].row;
+    }
+    return NULL;
+}
+
 long rowid_position(const Table *t, int64_t rowid) {
     size_t lo = 0, hi = t->rows.len;
     const uint64_t dense = hi ? (uint64_t)rowid - (uint64_t)t->rows.items[0]->rowid : 0; /* (rowids without gaps) */

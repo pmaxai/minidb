@@ -47,7 +47,7 @@ static bool suits(const Expr *e, const Table *t, bool *costly) {
         if (!e->fdef || e->fdef->nondet || e->star_arg || strncmp(e->fdef->name, "vec", 3) == 0 || strcmp(e->fdef->name, "embed") == 0) return false;
         *costly = true;
         break;
-    case EX_LIKE: case EX_CAST: case EX_CASE: *costly = true; break;
+    case EX_LIKE: case EX_CAST: case EX_CASE: case EX_LOOKUP: *costly = true; break;
     case EX_BINARY: *costly = *costly || e->op == OP_CONCAT || e->op == OP_PTR || e->op == OP_PTR2; break;
     case EX_UNARY: case EX_COLLATE: case EX_BETWEEN: case EX_IN: case EX_ROW: case EX_ROWCMP: break;
     default: return false;
@@ -83,7 +83,7 @@ static bool same_literal(const Value *x, const Value *y) {
 static bool same_expr(const Expr *x, const Expr *y) {
     if (!x || !y) return x == y;
     if (x->kind != y->kind || x->op != y->op || x->negated != y->negated || x->glob != y->glob || x->cast_aff != y->cast_aff || x->nargs != y->nargs || x->distinct != y->distinct ||
-        x->rown != y->rown || x->col != y->col || x->aff != y->aff || x->coll != y->coll || x->coll_lo != y->coll_lo || x->coll_hi != y->coll_hi || x->fdef != y->fdef) return false;
+        x->rown != y->rown || x->col != y->col || x->aff != y->aff || x->coll != y->coll || x->coll_lo != y->coll_lo || x->coll_hi != y->coll_hi || x->fdef != y->fdef || !dim_same(x->dim, y->dim)) return false;
     if (x->kind == EX_LITERAL && !same_literal(&x->lit, &y->lit)) return false;
     if (!same_expr(x->a, y->a) || !same_expr(x->b, y->b) || !same_expr(x->c, y->c)) return false;
     for (int i = 0; i < x->nargs; i++) {
@@ -107,6 +107,7 @@ static uint64_t hash_expr(uint64_t h, const Expr *e) {
         }
         h = mix(h, e->lit.type);
     }
+    if (e->dim) h = mix(mix(mix(h, e->dim->birth), e->dim->version), (uint64_t)(uint32_t)e->dim->col << 32 | (uint32_t)e->dim->by);
     h = hash_expr(hash_expr(hash_expr(h, e->a), e->b), e->c);
     for (int i = 0; i < e->nargs; i++) h = hash_expr(h, e->args[i]);
     return h;
@@ -122,6 +123,11 @@ static Expr *tree_copy(Arena *a, const Expr *e) {
     if (e->kind == EX_LITERAL) o->lit = value_copy(a, e->lit);
     o->name = e->name ? arena_strndup(a, e->name, strlen(e->name)) : NULL;
     o->table = o->as = NULL;
+    if (e->dim) { /* (used only while its table is as it is now: dim_same) */
+        DimRef *d = arena_alloc(a, sizeof *d);
+        *d = *e->dim;
+        o->dim = d;
+    }
     o->a = tree_copy(a, e->a);
     o->b = tree_copy(a, e->b);
     o->c = tree_copy(a, e->c);
@@ -349,7 +355,7 @@ static void as_compared(const Swap *s, const Expr *w, Expr *a) {
     s->ctx->err = &scratch;
     const bool known = kind >= 0 && (w->sub->ran || check_unrun(s->ctx, (Expr *)w));
     s->ctx->err = saved;
-    const int theirs = known && w->sub->res0 ? expr_affinity_of(w->sub->res0) : -1;
+    const int theirs = known && w->sub->res0 && in_select_coll(w) == COLL_BINARY ? expr_affinity_of(w->sub->res0) : -1; /* (a column would bring BINARY, an expression has none) */
     if (kind == AFF_TEXT ? theirs == AFF_TEXT : theirs == AFF_INTEGER || theirs == AFF_REAL || theirs == AFF_NUMERIC) a->aff = kind;
 }
 

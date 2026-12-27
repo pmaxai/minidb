@@ -180,6 +180,8 @@ Table *table_new(const char *name) {
     /* versions of different Table objects never meet: a cache synced to one
      * (vector indexes live outside it) is never taken for another's */
     t->version = t->seq << 32;
+    static uint64_t births;
+    t->birth = __atomic_add_fetch(&births, 1, __ATOMIC_RELAXED);
     t->name = xstrndup(name, strlen(name));
     t->ipk = -1;
     return t;

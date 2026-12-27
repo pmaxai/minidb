@@ -22,6 +22,9 @@ uint64_t int_hash(int64_t i);
 Row *key_find(Table *t, const TableKey *key, const Value *vals, bool many, bool *used);
 /* The same with key_hash's h of vals (which has no NULL in the key). */
 Row *key_find_hash(Table *t, const TableKey *key, const Value *vals, uint64_t h, bool many, bool *used);
+/* The same without making or counting anything, so for several threads at
+ * once: *used = false if the lookup is not there, or not up to date. */
+Row *key_find_still(const Table *t, const TableKey *key, const Value *vals, bool *used);
 void keyidx_free(KeyIdx *ki);
 /* The position of the row with this rowid, -1 = none: for tables in rowid
  * order (not Table.unsorted). */

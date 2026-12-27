@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Grouped joins of a large table with others that have one row at most for
+each of its rows (src/starjoin.c: they run on the large table alone, with
+lookups whose values are kept): keys by rowid and by a UNIQUE text, tables that
+hang on others, keys without a partner and NULLs, INNER and LEFT JOIN,
+conditions on any of them, all aggregates, HAVING, ORDER BY … LIMIT, columns
+outside of aggregates; and between the queries changes to all tables, some
+rolled back, since what is kept depends on both.
+REALs are compared to 1e-9, groups without ORDER BY as sets.
+
+    python3 tools/probe_star_join.py [--bin ./minidb] [--seed 1] [--rounds 12]
+"""
+import argparse
+import json
+import random
+import sqlite3
+import subprocess
+import sys
+
+from probe_key_filter import norm, same
+
+
+def setup(r, rows):
+    nd, ne, nf = r.choice([20, 200, 800]), r.choice([5, 40]), r.choice([10, 100])
+    v = lambda x: "NULL" if r.random() < 0.05 else str(x)
+    t = lambda x: "NULL" if r.random() < 0.05 else "'%s'" % x
+    out = ["CREATE TABLE s (id INTEGER PRIMARY KEY, d INT, f %s, code TEXT, n INT, x REAL, w TEXT, z)" % r.choice(["INT", "INTEGER", "REAL", "NUMERIC"]),
+           "CREATE TABLE d (id INTEGER PRIMARY KEY, e INT, cat TEXT, price REAL, code TEXT UNIQUE, m)",
+           "CREATE TABLE e (id INTEGER PRIMARY KEY, region TEXT%s, k INT)" % r.choice(["", " COLLATE NOCASE", " NOT NULL DEFAULT 'q'"]),
+           "CREATE TABLE f (k INTEGER PRIMARY KEY, name TEXT, e INT)"]
+    step = r.choice([1, 1, 3])  # (rowids with gaps)
+    ins = lambda name, vals: ["INSERT INTO %s VALUES %s" % (name, ", ".join(vals[i:i + 2000])) for i in range(0, len(vals), 2000)]
+    out += ins("d", ["(%d, %s, %s, %.2f, 'c%d', %s)" % (i * step, v(r.randrange(ne + 2)), t("cat%d" % r.randrange(9)), r.random() * 50, i, r.choice(["1", "2.5", "'t'", "NULL"])) for i in range(1, nd + 1)])
+    out += ins("e", ["(%d, '%s%d', %d)" % (i, r.choice("rR"), r.randrange(6), r.randrange(20)) for i in range(1, ne + 1)])
+    out += ins("f", ["(%d, 'n%d', %d)" % (i, r.randrange(12), r.randrange(ne)) for i in range(1, nf + 1)])
+    out += ins("s", ["(%d, %s, %s, %s, %s, %.3f, 'w%d', %s)" % (i, v(r.randrange(nd * step + 5)), v(r.randrange(nf + 3)), t("c%d" % r.randrange(nd + 9)), v(r.randrange(100)), r.random() * 100 - 20, r.randrange(30),
+                                                               r.choice(["1", "2.5", "'q'", "x'01'", "NULL"])) for i in range(1, rows + 1)])
+    if r.random() < 0.3: out.append("CREATE INDEX ix ON %s" % r.choice(["s (d)", "s (n)", "d (cat)", "s (code)", "e (region)"]))
+    return out
+
+
+def query(r):
+    j = lambda: r.choice(["JOIN", "JOIN", "LEFT JOIN"])
+    frm, on = "s", []
+    use = []
+    if r.random() < 0.75:
+        frm += " %s d ON %s" % (j(), r.choice(["d.id = s.d", "s.d = d.id", "d.code = s.code", "d.id = s.n + 1", "d.code = 'c' || s.n"]))
+        use.append("d")
+        if r.random() < 0.5:
+            frm += " %s e ON e.id = d.e" % j()
+            use.append("e")
+    if not use or r.random() < 0.4:
+        frm += " %s f ON f.k = s.f" % j()
+        use.append("f")
+        if "e" not in use and r.random() < 0.4:
+            frm += " %s e ON %s" % (j(), r.choice(["e.id = f.e", "e.id = f.e + 1", "f.e = e.id AND e.k > 3"]))
+            use.append("e")
+    cols = {"s": ["s.w", "s.n", "s.x", "s.z", "s.d"], "d": ["d.cat", "d.price", "d.m", "d.id", "d.code"], "e": ["e.region", "e.k", "e.id"], "f": ["f.name", "f.k"]}
+    some = lambda: r.choice(cols[r.choice(use + use + ["s"])])
+    num = lambda: r.choice(["s.n", "s.x", "s.x"] + [c for c in ("d.price", "e.k") if c[0] in use] + ["s.n * %s" % c for c in ("d.price", "e.k") if c[0] in use])
+    conds = {"s": ["s.n < 60", "s.x > 0", "s.w <> 'w3'", "s.id % 3 > 0", "s.z IS NOT NULL"], "d": ["d.cat <> 'cat1'", "d.price > 10", "d.m IS NOT 1", "d.id IS NULL", "d.cat IN ('cat1', 'cat2', 'cat3', 'cat4', 'cat5')", "d.price < s.x + 30"],
+             "e": ["e.region < 'r4'", "e.k BETWEEN 2 AND 18", "e.region IS NOT NULL"], "f": ["f.name <> 'n2'", "f.k > 3", "f.name LIKE 'n1%' OR s.n > 10"]}
+    where = [r.choice(conds[t]) for t in r.sample(use + ["s"], r.choice([0, 0, 1, 1, 2, 2]) if len(use) else 1)]
+    w = " WHERE " + " AND ".join("(%s)" % c for c in where) if where else ""
+    agg = lambda: r.choice(["count(*)", "count(%s)" % some(), "sum(%s)" % num(), "avg(%s)" % num(), "min(%s)" % some(), "max(%s)" % some(), "total(%s)" % num(), "count(DISTINCT %s)" % some(), "sum(%s) FILTER (WHERE %s)" % (num(), r.choice(conds[r.choice(use + ["s"])])),
+                            "max(length(%s))" % some(), "sum(%s = %s)" % (some(), some())])
+    aggs = [agg() for _ in range(r.choice([1, 2, 3]))]
+    if r.random() < 0.08: aggs.append("group_concat(s.id)")
+    k = r.random()
+    if k < 0.25: return "SELECT %s FROM %s%s" % (", ".join(aggs), frm, w), True
+    key = [r.choice(["%s", "%s", "%s", "%s", "upper(%s)", "%s || 'x'", "coalesce(%s, 'none')", "%s IS NULL"]) % some() for _ in range(r.choice([1, 1, 2]))]
+    q = "SELECT %s FROM %s%s GROUP BY %s" % (", ".join(key + aggs), frm, w, ", ".join(key))
+    if r.random() < 0.2: q += " HAVING %s" % r.choice(["count(*) > 40", "sum(s.x) > 100", "%s IS NOT NULL" % key[0], "max(s.n) > 90 OR count(*) < 9"])
+    if r.random() < 0.5:
+        return q + " ORDER BY %s%s LIMIT %d" % (r.choice(["1", "count(*) DESC, 1", "sum(s.n), 1", "max(s.id) DESC, 1"]) + (", 2" if len(key) > 1 else ""), "", r.choice([3, 10, 1000])), len(key) == 1
+    return q, False
+
+
+def as_sets(rows):
+    """The rows of a table of more than 4096 may come in any order: a
+    group_concat(s.id), and which of 'r1' and 'R1' stands for a NOCASE group."""
+    return [[",".join(sorted(v.lower().split(","))) if isinstance(v, str) else v for v in x] for x in rows]
+
+
+CHANGES = ["UPDATE d SET cat = 'cat' || (id % 5) WHERE id % 7 = 1", "UPDATE s SET d = d + 1 WHERE id % 11 = 2", "DELETE FROM d WHERE id % 13 = 3", "INSERT OR IGNORE INTO d (id, e, cat, price, code) VALUES (3, 1, 'new', 9.5, 'c99')",
+           "UPDATE e SET region = 'r9' WHERE id = 2", "DELETE FROM s WHERE id % 101 = 5", "INSERT INTO s (d, f, code, n, x, w) SELECT d, f, code, n, x, w FROM s LIMIT 50", "UPDATE f SET name = 'n1' WHERE k < 5",
+           "UPDATE d SET code = 'z' || id WHERE id % 9 = 4", "UPDATE s SET code = 'c1', x = x + 1 WHERE id % 50 = 7", "DELETE FROM e WHERE id = 3"]
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--bin", default="./minidb")
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--rounds", type=int, default=12)
+    ap.add_argument("--queries", type=int, default=60)
+    ap.add_argument("--rows", type=int, default=0, help="of the large table (default 5000 to 9000)")
+    ap.add_argument("--show", type=int, default=4)
+    a = ap.parse_args()
+    total = bad = 0
+    for i in range(a.rounds):
+        r = random.Random(a.seed * 1000 + i)
+        load = setup(r, a.rows or r.randrange(5000, 9000))
+        db = sqlite3.connect(":memory:", isolation_level=None)
+        for s in load: db.execute(s)
+        stmts, open_tx, again = [], False, []
+        for _ in range(a.queries):
+            k = r.random()
+            if k < 0.1:
+                stmts.append((r.choice(["ROLLBACK", "ROLLBACK", "COMMIT"]) if open_tx else "BEGIN", None))
+                open_tx = not open_tx
+            if k < 0.3: stmts.append((r.choice(CHANGES), None))
+            q = r.choice(again) if again and r.random() < 0.4 else query(r)  # (the same one after a change)
+            again.append(q)
+            stmts.append(q)
+        want = []
+        for s, _ in stmts:
+            try: want.append([list(x) for x in db.execute(s)])
+            except sqlite3.Error as e: want.append(str(e))
+        p = subprocess.run([a.bin, "--json"], input=(";\n".join(load + [s for s, _ in stmts]) + ";\n").encode(), capture_output=True)
+        out = p.stdout.decode().splitlines()[len(load):]
+        if len(out) != len(stmts) or p.returncode:
+            print("round %d: %d answers to %d statements, exit %d: %s" % (i, len(out), len(stmts), p.returncode, p.stderr.decode()[-800:]))
+            bad += 1
+        for (q, full), line, w in zip(stmts, out, want):
+            if full is None: continue
+            total += 1
+            d = json.loads(line)
+            g = d.get("rows")
+            if g is None and isinstance(w, str): continue
+            if g is not None and not isinstance(w, str):
+                g = as_sets(g)
+                w = as_sets(w)
+                w = [[{"blob": v.hex()} if isinstance(v, bytes) else v for v in x] for x in w]
+                if same(g if full else sorted(g, key=lambda x: repr(norm([x]))), w if full else sorted(w, key=lambda x: repr(norm([x])))): continue
+            bad += 1
+            if bad <= a.show: print("WRONG round %d: %s\n   sqlite3 %s\n   minidb  %s" % (i, q, str(w)[:300], str(g if g is not None else d)[:300]))
+    print("%d queries, %d wrong" % (total, bad))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

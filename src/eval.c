@@ -167,7 +167,7 @@ Value op_unary(OpKind op, Value a) {
  * has BLOB affinity, AFF_NONE), CAST's target, COLLATE's operand's, else
  * NO_AFFINITY. */
 static int expr_affinity(const Expr *e) {
-    if (e->kind == EX_COLUMN) return e->aff;
+    if (e->kind == EX_COLUMN || e->kind == EX_LOOKUP) return e->aff;
     if (e->kind == EX_LITERAL) return e->of_rowid ? AFF_INTEGER : NO_AFFINITY;
     if (e->kind == EX_CAST) return e->cast_aff;
     if (e->kind == EX_COLLATE) return expr_affinity(e->a); /* (SQLite: COLLATE keeps its operand's) */
@@ -807,6 +807,7 @@ bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out) {
     }
     case EX_FTS_AUX: return fts_aux_eval(ctx, e, out);
     case EX_CASE: return eval_case(ctx, e, out);
+    case EX_LOOKUP: return dim_value(ctx, e, out);
     case EX_CAST: {
         Value a;
         if (!eval_expr(ctx, e->a, &a)) return false;

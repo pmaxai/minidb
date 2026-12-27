@@ -774,6 +774,15 @@ bool reads_no_row(const SourceList *sl, const Expr *e);
 /* The bound condition *w without what is fixed in it, (5 IS NULL OR a = 5) is
  * a = 5; NULL: it is true (wherefix.c). False: ctx->err is set. */
 bool where_fix(EvalCtx *ctx, Expr **w);
+/* starjoin.c: what an EX_LOOKUP reads: column col (the number of columns: the
+ * rowid) of table t's row that has Expr.a's value in column by (-1: as its
+ * rowid), NULL if there is none. */
+typedef struct DimRef {
+    Table *t;
+    uint64_t birth, version; /* … as it was: Table's */
+    int col, by;
+} DimRef;
+bool dim_same(const DimRef *x, const DimRef *y);
 /* norows.c: does s give no rows, whatever is in its FROM, for its WHERE
  * (1 = 0)? Is it LIMIT 0? */
 bool no_rows(Db *db, Select *s);

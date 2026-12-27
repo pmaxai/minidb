@@ -24,3 +24,10 @@
 {"ok": true, "changes": 3}
 {"ok": true, "columns": ["a", "count(*)", "count(q.id)"], "rows": [[1, 666, 666], [2, 666, 666]]}
 {"ok": true, "columns": ["a", "count(*)", "count(r.id)"], "rows": [[0, 1332, 1332], [1, 1332, 1332], [2, 1332, 1332], [3, 1332, 1332], [4, 1332, 1332], [5, 1332, 1332], [6, 1332, 1332], [7, 1330, 1330], [8, 1330, 1330]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 9000}
+{"ok": true, "columns": ["count(*)"], "rows": [[1826]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[1826]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[1865]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[1865]]}

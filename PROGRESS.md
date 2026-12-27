@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-27 00:14 UTC
+Updated: 2026-12-27 01:00 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (00:14 UTC 27 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (01:00 UTC 27 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,7 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 01:00 UTC (27 Dec) reports over a large table joined with others by their keys (sum of REALs by region, by category …) run on the large table alone, with lookups whose values are kept (starjoin.c: 500,000 rows 60-150 -> 2-26 ms; the first such query as long as before); fix: `expression IN (SELECT a NOCASE column)` compared as BINARY (since 00:14); tools/probe_star_join.py in the gate, with changes and rollbacks between the queries
 - 00:14 UTC (27 Dec) joins of a large table with small ones that have conditions of their own: the keys that pass filter the large table's scan first (keyfilter.c: 500,000 rows with 125 of 5,000 80 -> 2.4 ms, by an expression 226 -> 12), long text lists tested by a bit first (9 -> 3.3 ms), rows per key from a sample that generated data cannot fool (a join by the wrong table 103 -> 3 ms); fix: groups of a FULL JOIN that WHERE makes an inner one had rows of NULLs (joingroups.c, old); tools/probe_key_filter.py in the gate
 - 23:00 UTC (26 Dec) bulk changes of WITHOUT ROWID tables: the order found for the new rows also tells which keys are alone, so none is hashed, sorted input is not sorted again, and the table is merged instead of sorted (300,000 rows INSERT … SELECT 146 -> 70 ms, among as many others 339 -> 94, UPDATE of 50,000 keys 137 -> 33); probe_norowid.py with statements of up to 60 rows. Deep checks meanwhile: full checking run, fuzzer 10 min (6,260 scripts), few_rows.sh, 90 probes with new seeds: no difference
 - 22:05 UTC (26 Dec) fixed parts of conditions go before they are planned (wherefix.c): `(5 IS NULL OR cat = 5)`, `cat = coalesce(5, cat)`, CASE, iif, NOT … use the index (nearest 10 of 100,000 vectors with such a filter 6.9 -> 0.05 ms); LIMIT 0 and WHERE 1 = 0 read nothing (norows.c: 5-290 -> 0.1 ms); fixes: wrong rows by (a, b) IN (a correlated SELECT) of more than 32 rows (a regression of 6293b21), unknown names in subqueries of UNION … ORDER BY … LIMIT and behind FALSE AND are errors again; tools/probe_where_fix.py in the gate
@@ -62,12 +63,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   repeated filters of any shape are remembered. `-O3` for the files with array loops (gcc -O2 made SIMD code of few):
   vec1m_build 81 -> 66 ms, group_by -10%. **Row order fixed** (since 09:58): an index minidb had made for itself gave
   `k IN (SELECT …)` over up to 4,096 rows in another order than SQLite. `tools/probe_computed.py`, unittests computed.
-- 12:08 UTC (26 Dec) Permission filters: `EXISTS (SELECT 1 FROM acl a WHERE a.doc = c.doc AND a.usr = 42)` over a large table is
-  run as `c.doc IN (SELECT …)` where that finds few values (existsin.c), and a search joined with such a table starts from
-  the narrow side (select.c join_first): searches by EXISTS 2-8 -> 0.2 ms, by JOIN 3-28 -> 0.3-0.7. **Wrong rows fixed**
-  (old): a condition with a subquery that reads only `t.rowid` of the one table counted as reading no row, so
-  `WHERE EXISTS (… a.doc = t.rowid)` could give none. New: `tools/rowid_shell.py` reads `x.id` as `x.rowid` for any probe
-  (in the gate), `tools/probe_exists_in.py`, unittests exists_in.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

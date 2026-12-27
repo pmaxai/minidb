@@ -1,0 +1,276 @@
+/* A large table joined with others that have one row at most for each of its
+ * rows, SELECT t.region, sum(s.amount) FROM sales s JOIN store t ON t.id =
+ * s.store_id GROUP BY t.region: what the others add is a function of the row,
+ * and the query one on the large table alone, with t.region as a lookup
+ * (EX_LOOKUP) by store_id. So the ways of one table serve it: groups and sums
+ * by the copies of columns, and the lookups' values have copies, too, which
+ * stay for the next query (computed.c). A join of inner tables drops the rows
+ * without a partner: `lookup of the rowid IS NOT NULL`.
+ *
+ * For grouped queries. The rows come in the order of the large table, which
+ * is the outermost one of the join's loops, too (or the order does not show),
+ * so sums of REALs, group_concat() and the like are what the loops give.
+ * Memory: all of it lies in the query's arena; DimRef in a copy of an
+ * expression is the copy's (computed.c). */
+#include "aggregate.h"
+#include "colcache.h"
+#include "functions.h"
+#include "keyidx.h"
+#include "select_int.h"
+
+#include <string.h>
+
+enum { SOURCES = 8, MIN_STAR = ROWS_FROM(4096), LOOKUPS = 5, KEY_COLS = 64 };
+
+/* ---- lookups ---- */
+
+static const TableKey *key_on(const Table *t, int col) {
+    for (size_t i = 0; i < t->keys.len; i++) {
+        const TableKey *k = &t->keys.items[i];
+        if (k->n == 1 && k->cols[0] == col && !key_coll(t, k, 0)) return k;
+    }
+    return NULL;
+}
+
+static const Row *partner(const DimRef *d, Value v) {
+    const Table *t = d->t;
+    if (d->by < 0) {
+        if (v.type == VT_REAL && v.u.r >= -9223372036854775808.0 && v.u.r < 9223372036854775808.0 && (double)(int64_t)v.u.r == v.u.r) v = v_int((int64_t)v.u.r);
+        const long at = v.type == VT_INT ? rowid_position(t, v.u.i) : -1;
+        return at < 0 ? NULL : t->rows.items[at];
+    }
+    if (v.type != VT_TEXT) return NULL;
+    Value vals[KEY_COLS];
+    vals[d->by] = v;
+    bool used;
+    const TableKey *k = key_on(t, d->by);
+    const Row *r = key_find_still(t, k, vals, &used);
+    for (size_t i = 0; i < t->rows.len && !used; i++) { /* (a table of a few rows) */
+        if (keys_equal(t, t->rows.items[i]->vals, vals, k)) return t->rows.items[i];
+    }
+    return r;
+}
+
+/* The lookup for partner(), which several threads ask at once. */
+static void ready(Table *t, int by) {
+    bool used;
+    size_t i = 0;
+    while (i < t->rows.len && t->rows.items[i]->vals[by].type == VT_NULL) i++;
+    if (i < t->rows.len) key_find(t, key_on(t, by), t->rows.items[i]->vals, true, &used);
+}
+
+bool dim_value(EvalCtx *ctx, const Expr *e, Value *out) {
+    Value v;
+    if (!eval_expr(ctx, e->a, &v)) return false;
+    const DimRef *d = e->dim;
+    const Row *r = partner(d, v);
+    *out = !r ? v_null() : d->col == d->t->ncols ? v_int(r->rowid) : r->vals[d->col];
+    return true;
+}
+
+bool dim_same(const DimRef *x, const DimRef *y) { return x == y || (x && y && x->birth == y->birth && x->version == y->version && x->col == y->col && x->by == y->by); }
+
+/* ---- the query as one on a single table ---- */
+
+typedef struct Map {
+    Arena *a;
+    const SourceList *sl;
+    int base;
+    uint32_t known;            /* sources whose columns can be had */
+    const Expr *key[SOURCES];  /* … by the value of this, on the large table's row */
+    int by[SOURCES];           /* … in this column, -1: the rowid */
+    const DimRef *made[LOOKUPS];
+    int nmade;
+    bool fails;
+} Map;
+
+static Expr *mapped(Map *m, const Expr *e);
+
+static Expr *lookup(Map *m, int s, int col, const Expr *as) {
+    Table *t = m->sl->src[s].t;
+    if (col < t->ncols && t->cols[col].vec_dims > 0) m->fails = true;
+    const DimRef want = {.t = t, .birth = t->birth, .version = t->version, .col = col == t->ipk ? t->ncols : col, .by = m->by[s]};
+    int i = 0;
+    while (i < m->nmade && !dim_same(m->made[i], &want)) i++;
+    if (i == LOOKUPS) m->fails = true;
+    if (m->fails) return NULL;
+    if (i == m->nmade) {
+        DimRef *d = arena_alloc(m->a, sizeof *d);
+        *d = want;
+        m->made[m->nmade++] = d;
+    }
+    Expr *o = arena_alloc(m->a, sizeof *o);
+    *o = (Expr){.kind = EX_LOOKUP, .a = (Expr *)m->key[s], .dim = m->made[i], .aff = AFF_INTEGER, .bound = true};
+    if (as) o->off = as->off, o->end = as->end, o->name = as->name, o->table = as->table, o->aff = as->aff, o->coll = as->coll, o->has_coll = as->has_coll;
+    return o;
+}
+
+static Expr *mapped_column(Map *m, const Expr *e) {
+    const int s = e->depth ? -1 : access_src_of_col(m->sl, e->col);
+    if (s < 0 || !(m->known >> s & 1)) return m->fails = true, NULL;
+    const Table *t = m->sl->src[s].t;
+    const int c = access_level_col(m->sl, s, e);
+    if (s != m->base) return lookup(m, s, c, e);
+    if (c < t->ncols && t->cols[c].vec_dims > 0) return m->fails = true, NULL;
+    Expr *o = arena_alloc(m->a, sizeof *o);
+    *o = *e;
+    o->col = c == t->ncols ? -1 : c;
+    o->star = c == t->ncols ? -1 : c + 1; /* (GROUP BY and HAVING are bound again: to this one) */
+    o->star_src = o->star_depth = o->star_out = 0;
+    o->as = NULL;
+    return o;
+}
+
+static Expr *mapped(Map *m, const Expr *e) {
+    if (!e || m->fails) return NULL;
+    if (e->kind == EX_COLUMN) return mapped_column(m, e);
+    if (e->sub || e->win || e->kind == EX_MATCH || e->kind == EX_FTS_AUX || e->kind == EX_STAR || (e->kind == EX_FUNC && e->fdef && e->fdef->nondet)) return m->fails = true, NULL;
+    Expr *o = arena_alloc(m->a, sizeof *o);
+    *o = *e;
+    if (e->cache) o->cache = &o->cache_store;
+    if (e->in) o->in = arena_alloc(m->a, sizeof *o->in);
+    o->a = mapped(m, e->a);
+    o->b = mapped(m, e->b);
+    o->c = mapped(m, e->c);
+    if (e->nargs) o->args = arena_alloc(m->a, sizeof *o->args * (size_t)e->nargs);
+    for (int i = 0; i < e->nargs; i++) o->args[i] = mapped(m, e->args[i]);
+    if (e->nagg_order) o->agg_order = arena_alloc(m->a, sizeof *o->agg_order * (size_t)e->nagg_order);
+    for (int i = 0; i < e->nagg_order; i++) {
+        o->agg_order[i] = e->agg_order[i];
+        o->agg_order[i].e = mapped(m, e->agg_order[i].e);
+    }
+    return o;
+}
+
+static bool number_aff(int a) { return a == AFF_INTEGER || a == AFF_REAL || a == AFF_NUMERIC; }
+
+/* Does the term w (of item from) find the one row of source s, by columns
+ * that are known? */
+static bool finds_one(const Scan *sc, Map *m, int s, const Expr *w, int from) {
+    const Table *t = m->sl->src[s].t;
+    if (w->kind != EX_BINARY || w->op != OP_EQ || w->rown || w->coll || (sc->fills[s] ? from != s : sc->fills[from])) return false;
+    for (int side = 0; side < 2; side++) {
+        const Expr *key = side ? w->a : w->b, *own = side ? w->b : w->a;
+        const int c = access_level_col(m->sl, s, own);
+        if (c < 0 || key->konst || expr_collation(key)) continue;
+        const uint32_t reads = access_reads(m->sl, key);
+        if (!reads || (reads & ~m->known) || !early_plain(key) || early_may_fail(key)) continue;
+        const int aff = expr_affinity_of(key);
+        const bool rowid = c == t->ncols || c == t->ipk;
+        if (rowid ? !number_aff(aff) : !(aff == AFF_TEXT && t->cols[c].aff == AFF_TEXT && t->ncols <= KEY_COLS && key_on(t, c))) continue;
+        m->key[s] = mapped(m, key);
+        m->by[s] = rowid ? -1 : c;
+        if (!rowid) ready(m->sl->src[s].t, c);
+        m->known |= 1u << s;
+        return !m->fails;
+    }
+    return false;
+}
+
+static bool ordinary(const Source *s) {
+    const Table *t = s->t;
+    return !s->lateral && !s->using_k && !t->stream && !t->gen && !t->fts && !t->origin && !t->partial && !t->auto_index && !t->unsorted;
+}
+
+/* The table that all others hang on: the outermost one, or the largest if the
+ * order of the rows does not show. */
+static int large_one(const Scan *sc) {
+    const SourceList *sl = sc->sl;
+    int s = sc->ord ? sc->ord[0] : 0;
+    for (int i = 0; i < sl->n && own_order_free(sc); i++) {
+        if (!sc->fills[i] && sl->src[i].t->rows.len > sl->src[s].t->rows.len) s = i;
+    }
+    return s;
+}
+
+static Expr *also(Arena *a, Expr *x, Expr *y) {
+    if (!x || !y) return x ? x : y;
+    Expr *e = arena_alloc(a, sizeof *e);
+    *e = (Expr){.kind = EX_BINARY, .op = OP_AND, .a = x, .b = y, .off = x->off};
+    return e;
+}
+
+struct Star *star_begin(Scan *sc, const Select *s, const ResultCol *rcs, int ncols, const int *ref) {
+    const SourceList *sl = sc->sl;
+    const Db *db = sc->ctx->db;
+    if (sl->n < 2 || sl->n > SOURCES || sc->rj || sc->first || sc->failed || sc->done || !sc->terms || !colcache_on() || s->correlated || s->subs || s->outer_aggs ||
+        !db || db->plan || db->dry || rows_threaded || sc->keyed || (sc->outer && sc->outer->narrowed)) return NULL;
+    const int k = large_one(sc);
+    const Table *large = sl->src[k].t;
+    if (large->rows.len < MIN_STAR || sc->fills[k]) return NULL;
+    for (int i = 0; i < sl->n; i++) {
+        if (!ordinary(&sl->src[i]) || sl->src[i].t->rows.len > large->rows.len) return NULL;
+    }
+    Arena *a = sc->ctx->arena;
+    Map m = {.a = a, .sl = sl, .base = k, .known = 1u << k};
+    const Expr *w, *used[SOURCES] = {0};
+    int from;
+    for (bool more = true; more;) {
+        more = false;
+        for (int i = 0; access_term(sc, i, &w, &from); i++) {
+            for (int d = 0; d < sl->n; d++) {
+                if ((m.known >> d & 1) || !finds_one(sc, &m, d, w, from)) continue;
+                used[d] = w;
+                more = true;
+            }
+        }
+        if (m.fails) return NULL;
+    }
+    if (m.known != (1u << sl->n) - 1 || own_share(sc, k) < 0.25) return NULL; /* (few rows: the loops do) */
+    Select *t = arena_alloc(a, sizeof *t);
+    *t = *s;
+    t->where = NULL;
+    for (int i = 0; access_term(sc, i, &w, &from); i++) {
+        bool done = false;
+        for (int d = 0; d < sl->n; d++) done = done || used[d] == w;
+        if (done) continue;
+        if (sc->fills[from]) return NULL; /* (a partner that has to pass more than the equality) */
+        t->where = also(a, t->where, mapped(&m, w));
+    }
+    for (int d = 0; d < sl->n; d++) {
+        if (d == k || sc->fills[d]) continue;
+        Expr *is = arena_alloc(a, sizeof *is), *null = arena_alloc(a, sizeof *null);
+        *null = (Expr){.kind = EX_LITERAL, .lit = v_null(), .konst = true};
+        *is = (Expr){.kind = EX_BINARY, .op = OP_ISNOT, .a = lookup(&m, d, sl->src[d].t->ncols, NULL), .b = null};
+        t->where = also(a, t->where, is);
+    }
+    struct Star *st = arena_alloc(a, sizeof *st);
+    st->rcs = arena_alloc(a, sizeof *st->rcs * (size_t)(ncols + 1));
+    const Expr **res = arena_alloc(a, sizeof *res * (size_t)(ncols + 1));
+    for (int i = 0; i < ncols; i++) {
+        st->rcs[i] = rcs[i];
+        res[i] = st->rcs[i].e = mapped(&m, rcs[i].e);
+    }
+    t->group = arena_alloc(a, sizeof *t->group * (size_t)(s->ngroup + 1));
+    for (int i = 0; i < s->ngroup; i++) t->group[i] = mapped(&m, s->group[i]);
+    t->having = mapped(&m, s->having);
+    t->order = arena_alloc(a, sizeof *t->order * (size_t)(s->norder + 1));
+    for (int i = 0; i < s->norder; i++) {
+        t->order[i] = s->order[i];
+        t->order[i].e = ref[i] >= 0 ? st->rcs[ref[i]].e : mapped(&m, s->order[i].e);
+    }
+    if (m.fails) return NULL;
+    t->res = res;
+    t->res0 = ncols ? res[0] : NULL;
+    t->nres = ncols;
+    t->from = arena_alloc(a, sizeof *t->from);
+    *t->from = sc->items[k];
+    t->from->join = JOIN_INNER;
+    t->from->on = NULL;
+    t->nfrom = 1;
+    t->next = NULL;
+    t->plan = NULL;
+    t->by_row = false;
+    t->order_ref = NULL;
+    t->of_star = true;
+    t->star_groups = sc->groups;
+    Source *src = arena_alloc(a, sizeof *src);
+    *src = sl->src[k];
+    src->base = 0;
+    st->s = t;
+    st->sl = (SourceList){.src = src, .n = 1, .width = large->ncols + 1};
+    st->ctx = *sc->ctx;
+    st->ctx.scope = &st->sl;
+    st->ctx.sel = t;
+    return st;
+}

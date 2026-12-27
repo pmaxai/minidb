@@ -733,6 +733,7 @@ bool bind_scoped(Expr *e, const BindScope *sc, DbError *err) {
     if (!e) return true;
     if (e->sub && sc->sel) sc->sel->subs = true;
     if (e->kind == EX_COLUMN) return bind_column(e, sc, err);
+    if (e->kind == EX_LOOKUP) return true; /* (made from bound columns) */
     if (e->kind == EX_ROW) {
         db_error(err, "syntax_error", e->off, "row value misused");
         db_error_hint(err, "a row value (a, b) can be compared with another of the same size or a subquery, "

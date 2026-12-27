@@ -119,6 +119,7 @@ bool expr_alike(const Expr *x, const Expr *y) {
     }
     if (x->kind == EX_LITERAL) return x->lit.type == y->lit.type && value_compare(x->lit, y->lit) == 0;
     if (x->kind == EX_COLUMN && x->table && y->table && !alike(x->table, y->table)) return false;
+    if (x->kind == EX_LOOKUP && !dim_same(x->dim, y->dim)) return false;
     if ((x->name || y->name) && (!x->name || !y->name || !alike(x->name, y->name))) return false;
     if (!expr_alike(x->a, y->a) || !expr_alike(x->b, y->b) || !expr_alike(x->c, y->c)) return false;
     for (int i = 0; i < x->nargs; i++) {

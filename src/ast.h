@@ -29,6 +29,7 @@ typedef enum {
     EX_FTS_AUX,    /* bm25(t, weights…) or t's hidden rank column (bind.c) */
     EX_COLLATE,    /* a COLLATE name: coll (comparisons of a use it) */
     EX_ROW,        /* (x, y, …): a row value, args; only where rown allows it */
+    EX_LOOKUP,     /* dim: a column of the row of another table whose key is a's value (starjoin.c) */
     EX_ROWCMP,     /* a op b on row values of rown values each (op: =, <>, <, <=, >, >=, IS, IS NOT) */
 } ExprKind;
 
@@ -109,6 +110,7 @@ struct Expr {
      * size of the row values compared (operands may then be EX_ROW, or row
      * subqueries); on EX_SUBQUERY the columns it must have, subcol the one
      * it gives (UPDATE … SET (a, b) = (SELECT …)), setrow for that error */
+    const struct DimRef *dim; /* EX_LOOKUP */
     int rown;
     int subcol;
     bool setrow;
@@ -381,6 +383,8 @@ typedef struct Select {
     struct Once *once;         /* a statement's rows run one by one, each a copy of this: its values are kept there (byrow.h) */
     Value *out;            /* IN (SELECT …) that is correlated: the values of its last run (room for out_cap) */
     size_t out_cap;
+    bool of_star;          /* a join as a query on its large table (starjoin.c): */
+    const struct GroupOrder *star_groups; /* … the order its groups have as the join is planned (Scan.groups) */
     bool part_again;       /* a core of a correlated compound: it may be ready, too, whether it is correlated or not */
     struct ReadySelect *ready; /* a correlated one: bound, for its next runs (select.c run_again); NULL: not */
 } Select;

@@ -238,6 +238,15 @@ bool distinct_first(const Select *s, const ResultCol *rcs, int ncols, const int 
 int sorted_prefix(const Select *s, const SourceList *sl, const ResultCol *rcs, const int *ref, Scan *sc, const EvalCtx *ctx, int64_t keep, bool *all);
 /* subquery.c: the evaluator's SubqueryFn; binds the subqueries of s that
  * did not run. */
+/* starjoin.c: the grouped join s, planned as sc, as a query on its large table
+ * alone; NULL: it is none. */
+struct Star {
+    Select *s;
+    SourceList sl;
+    ResultCol *rcs;
+    EvalCtx ctx;
+};
+struct Star *star_begin(Scan *sc, const Select *s, const ResultCol *rcs, int ncols, const int *ref);
 bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value **vals, size_t *n);
 bool check_unrun_select(EvalCtx *ctx, Select *s);
 
