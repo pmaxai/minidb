@@ -9,6 +9,14 @@ cd "$(dirname "$0")/.." || exit 1
 python3 tests/run.py > /tmp/gate.run 2>&1
 tail -n 1 /tmp/gate.run
 grep -q "total.*100.0%" /tmp/gate.run || { echo "gate: tests failed (/tmp/gate.run)"; exit 1; }
+# the sources that changed: other compilers, and macOS
+if command -v clang > /dev/null; then
+    changed=$( (git diff --name-only --diff-filter=d HEAD -- src; git ls-files -o --exclude-standard -- src) | grep '\.c$')
+    if [ -n "$changed" ]; then
+        tools/warnings.sh $changed > /tmp/gate.wa 2>&1 || { echo "gate: warnings:"; head -20 /tmp/gate.wa; exit 1; }
+        tools/macos.sh $changed > /tmp/gate.mac 2>&1 || { echo "gate: macos.sh failed:"; head -20 /tmp/gate.mac; exit 1; }
+    fi
+fi
 # area statements: the methods parallel, ahead and batched print what serial prints (every test file as one
 # script; loads of long statements in pieces)
 python3 tools/statements_diff.py > /tmp/gate.sd 2>&1 || { echo "gate: statements_diff failed (/tmp/gate.sd)"; exit 1; }

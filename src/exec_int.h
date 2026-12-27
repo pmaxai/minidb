@@ -542,7 +542,7 @@ void table_list_hint(Db *db, DbError *err, const char *want);
 
 typedef struct RowSink RowSink;
 
-/* ---- scan.c ---- */
+/* ---- sources.c, scan.c ---- */
 /* Collects a query result into a new temporary table (in db->temps). */
 typedef struct TableSink {
     Db *db;
@@ -1342,7 +1342,7 @@ bool exec_create_view(Db *db, Stmt *st, const char *text, size_t len, Output *ou
 bool exec_drop_view(Db *db, Stmt *st, Output *out, DbError *err);
 /* The rows of a view for a FROM item (a statement temp table), or NULL. */
 Table *view_open(Db *db, const Table *view, const FromItem *it, EvalCtx *ctx);
-/* scan.c: runs a view's query into a statement temp table. */
+/* sources.c: runs a view's query into a statement temp table. */
 bool view_run(Db *db, Select *s, Table **out, DbError *err);
 /* "cannot modify v because it is a view" */
 bool view_write_error(Db *db, const Table *t, uint32_t off, DbError *err);
@@ -1514,7 +1514,7 @@ static inline const char *nth(int i) { return i == 0 ? "st" : i == 1 ? "nd" : i 
  * initial select (one or more cores not naming c), then UNION [ALL] and
  * the cores that name c in their FROM. */
 bool cte_is_recursive(const Cte *c);
-bool has_window(const Expr *e); /* a window function in it (scan.c) */
+bool has_window(const Expr *e); /* a window function in it (sources.c) */
 /* Materializes it (SQLite's queue: ORDER BY, LIMIT, OFFSET of the
  * recursive select); NULL on error. The table goes to db->temps. With
  * lazy, the table starts empty and its rows come when a scan asks

@@ -123,15 +123,32 @@ bool table_changed(const Table *t) {
     return c;
 }
 
-void table_log_(Table *t, int64_t rowid) {
+/* Are the rows in the log the last ones of a table that is in the file, all
+ * of them added behind it? (Its tree only grows by them.) */
+static bool log_added(const Table *t) {
+    const size_t n = t->log.len;
+    table_tree_lock();
+    const bool filed = t->tree && t->tree->root && t->tree->flushed >= t->log_all;
+    table_tree_unlock();
+    if (!filed || n >= t->rows.len || t->unsorted) return false;
+    for (size_t i = 0; i < n; i++) {
+        if (t->rows.items[t->rows.len - n + i]->rowid != t->log.items[i]) return false;
+    }
+    return t->rows.items[t->rows.len - n - 1]->rowid < t->log.items[0];
+}
+
+void table_log_(Table *t, int64_t rowid, bool added) {
     vec_push(&t->log, rowid);
-    if (t->log.len > 1024 && t->log.len > t->rows.len / 4 + 16 && !t->partial) table_log_all(t);
+    if (t->log.len <= 1024 || t->log.len <= t->rows.len / 4 + 16 || t->partial || t->log.len < t->log_look) return;
+    if (added && log_added(t)) t->log_look = 2 * t->log.len; /* (else rows may be gone from the table that it still points to) */
+    else table_log_all(t);
 }
 
 void table_log_all(Table *t) {
     if (!t->tree) return;
     t->log_from += t->log.len + 1; /* (this change has a number too) */
     t->log_all = t->log_from;
+    t->log_look = 0;
     vec_free(&t->log);
 }
 
@@ -488,7 +505,7 @@ void table_insert_bulk(RowBulk *b, Table *t, const Value *vals, int64_t rowid) {
         t->ord_version = t->version;
     }
     rows_push(t, row_new_bulk(b, t, vals, rowid));
-    table_log(t, rowid);
+    if (t->uid) table_log_(t, rowid, true);
     if (last) table_touch_grown(t, 1);
     else table_touch(t);
     for (int i = 0; i < t->nkeyidx; i++) { /* an appended row: the key lookups stay valid (it is indexed when next wanted) */

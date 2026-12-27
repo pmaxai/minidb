@@ -2,7 +2,7 @@
  * to see a query's columns: SELECT * FROM (…) WHERE 1 = 0, or LIMIT 0.
  * - LIMIT 0: the query is bound only (Db.dry; select.c run_query).
  * - WHERE: a term that reads no row and is not true (1 = 0, NULL, a
- *   subquery of its own: (SELECT on FROM settings)). scan.c asks here before
+ *   subquery of its own: (SELECT on FROM settings)). sources.c asks here before
  *   it runs subqueries, views, WITH tables and table functions of FROM; they
  *   are bound only. SQLite reads such subqueries row by row, after it has
  *   tested these terms.

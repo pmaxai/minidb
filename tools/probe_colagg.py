@@ -142,6 +142,9 @@ for q, g, r in zip(qs, got, ref):
     rows_g = gj.get("rows")
     if rows_g is not None and "ORDER BY" not in q and "GROUP BY" in q:
         rows_g, want = sorted(rows_g, key=repr), sorted(want, key=repr)
+    if rows_g is not None and "group_concat" in q:  # (the rows of a table this large come in any order)
+        parts = lambda rows: [[",".join(sorted(v.split(","))) if isinstance(v, str) else v for v in x] for x in rows]
+        rows_g, want = parts(rows_g), parts(want)
     if rows_g is None or len(rows_g) != len(want) or not all(
             len(x) == len(y) and all(close(u, v) for u, v in zip(x, y)) for x, y in zip(rows_g, want)):
         bad += 1

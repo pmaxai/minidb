@@ -261,7 +261,7 @@ typedef struct FromItem {
     bool real;             /* name is a stored table's, whatever WITH has */
     bool leads;            /* its loop is the outermost: a recursion's step over many rows at once (cte.c) */
     struct Table *past;    /* a function run again for each row of other items: the rows it had (scan.c lateral_run) */
-    struct Table *kept;    /* what it reads is stored once for every run of the query: a view's, WITH table's or subquery's rows that depend on none (scan.c open_item) */
+    struct Table *kept;    /* what it reads is stored once for every run of the query: a view's, WITH table's or subquery's rows that depend on none (sources.c open_item) */
     bool *used;            /* per column of the table: named somewhere in the query (set by binding; Source.used) */
 } FromItem;
 

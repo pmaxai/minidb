@@ -146,7 +146,7 @@ static inline bool may_pass(const Test *t, uint8_t kind, int64_t iv) {
 }
 
 /* May a value that passes fail the condition itself? */
-static inline bool open(const Test *t, uint8_t kind, int64_t iv) {
+static inline bool undecided(const Test *t, uint8_t kind, int64_t iv) {
     return kind < 3 ? !t->numbers : kind == 3 || t->numbers || (uint64_t)iv == t->tlo || (uint64_t)iv == t->thi;
 }
 
@@ -168,7 +168,7 @@ static size_t keep(const Table *t, const Bound *b, const Test *test, const uint3
             else kind = colcache_kind(r->vals[b->col], &iv);
         }
         const bool ok = may_pass(test, kind, iv);
-        any |= ok & open(test, kind, iv);
+        any |= ok & undecided(test, kind, iv);
         out[m] = at;
         m += ok;
     }

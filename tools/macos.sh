@@ -7,7 +7,7 @@
 #  - functions, macros and headers that macOS does not have, or marks as
 #    deprecated (a warning, and -Werror), are errors;
 #  - what the sources use under __APPLE__ is declared.
-# (Nothing is linked or run.)   tools/macos.sh
+# (Nothing is linked or run.)   tools/macos.sh [FILE.c …, default src/*.c]
 set -e
 cd "$(dirname "$0")/.."
 command -v clang >/dev/null || { echo "skip compiling for macOS: needs clang"; exit 0; }
@@ -152,9 +152,10 @@ typedef struct fstore {
 #pragma GCC poison sprintf vsprintf tmpnam tempnam mktemp vfork syscall sem_init sem_destroy daemon
 H
 bad=0
-for f in src/*.c; do
+[ $# -gt 0 ] || set -- src/*.c
+for f in "$@"; do
     clang --target=aarch64-linux-gnu -isystem "$sys" -isystem $inc -U__linux__ -U__linux -Ulinux -U__gnu_linux__ -D__APPLE__=1 -include "$tmp/mac.h" -std=c17 -D_GNU_SOURCE -Wall -Wextra -Werror \
         -Isrc -O1 -march=armv8.5-a+dotprod -c -o "$tmp/x.o" "$f" || bad=1
 done
-[ $bad = 0 ] && echo "ok   all sources should compile for macOS"
+[ $bad = 0 ] && echo "ok   all sources ($#) should compile for macOS"
 exit $bad

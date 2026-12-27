@@ -235,7 +235,7 @@ probe_json, probe_dates) ask both through `tools/two_sqlites.py` and compare wha
 | `tools/file_regress.py [--write] [NAME …]` | unittests/file/NAME.sql: the parts between lines `-- process` run in a process each on one new database file; the output must be NAME.expected (part of tools/sql_regress.sh) |
 | `tools/cold_shell.py`, `tools/procs_shell.py`, `tools/param_shell.py`, `tools/serve_shell.py`, `tools/rowid_shell.py`, `tools/twist_shell.py`, `tools/warm_shell.py` (`MINIDB_BIN=…`) | stand-ins for `minidb --json`, to give any probe or `tests/run.py` as `--bin`: every query in a process of its own on the file (best with a build of small_limits.sh); every statement, and every transaction (procs_shell.py); every number and string a parameter of a prepared statement (`--requests`), run with other values first; every statement through a server, on several connections in turn; every `x.id` read as `x.rowid`; each table asked questions first that make minidb add indexes and copies of its own (warm_shell.py); every change made, read and rolled back first, the work moved to new branches while the old one is changed, tables read through views, other spaces and letter case (`MINIDB_TWIST`). They found in an hour what a day of probes of their own had not |
 | `tools/probe_typos.py [--rounds N] [--seed S]` | misspelt tables, columns and functions in the public tests' queries: the error's code, its position and the right name in its hint |
-| `tools/macos.sh` | whether every source should compile on macOS (nothing is linked or run): clang for ARM64 with `__APPLE__`, headers bent to macOS's types (`int64_t` and `off_t` are `long long`), and an error for every function, macro and header macOS lacks or marks as deprecated; 50 s |
+| `tools/macos.sh [FILE.c …]` | whether every source should compile on macOS (nothing is linked or run): clang for ARM64 with `__APPLE__`, headers bent to macOS's types (`int64_t` and `off_t` are `long long`), and an error for every function, macro and header macOS lacks or marks as deprecated; 50 s |
 | `tools/probe_requests.py [--ref OLD]` | the same random work through `--requests` as prepared statements / repeated texts and in forms that take the plain way (and through an older build): answers must be equal |
 | `tools/everyday.py [--rows N] [--bin B] [--all] [--only TEXT]` | 84 everyday statements on tables of 1,000,000 and 10,000 rows, timed next to sqlite3 (same machine, same data): lists those where minidb is slower, and compares the answers |
 | `tools/fuzz.sh [SECONDS]` | mutated SQL into `./minidb-check` after a prelude of indexed 300/400-row tables (so index/join paths are reached); corpus = statements of `tests/stage*/*.test` and `unittests/sql/*.sql`, mutations insert tokens incl. branch statements and `BEGIN`/`ROLLBACK`; one run in five uses a database file in two sessions (the second reopens it, branches included); crashes and 30 s timeouts saved in `fuzz-crashes/` |
@@ -354,7 +354,7 @@ without AMX).
   flag that turns this off.
 - **A method for an area:** implement the area's interface (e.g.
   `DistanceMethod` in `distance.h`; for `text_index` see `fts_index.h`,
-  which `scan.c` narrow_by_match and fts_match.c bm25_stats call), register it in the area's table and in
+  which `fts_narrow.c` narrow_by_match and fts_match.c bm25_stats call), register it in the area's table and in
   `methods[]` in `methods.c` (shown by `minidb_methods`), read
   `MINIDB_<AREA>`, make sure every test passes with it in both builds
   (`tools/test_all_methods.sh`), and record it in `EXPERIMENTS.md`.
@@ -365,7 +365,7 @@ without AMX).
 - **A system table:** build a `Table` (see `methods_table`,
   `models_table`, `schema_table` in `schema.c`, `branches_table` in
   `branch.c`), open it by name in
-  `scan.c` `open_source` and add the name to `table_list_hint`.
+  `sources.c` `open_source` and add the name to `table_list_hint`.
 - **A window function:** `bind.c` `bind_window` accepts its name; the
   numbering loop in `window.c` `window_finish` computes it per row from
   the window's sorted rows (partition and peer boundaries are known there).
@@ -382,7 +382,7 @@ without AMX).
   that branch's catalog record (store.c; each branch has its own
   catalog tree, `Branch.cat_root`). Rows are immutable and shared
   (`Row.refs`): replace a row, never write into one.
-- **An access path:** one-table narrowing goes in `scan.c` `scan_narrow`
+- **An access path:** one-table narrowing goes in `narrow.c` `scan_narrow`
   (set `Scan.next/end` for a rowid span or `Scan.ix` positions), join
   levels in `access.c` (`LevelPath`). A path may only skip rows that can't
   match: WHERE/ON still run on every row, and the key is converted with

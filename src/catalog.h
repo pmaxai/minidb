@@ -257,6 +257,7 @@ typedef struct Table {
     struct TableTree *tree;
     VEC(int64_t) log;
     uint64_t log_from, log_all;
+    size_t log_look; /* a log this long is looked at again: whether it is still better than log_all */
     bool unsorted;      /* rows may be out of rowid order (table_mark_unsorted) */
     size_t sorted_len;  /* … only from this position on */
     bool unsteady;      /* a view's rows: they differ from run to run (random()) */
@@ -401,9 +402,9 @@ void table_sort_rows(Table *t);
 /* Notes for the next commit that the row with this rowid was inserted,
  * replaced or deleted (nothing for tables without a place in a file: they
  * are written whole). Every change of a stored row must be noted. */
-void table_log_(Table *t, int64_t rowid);
+void table_log_(Table *t, int64_t rowid, bool added); /* (added: the row was put into the table just now) */
 static inline void table_log(Table *t, int64_t rowid) {
-    if (t->uid) table_log_(t, rowid);
+    if (t->uid) table_log_(t, rowid, false);
 }
 /* All rows changed. */
 void table_log_all(Table *t);

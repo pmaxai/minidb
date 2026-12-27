@@ -71,7 +71,7 @@ static inline bool term_key(const NumTerm *t, TermKey *k) {
     if (!key_add(k, head, sizeof head)) return false;
     return t->k.type == VT_NULL || (t->k.type == VT_TEXT ? key_add(k, t->k.u.s, t->k.n) : key_add(k, &t->k.u, 8));
 }
-/* … and a tree (coltree.c). */
+/* … and a tree (coltree_make.c). */
 bool coltree_key(const struct ColTree *x, TermKey *k);
 typedef struct Memo {
     uint64_t version;   /* Table.version (0: empty) */

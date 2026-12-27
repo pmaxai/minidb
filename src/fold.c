@@ -377,7 +377,7 @@ static Expr *reached(Fold *f, const Reach *r, int c) {
 }
 
 /* NATURAL JOIN and JOIN … USING of item j: the columns are equal, and its own
- * ones hidden (scan.c apply_using). NULL if something is wrong with it, else
+ * ones hidden (sources.c apply_using). NULL if something is wrong with it, else
  * the condition and `on`. */
 static bool using_too(Fold *f, const FromItem *it, Reach *r, int j, Expr **on) {
     Reach *own = &r[j];

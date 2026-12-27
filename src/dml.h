@@ -52,6 +52,14 @@ void stand_back(Table *t, Row **old, const bool *changed, const size_t *order, s
  * rows at order[0 … n), and SET's expressions, bound, are run by ctx. */
 bool update_is_plain(Db *db, const Update *u, const Table *t, const int *target, size_t n);
 bool update_plain(Db *db, const Update *u, Table *t, SourceList *sl, EvalCtx *ctx, const int *target, const size_t *order, size_t n, uint32_t off, DbError *err);
+/* INDEXED BY name (NULL: none given): is there such an index? */
+bool index_there(Db *db, const char *name, uint32_t off, DbError *err);
+/* The rows that WHERE keeps, found the way the scan finds them: sel[position],
+ * and their positions in the order it met them (dml_delete.c). */
+bool match_rows(EvalCtx *ctx, const SourceList *sl, Expr *where, bool in_order, bool *sel, size_t *n, size_t **order,
+                const int **key, int *nkey, bool *by_expr);
+/* The n positions in pos, of nrows, ascending. */
+void in_table_order(Arena *a, size_t *pos, size_t n, size_t nrows);
 /* The one-table SourceList of a statement that writes to the table. */
 bool single_source(Db *db, const char *name, char schema, uint32_t off, SourceList *sl, Source *src, DbError *err);
 
