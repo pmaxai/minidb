@@ -415,6 +415,7 @@ static bool vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int 
     IndexFilter f;
     const char *found, *how_found;
     const bool indexed = vindex_find(ctx->db, t, col, metric == 1, &found, &how_found);
+    if (!indexed && !sc->ix && !sc->narrowed && !desc && !rows_threaded) vec_searches(src->t, col, metric);
     const bool lists = indexed || vclusters_there(t, col, metric == 1);
     if (lists && !sc->ix && !sc->narrowed && !desc && (size_t)k < n && index_pays(ctx, src->t, col, metric, where, &f)) {
         /* an exact search (target 1) tests the filter's terms on the column
@@ -555,7 +556,7 @@ static bool vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int 
     VCache *have = sq8 && m >= 512 && m < 16384 && (size_t)k < m && k > 0 && !desc
                        ? vcache_peek(src->t, col, metric == 1)
                        : NULL;
-    VCache *vc = have ? have : m >= 16384 && (size_t)k < m && k > 0 && sq8 ? vcache_get(src->t, col, metric == 1) : NULL;
+    VCache *vc = have ? have : (size_t)k < m && k > 0 && sq8 && vec_copy_pays(src->t, col, m) ? vcache_get(src->t, col, metric == 1) : NULL;
     if (vc && vcache_none(vc)) {
         nones = arena_alloc_raw(ctx->arena, sizeof *nones * (m + 1));
         const size_t with = vcache_split(vc, pos, m, nones);

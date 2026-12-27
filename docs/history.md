@@ -1804,6 +1804,12 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 17:26 UTC (26 Dec) **Wrong order fixed** (since 13:38 today): on tables of up to 4,096 rows for which minidb had made an index of its
+  own (joins had looked the column up), `WHERE e IN (…) ORDER BY e LIMIT n` gave the rows by rowid. Also: `ORDER BY x DESC`
+  over such an index gave equal rows last to first (SQLite, which has no such index, sorts them), `max(x), id` the last
+  row with the maximum; `b IN ('one')` with ORDER BY b DESC and an index walks forwards, as `b = 'one'` does.
+  tools/probe_own_index.py (in the gate), and the gate now runs tools/few_rows.sh --short (a minute): a program that does
+  from 4 rows on what others do from hundreds, with nine probes; it was what found this.
 - 16:22 UTC (26 Dec) Searches filtered by other tables: a keyword search joined with tables whose conditions leave few rows starts
   from those rows (40,000 chunks: within one document 6.2 -> 0.15 ms, one owner's documents 6.4 -> 0.28, `rowid IN (SELECT few)`
   6.2 -> 1.3); a value in a JSON list (`'x' IN (SELECT value FROM json_each(tags))`, EXISTS) is an internal function (jsonhas.c:

@@ -607,6 +607,11 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   rows for each outer row in the same way. A table without an index gets
   clusters for it once enough rows have asked. EXPLAIN QUERY PLAN shows
   `SEARCH b BY vec_distance_cosine ON emb (rows within 0.05)`.
+- The nearest pairs of all (`SELECT a.id, b.id FROM chunks a JOIN chunks b ON
+  a.id < b.id ORDER BY vec_distance_cosine(a.emb, b.emb) LIMIT 10`, also a
+  score `DESC`) are searched that way, too: the best pairs so far say how
+  near the others have to be. The columns must have a distance in every row
+  (no NULL, no zero vector), or the term `NULLS LAST`.
 - The query vector (`constant` here) may also come from elsewhere in the
   statement, as long as it is one for the whole query: a scalar subquery
   (`ORDER BY vec_distance_cosine(emb, (SELECT emb FROM chunks WHERE id =

@@ -247,7 +247,9 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
     sc.resorts = sc.sorts && s->distinct && !order_covers(s, rcs, ncols, ref);
     sc.sorts_most = sc.sorts && limit >= 0 ? limit + offset : 0;
     if (s->norder) sc.sorts_by = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
+    if (sl->n > 1 && some && s->norder && !s->distinct && !r->embeds) scan_near_pairs(&sc, sc.sorts_by, &s->order[0], &c);
     scan_narrow(&sc, s->where);
+    if (sc.sqlite_ord) sc.pairs = NULL; /* (its rows are wanted all) */
     if (sc.sqlite_ord && !sc.resorts) {
         collector_free(&c);
         return join_sorted(s, r, ctx, &sc, limit, offset, sink);

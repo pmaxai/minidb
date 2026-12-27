@@ -16,3 +16,16 @@
 {"ok": true, "columns": ["count(*)", "max(rowid)", "sum(rowid * v)"], "rows": [[98, 642, 4743180]]}
 {"ok": true, "changes": 200}
 {"ok": true, "columns": ["count(*)", "max(rowid)", "sum(rowid * v)"], "rows": [[100, 842, 9202100]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 90}
+{"ok": true, "columns": ["count(*)", "count(DISTINCT v)", "max(id)"], "rows": [[90, 90, 90]]}
+{"ok": true, "changes": 400}
+{"ok": true, "columns": ["count(*)", "count(DISTINCT v)", "max(id)"], "rows": [[91, 91, 490]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 173}
+{"ok": true, "columns": ["count(*)", "count(DISTINCT a * 1000 + b)"], "rows": [[173, 173]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 400}
+{"ok": true, "columns": ["count(*)", "sum(id * b)"], "rows": [[400, 160400]]}
+{"ok": true, "columns": ["integrity_check"], "rows": [["ok"]]}

@@ -201,6 +201,14 @@ typedef struct Collector {
  * and the k best are together: rows sorted by those terms bring no better
  * one any more. */
 bool collector_past(const Collector *c, int n);
+/* The first sort key of the last of the best k rows, once there are so many:
+ * no row that comes behind it is among them. */
+const Value *collector_worst(const Collector *c);
+/* vecnear.c: before scan_narrow of a join with ORDER BY e (the first term) LIMIT, whose
+ * rows go to c: is e a distance between vectors of two of its tables, or a
+ * score of one, the nearest first? Then sc's level of the second one asks c
+ * how near its rows still have to be. */
+void scan_near_pairs(Scan *sc, const Expr *e, const OrderTerm *by, const Collector *c);
 
 bool same_column(const Expr *a, const Expr *b); /* a and b are the same column */
 /* Is each ORDER BY term a result column? Then rows alike in the result are

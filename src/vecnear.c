@@ -5,14 +5,15 @@
  * bounds of its int8 copy, else by all distances. The conditions are tested
  * on what is found as ever. */
 #include "colcache.h"
+#include "colindex_int.h"
 #include "functions.h"
 #include "pragma.h"
+#include "select_int.h"
 #include "util.h"
 #include "vcache.h"
 #include "vecscan.h"
 #include "vector.h"
 
-#include <math.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -135,11 +136,39 @@ bool scan_past_cap(Scan *sc, const Expr *where, const Expr *e) {
     return past;
 }
 
+bool vec_copy_pays(Table *t, int col, size_t m) {
+    enum { AT_ONCE = 16384, LEAST = 1024, TIMES = 16 /* searches of all rows: they take as long as the copy */ };
+    if (m >= AT_ONCE) return true;
+    if (m < LEAST) return false;
+    return __atomic_add_fetch(&t->cols[col].searched, m, __ATOMIC_RELAXED) > TIMES * (uint64_t)t->rows.len;
+}
+
+void vec_searches(Table *t, int col, int metric) {
+    enum { MANY = 32 /* searches that each compute all distances cost about as much as clusters */, LEAST = ROWS_FROM(2048), PLACES = 4 };
+    static _Thread_local struct {
+        const Table *t;
+        int col;
+        uint32_t n;
+        uint64_t statement;
+    } seen[PLACES];
+    static _Thread_local unsigned last;
+    const uint64_t now = colidx_statement();
+    if (t->rows.len < LEAST || t->rows.len >= 1u << 20 || t->stream || t->gen || t->origin) return;
+    int i = 0;
+    while (i < PLACES && !(seen[i].t == t && seen[i].col == col && seen[i].statement == now)) i++;
+    if (i == PLACES) {
+        i = (int)(last++ % PLACES);
+        seen[i].t = t, seen[i].col = col, seen[i].n = 0, seen[i].statement = now;
+    }
+    if (++seen[i].n != MANY) return;
+    if (metric == 0) vclusters_make(t, col);
+    else if (vector_scan_codes()) (void)vcache_get(t, col, true);
+}
+
 /* Of t's rows some[0 .. m) (NULL: all), those that can be under c, in their
  * order; false: not known (an error the usual scan reports). */
 static bool rows_below(Db *db, Arena *a, Table *t, const DistanceCap *c, const uint32_t *some, size_t m, uint32_t **out, size_t *n,
                        const char **how) {
-    enum { COPY = 16384 }; /* (rows the int8 copy pays for) */
     if (!some) {
         *how = "the index or clusters";
         if (vindex_within(db, t, c->col, c->metric == 1, c->q.u.v, c->q.n, c->below, a, out, n)) return true;
@@ -148,7 +177,7 @@ static bool rows_below(Db *db, Arena *a, Table *t, const DistanceCap *c, const u
     uint32_t *pos = arena_alloc_raw(a, sizeof *pos * (m + 1));
     if (some) memcpy(pos, some, sizeof *pos * m);
     else for (size_t i = 0; i < m; i++) pos[i] = (uint32_t)i;
-    VCache *vc = !vector_scan_codes() ? NULL : m >= COPY ? vcache_get(t, c->col, c->metric == 1) : vcache_peek(t, c->col, c->metric == 1);
+    VCache *vc = !vector_scan_codes() ? NULL : vec_copy_pays(t, c->col, m) ? vcache_get(t, c->col, c->metric == 1) : vcache_peek(t, c->col, c->metric == 1);
     size_t o = 0;
     if (vc) {
         *how = "int8 bounds";
@@ -179,7 +208,8 @@ void scan_vec_below(Scan *sc, const Expr *where) {
     Table *t = src->t;
     EvalCtx *ctx = sc->ctx;
     const size_t n = t->rows.len;
-    if (!where || sc->narrowed || sc->ix || t->stream || t->gen || n < FEW || n >= CC_UNDECIDED) return;
+    const bool part = sc->narrowed; /* (some rowids: those from sc->next to sc->end) */
+    if (!where || sc->ix || t->stream || t->gen || n < FEW || n >= CC_UNDECIDED || (part && sc->end < sc->next + FEW)) return;
     DistanceCap c, top;
     const bool best = distance_itself(ctx, src, sc->topk_e, &top); /* scan_vec_topk finds the best by that one: only a cap on another matters */
     const Expr *caps = best ? without_caps(ctx, src, where, top.metric, top.col, top.q) : where;
@@ -191,14 +221,22 @@ void scan_vec_below(Scan *sc, const Expr *where) {
     NumTerm nt[8];
     bool all;
     const int nnum = colcache_on() ? colcache_terms(ctx, where, t, n, nt, 8, &all) : 0;
-    if (nnum && colcache_worth(t, nt, nnum, 0)) {
+    if (nnum && !part && colcache_worth(t, nt, nnum, 0)) {
         pos = arena_alloc_raw(ctx->arena, sizeof *pos * (n + 1));
         m = colcache_filter(t, nt, nnum, 0, n, false, pos);
         if (m == (size_t)-1 || m > n / 8) pos = NULL;
         for (size_t i = 0; pos && i < m; i++) pos[i] &= ~CC_UNDECIDED;
     }
     const char *how;
+    if (!pos) vec_searches(t, c.col, c.metric);
     if (!rows_below(ctx->db, ctx->arena, t, &c, pos, m, &found, &o, &how) || (best && o > n / 4)) return;
+    if (part) { /* (they are in the table's order) */
+        size_t from = 0;
+        while (from < o && found[from] < sc->next) from++;
+        while (o > from && found[o - 1] >= sc->end) o--;
+        found += from;
+        o -= from;
+    }
     sc->ix = found;
     sc->ix_n = o;
     sc->next = 0;
@@ -214,7 +252,15 @@ struct NearLevel {
     DistanceCap c;  /* (c.q: this round's) */
     uint32_t *list; /* the last round's rows, cap of them have room */
     size_t cap;
-    size_t rounds;
+    const struct NearPairs *pairs; /* the cap is, or may be lower than c.below: that of the best pairs so far (NULL: not) */
+};
+
+/* ORDER BY a distance between two tables LIMIT k: what is found already
+ * tells how near the others have to be. */
+struct NearPairs {
+    Score score;
+    bool desc;
+    const Collector *c;
 };
 
 /* The condition w (no AND) as a cap on the distance of source k's vectors
@@ -242,6 +288,73 @@ static bool near_cap(const Scan *sc, int k, const Expr *w, struct NearLevel *nl)
     return false;
 }
 
+/* No distance from a vector of the column can be NULL (and come first): none
+ * is itself or, by the cosine, has no direction. */
+static bool all_there(const Table *t, int col, bool cosine) {
+    for (size_t i = 0; i < t->rows.len; i++) {
+        const Value *v = &t->rows.items[i]->vals[col];
+        if (v->type != VT_VECTOR) return false;
+        uint32_t x = 0;
+        while (cosine && x < v->n && !(fabsf(v->u.v[x]) > 1e-15f)) x++;
+        if (cosine && x == v->n) return false;
+    }
+    return true;
+}
+
+void scan_near_pairs(Scan *sc, const Expr *e, const OrderTerm *by, const Collector *c) {
+    Score s;
+    if (!c->k || !score_of(sc->ctx, e, &s) || s.agg || s.down != by->desc || s.in->kind != EX_FUNC || s.in->nargs != 2) return;
+    int of[2];
+    for (int i = 0; i < 2; i++) {
+        const Expr *v = s.in->args[i];
+        const int k = v->kind == EX_COLUMN && !v->depth && v->col >= 0 ? access_src_of_col(sc->sl, v->col) : -1;
+        const int col = k < 0 ? -1 : access_level_col(sc->sl, k, v);
+        const Table *t = k < 0 ? NULL : sc->sl->src[k].t;
+        if (!t || col < 0 || col >= t->ncols || t->cols[col].vec_dims <= 0 || t->stream || t->gen || t->origin) return;
+        if (by->nulls ? by->nulls == 1 : !by->desc) {
+            if (!all_there(t, col, strcmp(s.in->fdef->name, "vec_distance_cosine") == 0)) return;
+        }
+        of[i] = k;
+    }
+    if (of[0] == of[1]) return;
+    struct NearPairs *p = arena_alloc(sc->ctx->arena, sizeof *p);
+    *p = (struct NearPairs){.score = s, .desc = by->desc, .c = c};
+    sc->pairs = p;
+}
+
+/* The distance that ORDER BY goes by, as one of source k's vectors from those
+ * of the levels before. */
+static bool near_pair(const Scan *sc, int k, struct NearLevel *nl) {
+    const struct NearPairs *p = sc->pairs;
+    if (!p || sc->rj) return false;
+    for (int i = 0; i < sc->sl->n; i++) {
+        if (sc->fills[i]) return false; /* (a row of NULLs, whose distance is one, comes where none is found) */
+    }
+    for (int side = 0; side < 2; side++) {
+        const int col = access_level_col(sc->sl, k, p->score.in->args[side]);
+        const Expr *q = p->score.in->args[1 - side];
+        if (col < 0 || !access_key_ok(sc->sl, sc->lvl, k, q)) continue;
+        const int metric = strcmp(p->score.in->fdef->name, "vec_distance_l2") == 0;
+        if (nl->q && (nl->c.col != col || nl->c.metric != metric || nl->q->kind != EX_COLUMN || nl->q->col != q->col)) return false;
+        if (!nl->q) nl->c.below = INFINITY;
+        nl->c.col = col;
+        nl->c.metric = metric;
+        nl->q = q;
+        nl->pairs = p;
+        return true;
+    }
+    return false;
+}
+
+/* The cap now; INFINITY: none yet. */
+static double cap_now(const Scan *sc, const struct NearLevel *nl) {
+    const Value *worst = nl->pairs && nl->pairs == sc->pairs ? collector_worst(nl->pairs->c) : NULL;
+    double below;
+    if (!worst || (worst->type != VT_INT && worst->type != VT_REAL)) return nl->c.below;
+    if (!score_below(&nl->pairs->score, nl->pairs->desc ? OP_GE : OP_LE, worst->type == VT_INT ? (double)worst->u.i : worst->u.r, &below)) return nl->c.below;
+    return below < nl->c.below ? below : nl->c.below;
+}
+
 static bool near_term(Scan *sc, int k, const Expr *w, struct NearLevel *nl) {
     if (!w) return false;
     if (w->kind == EX_BINARY && w->op == OP_AND) return near_term(sc, k, w->a, nl) || near_term(sc, k, w->b, nl);
@@ -262,6 +375,8 @@ struct NearLevel *near_level_find(Scan *sc, int k, const Expr *where) {
     struct NearLevel nl = {0};
     bool found = near_term(sc, k, access_cond(sc, where, k, 0), &nl);
     for (int j = 1; j < sc->sl->n && !found; j++) found = near_term(sc, k, access_cond(sc, where, k, j), &nl);
+    if (!found) nl = (struct NearLevel){0};
+    found = near_pair(sc, k, &nl) || found;
     if (!found) return NULL;
     struct NearLevel *at = arena_alloc(sc->ctx->arena, sizeof *at);
     *at = nl;
@@ -273,23 +388,21 @@ bool near_level_rows(Scan *sc, int k, struct NearLevel *nl, const uint32_t *some
     EvalCtx *ctx = sc->ctx;
     Arena *a = ctx->arena;
     Value q;
-    if (!eval_silent(ctx, nl->q, &q)) return false;
+    DistanceCap cap = nl->c;
+    cap.below = cap_now(sc, nl);
+    if (cap.below == INFINITY || !eval_silent(ctx, nl->q, &q)) return false;
     *n = 0;
     *list = nl->list;
     if (q.type == VT_NULL) return true; /* (no distance is under a number) */
-    enum { MANY = 32 }; /* (rounds that each compute all distances cost about as much as clusters) */
-    if (!some && ++nl->rounds == MANY && t->rows.len < 1u << 20) {
-        if (nl->c.metric == 0) vclusters_make(t, nl->c.col);
-        else if (vector_scan_codes()) (void)vcache_get(t, nl->c.col, true);
-    }
+    if (!some) vec_searches(t, cap.col, cap.metric);
     const ArenaMark m = arena_mark(a);
     DbError scratch = {0};
     bool ok = q.type == VT_VECTOR || (q.type == VT_TEXT && vector_from_json(a, q.u.s, q.n, &q, &scratch, nl->q->off));
     uint32_t *found, *keep = NULL;
     const char *how;
     size_t o = 0;
-    nl->c.q = q;
-    ok = ok && (int)q.n == t->cols[nl->c.col].vec_dims && rows_below(ctx->db, a, t, &nl->c, some, nsome, &found, &o, &how);
+    cap.q = q;
+    ok = ok && (int)q.n == t->cols[cap.col].vec_dims && rows_below(ctx->db, a, t, &cap, some, nsome, &found, &o, &how);
     if (ok && o) {
         keep = xmalloc(sizeof *keep * o); /* (the search's memory goes, round for round) */
         memcpy(keep, found, sizeof *keep * o);
@@ -309,6 +422,8 @@ bool near_level_rows(Scan *sc, int k, struct NearLevel *nl, const uint32_t *some
 
 void near_level_note(const Scan *sc, int k, const struct NearLevel *nl, const char *before) {
     const Source *src = &sc->sl->src[k];
-    plan_note(sc->ctx->db, "%sSEARCH %s BY %s ON %s (rows within %.6g)", before, src->name, nl->c.metric ? "vec_distance_l2" : "vec_distance_cosine",
-              src->t->cols[nl->c.col].name, nl->c.below);
+    char within[64] = "nearer than the best pairs so far";
+    if (nl->c.below < INFINITY) snprintf(within, sizeof within, "within %.6g", nl->c.below);
+    plan_note(sc->ctx->db, "%sSEARCH %s BY %s ON %s (rows %s)", before, src->name, nl->c.metric ? "vec_distance_l2" : "vec_distance_cosine",
+              src->t->cols[nl->c.col].name, within);
 }

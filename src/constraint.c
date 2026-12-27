@@ -594,6 +594,20 @@ static void settle(Taken *k, const int64_t *rowids, const bool *skip, size_t i) 
     }
 }
 
+/* Are the rows' keys what they will be when they are checked, one by one? A
+ * rowid may be given, a DEFAULT take the place of a NULL, generated columns be
+ * worked out then. */
+static bool keys_settled(const Cons *cs, Value *const *vals, size_t n, OnConflict stmt) {
+    const Table *t = cs->t;
+    if (cs->late || cs->ngens || cons_nulls_default(cs, vals, n, stmt)) return false;
+    for (size_t k = 0; k < t->keys.len; k++) {
+        for (int j = 0; j < t->keys.items[k].n; j++) {
+            if (t->keys.items[k].cols[j] < 0 || t->keys.items[k].cols[j] == t->ipk) return false;
+        }
+    }
+    return true;
+}
+
 static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *gone, bool *skip, OnConflict stmt,
                        bool assign, bool rowid_set, uint32_t off, DbError *err) {
     Table *t = cs->t;
@@ -608,7 +622,7 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
     cs->auto_max = t->last_rowid;
     size_t nkeys = 0; /* keys to check */
     for (size_t k = 0; k < t->keys.len; k++) nkeys += !(cs->same_key && cs->same_key[k]);
-    bool eany = false, edirty = true, any_gone = false;
+    bool eany = false, edirty = true, any_gone = false, settled = false;
     for (size_t i = 0; i < n; i++) {
         int64_t max_before = next;
         cs->at = i;
@@ -652,12 +666,13 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
             continue;
         }
         if (!cs->newkeys && i >= NEWKEYS_MIN_ROWS) {
+            settled = keys_settled(cs, vals, n, stmt);
             cs->newkeys = newkeys_new(t, n, vals, rowids, skip, cs->same_key, cs->labels ? cs->labels->alone : NULL);
             for (size_t x = 0; x < i; x++) {
                 if (!(skip && skip[x])) newkeys_add(cs->newkeys, x);
             }
         }
-        if (cs->newkeys) newkeys_ahead(cs->newkeys, i);
+        if (settled) newkeys_ahead(cs->newkeys, i);
         long r, j;
         const TableKey *key;
         int xk;

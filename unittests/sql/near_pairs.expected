@@ -1,0 +1,16 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2600}
+{"ok": true, "columns": ["id", "id", "round(vec_distance_cosine(a.v, b.v), 9)"], "rows": [[54, 852, 2.9104e-05], [123, 921, 4.505e-05], [190, 988, 6.5216e-05], [121, 919, 0.000136492], [110, 285, 0.000148836]]}
+{"ok": true, "columns": ["id", "id", "round(vec_distance_cosine(a.v, b.v), 9)"], "rows": [[54, 852, 2.9104e-05], [123, 921, 4.505e-05], [190, 988, 6.5216e-05], [121, 919, 0.000136492], [110, 285, 0.000148836]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[38, 107], [46, 1482], [57, 289], [17, 1544]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[38, 107], [46, 1482], [57, 289], [17, 1544]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[2, 1044], [4, 1046], [5, 1047], [6, 1048]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[2, 1044], [4, 1046], [5, 1047], [6, 1048]]}
+{"ok": true, "columns": ["count(*)", "sum(a.id)"], "rows": [[97, 16055]]}
+{"ok": true, "columns": ["count(*)", "sum(a.id)"], "rows": [[97, 16055]]}
+{"ok": true, "columns": ["sum((SELECT b.id FROM p b WHERE b.id <> a.id ORDER BY vec_distance_cosine(a.v, b.v), b.id LIMIT 1) * a.id)"], "rows": [[4950877]]}
+{"ok": true, "columns": ["sum((SELECT b.id FROM p b WHERE b.id <> a.id ORDER BY max(vec_distance_cosine(a.v, b.v), vec_distance_cosine(a.v, b.v)), b.id LIMIT 1) * a.id)"], "rows": [[4950877]]}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["id", "id", "vec_distance_cosine(a.v, b.v)"], "rows": [[5, 3000, null], [5, 3001, null], [9, 3000, null], [9, 3001, null], [5, 249, 0.0007876192201967669], [9, 2475, 0.0020805366859057983]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[31, 100], [15, 813], [41, 216]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[2600, 1], [1, null]]}

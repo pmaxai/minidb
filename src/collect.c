@@ -308,6 +308,10 @@ bool collect_row(Collector *c) {
     return true;
 }
 
+const Value *collector_worst(const Collector *c) {
+    return !c->k ? NULL : c->big ? c->cut : c->rows.len == c->k ? c->rows.items[0].keys : NULL;
+}
+
 bool collector_past(const Collector *c, int n) {
     const SortSpec sp = {c->s->order, n};
     if (!c->k || c->rows.len < c->k) return false;

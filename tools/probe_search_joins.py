@@ -125,7 +125,9 @@ def vectors(r, binary, nq):
             c = r.choice([0.0, 0.001, 0.05, 0.3, 0.7, 1, 2.5])
             near = r.choice(["K < %s" % c, "K <= %s" % c, "%s > K" % c, "1 - K > %s" % (1 - c), "1 / (1 + K) >= %s" % (1 / (1 + c)), "K < %s AND m.id %% 5 <> 2" % c])
             few = r.choice(["a.id < 12", "a.id < 80", "a.id % 50 = 3", "a.doc = 4"])
-            pair = r.choice(["", " AND m.id > a.id", " AND m.id <> a.id", " AND m.doc <> a.doc"])
+            pair = r.choice(["", " AND m.id > a.id", " AND m.id <> a.id", " AND m.doc <> a.doc", " AND m.id < a.id + 1500"])
+            side, up = r.choice([("K", ""), ("K", ""), ("K", " NULLS LAST"), ("1 - K", " DESC"), ("1 / (1 + K)", " DESC"), ("round(K, 1)", ""), ("K", " DESC")])
+            lim = "LIMIT %d" % r.choice([1, 3, 10, 40]) + r.choice(["", "", " OFFSET 5"])
             what = "count(*), sum(m.id), sum(a.id * m.id), min(K)"
             q = r.choice([
                 "SELECT %s FROM chunks a JOIN chunks m ON %s%s WHERE %s" % (what, near, pair, few),
@@ -133,6 +135,11 @@ def vectors(r, binary, nq):
                 "SELECT a.id, count(m.id), sum(m.id) FROM chunks a LEFT JOIN chunks m ON %s%s WHERE %s GROUP BY a.id ORDER BY a.id" % (near, pair, few),
                 "SELECT a.id, m.id, d.title FROM docs d JOIN chunks a ON a.doc = d.id JOIN chunks m ON %s%s WHERE %s ORDER BY a.id, m.id LIMIT 200" % (near, pair, few),
                 "SELECT a.id FROM chunks a WHERE %s AND EXISTS (SELECT 1 FROM chunks m WHERE m.id <> a.id AND %s) ORDER BY a.id" % (few, near),
+                "SELECT a.id FROM chunks a WHERE %s AND %s EXISTS (SELECT 1 FROM chunks m WHERE m.id < a.id + 1200 AND %s) ORDER BY a.id" % (few, r.choice(["", "NOT"]), near),
+                "SELECT a.id, m.id, %s FROM chunks a JOIN chunks m ON m.id > a.id WHERE %s ORDER BY %s%s, a.id, m.id %s" % (side, few, side, up, lim),
+                "SELECT a.id, m.id FROM chunks a, chunks m WHERE %s AND m.id <> a.id AND %s ORDER BY %s%s, m.id, a.id %s" % (few, near, side, up, lim),
+                "SELECT a.id, m.id, d.id FROM docs d JOIN chunks a ON a.doc = d.id %sJOIN chunks m ON m.id > a.id AND m.doc = d.id + 1 WHERE %s ORDER BY %s%s, a.id, m.id %s" % (r.choice(["", "LEFT "]), few, side, up, lim),
+                "SELECT a.id, m.id FROM (SELECT * FROM chunks WHERE id %% 9 = 0) a JOIN chunks m ON m.doc IS NOT a.doc WHERE %s ORDER BY %s%s, a.id, m.id %s" % (few, side, up, lim),
                 "SELECT count(*), sum(m.id) FROM chunks m WHERE " + near.replace("K", "vec_distance_cosine(m.e, vector('%s'))" % vec()),
                 "SELECT a.id, m.id FROM (SELECT vector('%s') AS e, 1 AS id, 2 AS doc) a JOIN chunks m ON %s%s ORDER BY m.id" % (vec(), near, pair)])
             key = "K" if "K" in q else "vec_distance_cosine(m.e, " + q.split("vec_distance_cosine(m.e, ")[1].split("))")[0] + "))"

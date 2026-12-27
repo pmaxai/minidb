@@ -142,7 +142,7 @@ void vectors_idle(Db *db, bool (*stop)(void *), void *ud) {
 }
 
 bool vclusters_there(const Table *t, int col, bool l2) {
-    CacheSet *cs = l2 || !on() || t->rows.len < MIN_ROWS / 2 ? NULL : cache_peek(t);
+    CacheSet *cs = l2 || !on() || t->rows.len < MIN_ROWS / 8 ? NULL : cache_peek(t);
     if (!cs) return false;
     cache_build_lock(cs);
     bool there = *cache_ivf(cs, place(col)) != NULL;

@@ -19,6 +19,13 @@ bool eval_silent(EvalCtx *ctx, const Expr *e, Value *v);
  * under a number (w itself if there are none, NULL if nothing else is left). */
 const Expr *without_caps(EvalCtx *ctx, const Source *src, const Expr *w, int metric, int col, Value q);
 
+/* A search is about to read m vectors of t's column col from the rows: is it
+ * time for the int8 copy (of a smaller table: a larger one has it at once)? */
+bool vec_copy_pays(Table *t, int col, size_t m);
+/* One more search among all of the column's vectors: for the MANYth of a
+ * statement, a correlated subquery's or a join's, they are clustered. */
+void vec_searches(Table *t, int col, int metric);
+
 /* A join level whose rows are near a vector of the levels before it: … ON
  * vec_distance_cosine(a.emb, b.emb) < 0.2 (access.c LP_NEAR). */
 struct NearLevel *near_level_find(Scan *sc, int k, const Expr *where);
