@@ -1,27 +1,28 @@
 # Progress
-Updated: 2026-12-27 11:33 UTC
+Updated: 2026-12-27 12:29 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (11:33 UTC 27 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (12:29 UTC 27 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
-`./build.sh threads` (probe_server clean), tools/small_limits.sh and
+tools/races.sh (in the gate), tools/small_limits.sh, tools/few_rows.sh and
 tools/arm64.sh ok; no gcc-12 here (tools/warnings.sh and tools/macos.sh instead: ok).
-Benchmarks (17:50 UTC 25 Dec, medians of 3, 2 cores, Intel Xeon @ 2.10GHz,
+Benchmarks (12:05 UTC 27 Dec, medians of 3, 2 cores, Intel Xeon @ 2.30GHz,
 AVX-512 + AMX), full size, all ok: vec1m_r95 0.005 s (recall 0.972) | r99
-0.006 (0.998) | exact 0.008 | vec_index_query 0.007 (0.979) | keyword 0.018 |
-hybrid 0.014 | embed_docs_minilm 2.66 | embed_docs_potion 0.042 | load_rows 0.42 |
-join3 0.007 | group_by 0.044 | server lookups 8 clients 1.4 million/s |
-server_commit_8 2.8-3.2x one client. README.md has the table.
+0.005 (0.998) | exact 0.009 | vec_index_query 0.006 (0.979) | keyword 0.015 |
+hybrid 0.010 | embed_docs_minilm 3.0 | embed_docs_potion 0.028 | load_rows 0.37 |
+join3 0.007 | group_by 0.046 | server lookups 8 clients 1.4 million/s |
+server_commit_8 2.6-3.7x one client. README.md has the table.
 
 ## Current task
 None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an expression or NOCASE column
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 12:29 UTC (27 Dec) reflection 53 (below); two races between sessions that read (counters copied with a table's definition; the list of column copies searched without its lock, since star joins of 27 Dec) fixed; tools/races.sh (`-fsanitize=thread`, 2-3 minutes) in the gate, probe_server_reads.py with subqueries as lookups, partners without keys and vectors of the same kind; README benchmarks of 12:05 UTC; all modules and tools named in the documents
 - 11:33 UTC (27 Dec) nearest rows and near pairs of the same kind (`JOIN b ON b.topic = a.topic …`): the rows that the index finds go through the int8 copy together, also in EXISTS and count(*) of a subquery, and the equality is a condition of each search for the nearest rows by min() or a window (20,000 rows of 128 dims in 10 topics: 2340 -> 253 ms, 2880 -> 251, 1150 -> 270, 1630 -> 280, 3030 -> 660); the MINIDB_ variables are read once per process
 - 10:46 UTC (27 Dec) rows added behind a table that is in the file no longer make a commit write the whole table again (196,000 rows into 400,000: 169 -> 78 ms, 60 -> 20 MB); refactor: scan.c, eval.c, dml_change.c and coltree.c split (sources.c, evalin.c, dml_delete.c, coltree_make.c; same results and speed); the gate runs tools/warnings.sh and tools/macos.sh on the sources that changed (a function called open() would not have compiled on macOS); probe_colagg, probe_colexpr, probe_or_order and probe_exprs no longer report what is left open
 - 09:33 UTC (27 Dec) `ALTER TABLE … ADD COLUMN … DEFAULT` leaves the rows in the file as they are (the column keeps the value of rows that end before it: `Column.fill`, docs/STORAGE.md; catalog format 5, which older programs refuse): a process of its own 0.8 s -> 2 ms at 500,000 rows, in a session that read the table 249 -> 33 ms; ADD COLUMN and DROP COLUMN make rows anew in chunks, column indexes stay (147 -> 33 ms); tools/probe_added_columns.py in the gate
@@ -31,7 +32,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
 - 05:59 UTC (27 Dec) partial and expression indexes with DESC items give their rows in that order, as SQLite's, also ties under ORDER BY (tables of up to 4,096 rows); an ignored row of `INSERT OR IGNORE … ON CONFLICT` uses up its AUTOINCREMENT number; tools/probe_bulk_keys.py in the gate (statements of 20 to 900 rows against every kind of unique key: would have found this morning's regression at once)
 - 05:34 UTC (27 Dec) **fix of a regression of a988d82 (04:44 today)**: statements that write more than some 60 rows could leave equal values in a UNIQUE key that is known only when a row is checked (a generated column of the rowid, a DEFAULT in the place of a NULL): hashes of keys are made ahead only where the keys cannot change any more. The nearest pairs of two tables' vectors (ORDER BY their distance LIMIT k) are found by nearness, the k-th best pair so far says how near (10,000 x 10,000: 5,390 -> 74 ms); near duplicates by EXISTS 6,700 -> 116 ms, the nearest row for each of 1,000 280 -> 43-62; the int8 copy of smaller tables' vectors after 16 searches (one among 10,000 rows of 384 0.81 -> 0.30 ms)
 - 04:55 UTC (27 Dec) many index lookups in one statement by integers go by arrays (colspans.c: events of the same user within the hour 154 -> 25 ms); INSERT OR REPLACE / OR IGNORE of many rows by a text key 110 -> 9-14 and 85 -> 57 ms (the largest rowid left is kept instead of looked for: it was quadratic; keys' places fetched ahead); constraint.c split (tablekeys.c, embed_batch.c). Beside sqlite3 on 70 analysts' and cleaning statements only ALTER TABLE ADD COLUMN, EXCEPT ... LIMIT and joins by long texts are slower now
-- 03:46 UTC (27 Dec) joins with a second condition beside the equality that finds the rows, as in "each day with the day before" or "the week before", were 1.5-6 times slower than sqlite3's: now a level's other comparisons are tested on the column's copy for all rows found (joinbounds.c), several equalities, also with expressions, share one hash table (hashjoin.c), scalar subqueries by several keys are answered for all rows at once, and rows of one key that lie side by side no longer fool the estimates (300,000 rows, 60 per key: 890-2450 -> 105-320 ms, sqlite3 500-1300); window functions sort and compare by numbers that stand for the keys (winkeys.c: 95-125 -> 40-55 ms), rows of FROM subqueries and WITH tables lie in chunks (35 -> 22 ms); probe_join_bounds.py, probe_window_keys.py in the gate
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's
@@ -68,15 +68,18 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   follows real SQLite since 2026-12-19, digit for digit since 2026-12-24.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-27 02:00 UTC, reflection 52 (same run, 9 commits since the last).
-- Deep checks: full checking run 6388/6388; fuzzer 10 min (6,260 scripts, 0 problems); few_rows.sh, small_limits.sh, race
-  detection clean; every probe with three new seeds: one real wrong answer, an old one that new row estimates uncovered
-  (sides of an OR that read a later table; fixed).
-- Gains: correlated subqueries keep their memory (1 GB -> 20 MB), fixed conditions folded, key filters and star joins
-  (500,000 rows by the columns of three other tables: 60-150 -> 2-26 ms, beside sqlite3's 400-900).
-- What keeps coming back: two commits brought a wrong answer each that the next gate's seeds found. So: tools/all_probes.sh
-  with a new seed (7 min) before every push that changes a path that many queries share.
-- Wasted: two gates stopped by known ties; one claim that a gate had passed before it had.
-- Speed: nothing slower than on 26 Dec (alternating quick runs; differences of single runs were noise).
-- Next: 1. window functions by columns; 2. scalar subqueries as lookups in star joins; 3. INTERSECT/EXCEPT … LIMIT ended
-  early; 4. DELETE of all rows, INSERT OR REPLACE; 5. groups by long texts from the copies.
+2026-12-27 12:15 UTC, reflection 53 (same run, 10 commits since the last).
+- Deep checks: full checking run 6388/6388; fuzzer 9 min (8,553 scripts, 0 problems); every method, few_rows.sh,
+  small_limits.sh, arm64.sh clean; every probe with seven new seeds: what they still reported were versions of
+  SQLite that part, or orders left open (those probes know it now). Race detection found two races, one a day old, one of
+  27 Dec (a list of column copies searched without its lock): fixed, and tools/races.sh is part of the gate now.
+- Gains: reports by star joins, subqueries as lookups, tables without keys (55-133 -> 2-11 ms); nearest rows and
+  near pairs, also of the same topic (1-3 s -> 0.05-0.3); ADD COLUMN … DEFAULT without writing rows.
+- What keeps coming back: new paths miss a kind of value that an older one had (BLOB keys in star joins: wrong for 7
+  hours). A probe that only repeats the shapes of the feature does not find it: setups with odd values in every column do.
+- Found late: a source that would not compile on macOS (since the night). The gate runs macos.sh and warnings.sh on changed
+  files now, and stopped a warning of gcc 12's kind at once.
+- Speed: full benchmarks alternately with 26 Dec: nothing slower; vector searches 5-30% faster, group_by 73 -> 46 ms.
+- Next: 1. window functions by columns; 2. partitions of a window by a star join's column; 3. EXCEPT/INTERSECT … LIMIT
+  ended early; 4. rows that REPLACE deletes while an UPDATE still reads them (one of 660,000 probe statements); 5. WITH
+  tables as partners.

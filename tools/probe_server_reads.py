@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 import random
+import re
 import signal
 import sqlite3
 import subprocess
@@ -23,7 +24,23 @@ from probe_server import Client, ROOT
 SETUP = ["CREATE TABLE o (id INTEGER PRIMARY KEY, cust INT, day TEXT, amount REAL, status TEXT, note TEXT)",
          "CREATE TABLE c (id INTEGER PRIMARY KEY, name TEXT, city TEXT, vip INT)",
          "CREATE TABLE p (k TEXT, v, w INT)",
-         "CREATE INDEX o_cust ON o (cust)", "CREATE INDEX o_day ON o (day, status)", "CREATE VIRTUAL TABLE f USING fts5(body, more)"]
+         "CREATE INDEX o_cust ON o (cust)", "CREATE INDEX o_day ON o (day, status)", "CREATE VIRTUAL TABLE f USING fts5(body, more)",
+         "CREATE TABLE g (no INT, label TEXT)"]
+# (only minidb has these; each answer has to be that of the same statement with the distance d as max(d, d), which nothing recognises)
+VECTORS = ["CREATE TABLE v (id INTEGER PRIMARY KEY, kind INT, e VECTOR(6))", "CREATE INDEX v_kind ON v (kind)"]
+D = "vec_distance_cosine(a.e, b.e)"
+
+
+def near(r):
+    a = r.randrange(60)
+    return [
+        "SELECT a.id, b.id FROM v a JOIN v b ON b.kind = a.kind AND a.id < b.id ORDER BY D, a.id, b.id LIMIT 5",
+        "SELECT count(*), sum(b.id) FROM v a JOIN v b ON b.kind = a.kind AND a.id < b.id WHERE D < 0.05",
+        "SELECT a.id, b.id, min(D) FROM v a JOIN v b ON b.kind = a.kind AND b.id <> a.id WHERE a.id < 90 GROUP BY a.id ORDER BY 1",
+        "SELECT count(*) FROM v a WHERE EXISTS (SELECT 1 FROM v b WHERE b.kind = a.kind AND b.id < a.id AND D < 0.03)",
+        f"SELECT b.id FROM v a JOIN v b ON b.id <> a.id WHERE a.id = {a + 1} ORDER BY D, b.id LIMIT 7",
+        "SELECT a.id, (SELECT b.id FROM v b WHERE b.id <> a.id ORDER BY D, b.id LIMIT 1) FROM v a WHERE a.id < 50",
+    ]
 WORDS = ["red", "green", "blue", "big", "small", "old", "new", "car", "house", "tree", "sky", "sea"]
 
 
@@ -50,6 +67,7 @@ def fill(r, rows, customers):
     out = list(SETUP)
     out.append("INSERT INTO o VALUES " + ", ".join(order(r, i, customers) for i in range(1, rows + 1)))
     out.append("INSERT INTO c VALUES " + ", ".join("(%d, 'cust %d', 'city %d', %d)" % (i, i, i % 20, i % 10 == 0) for i in range(customers)))
+    out.append("INSERT INTO g VALUES " + ", ".join("(%d, 'label %d')" % (i, i % 13) for i in range(5, customers)))
     out.append("INSERT INTO p VALUES " + ", ".join("('cust %d', %s, %d)" % (
         r.randrange(customers), r.choice(["%d" % (i % 90), "'%d'" % (i % 90), "'x'", "NULL", "1.5"]), r.randrange(300)) for i in range(rows // 3)))
     out.append("INSERT INTO f (rowid, body, more) VALUES " + ", ".join("(%d, '%s', '%s')" % (i, words(r, r.randint(1, 14)), words(r, 3)) for i in range(1, rows // 3)))
@@ -66,6 +84,8 @@ def change(r, rows, customers, step):
          "INSERT INTO p VALUES ('cust 3', '7', 7)"],
         ["INSERT INTO f (body, more) VALUES ('%s', '%s')" % (words(r, 9), words(r, 2)), "DELETE FROM f WHERE rowid = %d" % r.randint(1, rows // 3),
          "UPDATE f SET body = '%s' WHERE rowid = %d" % (words(r, 7), r.randint(1, rows // 3))],
+        ["UPDATE g SET label = 'new' WHERE no = %d" % r.randrange(customers), "INSERT INTO g VALUES (%d, 'again')" % r.choice([5, 1000 + step])],
+        ["DELETE FROM g WHERE label = 'again'"],
         ["DELETE FROM f WHERE rowid BETWEEN %d AND %d" % (some // 3, some // 3 + rows // 30)],
         ["UPDATE p SET w = w + 1", "UPDATE c SET city = 'city x' WHERE id = %d" % r.randrange(customers), "UPDATE o SET day = '2026-06-15' WHERE id < 9"],
     ])
@@ -120,6 +140,11 @@ def queries(r, rows, customers):
         "SELECT id FROM o ORDER BY round(amount) DESC, id LIMIT 6",
         f"SELECT count(*) FROM o WHERE replace(day, '-', '') > '{day.replace('-', '')}'",
         "SELECT hex(status), count(*) FROM o GROUP BY 1 ORDER BY 1",
+        "SELECT (SELECT city FROM c WHERE id = o.cust) AS t, count(*), sum(o.id) FROM o GROUP BY t ORDER BY 1 LIMIT 9",
+        "SELECT count(*) FROM o WHERE (SELECT vip FROM c WHERE id = o.cust) = 1 AND amount > 10",
+        "SELECT (SELECT label FROM g WHERE no = o.cust) AS t, count(*), max(o.day) FROM o GROUP BY 1 ORDER BY 1 LIMIT 9",
+        "SELECT g.label, count(*), sum(o.id) FROM o JOIN g ON g.no = o.cust GROUP BY 1 ORDER BY 1 DESC LIMIT 9",
+        "SELECT o.id, c.city FROM o JOIN c ON c.id = o.cust ORDER BY c.city DESC, o.id LIMIT 6",
     ]
     r.shuffle(out)
     return out
@@ -149,6 +174,9 @@ def main():
         lite.execute(sql)
         if not clients[0].ask(sql)["ok"]:
             sys.exit(sql[:200])
+    vec = lambda x: "[" + ", ".join("%.2f" % r.gauss(x % 5 == j, 0.6) for j in range(6)) + "]"
+    for sql in VECTORS + ["INSERT INTO v VALUES " + ", ".join("(%d, %d, '%s')" % (i, i % 9, vec(i)) for i in range(1, 1500))]:
+        clients[0].ask(sql)
     asked = 0
     for step in range(a.rounds):
         for sql in change(r, a.rows, customers, step):
@@ -156,8 +184,12 @@ def main():
             got = clients[0].ask(sql)
             if not got["ok"]:
                 problems.append("%s: %s" % (sql[:200], got))
+        if r.random() < 0.5: clients[0].ask("UPDATE v SET e = '%s' WHERE id = %d" % (vec(1), r.randrange(1500)))
         # the same statement for every client at once, then the next one
         qs, ph = queries(r, a.rows, customers), phrases(r)
+        nr = r.sample(near(r), 3)
+        plain = [clients[1].ask(re.sub(r"\bD\b", f"max({D}, {D})", q)).get("rows") for q in nr]
+        qs += [re.sub(r"\bD\b", D, q) for q in nr]
         gate = threading.Barrier(a.clients)
         answers = [[] for _ in clients]
 
@@ -183,7 +215,7 @@ def main():
         if problems:
             break
         for i, sql in enumerate(qs + ph):
-            want = [list(row) for row in lite.execute(sql)]
+            want = plain[i - len(qs) + len(nr)] if D in sql else [list(row) for row in lite.execute(sql)]
             for k in range(a.clients):
                 asked += 1
                 if answers[k][i].get("rows") != want:

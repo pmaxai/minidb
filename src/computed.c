@@ -406,8 +406,14 @@ int computed_key(EvalCtx *ctx, const Expr *e, const Table *t, size_t rows) {
 }
 
 bool computed_keys_told(const Table *t, int col) {
-    const ColCache *c = col < COMPUTED ? NULL : cc_find(cache_use(t), col);
-    return col < COMPUTED || (c && !__atomic_load_n(&c->of->longer, __ATOMIC_RELAXED));
+    if (col < COMPUTED) return true;
+    CacheSet *cs = cache_use(t);
+    if (!cs) return false;
+    cache_build_lock(cs); /* (another session may be putting a copy into the list) */
+    const ColCache *c = cc_find(cs, col);
+    const bool told = c && !__atomic_load_n(&c->of->longer, __ATOMIC_RELAXED);
+    cache_build_unlock(cs);
+    return told;
 }
 
 bool computed_possible(EvalCtx *ctx, const Expr *e, const Table *t) {

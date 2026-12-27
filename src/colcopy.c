@@ -337,19 +337,30 @@ void colcache_kinds(const ColView *v, const uint32_t *ix, size_t lo, size_t m, s
     }
 }
 
+/* The copy of col, if there is one (another session may be putting one into
+ * the list: the set's lock is not held here). */
+static ColCache *found(const Table *t, int col) {
+    CacheSet *cs = cache_use(t);
+    if (!cs) return NULL;
+    cache_build_lock(cs);
+    ColCache *c = cc_find(cs, col);
+    cache_build_unlock(cs);
+    return c;
+}
+
 const int64_t *colcache_told_texts(Table *t, int col) {
-    const ColCache *c = cc_find(cache_use(t), col);
+    const ColCache *c = found(t, col);
     return c && c->i2 && !__atomic_load_n(&c->long_key, __ATOMIC_RELAXED) && !__atomic_load_n(&c->nul_key, __ATOMIC_RELAXED) ? c->i2 : NULL;
 }
 
 bool colcache_short_texts(Table *t, int col) {
-    const ColCache *c = cc_find(cache_use(t), col);
+    const ColCache *c = found(t, col);
     return c && !__atomic_load_n(&c->long_text, __ATOMIC_RELAXED);
 }
 
 bool colcache_view_sorted(Table *t, int col, ColView *v) {
     if (!colcache_view(t, col, v)) return false;
-    ColCache *c = cc_find(cache_use(t), col); /* (cc_get made it: the set is held) */
+    ColCache *c = found(t, col); /* (cc_get made it: the set is held) */
     if (__atomic_load_n(&c->sorted_at, __ATOMIC_ACQUIRE) != t->version + 1) {
         cache_build_lock(c->cs);
         bool ok = true;

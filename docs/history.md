@@ -2,6 +2,20 @@
 
 Older reflections from PROGRESS.md, newest first.
 
+## Reflection 52
+2026-12-27 02:00 UTC, reflection 52 (same run, 9 commits since the last).
+- Deep checks: full checking run 6388/6388; fuzzer 10 min (6,260 scripts, 0 problems); few_rows.sh, small_limits.sh, race
+  detection clean; every probe with three new seeds: one real wrong answer, an old one that new row estimates uncovered
+  (sides of an OR that read a later table; fixed).
+- Gains: correlated subqueries keep their memory (1 GB -> 20 MB), fixed conditions folded, key filters and star joins
+  (500,000 rows by the columns of three other tables: 60-150 -> 2-26 ms, beside sqlite3's 400-900).
+- What keeps coming back: two commits brought a wrong answer each that the next gate's seeds found. So: tools/all_probes.sh
+  with a new seed (7 min) before every push that changes a path that many queries share.
+- Wasted: two gates stopped by known ties; one claim that a gate had passed before it had.
+- Speed: nothing slower than on 26 Dec (alternating quick runs; differences of single runs were noise).
+- Next: 1. window functions by columns; 2. scalar subqueries as lookups in star joins; 3. INTERSECT/EXCEPT … LIMIT ended
+  early; 4. DELETE of all rows, INSERT OR REPLACE; 5. groups by long texts from the copies.
+
 ## Reflection 51
 2026-12-26 13:38 UTC, reflection 51 (same run, 17 commits since the last).
 - Deep checks: full checking run 6388/6388; fuzzer 10 min (8,073 scripts, 0 problems); tools/few_rows.sh found the row order
@@ -1804,6 +1818,7 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 03:46 UTC (27 Dec) joins with a second condition beside the equality that finds the rows, as in "each day with the day before" or "the week before", were 1.5-6 times slower than sqlite3's: now a level's other comparisons are tested on the column's copy for all rows found (joinbounds.c), several equalities, also with expressions, share one hash table (hashjoin.c), scalar subqueries by several keys are answered for all rows at once, and rows of one key that lie side by side no longer fool the estimates (300,000 rows, 60 per key: 890-2450 -> 105-320 ms, sqlite3 500-1300); window functions sort and compare by numbers that stand for the keys (winkeys.c: 95-125 -> 40-55 ms), rows of FROM subqueries and WITH tables lie in chunks (35 -> 22 ms); probe_join_bounds.py, probe_window_keys.py in the gate
 - 02:02 UTC (27 Dec) reports over star joins further: DISTINCT (65 -> 7 ms), window functions over the groups (`rank() OVER (ORDER BY sum(x))`, totals), uncorrelated subqueries, and all of them in the server while others read; fix: rows missing where the sides of an OR read a table that comes later in the join, `(p.a = 3 AND r.a = q.a) OR (p.a = 4 AND r.b = 5)` with an index on p.a (old; the new row estimates uncovered it); probe_join_or.py with such ORs and CROSS JOINs; tools/all_probes.sh runs every probe with a new seed (7 min)
 - 01:00 UTC (27 Dec) reports over a large table joined with others by their keys (sum of REALs by region, by category …) run on the large table alone, with lookups whose values are kept (starjoin.c: 500,000 rows 60-150 -> 2-26 ms; the first such query as long as before); fix: `expression IN (SELECT a NOCASE column)` compared as BINARY (since 00:14); tools/probe_star_join.py in the gate, with changes and rollbacks between the queries
 - 00:14 UTC (27 Dec) joins of a large table with small ones that have conditions of their own: the keys that pass filter the large table's scan first (keyfilter.c: 500,000 rows with 125 of 5,000 80 -> 2.4 ms, by an expression 226 -> 12), long text lists tested by a bit first (9 -> 3.3 ms), rows per key from a sample that generated data cannot fool (a join by the wrong table 103 -> 3 ms); fix: groups of a FULL JOIN that WHERE makes an inner one had rows of NULLs (joingroups.c, old); tools/probe_key_filter.py in the gate

@@ -40,6 +40,7 @@ typedef struct Column {
     char *gen_fp;      /* weights fingerprint when the column was made (else NULL) */
     int coll;          /* COLLATE of the column (Collation) */
     char strict;       /* STRICT table: 'i' INT/INTEGER, 'r' REAL, 't' TEXT, 'b' BLOB, 'a' ANY; 0 not strict */
+    /* (from here on: what readers note, atomic) */
     uint64_t searched; /* vectors read one by one from the rows for searches (vecnear.c vec_searched) */
     uint64_t alike;    /* what a sample said of its equal values (joinown.c own_per_key; 0: not asked yet) */
 } Column;

@@ -91,6 +91,8 @@ probe_json, probe_dates) ask both through `tools/two_sqlites.py` and compare wha
 | `tools/compare.py FILE.sql [--bin B] [--messages]` | the statements of a file vs sqlite3: rows, their order, names of columns, errors (`unittests/sql/all_*.sql` are 560 of them written by hand over the whole of SQL) |
 | `tools/difftest.py [--seeds N]` | random tables and queries vs Python's sqlite3 |
 | `tools/probe_exprs.py [--bin B] [--seed N] [--n N] [--depth N] [--only TEXT]` | random expressions over every scalar function and operator, on literals and on a table's columns, with odd values (ends of the ranges, texts like numbers, blobs, NULLs, zero bytes): what two SQLite versions agree on (`tools/two_sqlites.py`; in the gate) |
+| `tools/probe_numbers.py`, `probe_num_affinity.py`, `probe_cmp_affinity.py`, `probe_decltypes.py`, `probe_aggregates.py`, `probe_text_index.py` `[BIN]` | small ones for one subject each, against sqlite3: number literals at their limits, texts of numbers in typed columns, comparisons across affinities, affinities of declared types, aggregates of mixed values, index lookups by texts and blobs of 0-12 bytes |
+| `tools/fit_gelu.py` | the polynomial of `amx.c`'s GELU: coefficients and worst errors |
 | `tools/probe_printf.py [--bin B] [--seed N] [--n N]` | random `printf`/`format` formats and arguments, against both versions (in the gate) |
 | `tools/probe_dates.py [--bin B] [--seed N] [--n N]` | date/time functions with odd values, modifiers and formats in six time zones; only the answers that two SQLite versions (this Python's and `/usr/bin/python3`'s) agree on are compared (in the gate) |
 | `tools/probe_mixed.py [--bin B] [--seed N] [--rounds N] [--n N] [--rows N]` | random SELECTs (WHERE, GROUP BY, aggregates, windows with frames, DISTINCT, compounds, self-joins) over a table of mixed types and odd values with random indexes, against both versions (in the gate) |
@@ -108,6 +110,7 @@ probe_json, probe_dates) ask both through `tools/two_sqlites.py` and compare wha
 | `tools/probe_procs.py [--bin B] [--seed N] [--rounds N] [--steps N]` | several processes on one file taking turns: random statements, transactions, branches, `kill -9`, against a model of stage 15 (snapshots, `database_busy`, `write_conflict`), with `PRAGMA integrity_check` in between |
 | `tools/probe_server.py [--bin B] [--clients N] [--seconds S] [--seed N] [--alone]` | `./minidb serve` under concurrent clients (transfers, inserts, lookups, GROUP BY, vector and keyword search, schema changes, branches, broken requests, disconnects) and another process on the file: totals, own rows, snapshots, `integrity_check`, exit code |
 | `tools/probe_server_reads.py [--bin B] [--clients N] [--rounds N] [--rows N] [--seed S]` | many clients of the server run the same reading statement at the same moment right after a change, so all build column indexes, automatic indexes, column copies, key sets and the word pairs of phrases at once: answers vs sqlite3, data races with `./minidb-threads` |
+| `tools/races.sh [SEED]` | race detection (`-fsanitize=thread`) with both server probes, 2-3 minutes; part of the gate |
 | `tools/probe_server_full.py [--bin B] [--rounds N] [--seed S]` | the server on a small tmpfs until commits fail, with clients that send one request, many, or thousands without reading: an insert is in the file if and only if its answer was ok, answers come in order (root only, else skipped) |
 | `tools/vec_recall.py [--n N] [--queries Q] [--targets 0.95,0.99,1] [--rebuild] [--env K=V]` | stage 11 work: a kept database file of N bench vectors (bench.py's data files) with an ivf index; per recall target and filter (none, 10%, 1%, 0.1%): first, median and mean ms per query (one statement at a time) and recall against minidb's exact answer, with the plan line |
 | `tools/keydiff.py [--bin B] [--seed S] [--n N] [--file]` | UNIQUE keys (also COLLATE NOCASE, two-column) on a 300-row table (past the size of the cached key lookups): random INSERT / OR REPLACE / OR IGNORE, upserts, UPDATE (OR …), DELETE, BEGIN/SAVEPOINT … COMMIT/ROLLBACK vs sqlite3, answers and the final table (0 differ on seeds 1-12) |
@@ -319,6 +322,8 @@ while timing (a busy core made each embed() 4-8x slower before the pool
 change, and still adds noise). With `_FORTIFY_SOURCE` (on by default
 here) a `memcpy` of a variable size into a local array becomes a
 `__memcpy_chk` call: use byte stores for short copies in hot loops.
+`MINIDB_STATEMENTS_TRACE`, `MINIDB_FIRST_USE_TRACE` and
+`MINIDB_EMBED_QUERIES_TRACE` (any value) print to stderr what those methods did.
 
 Kernel switches for measurements (not methods): `MINIDB_SQ8_AVX2=1` (the
 sq8 scan's int8 dot product in AVX2 instead of AVX-512),
