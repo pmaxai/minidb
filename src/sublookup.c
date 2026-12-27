@@ -3,6 +3,7 @@
 #include "colindex.h"
 #include "colspans.h"
 #include "functions.h"
+#include "keyidx.h"
 #include "narrow_int.h"
 #include "select_int.h"
 #include "util.h"
@@ -188,15 +189,22 @@ static bool by_sides(const EvalCtx *ctx, SubLookup *l) {
     return l->nside > 0;
 }
 
+/* Is it a plain query on one table, *l's? */
+static bool one_table(const EvalCtx *ctx, const Expr *e, SubLookup *l) {
+    const Select *sub = e->sub;
+    const ReadySelect *r = sub->ready;
+    if (sub->compound || sub->next || sub->values || r->sl->n != 1 || (r->ncols != 1 && e->kind != EX_EXISTS) || sub->ngroup || sub->having || sub->nwin || sub->offset || sub->nctes || sub->outer_aggs || !sub->where || r->embeds || r->made || sub->from[0].indexed_by) return false;
+    if (sub->limit && !(sub->limit->kind == EX_LITERAL && sub->limit->lit.type == VT_INT && sub->limit->lit.u.i > 0)) return false;
+    l->t = r->sl->src[0].t;
+    l->res = r->rcs[0].e;
+    return l->t != ((const Db *)ctx->db)->changing;
+}
+
 static SubLookup *plan(const EvalCtx *ctx, const Expr *e) {
     const Select *sub = e->sub;
     SubLookup *l = arena_alloc(eval_kept(ctx), sizeof *l);
     const ReadySelect *r = sub->ready;
-    if (sub->compound || sub->next || sub->values || r->sl->n != 1 || (r->ncols != 1 && e->kind != EX_EXISTS) || sub->ngroup || sub->having || sub->nwin || sub->offset || sub->nctes || sub->outer_aggs || !sub->where || r->embeds || r->made || sub->from[0].indexed_by) return l;
-    if (sub->limit && !(sub->limit->kind == EX_LITERAL && sub->limit->lit.type == VT_INT && sub->limit->lit.u.i > 0)) return l;
-    l->t = r->sl->src[0].t;
-    l->res = r->rcs[0].e;
-    if (l->t == ((const Db *)ctx->db)->changing) return l;
+    if (!one_table(ctx, e, l)) return l;
     Equal q[TERMS];
     int nq = 0;
     bool unique;
@@ -218,13 +226,33 @@ static SubLookup *plan(const EvalCtx *ctx, const Expr *e) {
     return l;
 }
 
-bool sub_one_row(const EvalCtx *ctx, const Expr *e, SubOneRow *q) {
+/* … by a column that is no key. */
+static bool one_found(const EvalCtx *ctx, const Expr *e, size_t most, SubOneRow *q) {
+    SubLookup *l = arena_alloc(ctx->arena, sizeof *l);
+    Equal by[TERMS];
+    int n = 0;
+    if (!one_table(ctx, e, l) || l->t->rows.len > most || e->sub->ready->grouped || !terms(l, e->sub->where, by, &n) || l->nrest + n > TERMS) return false;
+    if (e->kind == EX_EXISTS) l->res = NULL;
+    else if (reads(l->res) & OTHER) return false;
+    for (int i = 0; i < n; i++) {
+        if (by[i].col < 0 || l->t->cols[by[i].col].coll || !key_found(l->t, by[i].col)) continue;
+        for (int j = 0; j < n; j++) {
+            if (j != i) l->rest[l->nrest++] = by[j].term;
+        }
+        *q = (SubOneRow){.src = &e->sub->ready->sl->src[0], .t = l->t, .by = by[i].col, .key = by[i].out, .res = l->res, .rest = l->rest, .nrest = l->nrest};
+        return true;
+    }
+    return false;
+}
+
+bool sub_one_row(const EvalCtx *ctx, const Expr *e, size_t most, SubOneRow *q) {
     Select *sub = e->sub;
     if (!sub->ready || sub->ready->of != sub) return false;
     if (!sub->lookup) sub->lookup = plan(ctx, e);
     const SubLookup *l = sub->lookup;
-    if (!l->ok || l->ncall || l->nside || l->nby || l->nkey != 1 || (l->k && l->k->n != 1)) return false;
-    if (l->k && (l->k < l->t->keys.items || l->k >= l->t->keys.items + l->t->keys.len)) return false; /* (an index: EXISTS) */
+    const bool key = l->ok && !l->ncall && !l->nside && !l->nby && l->nkey == 1 &&
+                     (!l->k || (l->k->n == 1 && l->k >= l->t->keys.items && l->k < l->t->keys.items + l->t->keys.len)); /* (not an index) */
+    if (!key) return one_found(ctx, e, most, q);
     *q = (SubOneRow){.src = &sub->ready->sl->src[0], .t = l->t, .by = l->k ? l->k->cols[0] : -1, .key = l->key[0], .res = l->res, .rest = l->rest, .nrest = l->nrest};
     return true;
 }

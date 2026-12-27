@@ -29,6 +29,13 @@ Row *key_find_still(const Table *t, const TableKey *key, const Value *vals, bool
  * memory, if the lookup is there. */
 void key_fetch(const Table *t, const TableKey *key, uint64_t h, bool row);
 void keyidx_free(KeyIdx *ki);
+
+/* A column that was not declared UNIQUE as a key: *k (its column *col, which
+ * has to stay), and whether its values, but NULLs, are all different now.
+ * The answer is kept until the table changes; key_find_still finds the rows
+ * by it unless the table is small. */
+void key_of_column(TableKey *k, int *col);
+bool key_found(Table *t, int col);
 /* The position of the row with this rowid, -1 = none: for tables in rowid
  * order (not Table.unsorted). */
 long rowid_position(const Table *t, int64_t rowid);

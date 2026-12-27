@@ -147,6 +147,16 @@ static void index_rows(const Table *t, const TableKey *key, KeyIdx *ki) {
     ki->nrows = n;
 }
 
+static KeyIdx *new_index(Table *t, uint64_t seq) {
+    t->keyidx = xrealloc(t->keyidx, sizeof(KeyIdx) * (size_t)(t->nkeyidx + 1));
+    KeyIdx *ki = &t->keyidx[t->nkeyidx++];
+    memset(ki, 0, sizeof *ki);
+    hm_init(&ki->map, false);
+    ki->seq = seq;
+    ki->version = UINT64_MAX; /* (not valid yet: no table reaches this version) */
+    return ki;
+}
+
 /* Key k's lookup, caught up with the table (rebuilt if stale); NULL for
  * small tables, or when building it would not pay (many: it will). */
 static KeyIdx *key_index(Table *t, const TableKey *key, bool many) {
@@ -155,14 +165,7 @@ static KeyIdx *key_index(Table *t, const TableKey *key, bool many) {
     for (int i = 0; i < t->nkeyidx && !ki; i++) {
         if (t->keyidx[i].seq == key->seq) ki = &t->keyidx[i];
     }
-    if (!ki) {
-        t->keyidx = xrealloc(t->keyidx, sizeof(KeyIdx) * (size_t)(t->nkeyidx + 1));
-        ki = &t->keyidx[t->nkeyidx++];
-        memset(ki, 0, sizeof *ki);
-        hm_init(&ki->map, false);
-        ki->seq = key->seq;
-        ki->version = UINT64_MAX; /* (not valid yet: no table reaches this version) */
-    }
+    if (!ki) ki = new_index(t, key->seq);
     if (ki->version != t->version || ki->nrows > t->rows.len) {
         /* stale: rebuild only if the last build paid off (8+ lookups), or
          * after as many scans instead as a build costs */
@@ -179,6 +182,50 @@ static KeyIdx *key_index(Table *t, const TableKey *key, bool many) {
     index_rows(t, key, ki);
     t->ki_hits++;
     return ki;
+}
+
+enum { FOUND_SEQ = 1 << 30 }; /* (no table or index has so many before it) */
+
+void key_of_column(TableKey *k, int *col) { *k = (TableKey){.cols = col, .n = 1, .seq = UINT64_MAX - FOUND_SEQ + (uint64_t)*col}; }
+
+bool key_found(Table *t, int col) {
+    TableKey key;
+    key_of_column(&key, &col);
+    const size_t n = t->rows.len;
+    if (n < KEYIDX_MIN_ROWS) {
+        for (size_t i = 1; i < n; i++) {
+            for (size_t j = 0; j < i; j++) {
+                if (keys_equal(t, t->rows.items[i]->vals, t->rows.items[j]->vals, &key)) return false;
+            }
+        }
+        return true;
+    }
+    if (rows_threaded) return false; /* (others may be reading the lookups) */
+    KeyIdx *ki = NULL;
+    for (int i = 0; i < t->nkeyidx && !ki; i++) {
+        if (t->keyidx[i].seq == key.seq) ki = &t->keyidx[i];
+    }
+    if (!ki) ki = new_index(t, key.seq);
+    if (ki->version != t->version || ki->nrows > n) {
+        clear(ki);
+        ki->same = false;
+        ki->version = t->version;
+    }
+    reserve(ki, ki->same ? 0 : n);
+    for (; ki->nrows < n && !ki->same; ki->nrows++) {
+        Row *r = t->rows.items[ki->nrows];
+        uint64_t h;
+        if (!key_hash(t, &key, r->vals, &h)) continue;
+        KeySlot *s = &ki->slot[find_slot(t, &key, ki, r->vals, h)];
+        ki->same = s->row != NULL;
+        *s = (KeySlot){h, r};
+        ki->n++;
+    }
+    if (ki->same) { /* (stays so while rows are only added) */
+        clear(ki);
+        ki->nrows = 0;
+    }
+    return !ki->same;
 }
 
 Row *key_find_hash(Table *t, const TableKey *key, const Value *vals, uint64_t h, bool many, bool *used) {

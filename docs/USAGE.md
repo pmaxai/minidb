@@ -561,7 +561,7 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   outer columns it reads (up to 4 columns, 262,144 sets), not once per
   row: `(SELECT name FROM c WHERE c.id = o.cust)` over a million orders
   of 10,000 customers makes 10,000 lookups. In a query on one table such a
-  subquery (one row at most, by a primary key or a `UNIQUE` text) is a column
+  subquery (one row at most, by a column whose values are all different) is a column
   as good as the table's own where it is grouped, filtered or sorted by, or
   summed: its values are kept until one of the two tables changes.
 - `EXISTS (SELECT 1 FROM acl a WHERE a.doc = c.doc AND a.user = 42)` in the

@@ -52,3 +52,17 @@ UPDATE prod SET code = CAST(code AS BLOB) WHERE id < 50;
 UPDATE sales SET code = CAST(code AS BLOB) WHERE id % 2;
 SELECT p.maker, count(*), sum(s.n) FROM sales s JOIN prod p ON p.code = s.code GROUP BY p.maker;
 SELECT (SELECT maker FROM prod WHERE code = s.code) AS m, count(*), sum(s.n) FROM sales s GROUP BY m;
+-- partners by columns that are no keys, as long as their values are all different
+CREATE TABLE shop (no INT, code TEXT, region TEXT, size INT);
+INSERT INTO shop WITH RECURSIVE g(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM g WHERE i < 300) SELECT i, 'c' || i, 'r' || (i % 4), i % 50 FROM g;
+INSERT INTO shop VALUES (NULL, NULL, 'none', 1), (NULL, 'c1000', 'none', 2);
+SELECT t.region, sum(s.n), count(*) FROM sales s JOIN shop t ON t.no = s.prod GROUP BY t.region;
+SELECT (SELECT region FROM shop WHERE no = s.prod) AS r, sum(s.n), count(*) FROM sales s GROUP BY r;
+SELECT (SELECT region FROM shop WHERE code = s.code AND size > 3) AS r, sum(s.n), count(*) FROM sales s GROUP BY r;
+INSERT INTO shop VALUES (5, 'c5', 'twice', 60);
+SELECT t.region, sum(s.n), count(*) FROM sales s JOIN shop t ON t.no = s.prod GROUP BY t.region;
+SELECT (SELECT region FROM shop WHERE no = s.prod) AS r, sum(s.n), count(*) FROM sales s GROUP BY r;
+UPDATE shop SET no = 5000 WHERE no = 5 AND region <> 'twice';
+SELECT t.region, sum(s.n), count(*) FROM sales s JOIN shop t ON t.no = s.prod GROUP BY t.region;
+DELETE FROM shop WHERE region = 'twice';
+SELECT t.region, sum(s.n), count(*) FROM sales s LEFT JOIN shop t ON t.no = s.prod GROUP BY t.region;

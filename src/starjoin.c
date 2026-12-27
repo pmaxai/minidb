@@ -27,12 +27,32 @@ enum { SOURCES = 8, MIN_STAR = ROWS_FROM(4096), LOOKUPS = 5, KEY_COLS = 64, SCAN
 
 /* ---- lookups ---- */
 
+static bool number_aff(int a) { return a == AFF_INTEGER || a == AFF_REAL || a == AFF_NUMERIC; }
+
 static const TableKey *key_on(const Table *t, int col) {
     for (size_t i = 0; i < t->keys.len; i++) {
         const TableKey *k = &t->keys.items[i];
         if (k->n == 1 && k->cols[0] == col && !key_coll(t, k, 0)) return k;
     }
     return NULL;
+}
+
+/* The key on col, or the column as one, whose values were found different (own, *at: room for it). */
+static const TableKey *key_by(const Table *t, int col, TableKey *own, int *at) {
+    const TableKey *k = key_on(t, col);
+    if (k) return k;
+    *at = col;
+    key_of_column(own, at);
+    return own;
+}
+
+/* Has t no two rows with the same value in col, and are those compared with
+ * a value of affinity aff as they are? (rows: of the large table) */
+static bool one_each(Table *t, int col, int aff, size_t rows) {
+    const Column *c = &t->cols[col];
+    if (c->coll || t->ncols > KEY_COLS || c->no_aff || !(aff == AFF_TEXT ? c->aff == AFF_TEXT : number_aff(aff) && number_aff(c->aff))) return false;
+    if (key_on(t, col)) return !rows_threaded || t->rows.len <= SCANNED;
+    return t->rows.len <= rows / 2 && key_found(t, col);
 }
 
 static const Row *partner(const DimRef *d, Value v) {
@@ -42,11 +62,13 @@ static const Row *partner(const DimRef *d, Value v) {
         const long at = v.type == VT_INT ? rowid_position(t, v.u.i) : -1;
         return at < 0 ? NULL : t->rows.items[at];
     }
-    if (v.type != VT_TEXT && v.type != VT_BLOB) return NULL;
+    if (v.type == VT_NULL) return NULL;
     Value vals[KEY_COLS];
     vals[d->by] = v;
     bool used = false;
-    const TableKey *k = key_on(t, d->by);
+    TableKey own;
+    int at;
+    const TableKey *k = key_by(t, d->by, &own, &at);
     const Row *r = rows_threaded ? NULL : key_find_still(t, k, vals, &used);
     for (size_t i = 0; i < t->rows.len && !used; i++) { /* (a table of a few rows) */
         if (keys_equal(t, t->rows.items[i]->vals, vals, k)) return t->rows.items[i];
@@ -61,7 +83,7 @@ static void ready(Table *t, int by) {
     bool used;
     size_t i = 0;
     while (i < t->rows.len && t->rows.items[i]->vals[by].type == VT_NULL) i++;
-    if (i < t->rows.len) key_find(t, key_on(t, by), t->rows.items[i]->vals, true, &used);
+    if (i < t->rows.len && key_on(t, by)) key_find(t, key_on(t, by), t->rows.items[i]->vals, true, &used);
 }
 
 bool dim_value(EvalCtx *ctx, const Expr *e, Value *out) {
@@ -150,8 +172,6 @@ static Expr *node(Map *m, Expr e, const Expr *at) {
     return o;
 }
 
-static bool number_aff(int a) { return a == AFF_INTEGER || a == AFF_REAL || a == AFF_NUMERIC; }
-
 static bool ordinary(const Source *s) {
     const Table *t = s->t;
     return !s->lateral && !s->using_k && !t->stream && !t->gen && !t->fts && !t->origin && !t->partial && !t->auto_index && !t->unsorted;
@@ -193,11 +213,10 @@ static Expr *mapped_sub(Map *m, const Expr *e) {
         if (!eval_expr(&in, e, &v)) return NULL;
     }
     SubOneRow q;
-    if (!sub_one_row(m->ctx, e, &q) || !ordinary(q.src)) return NULL;
+    if (!sub_one_row(m->ctx, e, m->sl->src[m->base].t->rows.len / 2, &q) || !ordinary(q.src)) return NULL;
     const int aff = expr_affinity_of(q.key);
     if (!early_plain(q.key) || early_may_fail(q.key) || expr_collation(q.key)) return NULL;
-    if (q.by < 0 ? !number_aff(aff) : !(aff == AFF_TEXT && q.t->cols[q.by].aff == AFF_TEXT && q.t->ncols <= KEY_COLS && key_on(q.t, q.by))) return NULL;
-    if (q.by >= 0 && rows_threaded && q.t->rows.len > SCANNED) return NULL;
+    if (q.by < 0 ? !number_aff(aff) : !one_each(q.t, q.by, aff, m->sl->src[m->base].t->rows.len)) return NULL;
     const Expr *key = outward(m, &q, NULL, q.key);
     if (m->fails) return NULL;
     if (q.by >= 0) ready(q.t, q.by);
@@ -276,8 +295,7 @@ static bool finds_one(const Scan *sc, Map *m, int s, const Expr *w, int from) {
         if (!reads || (reads & ~m->known) || !early_plain(key) || early_may_fail(key)) continue;
         const int aff = expr_affinity_of(key);
         const bool rowid = c == t->ncols || c == t->ipk;
-        if (!rowid && rows_threaded && t->rows.len > SCANNED) continue;
-        if (rowid ? !number_aff(aff) : !(aff == AFF_TEXT && t->cols[c].aff == AFF_TEXT && t->ncols <= KEY_COLS && key_on(t, c))) continue;
+        if (rowid ? !number_aff(aff) : !one_each(m->sl->src[s].t, c, aff, m->sl->src[m->base].t->rows.len)) continue;
         m->key[s] = mapped(m, key);
         m->by[s] = rowid ? -1 : c;
         if (!rowid) ready(m->sl->src[s].t, c);

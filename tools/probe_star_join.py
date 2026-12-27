@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Grouped joins of a large table with others that have one row at most for
 each of its rows (src/starjoin.c: they run on the large table alone, with
-lookups whose values are kept): keys by rowid and by a UNIQUE text, tables that
+lookups whose values are kept): keys by rowid, by a UNIQUE text and by columns that only happen to be unique, tables that
 hang on others, keys without a partner and NULLs, INNER and LEFT JOIN,
 conditions on any of them, all aggregates, HAVING, ORDER BY … LIMIT, columns
 outside of aggregates; and between the queries changes to all tables, some
@@ -28,6 +28,9 @@ def setup(r, rows):
            "CREATE TABLE d (id INTEGER PRIMARY KEY, e INT, cat TEXT, price REAL, code TEXT UNIQUE, m)",
            "CREATE TABLE e (id INTEGER PRIMARY KEY, region TEXT%s, k INT)" % r.choice(["", " COLLATE NOCASE", " NOT NULL DEFAULT 'q'"]),
            "CREATE TABLE f (k INTEGER PRIMARY KEY, name TEXT, e INT)"]
+    if r.random() < 0.35:  # (no key is declared; a change may make two rows with the same value)
+        some = r.choice(["INT", "INTEGER", "NUMERIC"])
+        out = [out[0]] + [s.replace("INTEGER PRIMARY KEY", some).replace(" UNIQUE", "") if r.random() < 0.8 else s for s in out[1:]]
     step = r.choice([1, 1, 3])  # (rowids with gaps)
     ins = lambda name, vals: ["INSERT INTO %s VALUES %s" % (name, ", ".join(vals[i:i + 2000])) for i in range(0, len(vals), 2000)]
     blobs = r.random() < 0.2  # (in the place of some keys)

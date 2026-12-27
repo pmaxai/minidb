@@ -59,6 +59,7 @@ Status is one of: default, kept, dropped, in progress.
 | executor | rows of temporary tables (FROM subqueries, WITH, views) in chunks of 2 MB as those of a load, instead of a block each (scan.c `table_sink_row`, 2026-12-27) | default | 300,000 rows stored and summed 35 → 20-25 ms | main |
 | join | grouped joins whose other tables have one row at most per row of the large one (by rowid or a UNIQUE text) run on the large table alone, their columns as lookups whose values computed.c keeps, per version of both tables (starjoin.c, 2026-12-27) | default | 500,000 rows: sum of REALs by region 77 → 6 ms, by category and region 121 → 12, `sum(s.qty * p.price)` 81 → 7, rows without a partner 36 → 2, DISTINCT 65 → 7, ranks over the sums 88 → 8; the first such query as long as before | main |
 | executor | scalar subqueries that find one row by its key, `(SELECT region FROM store WHERE id = s.store_id)`, also with conditions of their own, and EXISTS, as lookups in the same way (starjoin.c mapped_sub, 2026-12-27), in grouped queries on one table and rows filtered or sorted by them; joins sorted by a column from beside the large table with LIMIT, too | default | 300,000 rows (first, later runs): sum by region 24 → 21, 1.7 ms (sqlite3 115), `WHERE (…) = 'r3'` 18 → 1.7, 0.1 (54), ORDER BY amount * (…) LIMIT 10 17 → 2.5, 1.3 (60), the join ORDER BY st.region LIMIT 10 20 → 13, 9 (46) | main |
+| join | partners by a column that no key or index declares unique, as in tables loaded from a file: its values are looked at once per version of the table and kept as a hash table if they are all different (keyidx.c key_found, 2026-12-27); at most half as many rows as the large table | default | reports over tables without any key, 400,000 rows (later runs; the first as before or faster): revenue by category 73 → 11 ms, by category and month over three tables 133 → 10, by city and year 36 → 2, best sellers by a window 55 → 4 | main |
 | join | the outermost table of a join filtered by the keys that the inner tables' own conditions leave (keyfilter.c, 2026-12-26): a term `key IN (…)` more for its scan, tested on the column's copy, also for keys that are expressions; the loops stay as they are, so rows and sums of REALs do | default | 500,000 rows joined with 125 of 5,000: 80 → 2.4 ms, by `'sku-' \|\| s.prod_id` 226 → 12 | main |
 | join | rows per key estimated from 1,024 rows chosen by a hash and kept with the column, instead of 128 at a multiplicative step, which generated data never repeats in (joinown.c, 2026-12-26) | default | a join that went by the wrong table 103 → 3 ms | main |
 | filter_scan | long lists of texts: one bit of a hash per text before the binary search (coltree.c, 2026-12-26); copies of expressions that always give a text or a number compared with a subquery's column (computed.c) | default | `sku IN (SELECT …)` with 125 texts, 500,000 rows 9 → 3.3 ms, `'sku-' \|\| id IN (SELECT …)` 70 → 3.3 | main |
@@ -388,8 +389,9 @@ memmove, positions instead of slots because scans read it in order.
   `vals[c]` to know; or the new column's values come with the first change.
 - compounds: **EXCEPT and INTERSECT with ORDER BY … LIMIT** (2026-12-27): 64 ms for
   5 rows of 200,000 where sqlite3 merges two indexes and ends after 0.2.
-- executor: **partners by a column that is not declared UNIQUE** but is (a table
-  loaded from a file), or by a WITH table, as lookups of starjoin.c (2026-12-27).
+- executor: **a WITH table, or a subquery in FROM, as the partner** of a star
+  join (2026-12-27): grouped ones have a key by their making; 45-60 ms at 300,000 rows
+  (sqlite3 110-430), the copies would be made for each statement.
 - storage: **where every 16th cell of a leaf begins** (2026-12-25): cells of a
   leaf are found one after the other (0.3-0.7 us a row of the ~2 us that a row
   costs when an index names it in a table still in the file; sqlite3 ~0.3 us).

@@ -264,7 +264,8 @@ bool star_sorts(const Scan *sc, const Expr *e);
  * (calls: its aggregates, or NULL: rows). */
 struct Star *star_alone(const Select *s, const SourceList *sl, EvalCtx *ctx, const ResultCol *rcs, int ncols, const int *ref, const ExprList *wins, const ExprList *calls);
 /* sublookup.c: is e, which ran before, `SELECT res FROM t WHERE by = key AND
- * rest …` that finds one row at most by a key? (res NULL: EXISTS) */
+ * rest …` that finds one row at most? (By a key, or in a table of at most
+ * `most` rows by a column whose values are found different. res NULL: EXISTS) */
 typedef struct SubOneRow {
     const Source *src;
     Table *t;
@@ -273,7 +274,7 @@ typedef struct SubOneRow {
     Expr *const *rest;
     int nrest;
 } SubOneRow;
-bool sub_one_row(const EvalCtx *ctx, const Expr *e, SubOneRow *q);
+bool sub_one_row(const EvalCtx *ctx, const Expr *e, size_t most, SubOneRow *q);
 bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value **vals, size_t *n);
 bool check_unrun_select(EvalCtx *ctx, Select *s);
 

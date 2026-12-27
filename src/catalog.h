@@ -155,6 +155,7 @@ typedef struct KeyIdx {
     uint64_t version; /* Table.version it is valid at */
     uint64_t seq;     /* TableKey.seq of its key */
     size_t nrows;     /* rows indexed */
+    bool same;        /* of a column that is no key: it has equal values (keyidx.h key_found) */
 } KeyIdx;
 
 typedef struct TableCheck {
