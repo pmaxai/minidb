@@ -877,12 +877,21 @@ typedef struct JoinTopk {
     const Expr *score; /* what is made of it (NULL: nothing), ordered by `by` */
     OrderTerm by;
     size_t take, rows; /* rows: the table's */
+    size_t needed;     /* so many are likely to be enough (_first; 0: not known) */
     bool nones;        /* a round took rows without a distance, too */
     bool late;         /* one table: the best of all rows that satisfy own (NULL: of all), WHERE to be tested on them */
     const Expr *own;
     bool exact;        /* Scan.topk_exact */
 } JoinTopk;
 bool join_topk_plan(JoinTopk *j, Scan *sc, const Expr *e, const OrderTerm *by, int64_t most);
+/* Is it faster to find the rows that the conditions on the other tables
+ * leave, by the join as any other, than to join the nearest (best) ones? */
+bool join_topk_first(JoinTopk *j, struct Select *s, const SourceList *sl, EvalCtx *ctx, int64_t most);
+/* got of `most` rows came of the last round's: how many to take in the next. False: too many. */
+bool join_topk_next(JoinTopk *j, int64_t most, size_t got);
+/* What a run learnt: were the nearest rows of any help (not: it took all, or the join is faster)? */
+void join_topk_told(struct Select *s, bool help);
+bool join_topk_skip(struct Select *s); /* … then this run does without */
 bool same_score(const Scan *sc, const Expr *x, const Expr *y); /* … the same one, of the same source */
 bool join_topk_round(JoinTopk *j, Scan *sc, const Select *s, bool *all);
 /* o, a scan of one table not narrowed yet: only its rows that satisfy own
@@ -986,9 +995,9 @@ bool own_order(Scan *sc, int *ord); /* (also with Scan.sorts) */
 /* About how many rows `t MATCH constant` w finds, at most, by its words' postings (all, if there is no index). */
 double fts_rows_about(EvalCtx *ctx, const Expr *w);
 /* What s's join costs in the best order of its loops, in ns, and how many
- * rows it gives; INFINITY: not known. *matches (may be NULL): what the MATCH
- * of its keyword table finds. */
-double own_least(EvalCtx *ctx, const struct Select *s, const SourceList *sl, double *rows, double *matches);
+ * rows it gives; INFINITY: not known (*own stays as it is). *own: how many rows
+ * source src's own conditions let through, or its MATCH finds. */
+double own_least(EvalCtx *ctx, const struct Select *s, const SourceList *sl, int src, double *rows, double *own);
 /* joinsort.c: scan_next where the loops have an order of their own that must
  * not show (Scan.resorts): all rows that step gives, sorted as SQLite's
  * loops would find them. */

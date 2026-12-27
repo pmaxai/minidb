@@ -393,7 +393,9 @@ static bool many_left(const Scan *sc) {
  * alone (jointopk.c). A group's nearest row is among them if any of its
  * rows is, so k groups are the answer if there are as many. */
 typedef struct Nearest {
+    JoinTopk j;    /* the last round's */
     size_t take;   /* so many rows (0: as many as seems right) */
+    size_t got;    /* so many groups came of the last round */
     bool again;    /* too few groups in them: take more */
     bool off;      /* not that kind of query, or no use */
 } Nearest;
@@ -413,11 +415,17 @@ static bool nearest_scan(Nearest *near, Scan *sc, Select *s, const ResultCol *rc
     }
     if (!join_topk_plan(&j, sc, score_per_row(sc->ctx->arena, e, all_of.agg), &by, most)) return false;
     j.exact = true;
-    if (near->take) j.take = near->take;
+    if (near->take) {
+        j.take = near->take;
+        j.needed = near->j.needed;
+    } else if (sc->sl->n > 1 && join_topk_first(&j, s, sc->sl, sc->ctx, most)) {
+        return false;
+    }
+    near->j = j;
     near->take = j.take;
     /* (a row without a distance does not make its group the first one) */
     const bool ok = j.take <= j.rows / 8 && join_topk_round(&j, sc, s, all) && (*all || !j.nones);
-    s->near_all = s->correlated && ok && *all;
+    if (ok && *all) join_topk_told(s, false);
     return ok;
 }
 
@@ -458,13 +466,14 @@ static bool best_distance(const ResultCol *rcs, int ncols, EvalCtx *ctx) {
 bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
                     ExprList *wins, int64_t limit, int64_t offset, RowSink *sink) {
     Nearest near = {0};
-    near.off = s->near_all || (s->ngroup ? limit < 1 || limit >= INT64_MAX - offset || !s->norder : !limit || !best_distance(rcs, ncols, ctx)) || s->having ||
-               s->distinct || wins->len;
+    near.off = (s->ngroup ? limit < 1 || limit >= INT64_MAX - offset || !s->norder : !limit || !best_distance(rcs, ncols, ctx)) || s->having ||
+               s->distinct || wins->len || join_topk_skip(s);
     while (!near.off) {
         near.again = false;
         const bool ok = grouped(s, sl, rcs, ncols, ref, ctx, wins, limit, offset, sink, &near, NULL);
         if (!ok || !near.again) return ok;
-        near.take *= 8;
+        if (near.off || !join_topk_next(&near.j, s->ngroup ? limit + offset : 1, near.got)) break;
+        near.take = near.j.take;
     }
     const bool some = sl->n > 1 && s->ngroup && limit > 0 && limit < INT64_MAX - offset && !s->distinct && !wins->len;
     const bool few = s->having && s->ngroup && sl->n == 1 && limit > 0 && limit < INT64_MAX - offset && !s->distinct && !wins->len;
@@ -644,6 +653,8 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
         return grouped(s, sl, rcs, ncols, ref, ctx, wins, limit, offset, sink, near, lead);
     }
     if (near && ok && !near_all && (int64_t)gs.groups.len < (s->ngroup ? most : 1)) {
+        near->got = gs.groups.len;
+        cold_unfill(&sc);
         groups_free(&gs);
         vec_free(&calls);
         near->again = true;

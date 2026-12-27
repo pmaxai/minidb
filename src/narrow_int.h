@@ -13,6 +13,8 @@ int narrow_terms(const Expr *w, const Expr **out, int n);
 /* Fixed while this query runs once: constants and the enclosing queries'
  * columns, or expressions of them (a correlated subquery's key). */
 bool narrow_fixed(const Expr *e);
+/* Does q, a subquery of a query's, give the same for all rows of that (it ran, and reads those of queries around it at most)? */
+bool narrow_sub_fixed(const struct Select *q);
 /* The value of k, fixed, as a comparison with an expression of affinity aff
  * converts it. False if that converts the other side, or k fails (WHERE
  * reports it). */

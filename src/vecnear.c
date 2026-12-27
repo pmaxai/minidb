@@ -321,19 +321,20 @@ static bool all_there(const Table *t, int col, bool cosine) {
 void scan_near_pairs(Scan *sc, const Expr *e, const OrderTerm *by, const Collector *c) {
     Score s;
     if (!c->k || !score_of(sc->ctx, e, &s) || s.agg || s.down != by->desc || s.in->kind != EX_FUNC || s.in->nargs != 2) return;
-    int of[2];
+    int of[2], cols[2];
     for (int i = 0; i < 2; i++) {
         const Expr *v = s.in->args[i];
         const int k = v->kind == EX_COLUMN && !v->depth && v->col >= 0 ? access_src_of_col(sc->sl, v->col) : -1;
         const int col = k < 0 ? -1 : access_level_col(sc->sl, k, v);
         const Table *t = k < 0 ? NULL : sc->sl->src[k].t;
         if (!t || col < 0 || col >= t->ncols || t->cols[col].vec_dims <= 0 || t->stream || t->gen || t->origin) return;
-        if (by->nulls ? by->nulls == 1 : !by->desc) {
-            if (!all_there(t, col, strcmp(s.in->fdef->name, "vec_distance_cosine") == 0)) return;
-        }
         of[i] = k;
+        cols[i] = col;
     }
     if (of[0] == of[1]) return;
+    for (int i = 0; i < 2 && (by->nulls ? by->nulls == 1 : !by->desc); i++) { /* (a pass over the tables: last) */
+        if (!all_there(sc->sl->src[of[i]].t, cols[i], strcmp(s.in->fdef->name, "vec_distance_cosine") == 0)) return;
+    }
     struct NearPairs *p = arena_alloc(sc->ctx->arena, sizeof *p);
     *p = (struct NearPairs){.score = s, .desc = by->desc, .c = c};
     sc->pairs = p;

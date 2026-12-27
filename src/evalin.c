@@ -16,6 +16,17 @@ static struct InCache *in_cache(EvalCtx *ctx, const Expr *e, const Value *vals, 
     return all ? &o->in : e->in;
 }
 
+/* Are the values vals those that c saw last? Else it sees them now. */
+static bool same_list(struct InCache *c, const Expr *e, const Value *vals, size_t n) {
+    const unsigned run = vals == e->sub->out ? e->sub->out_run : 0;
+    if (c->src == vals && c->n == n && c->run == run) return true;
+    c->src = vals;
+    c->n = n;
+    c->run = run;
+    c->built = false;
+    return false;
+}
+
 /* x [NOT] IN (SELECT …): compared with the subquery column's affinity. */
 static bool eval_in_select(EvalCtx *ctx, const Expr *e, Value a, Value *out) {
     const Value *vals;
@@ -37,20 +48,15 @@ static bool eval_in_select(EvalCtx *ctx, const Expr *e, Value a, Value *out) {
     const int coll = in_select_coll(e);
     Arena *keep;
     struct InCache *c = in_cache(ctx, e, vals, &keep);
-    if (c && n >= 8) {
-        if (!c->built && c->src == vals && c->n == n) {
+    if (c && n >= 8 && same_list(c, e, vals, n)) {
+        if (!c->built) {
             Arena *was = ctx->arena;
             ctx->arena = keep;
             in_set_build(ctx, c, e->a, col, vals, n, coll);
             ctx->arena = was;
         }
-        if (c->built && c->src == vals && c->n == n) {
-            *out = negate_if(in_set_probe(ctx, c, e->a, col, a, coll), e->negated);
-            return true;
-        }
-        c->src = vals;
-        c->n = n;
-        c->built = false;
+        *out = negate_if(in_set_probe(ctx, c, e->a, col, a, coll), e->negated);
+        return true;
     }
     bool saw_null = false;
     for (size_t i = 0; i < n; i++) {
@@ -211,9 +217,9 @@ static void row_set_build(EvalCtx *ctx, struct InCache *c, const RowSet *s) {
     size_t cap = 16;
     while (cap < s->n * 2) cap *= 2;
     c->mask = cap - 1;
-    c->slots = arena_alloc_raw(ctx->arena, sizeof *c->slots * cap);
+    c->slots = in_set_room(ctx, c, 0, sizeof *c->slots * cap);
     for (size_t i = 0; i < cap; i++) c->slots[i] = -1;
-    c->odd = arena_alloc_raw(ctx->arena, sizeof *c->odd * (s->n + 1));
+    c->odd = in_set_room(ctx, c, 1, sizeof *c->odd * (s->n + 1));
     c->nodd = 0;
     for (size_t r = 0; r < s->n; r++) {
         const Value *v = s->vals + r * (size_t)s->k;
@@ -296,7 +302,7 @@ static bool eval_in_row(EvalCtx *ctx, const Expr *e, Value *out) {
     int is = -1;
     Arena *keep;
     struct InCache *c = in_cache(ctx, e, vals, &keep);
-    const bool again = c && c->src == vals && c->n == n;
+    const bool again = c && same_list(c, e, vals, n);
     if (again && n >= 8) {
         if (!c->built) {
             Arena *was = ctx->arena;
@@ -311,7 +317,6 @@ static bool eval_in_row(EvalCtx *ctx, const Expr *e, Value *out) {
             if (x > is) is = x;
         }
     }
-    if (c && !again) c->src = vals, c->n = n, c->built = false;
     *out = is == 0 ? v_null() : v_int((is == 1) != e->negated);
     return true;
 }

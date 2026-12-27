@@ -14,7 +14,7 @@ enum {
     N_LOG = 43,         /* L: log2 of that */
     ZERO = 1000,        /* Table.expected: L + this */
     MOST = 320,         /* L: no query is thought to give more */
-    TERMS = 40, LOOPS = 48, WANTED = 8, KEEP = 12,
+    TERMS = 56, LOOPS = 120, WANTED = 8, KEEP = 12,
     PLANNED = 8         /* tables in the search */
 };
 

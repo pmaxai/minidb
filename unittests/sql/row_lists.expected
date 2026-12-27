@@ -1,0 +1,18 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "changes": 600}
+{"ok": true, "changes": 400}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM c WHERE c.id IN (SELECT f.x FROM f WHERE f.q = q.id))"], "rows": [[1, 50], [2, 50], [3, 50], [4, 0], [5, 1]]}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM c WHERE c.id NOT IN (SELECT f.x FROM f WHERE f.q = q.id))"], "rows": [[1, 550], [2, 550], [3, 550], [4, 600], [5, 0]]}
+{"ok": true, "columns": ["id", "(SELECT sum(c.id) FROM c WHERE c.k IN (SELECT f.x FROM f WHERE f.q = q.g))"], "rows": [[1, 13410], [2, 18060], [3, 13410], [4, null], [5, 18060]]}
+{"ok": true, "columns": ["id", "(SELECT sum(c.id) FROM c WHERE c.k + 1 IN (SELECT f.x FROM f WHERE f.q = q.g))"], "rows": [[1, 13365], [2, 18000], [3, 13365], [4, null], [5, 18000]]}
+{"ok": true, "columns": ["id", "(SELECT max(c.id) FROM c WHERE c.s IN (SELECT f.t FROM f WHERE f.q = q.id AND f.x > 100))"], "rows": [[1, 600], [2, 600], [3, 600], [4, null], [5, null]]}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM c WHERE (c.id, c.s) IN (SELECT f.x, f.t FROM f WHERE f.q = q.id))"], "rows": [[1, 50], [2, 50], [3, 50], [4, 0], [5, 0]]}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM c JOIN q p ON p.id = c.k WHERE c.id IN (SELECT f.x FROM f WHERE f.q = q.id))"], "rows": [[1, 5], [2, 5], [3, 10], [4, 0], [5, 0]]}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM c JOIN q p ON p.id = c.k AND p.g IN (SELECT f.q FROM f WHERE f.x = q.id * 9))"], "rows": [[1, 0], [2, 30], [3, 30], [4, 0], [5, 0]]}
+{"ok": true, "columns": ["id"], "rows": [[1]]}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM c WHERE c.id IN (SELECT f.x FROM f WHERE f.q = q.id AND f.x < c.k * 9))"], "rows": [[1, 15], [2, 14], [3, 13], [4, 0], [5, 1]]}

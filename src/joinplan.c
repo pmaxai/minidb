@@ -2,13 +2,15 @@
  * say about other tables' columns, about the outermost table alone, and
  * about LEFT JOINs (access_terms, access_derive, access_plan_outer,
  * access_drop_fills in exec_int.h). */
+#include "astwalk.h"
 #include "colcache.h"
 #include "colindex.h"
 #include "exec_int.h"
+#include "narrow_int.h"
 
 #include <string.h>
 
-enum { TERMS = 32, MORE = 16, BIG_ROWS = ROWS_FROM(2048) };
+enum { TERMS = 32, MORE = 24, BIG_ROWS = ROWS_FROM(2048) };
 
 /* ---- the conditions one by one ---- */
 
@@ -19,7 +21,7 @@ struct JoinTerms {
     int n;
     uint32_t of_item[TERMS + 1]; /* the bits of WHERE's terms, of each ON's (those of items past that: from tells) */
     const Expr *more[MORE]; /* terms that follow from w[of[i]] and equalities (access_derive) */
-    int of[MORE], nmore;
+    int of[MORE], nmore;    /* (of: -1: which one is not said) */
 };
 
 static bool split(struct JoinTerms *t, const Expr *w, int from) {
@@ -49,7 +51,7 @@ uint32_t access_term_bit(const Scan *sc, const Expr *w) {
         if (t->w[i] == w) return 1u << i;
     }
     for (int i = 0; i < t->nmore; i++) {
-        if (t->more[i] == w) return 1u << t->of[i];
+        if (t->more[i] == w) return t->of[i] < 0 ? 0 : 1u << t->of[i];
     }
     return 0;
 }
@@ -147,7 +149,7 @@ static Expr *const *const_term(const Expr *w) {
     if (w->kind == EX_BETWEEN) return plain_col(w->a) && w->b->konst && w->c->konst ? &w->a : NULL;
     if (w->kind == EX_IN) {
         if (!plain_col(w->a)) return NULL;
-        if (w->sub) return w->sub->ran && !w->sub->correlated ? &w->a : NULL; /* (one set for all rows) */
+        if (w->sub) return narrow_sub_fixed(w->sub) ? &w->a : NULL; /* (one set for all rows) */
         if (w->nargs < 1) return NULL;
         for (int i = 0; i < w->nargs; i++) {
             if (!w->args[i]->konst) return NULL;
@@ -171,6 +173,56 @@ static bool can_look_up(const SourceList *sl, const Expr *col) {
     return c == t->ncols || c == t->ipk || colidx_of(t, c);
 }
 
+/* Is the column in an index, behind others perhaps (a.k = b.k AND a.j < 5)? */
+static bool is_indexed(const SourceList *sl, const Expr *col) {
+    if (can_look_up(sl, col)) return true;
+    const int s = access_src_of_col(sl, col->col);
+    const Table *t = s < 0 ? NULL : sl->src[s].t;
+    for (size_t i = 0; t && i < t->keys.len + t->indexes.len; i++) {
+        const TableKey *k = i < t->keys.len ? &t->keys.items[i] : &t->indexes.items[i - t->keys.len];
+        for (int j = 0; j < k->n; j++) {
+            if (k->cols[j] == col->col - sl->src[s].base) return true;
+        }
+    }
+    return false;
+}
+
+static bool same_pair(const Expr *w, const Expr *x, const Expr *y) {
+    return w->kind == EX_BINARY && w->op == OP_EQ && ((expr_alike(w->a, x) && expr_alike(w->b, y)) || (expr_alike(w->a, y) && expr_alike(w->b, x)));
+}
+
+/* a.x = b.y AND b.y = c.z (or an expression on other tables) gives a.x = c.z:
+ * a loop over a needs c alone. at: the column in w that eq[0..neq) have
+ * others for; chain: the terms found so far. */
+static Expr *derive_equal(Scan *sc, const Expr *w, const Expr *at, const Expr *other, const Expr *const *eq, int neq, Expr *chain) {
+    const SourceList *sl = sc->sl;
+    struct JoinTerms *t = sc->terms;
+    const uint32_t there = access_reads(sl, other);
+    if (!there || there == UINT32_MAX || expr_has_subquery(other)) return chain;
+    const Expr *reach[TERMS + 1] = {at};
+    int n = 1;
+    for (int r = 0; r < n; r++) {
+        for (int j = 0; j < 2 * neq; j++) {
+            const Expr *from = j % 2 ? eq[j / 2]->b : eq[j / 2]->a, *to = j % 2 ? eq[j / 2]->a : eq[j / 2]->b;
+            bool known = from->col != reach[r]->col;
+            for (int x = 0; x < n && !known; x++) known = reach[x]->col == to->col;
+            if (known || n > TERMS || t->nmore == MORE) continue;
+            reach[n++] = to;
+            if (there >> access_src_of_col(sl, to->col) & 1 || (!is_indexed(sl, to) && !(plain_col(other) && is_indexed(sl, other)))) continue;
+            for (int x = 0; x < t->n + t->nmore && !known; x++) known = same_pair(x < t->n ? t->w[x] : t->more[x - t->n], to, other);
+            if (known) continue;
+            Expr *e = arena_alloc(sc->ctx->arena, sizeof *e);
+            *e = *w;
+            e->a = (Expr *)(at == w->a ? to : other);
+            e->b = (Expr *)(at == w->a ? other : to);
+            chain = and_also(sc->ctx->arena, chain, e);
+            t->of[t->nmore] = -1;
+            t->more[t->nmore++] = e;
+        }
+    }
+    return chain;
+}
+
 void access_derive(Scan *sc) {
     const SourceList *sl = sc->sl;
     struct JoinTerms *t = sc->terms;
@@ -183,10 +235,10 @@ void access_derive(Scan *sc) {
         if (equal_cols(sl, t->w[i])) eq[neq++] = t->w[i];
         else if (const_term(t->w[i])) consts++;
     }
-    if (!neq || !consts) return;
+    if (!neq) return;
     Arena *a = sc->ctx->arena;
     Expr *chain = NULL;
-    for (int i = 0; i < t->n; i++) {
+    for (int i = 0; i < t->n && consts; i++) {
         Expr *const *at = sc->fills[t->from[i]] || equal_cols(sl, t->w[i]) ? NULL : const_term(t->w[i]);
         if (!at) continue;
         const Expr *reach[TERMS + 1] = {*at}; /* the columns equal to it */
@@ -199,7 +251,7 @@ void access_derive(Scan *sc) {
                     for (int x = 0; x < n && !known; x++) known = reach[x]->col == to->col;
                     if (known || n > TERMS || t->nmore == MORE) continue;
                     reach[n++] = to;
-                    if (!can_look_up(sl, to)) continue;
+                    if (!is_indexed(sl, to)) continue;
                     Expr *w = arena_alloc(a, sizeof *w);
                     *w = *t->w[i];
                     if (at == &t->w[i]->a) w->a = (Expr *)to;
@@ -210,6 +262,12 @@ void access_derive(Scan *sc) {
                 }
             }
         }
+    }
+    for (int i = 0; i < t->n; i++) {
+        const Expr *w = t->w[i];
+        if (sc->fills[t->from[i]] || w->kind != EX_BINARY || w->op != OP_EQ || w->coll || w->konst) continue;
+        if (plain_col(w->a)) chain = derive_equal(sc, w, w->a, w->b, eq, neq, chain);
+        if (plain_col(w->b)) chain = derive_equal(sc, w, w->b, w->a, eq, neq, chain);
     }
     sc->derived = chain;
 }
@@ -253,7 +311,7 @@ static bool match_term(const SourceList *sl, int k, const Expr *w) {
 
 /* w reads source k alone, if by a look into what a subquery gives (it is bound). */
 static bool alone_term(const SourceList *sl, int k, const Expr *w) {
-    if (w->kind == EX_IN && w->sub && !w->rown) return w->sub->ran && !w->sub->correlated && access_local_to(sl, k, w->a);
+    if (w->kind == EX_IN && w->sub && !w->rown) return narrow_sub_fixed(w->sub) && access_local_to(sl, k, w->a);
     return access_local_to(sl, k, w);
 }
 

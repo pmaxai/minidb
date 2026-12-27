@@ -1,12 +1,14 @@
 /* Sorting the rows of a window by numbers: see winkeys.h. Each term gives
  * every row a number of some bits: integers and reals their own, minus the
  * least one; other values the place of theirs among the term's sorted
- * values. The numbers of all terms next to each other are the key, one word
+ * values (short texts: among the different ones). The numbers of all terms next to each other are the key, one word
  * of 64 bits or, from the right, several, each a stable sort. */
 #include "winkeys.h"
 
+#include <stdlib.h>
 #include <string.h>
 
+#include "colcache.h"
 #include "functions.h"
 #include "keysort.h"
 
@@ -79,6 +81,55 @@ static bool by_number(const Value *v, size_t n, bool desc, bool nulls_last, Code
     }
     c->bits = bits_for(range + (types >> VT_NULL & 1));
     return true;
+}
+
+enum { WORDS_MOST = 4096 /* different texts */, WORD_SLOTS = 4 * WORDS_MOST };
+typedef struct WordKey {
+    uint64_t a, b; /* TextKey's, which tell all of it */
+    uint32_t id;
+} WordKey;
+
+static int by_word(const void *x, const void *y) {
+    const WordKey *p = x, *q = y;
+    return p->a != q->a ? (p->a > q->a) - (p->a < q->a) : (p->b > q->b) - (p->b < q->b);
+}
+
+/* Short texts of which there are few different ones (dates, names of kinds),
+ * and NULLs: only those are sorted. False: others, or more. */
+static bool by_words(EvalCtx *ctx, const Value *v, size_t n, bool desc, bool nulls_last, Codes *c) {
+    Arena *a = ctx->arena;
+    if (n < ROWS_FROM(256)) return false;
+    const ArenaMark was = arena_mark(a);
+    uint16_t *slot = arena_alloc(a, sizeof *slot * WORD_SLOTS); /* 1 + its number */
+    WordKey *word = arena_alloc_raw(a, sizeof *word * WORDS_MOST);
+    uint32_t m = 0;
+    bool nulls = false, ok = true;
+    for (size_t r = 0; r < n && ok; r++) {
+        if (v[r].type == VT_NULL) {
+            nulls = true;
+            c->at[r] = UINT64_MAX;
+            continue;
+        }
+        const TextKey k = v[r].type == VT_TEXT ? text_key(v[r].u.s, v[r].n) : (TextKey){0};
+        size_t s = ((k.a ^ k.b * 0xC2B2AE3D27D4EB4Full) * 0x9E3779B97F4A7C15ull) >> 50;
+        while (slot[s] && !(word[slot[s] - 1].a == k.a && word[slot[s] - 1].b == k.b)) s = (s + 1) % WORD_SLOTS;
+        ok = k.whole && (slot[s] || m < WORDS_MOST);
+        if (!ok) break;
+        if (!slot[s]) {
+            word[m] = (WordKey){k.a, k.b, m};
+            slot[s] = (uint16_t)++m;
+        }
+        c->at[r] = slot[s] - 1u;
+    }
+    if (ok) {
+        uint32_t *place = arena_alloc_raw(a, sizeof *place * (m + 1));
+        qsort(word, m, sizeof *word, by_word);
+        for (uint32_t i = 0; i < m; i++) place[word[i].id] = (nulls && !nulls_last) + (desc ? m - 1 - i : i);
+        for (size_t r = 0; r < n; r++) c->at[r] = c->at[r] == UINT64_MAX ? (nulls_last ? m : 0) : place[c->at[r]];
+        c->bits = bits_for(m + nulls > 0 ? m + nulls - 1 : 0);
+    }
+    arena_release(a, was);
+    return ok;
 }
 
 static const Value *one_value(const void *ud, uint32_t at) { return (const Value *)ud + at; }
@@ -154,7 +205,7 @@ bool win_order(EvalCtx *ctx, const WindowSpec *win, const OrderTerm *terms, cons
         if (range && i == nk - 1) o->by = v;
         codes[i].at = arena_alloc_raw(a, sizeof *codes[i].at * n);
         const bool last = terms[i].nulls ? terms[i].nulls == 2 : terms[i].desc;
-        if (!by_number(v, n, terms[i].desc, last, &codes[i])) by_place(ctx, &terms[i], v, n, &codes[i]);
+        if (!by_number(v, n, terms[i].desc, last, &codes[i]) && !(!expr_collation(terms[i].e) && by_words(ctx, v, n, terms[i].desc, last, &codes[i]))) by_place(ctx, &terms[i], v, n, &codes[i]);
     }
     const int nw = in_words(win, codes, nk, n, w);
     KeyAt *k = arena_alloc_raw(a, sizeof *k * n);

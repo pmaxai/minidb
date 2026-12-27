@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-27 12:29 UTC
+Updated: 2026-12-27 14:57 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (12:29 UTC 27 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (14:57 UTC 27 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,7 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 14:57 UTC (27 Dec) searches over joins ask first whether the join by its keys finds its few rows sooner than joining the nearest ones (within a document 0.9-3.4 -> 0.05 ms; `(SELECT min(distance) … WHERE f.q = q.id)` per row 3.3 ms -> 4 us); lists that depend on the row around (`c.id IN (SELECT … WHERE f.q = q.id)`) lead to the rows by key (> 10 s -> 8 ms); joins of 3-5 tables by a key they share come in SQLite's order of rows (88.4 -> 99.9% of 2,549 random joins; `a.k = c.k` derived, SQLite's cost model fitted to 10,000 of its plans), four tables 100 -> 0.06 ms; window keys of few different texts by a dictionary (118 -> 90 ms); tools/probe_row_lists.py, probe_join_keys.py in the gate
 - 12:29 UTC (27 Dec) reflection 53 (below); two races between sessions that read (counters copied with a table's definition; the list of column copies searched without its lock, since star joins of 27 Dec) fixed; tools/races.sh (`-fsanitize=thread`, 2-3 minutes) in the gate, probe_server_reads.py with subqueries as lookups, partners without keys and vectors of the same kind; README benchmarks of 12:05 UTC; all modules and tools named in the documents
 - 11:33 UTC (27 Dec) nearest rows and near pairs of the same kind (`JOIN b ON b.topic = a.topic …`): the rows that the index finds go through the int8 copy together, also in EXISTS and count(*) of a subquery, and the equality is a condition of each search for the nearest rows by min() or a window (20,000 rows of 128 dims in 10 topics: 2340 -> 253 ms, 2880 -> 251, 1150 -> 270, 1630 -> 280, 3030 -> 660); the MINIDB_ variables are read once per process
 - 10:46 UTC (27 Dec) rows added behind a table that is in the file no longer make a commit write the whole table again (196,000 rows into 400,000: 169 -> 78 ms, 60 -> 20 MB); refactor: scan.c, eval.c, dml_change.c and coltree.c split (sources.c, evalin.c, dml_delete.c, coltree_make.c; same results and speed); the gate runs tools/warnings.sh and tools/macos.sh on the sources that changed (a function called open() would not have compiled on macOS); probe_colagg, probe_colexpr, probe_or_order and probe_exprs no longer report what is left open
@@ -31,7 +32,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
 - 07:18 UTC (27 Dec) the nearest row of another table for each row written as `SELECT a.id, b.id, min(vec_distance(a.v, b.v)) … GROUP BY a.id` is a search per row (1,020 -> 59 ms; nearest_of_each in group.c); conditions compute only what decides them, as in SQLite (evaltest.c: behind a NULL side of AND and BETWEEN, before `OR 1`): a part that would fail there is no error any more; fix: vertical tab and form feed before a number in CAST AS INTEGER and the bit operators
 - 05:59 UTC (27 Dec) partial and expression indexes with DESC items give their rows in that order, as SQLite's, also ties under ORDER BY (tables of up to 4,096 rows); an ignored row of `INSERT OR IGNORE … ON CONFLICT` uses up its AUTOINCREMENT number; tools/probe_bulk_keys.py in the gate (statements of 20 to 900 rows against every kind of unique key: would have found this morning's regression at once)
 - 05:34 UTC (27 Dec) **fix of a regression of a988d82 (04:44 today)**: statements that write more than some 60 rows could leave equal values in a UNIQUE key that is known only when a row is checked (a generated column of the rowid, a DEFAULT in the place of a NULL): hashes of keys are made ahead only where the keys cannot change any more. The nearest pairs of two tables' vectors (ORDER BY their distance LIMIT k) are found by nearness, the k-th best pair so far says how near (10,000 x 10,000: 5,390 -> 74 ms); near duplicates by EXISTS 6,700 -> 116 ms, the nearest row for each of 1,000 280 -> 43-62; the int8 copy of smaller tables' vectors after 16 searches (one among 10,000 rows of 384 0.81 -> 0.30 ms)
-- 04:55 UTC (27 Dec) many index lookups in one statement by integers go by arrays (colspans.c: events of the same user within the hour 154 -> 25 ms); INSERT OR REPLACE / OR IGNORE of many rows by a text key 110 -> 9-14 and 85 -> 57 ms (the largest rowid left is kept instead of looked for: it was quadratic; keys' places fetched ahead); constraint.c split (tablekeys.c, embed_batch.c). Beside sqlite3 on 70 analysts' and cleaning statements only ALTER TABLE ADD COLUMN, EXCEPT ... LIMIT and joins by long texts are slower now
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

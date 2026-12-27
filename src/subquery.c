@@ -397,10 +397,7 @@ static Value *for_now(EvalCtx *ctx, const Expr *e, size_t n) {
         sub->out = arena_alloc_raw(ctx->arena, sizeof *sub->out * sub->out_cap);
     }
     memo_drop_last(sub);
-    if (e->in) { /* (it knows a list by its place) */
-        e->in->src = NULL;
-        e->in->built = false;
-    }
+    sub->out_run++; /* (a set of its values knows them by their place) */
     return sub->out;
 }
 
@@ -472,7 +469,7 @@ static bool subquery_values(EvalCtx *ctx, const Expr *e, size_t max, const Value
         sub->ncache = *n;
         if (sub->once) once_keep(sub->once, copy, *n, want > 1 ? (size_t)want : 1);
     }
-    if (!passes) memo_keep(ctx, sub, copy, *n);
+    memo_keep(ctx, sub, copy, *n);
     return true;
 }
 

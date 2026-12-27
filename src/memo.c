@@ -23,8 +23,8 @@ struct Memo {
     size_t mask, n, asked, hits;
     int nkey;
     bool off;             /* nothing more is kept in slot; only the last result: */
-    const Value *vals;    /* (NULL: none) */
-    uint32_t nvals;
+    const Value *vals;    /* (NULL: none; also a list too long to be kept, until the next one comes) */
+    size_t nvals;
     Value last[OUTER_MAX];
     char text[OUTER_MAX][TEXT_MAX];
     Value key[OUTER_MAX]; /* the values asked for last */
@@ -107,12 +107,12 @@ bool memo_find(EvalCtx *ctx, Select *q, const Value **vals, size_t *n) {
     }
     m->usable = make_key(m, ctx, q);
     if (!m->usable) return false;
-    if (m->off) { /* (a lookup by the value, then the condition itself tested on the row found) */
-        if (!m->vals || !same_key(m->last, m->key, m->nkey)) return false;
+    if (m->vals && same_key(m->last, m->key, m->nkey)) {
         *vals = m->vals;
         *n = m->nvals;
         return true;
     }
+    if (m->off) return false; /* (a lookup by the value, then the condition itself tested on the row found) */
     m->asked++;
     for (size_t i = m->hash & m->mask;; i = (i + 1) & m->mask) {
         const Entry *e = m->slot[i];
@@ -152,14 +152,14 @@ void memo_drop_last(const Select *q) {
 
 void memo_keep(EvalCtx *ctx, Select *q, const Value *vals, size_t n) {
     struct Memo *m = q->memo;
-    if (!m || !wanted(ctx, q) || !m->usable || m->nkey != q->nouter || n > VALUES_MAX) return;
-    if (m->off) {
+    if (!m || !wanted(ctx, q) || !m->usable || m->nkey != q->nouter) return;
+    if (m->off || n > VALUES_MAX) {
         for (int i = 0; i < m->nkey; i++) {
             m->last[i] = m->key[i];
             if (m->key[i].type == VT_TEXT) m->last[i].u.s = memcpy(m->text[i], m->key[i].u.s, m->key[i].n);
         }
         m->vals = vals;
-        m->nvals = (uint32_t)n;
+        m->nvals = n;
         return;
     }
     if (m->n == MOST) return;

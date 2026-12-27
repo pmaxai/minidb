@@ -84,25 +84,6 @@ static bool emit_one(void *ud) {
     return em->sink->row(em->sink, em->row);
 }
 
-/* The best rows of one table that were joined were not enough: is to find
- * the rows that the conditions on the other tables leave, by the join as any
- * other, faster than to join more of the best? */
-static bool join_first(const Select *s, const SourceList *sl, EvalCtx *ctx, int64_t most, JoinTopk *j) {
-    if (j->e->kind == EX_FTS_AUX) { /* (the best rows of a MATCH: a pass over all it finds, for every eight times as many; a rank costs as much as a look into the row) */
-        enum { PASS_NS = 25, JOIN_NS = 600, RANK_NS = 1500 };
-        double found = 1;
-        double matches = (double)j->rows;
-        const double least = own_least(ctx, s, sl, &found, &matches), part = (found > 1 ? found : 1) / (matches + 1), take = (double)most * 2 / part;
-        if (least + found * RANK_NS < PASS_NS * matches + (take < matches ? take : matches) * JOIN_NS) return true;
-        if (take > (double)j->take && take < matches / 8) j->take = (size_t)take; /* (enough for the first round) */
-        return false;
-    }
-    enum { SOME = 1000, SOME_NS = 600, ROW_NS = 4000, FOUND_NS = 500, MORE = 2 }; /* one of the best that is joined (up to SOME are cheap to find); a row that is found, and its distance; so many times more than on average */
-    double rows = 1;
-    const double ns = own_least(ctx, s, sl, &rows, NULL), all = (double)j->rows, share = (rows > 1 ? rows : 1) / all, needed = (double)most * MORE / share;
-    return ns + rows * FOUND_NS < (needed < all / 8 ? needed : all) * (needed < SOME ? SOME_NS : ROW_NS);
-}
-
 /* … of one table by rank: does `rowid IN (…)` name few rows beside those that
  * the MATCH finds? Then each of them gets its rank. */
 static bool among_few(Scan *sc, const Select *s, const JoinTopk *j) {
@@ -137,8 +118,8 @@ static int join_topk(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most
     if (late) j.take = (size_t)((double)most * 1.5 / share) + 32;
     else if (sl->n == 1) j.take = (size_t)most + 8; /* (a few may go again: jointopk.c drop_last) */
     const bool rank = j.e->kind == EX_FTS_AUX;
-    if (rank && (sl->n > 1 ? join_first(s, sl, ctx, most, &j) : late && among_few(&sc, s, &j))) return 0;
-    for (;; j.take *= 8) {
+    if (sl->n > 1 ? join_topk_first(&j, s, sl, ctx, most) : rank && late && among_few(&sc, s, &j)) return 0;
+    for (;;) {
         bool all, ok = true;
         if (j.take > j.rows / 8 || !join_topk_round(&j, &sc, s, &all)) {
             cold_unfill(&sc); /* (with only the best rows of the round before) */
@@ -155,11 +136,16 @@ static int join_topk(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most
             return 1;
         }
         const int keep = c->keep;
+        const size_t got = c->rows.len;
         collector_free(c); /* too few came through the join */
         collector_init(c, s, rcs, ncols, ref, ctx, most, 0);
         if (keep) collector_keep(c, keep - 1);
-        if (!looked && sl->n > 1 && !rank && join_first(s, sl, ctx, most, &j)) return 0;
+        const bool now = !looked && !j.needed && sl->n > 1 && !rank; /* (tables still in the file before) */
         looked = true;
+        if ((now && join_topk_first(&j, s, sl, ctx, most)) || !join_topk_next(&j, most, got)) {
+            cold_unfill(&sc);
+            return 0;
+        }
         scan_init(&sc, sl, s->from, ctx);
     }
 }

@@ -39,14 +39,20 @@ static bool numeric_aff(int a) {
     return a == AFF_NUMERIC || a == AFF_INTEGER || a == AFF_REAL;
 }
 
+bool narrow_sub_fixed(const Select *q) {
+    if (!q->ran) return false; /* (bound: it says what it reads) */
+    if (!q->correlated) return true;
+    if (q->no_memo || !q->nouter) return false;
+    for (int i = 0; i < q->nouter; i++) {
+        if (q->outer[i]->depth <= 0) return false;
+    }
+    return true;
+}
+
 bool narrow_fixed(const Expr *e) {
     if (!e || e->konst) return true;
     if (e->kind == EX_COLUMN) return e->depth > 0;
-    if (e->kind == EX_SUBQUERY && !e->rown && e->sub->ran && !e->sub->no_memo) { /* (bound: it says what it reads) */
-        bool fixed = true;
-        for (int i = 0; i < e->sub->nouter; i++) fixed = fixed && e->sub->outer[i]->depth > 0;
-        return fixed;
-    }
+    if (e->kind == EX_SUBQUERY && !e->rown && !e->sub->no_memo && narrow_sub_fixed(e->sub)) return true;
     if (e->sub || e->kind == EX_EXISTS || e->win || e->kind == EX_STAR) return false;
     if (e->kind == EX_FUNC && !e->fdef) return false;
     if (e->kind == EX_MATCH || e->kind == EX_FTS_AUX) return false;
@@ -243,8 +249,8 @@ static const Expr *in_term(const Expr *w, const Table *t) {
  * The values of the IN term w on a column of affinity caff, as the
  * comparison converts them, NULLs left out: a list's take the column's
  * affinity (they have none); a subquery (not one that depends on the row:
- * a dry run binds it first, as check_unrun) runs once for the statement
- * and its column's affinity counts too (eval.c compare_affinity). False
+ * a dry run binds it first, as check_unrun) runs once for the statement,
+ * or for the enclosing query's row, and its column's affinity counts too (eval.c compare_affinity). False
  * when the comparison would convert the column's side, the values are not
  * to be had now (the WHERE reports errors), or a subquery gives more than
  * max of them (lookups would cost more than a scan). */
@@ -257,7 +263,7 @@ bool narrow_in_values(EvalCtx *ctx, const Expr *w, int caff, size_t max, bool ea
     bool ok = true;
     if (w->sub) {
         Select *sub = w->sub;
-        ok = ctx->subquery && (sub->ran || check_unrun(ctx, (Expr *)w)) && (each || !sub->correlated) &&
+        ok = ctx->subquery && (sub->ran || check_unrun(ctx, (Expr *)w)) && (each || narrow_sub_fixed(sub)) &&
              ctx->subquery(ctx, w, 0, &src, &m) && m <= max && m < INT32_MAX;
         const Expr *r0 = ok ? sub->res0 : NULL;
         if (r0 && r0->kind == EX_SUBQUERY) ok = false; /* (its affinity is another query's) */
@@ -457,8 +463,10 @@ void scan_narrow(Scan *sc, const Expr *where) {
     if (sc->sl->n > 1) {
         access_plan_order(sc, where);
         access_plan_join(sc, where);
-        access_plan_outer(sc);
-        access_plan_semi(sc, where);
+        if (!sc->first || sc->led) { /* (else jointopk.c knows the outermost table's rows) */
+            access_plan_outer(sc);
+            access_plan_semi(sc, where);
+        }
         early_plan(sc);
     }
     if (sc->sl->n != 1) return;

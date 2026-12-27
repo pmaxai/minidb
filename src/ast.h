@@ -53,8 +53,9 @@ typedef enum {
 
 /* Expr.in: x IN (…) membership set (eval.c). */
 struct InCache {
-    const void *src;   /* the values seen last (identity) */
+    const void *src;   /* the values seen last (identity; run: Select.out_run, if they are in Select.out) */
     size_t n;
+    unsigned run;
     bool built, has_null;
     uint64_t *bits;    /* not NULL: of integers lo … lo + span, one each (else a hash table:) */
     int64_t lo;
@@ -63,6 +64,9 @@ struct InCache {
     int64_t *slots;    /* -1 = empty, else index into keys */
     Value *keys;       /* converted as the comparison converts them */
     size_t *odd, nodd; /* rows (a, b): those with a NULL, which are in no slot */
+    struct Arena *room_a; /* what was allocated there for the sets before: bytes, for so many (inset.c in_set_room) */
+    void *room[2];
+    size_t nroom[2];
 };
 
 /* A subquery's values for all rows of a statement (byrow.h). */
@@ -347,7 +351,8 @@ typedef struct Select {
     int64_t rn_most;       /* … at most this (0: all); */
     int64_t rn_lead;       /* … of these the first so many (0: all) in the order `lead` of one of its results */
     struct OrderTerm *lead;
-    bool near_all;         /* correlated: the last run's min(distance) had so few rows that all were looked at (group.c) */
+    unsigned char near_skip;  /* correlated: so many runs go without a look at the nearest rows first … */
+    unsigned char near_skips; /* … and so many did after the last one where that was no help (jointopk.c) */
     const struct Expr *res0; /* first result column as last run (bound;
                               its affinity is a scalar subquery's), or NULL */
     const char **nest_from; /* nested: per result column its table's name in the join (NULL: none) */
@@ -383,6 +388,7 @@ typedef struct Select {
     struct Once *once;         /* a statement's rows run one by one, each a copy of this: its values are kept there (byrow.h) */
     Value *out;            /* IN (SELECT …) that is correlated: the values of its last run (room for out_cap) */
     size_t out_cap;
+    unsigned out_run;      /* (which run) */
     bool of_star;          /* a join as a query on its large table (starjoin.c): */
     const struct GroupOrder *star_groups; /* … the order its groups have as the join is planned (Scan.groups) */
     bool part_again;       /* a core of a correlated compound: it may be ready, too, whether it is correlated or not */

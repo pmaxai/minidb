@@ -230,9 +230,9 @@ void jc_add_terms(Plan *p, const Expr *w, int outer, bool derived) {
         t->small = v && v->type == VT_INT && v->u.i >= -1 && v->u.i <= 1;
     }
     find_handles(p, t);
-    for (int x = 0; x < 2 && derived; x++) { /* (a = b and b = 1 is a = 1 already, where b is fixed) */
+    for (int x = 0; x < 2 && derived; x++) { /* (a = b and b = 1 is a = 1 already, where b is fixed; then what else equals b is not known to equal a) */
         const Handle *h = &t->h[x];
-        for (int i = 0; i < 2 * (p->nt - 1) && h->how == H_EQ && !h->need; i++) {
+        for (int i = 0; i < 2 * (p->nt - 1) && h->how == H_EQ; i++) {
             const Handle *o = &p->t[i / 2].h[i % 2];
             if (o->how != H_EQ || o->src != h->src || o->col != h->col || o->need || o->coll != h->coll || p->t[i / 2].outer) continue;
             p->nt--;
@@ -386,8 +386,40 @@ static void equal_lists(Plan *p, int own, int from) {
     }
 }
 
+/* Is b among the columns that term i, column = column, says equal? *z: the other one. */
+static bool says_equal(const Plan *p, int i, const Handle *b, const Handle **z) {
+    const Term *t = &p->t[i];
+    if (t->derived || t->outer || t->h[0].how != H_EQ || t->h[1].how != H_EQ || t->h[0].coll || t->h[0].other || t->h[0].is) return false;
+    for (int s = 0; s < 2; s++) {
+        if (t->h[s].src != b->src || t->h[s].col != b->col) continue;
+        *z = &t->h[!s];
+        return true;
+    }
+    return false;
+}
+
+/* a.x = b.y and b.y = c.z: SQLite, which goes on from c.z to all it is equal
+ * to, comes back to b.y, so that a.x = b.y is found by the second condition,
+ * too, and the first, which that loop has not used, lets fewer rows through. */
+static void equal_twins(Plan *p, int own) {
+    for (int i = 0; i < own; i++) {
+        for (int s = 0; s < 2 && p->nt < TERMS; s++) {
+            const Handle *a = &p->t[i].h[s], *b = &p->t[i].h[!s], *z;
+            if (!says_equal(p, i, b, &z)) continue;
+            bool on = false;
+            for (int j = 0; j < own && !on; j++) on = j != i && says_equal(p, j, b, &z) && z->src != a->src;
+            if (!on) continue;
+            Term *t = &p->t[p->nt++];
+            *t = (Term){.w = p->t[i].w, .reads = p->t[i].reads, .derived = true};
+            t->h[0] = *a;
+            t->h[0].autos = false;
+        }
+    }
+}
+
 void jc_more_terms(Plan *p) {
     const int own = p->nt;
+    equal_twins(p, own);
     for (int i = 0; i < own; i++) {
         const Expr *w = p->t[i].w;
         if (p->t[i].derived) continue;

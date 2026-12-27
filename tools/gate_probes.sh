@@ -57,6 +57,8 @@ done << 'LIST'
 ./minidb-check probe_window_lead.py --rounds 6
 ./minidb probe_vec_forms.py
 ./minidb probe_exists_in.py --rounds 4
+./minidb probe_row_lists.py --rounds 3 --queries 40
+./minidb probe_join_keys.py --rounds 60
 ./minidb probe_computed.py --rounds 12
 ./minidb probe_search_filters.py --rounds 5
 ./minidb probe_collations.py --rounds 10
@@ -75,6 +77,8 @@ done << 'LIST'
 ./minidb-check probe_search_filters.py --rounds 1 --queries 40
 ./minidb-check probe_computed.py --rounds 2
 ./minidb-check probe_exists_in.py --rounds 1 --rows 4200
+./minidb-check probe_row_lists.py --rounds 1 --queries 30 --seed 50
+./minidb-check probe_join_keys.py --rounds 25 --seed 5000
 ./minidb probe_fold_subs.py --rounds 40
 ./minidb-check probe_fold_subs.py --rounds 10
 ./minidb-check probe_sub_joins.py --rounds 2 --rows 4500 --seed 50

@@ -581,18 +581,18 @@ static bool measure(Own *o, Scan *sc, bool sets, bool subs) {
     return true;
 }
 
-static double least_of(EvalCtx *ctx, const Select *s, const SourceList *sl, double *rows, double *matches);
+static double least_of(EvalCtx *ctx, const Select *s, const SourceList *sl, int src, double *rows, double *own);
 
-double own_least(EvalCtx *ctx, const Select *s, const SourceList *sl, double *rows, double *matches) {
+double own_least(EvalCtx *ctx, const Select *s, const SourceList *sl, int src, double *rows, double *own) {
     const Value *row = ctx->row; /* (another scan's) */
     const int64_t rowid = ctx->rowid;
-    const double ns = least_of(ctx, s, sl, rows, matches);
+    const double ns = least_of(ctx, s, sl, src, rows, own);
     ctx->row = row;
     ctx->rowid = rowid;
     return ns;
 }
 
-static double least_of(EvalCtx *ctx, const Select *s, const SourceList *sl, double *rows, double *matches) {
+static double least_of(EvalCtx *ctx, const Select *s, const SourceList *sl, int src, double *rows, double *own) {
     Scan sc;
     Own o;
     int at[TABLES], best[TABLES];
@@ -603,9 +603,7 @@ static double least_of(EvalCtx *ctx, const Select *s, const SourceList *sl, doub
     access_terms(&sc, s->where);
     access_derive(&sc);
     if (!plain_tables(&sc) || !measure(&o, &sc, sets_count(&sc), false)) return INFINITY;
-    for (int k = 0; matches && k < sl->n; k++) {
-        if (sl->src[k].t->fts) *matches = o.first[k];
-    }
+    *own = sl->src[src].t->fts ? o.first[src] : o.rows[src] * o.pass[src];
     try_all(&o, at, 0, 0, &least, best);
     cost(&o, best, rows);
     return least;

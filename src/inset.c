@@ -48,6 +48,16 @@ bool equal_hash(EvalCtx *ctx, const Expr *left, const Expr *right, Value v, int 
     return true;
 }
 
+void *in_set_room(EvalCtx *ctx, struct InCache *c, int i, size_t n) {
+    if (c->room_a != ctx->arena) c->nroom[0] = c->nroom[1] = 0;
+    c->room_a = ctx->arena;
+    if (n > c->nroom[i]) {
+        c->room[i] = arena_alloc_raw(ctx->arena, n);
+        c->nroom[i] = n;
+    }
+    return c->room[i];
+}
+
 /* Numbers from lo to lo + span at most: a bit each (they are not many
  * times as many as there are values). */
 static bool as_bits(EvalCtx *ctx, struct InCache *c, const Expr *left, const Expr *col, const Value *vals, size_t n) {
@@ -67,7 +77,8 @@ static bool as_bits(EvalCtx *ctx, struct InCache *c, const Expr *left, const Exp
     if (other || lo > hi) return false;
     const uint64_t span = (uint64_t)hi - (uint64_t)lo;
     if (span / 64 > n) return false;
-    c->bits = arena_alloc(ctx->arena, sizeof *c->bits * (size_t)(span / 64 + 1));
+    const size_t bytes = sizeof *c->bits * (size_t)(span / 64 + 1);
+    c->bits = memset(in_set_room(ctx, c, 0, bytes), 0, bytes);
     c->lo = lo;
     c->span = span;
     c->has_null = null;
@@ -84,9 +95,9 @@ void in_set_build(EvalCtx *ctx, struct InCache *c, const Expr *left, const Expr 
     size_t cap = 16;
     while (cap < n * 2) cap *= 2;
     c->mask = cap - 1;
-    c->slots = arena_alloc_raw(ctx->arena, sizeof *c->slots * cap);
+    c->slots = in_set_room(ctx, c, 0, sizeof *c->slots * cap);
     for (size_t i = 0; i < cap; i++) c->slots[i] = -1;
-    c->keys = arena_alloc_raw(ctx->arena, sizeof *c->keys * (n + 1));
+    c->keys = in_set_room(ctx, c, 1, sizeof *c->keys * (n + 1));
     c->has_null = false;
     for (size_t i = 0; i < n; i++) {
         Value k = in_value(ctx, left, col, vals[i]);
