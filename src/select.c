@@ -596,7 +596,24 @@ static bool ready_limits(const Select *s, EvalCtx *ctx, int64_t *limit, int64_t 
     return true;
 }
 
+/* SELECT DISTINCT … of a join: on its large table alone, if it is a star. */
+static struct Star *distinct_star(Select *s, const ReadySelect *r, EvalCtx *ctx) {
+    if (!s->distinct || r->embeds || !star_likely(r->sl)) return NULL;
+    Scan sc;
+    scan_init(&sc, r->sl, s->from, ctx);
+    scan_narrow(&sc, s->where);
+    return star_begin(&sc, s, r->rcs, r->ncols, r->ref, &r->wins);
+}
+
 static bool ready_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t offset, RowSink *sink) {
+    struct Star *star = r->grouped || r->wins.len || !r->ref ? NULL : distinct_star(s, r, ctx);
+    if (star) {
+        ReadySelect one = *r;
+        one.of = star->s;
+        one.sl = &star->sl;
+        one.rcs = star->rcs;
+        return select_buffered(star->s, &one, &star->ctx, limit, offset, sink, false);
+    }
     Pins pins = {0};
     if (r->pins) pin_vectors(ctx, r->sl, s, r->rcs, r->ncols, &pins);
     const bool ok = r->grouped    ? select_grouped(s, r->sl, r->rcs, r->ncols, r->ref, ctx, &r->wins, limit, offset, sink)

@@ -26,3 +26,13 @@ WITH RECURSIVE g(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM g WHERE i < 9000) I
 CREATE INDEX ma ON many (a);
 SELECT count(*), sum(id) FROM many WHERE (a = 5 AND b = 1) OR (a = 77 AND b < 5) OR (id = 300 AND b = 6) OR (a BETWEEN 100 AND 120 AND b = 2);
 SELECT count(*), sum(id) FROM many WHERE (id, b) IN ((1, 1), (2, 2), (3, 0), (10, 3), (11, 4), (12, 5), (13, 6), (14, 0), (15, 0), (16, 2), (17, 3), (18, 3), (19, 5), (20, 6), (21, 0), (22, 1), (23, 2), (24, NULL));
+
+-- Sides that also read a table that comes later in the join: a row is not left
+-- out for them before that table has its row.
+CREATE TABLE later_p (id INTEGER PRIMARY KEY, a INT, b INT);
+CREATE TABLE later_q (id INTEGER PRIMARY KEY, a INT);
+INSERT INTO later_p WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 40) SELECT i, i % 5, i % 7 + 1 FROM c;
+INSERT INTO later_q VALUES (1, 1), (2, 2), (3, 3);
+CREATE INDEX later_p_a ON later_p (a);
+SELECT q.id, p.id, r.id FROM later_q q CROSS JOIN later_p p CROSS JOIN later_p r ON r.id = p.b WHERE (r.a = q.a AND p.a = 3) OR (p.a = 4 AND r.b = 5) ORDER BY 1, 2;
+SELECT p.a, count(*) FROM later_q q CROSS JOIN later_p p CROSS JOIN later_p r ON r.id = p.b WHERE (r.a = q.a AND p.a = 3) OR (p.a = 3 AND r.b = 5) GROUP BY p.a;

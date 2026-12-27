@@ -23,6 +23,8 @@ typedef struct Side {
     Expr *value;          /* SIDE_VALUES: … this */
     const uint32_t *own;  /* SIDE_LISTS: its nown rows, once made */
     size_t nown;
+    const Expr **tests;   /* order: … the ntests parts of an AND that can be tested at this level */
+    int ntests;
 } Side;
 
 struct SidesLevel {
@@ -53,11 +55,28 @@ static bool by_values(Scan *sc, int k, Side *s, const Expr *w) {
     return level_path_for(sc, k, eq, &s->path);
 }
 
+/* The parts of a side that read no table of a later level: its row is not
+ * there yet. */
+static void add_tests(const Scan *sc, int k, Side *s, const Expr *w) {
+    if (is(w, OP_AND)) {
+        add_tests(sc, k, s, w->a);
+        add_tests(sc, k, s, w->b);
+        return;
+    }
+    const uint32_t reads = access_reads(sc->sl, w);
+    for (int i = 0; i < sc->sl->n; i++) {
+        if ((reads >> i & 1) && (sc->lvl ? sc->lvl[i] > sc->lvl[k] : i > k)) return;
+    }
+    s->tests = arena_realloc(sc->ctx->arena, s->tests, sizeof *s->tests * (size_t)s->ntests, sizeof *s->tests * (size_t)(s->ntests + 1));
+    s->tests[s->ntests++] = w;
+}
+
 static bool add_side(Scan *sc, int k, struct SidesLevel *o, const Expr *w) {
     if (o->n == SIDES) return false;
     Side *s = &o->at[o->n++];
     s->w = w;
     s->group = o->ngroups;
+    if (o->order && is(w, OP_AND)) add_tests(sc, k, s, w);
     if (access_key_ok(sc->sl, sc->lvl, k, w)) {
         s->how = SIDE_ASKS;
     } else if (level_path_for(sc, k, w, &s->path)) {
@@ -124,11 +143,11 @@ struct SidesLevel *sides_level_find(Scan *sc, int k) {
         if (!order && (access_key_ok(sc->sl, sc->lvl, k, w) || access_local_to(sc->sl, k, w))) continue;
         struct SidesLevel *o = arena_alloc(sc->ctx->arena, sizeof *o);
         o->at = arena_alloc(sc->ctx->arena, sizeof *o->at * SIDES);
+        o->order = order;
         bool ok = true;
         for (int j = 0; order && j < order->n && ok; j++) ok = add_sides(sc, k, o, order->at[j].w);
         if (order) o->mark = arena_alloc(sc->ctx->arena, sizeof *o->mark * t->rows.len);
         else ok = add_sides(sc, k, o, w);
-        o->order = order;
         if (ok) return o;
     }
     return NULL;
@@ -216,6 +235,13 @@ static bool add_values_found(Scan *sc, int k, struct SidesLevel *o, Side *s) {
     return true;
 }
 
+static bool passes(Scan *sc, int k, const Side *s, const Row *r) {
+    for (int i = 0; i < s->ntests; i++) {
+        if (!holds(sc, k, s->tests[i], r)) return false;
+    }
+    return true;
+}
+
 /* The rows from `from` on, a side's, as SQLite has them: without those that
  * it does not hold for (another one may find them) and those of the sides
  * before it, in the order of its index. */
@@ -225,7 +251,7 @@ static void in_its_order(Scan *sc, int k, struct SidesLevel *o, const Side *s, s
     size_t n = from;
     for (size_t i = from; i < o->len; i++) {
         const uint32_t r = o->rows[i];
-        if (o->mark[r] == o->round || (is(s->w, OP_AND) && !holds(sc, k, s->w, t->rows.items[r]))) continue;
+        if (o->mark[r] == o->round || !passes(sc, k, s, t->rows.items[r])) continue;
         o->mark[r] = o->round;
         o->rows[n++] = r;
     }

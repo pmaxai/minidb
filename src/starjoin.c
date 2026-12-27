@@ -7,7 +7,7 @@
  * stay for the next query (computed.c). A join of inner tables drops the rows
  * without a partner: `lookup of the rowid IS NOT NULL`.
  *
- * For grouped queries. The rows come in the order of the large table, which
+ * For grouped queries and DISTINCT. The rows come in the order of the large table, which
  * is the outermost one of the join's loops, too (or the order does not show),
  * so sums of REALs, group_concat() and the like are what the loops give.
  * Memory: all of it lies in the query's arena; DimRef in a copy of an
@@ -20,7 +20,7 @@
 
 #include <string.h>
 
-enum { SOURCES = 8, MIN_STAR = ROWS_FROM(4096), LOOKUPS = 5, KEY_COLS = 64 };
+enum { SOURCES = 8, MIN_STAR = ROWS_FROM(4096), LOOKUPS = 5, KEY_COLS = 64, SCANNED = 100 };
 
 /* ---- lookups ---- */
 
@@ -42,17 +42,19 @@ static const Row *partner(const DimRef *d, Value v) {
     if (v.type != VT_TEXT) return NULL;
     Value vals[KEY_COLS];
     vals[d->by] = v;
-    bool used;
+    bool used = false;
     const TableKey *k = key_on(t, d->by);
-    const Row *r = key_find_still(t, k, vals, &used);
+    const Row *r = rows_threaded ? NULL : key_find_still(t, k, vals, &used);
     for (size_t i = 0; i < t->rows.len && !used; i++) { /* (a table of a few rows) */
         if (keys_equal(t, t->rows.items[i]->vals, vals, k)) return t->rows.items[i];
     }
     return r;
 }
 
-/* The lookup for partner(), which several threads ask at once. */
+/* The lookup for partner(), which several threads ask at once. (Those of a
+ * table that others may write are the writer's: finds_one.) */
 static void ready(Table *t, int by) {
+    if (rows_threaded) return;
     bool used;
     size_t i = 0;
     while (i < t->rows.len && t->rows.items[i]->vals[by].type == VT_NULL) i++;
@@ -74,6 +76,9 @@ bool dim_same(const DimRef *x, const DimRef *y) { return x == y || (x && y && x-
 
 typedef struct Map {
     Arena *a;
+    EvalCtx *ctx;
+    const ExprList *wins;      /* the query's window functions, and theirs here */
+    Expr **win;
     const SourceList *sl;
     int base;
     uint32_t known;            /* sources whose columns can be had */
@@ -121,10 +126,35 @@ static Expr *mapped_column(Map *m, const Expr *e) {
     return o;
 }
 
+/* A subquery that has one answer for all rows is what it was. */
+static bool one_answer(const Map *m, const Expr *e) {
+    DbError *saved = m->ctx->err, scratch = {0};
+    m->ctx->err = &scratch;
+    const bool ran = (e->kind == EX_SUBQUERY || e->kind == EX_EXISTS || e->kind == EX_IN) && !e->rown && (e->sub->ran || check_unrun(m->ctx, (Expr *)e));
+    m->ctx->err = saved;
+    return ran && !e->sub->correlated && !e->sub->no_memo;
+}
+
+static WindowSpec *mapped_window(Map *m, const WindowSpec *w) {
+    WindowSpec *o = arena_alloc(m->a, sizeof *o);
+    *o = *w;
+    o->part = arena_alloc(m->a, sizeof *o->part * (size_t)(w->npart + 1));
+    for (int i = 0; i < w->npart; i++) o->part[i] = mapped(m, w->part[i]);
+    o->order = arena_alloc(m->a, sizeof *o->order * (size_t)(w->norder + 1));
+    for (int i = 0; i < w->norder; i++) {
+        o->order[i] = w->order[i];
+        o->order[i].e = mapped(m, w->order[i].e);
+    }
+    o->fstart_n = mapped(m, w->fstart_n);
+    o->fend_n = mapped(m, w->fend_n);
+    return o;
+}
+
 static Expr *mapped(Map *m, const Expr *e) {
     if (!e || m->fails) return NULL;
     if (e->kind == EX_COLUMN) return mapped_column(m, e);
-    if (e->sub || e->win || e->kind == EX_MATCH || e->kind == EX_FTS_AUX || e->kind == EX_STAR || (e->kind == EX_FUNC && e->fdef && e->fdef->nondet)) return m->fails = true, NULL;
+    if (e->sub && !one_answer(m, e)) return m->fails = true, NULL;
+    if (e->kind == EX_MATCH || e->kind == EX_FTS_AUX || e->kind == EX_STAR || (e->kind == EX_FUNC && e->fdef && e->fdef->nondet)) return m->fails = true, NULL;
     Expr *o = arena_alloc(m->a, sizeof *o);
     *o = *e;
     if (e->cache) o->cache = &o->cache_store;
@@ -134,6 +164,10 @@ static Expr *mapped(Map *m, const Expr *e) {
     o->c = mapped(m, e->c);
     if (e->nargs) o->args = arena_alloc(m->a, sizeof *o->args * (size_t)e->nargs);
     for (int i = 0; i < e->nargs; i++) o->args[i] = mapped(m, e->args[i]);
+    if (e->win) o->win = mapped_window(m, e->win);
+    for (size_t i = 0; e->win && i < m->wins->len; i++) {
+        if (m->wins->items[i] == e) m->win[i] = o;
+    }
     if (e->nagg_order) o->agg_order = arena_alloc(m->a, sizeof *o->agg_order * (size_t)e->nagg_order);
     for (int i = 0; i < e->nagg_order; i++) {
         o->agg_order[i] = e->agg_order[i];
@@ -157,6 +191,7 @@ static bool finds_one(const Scan *sc, Map *m, int s, const Expr *w, int from) {
         if (!reads || (reads & ~m->known) || !early_plain(key) || early_may_fail(key)) continue;
         const int aff = expr_affinity_of(key);
         const bool rowid = c == t->ncols || c == t->ipk;
+        if (!rowid && rows_threaded && t->rows.len > SCANNED) continue;
         if (rowid ? !number_aff(aff) : !(aff == AFF_TEXT && t->cols[c].aff == AFF_TEXT && t->ncols <= KEY_COLS && key_on(t, c))) continue;
         m->key[s] = mapped(m, key);
         m->by[s] = rowid ? -1 : c;
@@ -190,11 +225,22 @@ static Expr *also(Arena *a, Expr *x, Expr *y) {
     return e;
 }
 
-struct Star *star_begin(Scan *sc, const Select *s, const ResultCol *rcs, int ncols, const int *ref) {
+/* Is any of the tables large, and none still in the file? (Asked before a scan
+ * is planned for star_begin alone.) */
+bool star_likely(const SourceList *sl) {
+    bool large = false;
+    for (int i = 0; i < sl->n; i++) {
+        if (!ordinary(&sl->src[i])) return false;
+        large = large || sl->src[i].t->rows.len >= MIN_STAR;
+    }
+    return large && sl->n > 1;
+}
+
+struct Star *star_begin(Scan *sc, const Select *s, const ResultCol *rcs, int ncols, const int *ref, const ExprList *wins) {
     const SourceList *sl = sc->sl;
     const Db *db = sc->ctx->db;
-    if (sl->n < 2 || sl->n > SOURCES || sc->rj || sc->first || sc->failed || sc->done || !sc->terms || !colcache_on() || s->correlated || s->subs || s->outer_aggs ||
-        !db || db->plan || db->dry || rows_threaded || sc->keyed || (sc->outer && sc->outer->narrowed)) return NULL;
+    if (sl->n < 2 || sl->n > SOURCES || sc->rj || sc->first || sc->failed || sc->done || !sc->terms || !colcache_on() || s->correlated || s->outer_aggs ||
+        !db || db->plan || db->dry || sc->keyed || (sc->outer && sc->outer->narrowed)) return NULL;
     const int k = large_one(sc);
     const Table *large = sl->src[k].t;
     if (large->rows.len < MIN_STAR || sc->fills[k]) return NULL;
@@ -202,7 +248,7 @@ struct Star *star_begin(Scan *sc, const Select *s, const ResultCol *rcs, int nco
         if (!ordinary(&sl->src[i]) || sl->src[i].t->rows.len > large->rows.len) return NULL;
     }
     Arena *a = sc->ctx->arena;
-    Map m = {.a = a, .sl = sl, .base = k, .known = 1u << k};
+    Map m = {.a = a, .ctx = sc->ctx, .wins = wins, .win = arena_alloc(a, sizeof(Expr *) * (wins->len + 1)), .sl = sl, .base = k, .known = 1u << k};
     const Expr *w, *used[SOURCES] = {0};
     int from;
     for (bool more = true; more;) {
@@ -249,6 +295,7 @@ struct Star *star_begin(Scan *sc, const Select *s, const ResultCol *rcs, int nco
         t->order[i] = s->order[i];
         t->order[i].e = ref[i] >= 0 ? st->rcs[ref[i]].e : mapped(&m, s->order[i].e);
     }
+    for (size_t i = 0; i < wins->len; i++) m.fails = m.fails || !m.win[i];
     if (m.fails) return NULL;
     t->res = res;
     t->res0 = ncols ? res[0] : NULL;
@@ -267,6 +314,7 @@ struct Star *star_begin(Scan *sc, const Select *s, const ResultCol *rcs, int nco
     Source *src = arena_alloc(a, sizeof *src);
     *src = sl->src[k];
     src->base = 0;
+    st->wins = (ExprList){.items = m.win, .len = wins->len, .cap = wins->len};
     st->s = t;
     st->sl = (SourceList){.src = src, .n = 1, .width = large->ncols + 1};
     st->ctx = *sc->ctx;

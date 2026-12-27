@@ -587,17 +587,17 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     const bool counts = !wins->len && !first && scan_counts(&sc, s, rcs, ncols, ref, calls.items, kinds, nagg);
     struct JoinGroups *pre = NULL;
     GroupScan gs = {.sc = &sc, .s = s, .calls = calls.items, .kinds = kinds, .nagg = nagg, .bare_agg = bare_agg, .coll = any_coll ? gcoll : NULL,
-                    .copies = !wins->len && !one_end && !first_groups && !first, .counts = counts, .one_end = one_end, .first = first_groups ? wanted : 0, .runs = runs_of(&sc, s, false)};
-    if (!first && !wins->len && !first_groups && !counts && sl->n > 1) {
-        gs.pre = pre = join_groups_begin(&sc, s, calls.items, kinds, nagg);
+                    .copies = !one_end && !first_groups && !first, .counts = counts, .one_end = one_end, .first = first_groups ? wanted : 0, .runs = runs_of(&sc, s, false)};
+    if (!first && !first_groups && !counts && sl->n > 1) {
+        gs.pre = pre = wins->len ? NULL : join_groups_begin(&sc, s, calls.items, kinds, nagg);
         if (pre) {
             scan_init(&sc, sl, s->from, ctx);
             scan_narrow(&sc, s->where);
         }
-        struct Star *star = pre || near || s->no_join_groups ? NULL : star_begin(&sc, s, rcs, ncols, ref);
+        struct Star *star = pre || near || s->no_join_groups ? NULL : star_begin(&sc, s, rcs, ncols, ref, wins);
         if (star) {
             vec_free(&calls);
-            return select_grouped(star->s, &star->sl, star->rcs, ncols, ref, &star->ctx, wins, limit, offset, sink);
+            return select_grouped(star->s, &star->sl, star->rcs, ncols, ref, &star->ctx, &star->wins, limit, offset, sink);
         }
     }
     bool part = first_groups;

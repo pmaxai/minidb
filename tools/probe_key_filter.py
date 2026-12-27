@@ -81,7 +81,7 @@ def query(r):
 
 
 def norm(rows):
-    return [[round(v, 6) if isinstance(v, float) else v for v in x] for x in rows]
+    return [[round(v, 6) + 0.0 if isinstance(v, float) else v for v in x] for x in rows]
 
 
 def same(a, b):

@@ -71,6 +71,10 @@ def query(r):
     key = [r.choice(["%s", "%s", "%s", "%s", "upper(%s)", "%s || 'x'", "coalesce(%s, 'none')", "%s IS NULL"]) % some() for _ in range(r.choice([1, 1, 2]))]
     q = "SELECT %s FROM %s%s GROUP BY %s" % (", ".join(key + aggs), frm, w, ", ".join(key))
     if r.random() < 0.2: q += " HAVING %s" % r.choice(["count(*) > 40", "sum(s.x) > 100", "%s IS NOT NULL" % key[0], "max(s.n) > 90 OR count(*) < 9"])
+    if r.random() < 0.12: return "SELECT DISTINCT %s FROM %s%s%s" % (", ".join(key), frm, w, r.choice(["", " ORDER BY 1%s" % (", 2" if len(key) > 1 else "")])), False
+    if r.random() < 0.15:  # (a window over the groups, a total beside them)
+        return q.replace(" FROM s", ", %s FROM s" % r.choice(["rank() OVER (ORDER BY count(*) DESC, sum(s.n))", "sum(count(*)) OVER ()", "row_number() OVER (PARTITION BY count(*) > 50 ORDER BY sum(s.x), %s)" % ", ".join(key),
+                                                             "count(*) * 100.0 / (SELECT count(*) FROM s)", "(SELECT max(price) FROM d)", "lag(count(*)) OVER (ORDER BY %s)" % ", ".join(key), "sum(s.n) / (SELECT 1 + count(*) FROM e WHERE k > 5)"]), 1), False
     if r.random() < 0.5:
         return q + " ORDER BY %s%s LIMIT %d" % (r.choice(["1", "count(*) DESC, 1", "sum(s.n), 1", "max(s.id) DESC, 1"]) + (", 2" if len(key) > 1 else ""), "", r.choice([3, 10, 1000])), len(key) == 1
     return q, False

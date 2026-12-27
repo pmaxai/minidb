@@ -16,6 +16,11 @@ SELECT m.land, t.region, count(*) FROM sales s JOIN prod p ON p.code = s.code JO
 SELECT count(*), sum(s.amount) FROM sales s LEFT JOIN prod p ON p.id = s.prod WHERE p.id IS NULL;
 SELECT upper(p.cat) || '!', sum(s.amount) FILTER (WHERE p.price < 20) FROM sales s JOIN prod p ON p.id = s.prod GROUP BY upper(p.cat) || '!';
 SELECT max(s.amount), p.cat, s.id FROM sales s JOIN prod p ON p.id = s.prod;
+SELECT DISTINCT t.region FROM sales s JOIN store t ON t.id = s.store;
+SELECT DISTINCT p.cat, m.land FROM sales s JOIN prod p ON p.id = s.prod LEFT JOIN maker m ON m.id = p.maker ORDER BY 2, 1 LIMIT 9;
+SELECT p.cat, sum(s.amount), rank() OVER (ORDER BY sum(s.amount) DESC), count(*) * 100.0 / (SELECT count(*) FROM sales) FROM sales s JOIN prod p ON p.id = s.prod GROUP BY p.cat;
+SELECT t.region, count(*), sum(count(*)) OVER (ORDER BY t.region) FROM sales s JOIN store t ON t.id = s.store WHERE s.n IN (SELECT id FROM maker) GROUP BY t.region;
+SELECT n, count(*), lag(sum(amount)) OVER (ORDER BY n) FROM sales GROUP BY n;
 UPDATE store SET region = 'zz' WHERE id = 3;
 SELECT t.region, sum(s.amount), count(*) FROM sales s JOIN store t ON t.id = s.store GROUP BY t.region;
 BEGIN;

@@ -26,3 +26,10 @@
 {"ok": true, "changes": 0}
 {"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[6, 17857]]}
 {"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[14, 201]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 40}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "id", "id"], "rows": [[1, 24, 4], [1, 28, 1], [1, 33, 6], [2, 8, 2], [2, 13, 7], [2, 24, 4], [3, 23, 3], [3, 24, 4]]}
+{"ok": true, "columns": ["a", "count(*)"], "rows": [[3, 11]]}

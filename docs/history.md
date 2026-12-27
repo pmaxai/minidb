@@ -2,6 +2,20 @@
 
 Older reflections from PROGRESS.md, newest first.
 
+## Reflection 51
+2026-12-26 13:38 UTC, reflection 51 (same run, 17 commits since the last).
+- Deep checks: full checking run 6388/6388; fuzzer 10 min (8,073 scripts, 0 problems); tools/few_rows.sh found the row order
+  of `k IN (…)` over an index of our own (fixed), nothing else; probe_server_reads with race detection clean.
+- Gains: one search asked in all the ways people write it (51 forms, then 60 filters, permission tables): cases 20-5000 times
+  slower than the plain form, each a general gap (constants put in too late, no copy of a JSON field's values). Two wrong
+  results found on the way were old: `EXISTS (… = t.rowid)` and `ORDER BY v NULLS LAST` in joins.
+- What keeps coming back: a fast way that knows only plain columns. A stand-in that rewrites statements (rowid_shell.py,
+  30 lines) tests every such way at once with the probes that are there: cheaper than new probes.
+- Wasted: two gates stopped by random seeds that showed old, rare differences.
+- Speed: nothing slower than on 25 Dec (nine alternating quick runs).
+- Next: 1. the same sets of forms for keyword and hybrid searches (done 16:22 UTC); 2. INTERSECT/EXCEPT … LIMIT ended early;
+  3. DELETE of all rows, INSERT OR REPLACE; 4. groups by long texts from the copies.
+
 ## Reflection 50
 2026-12-25 18:20 UTC, reflection 50 (same run, 13 commits since the last).
 - Deep checks: full checking run 6388/6388, fuzzer 10 min (7,890 scripts, 0 problems),
@@ -1790,6 +1804,14 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 13:38 UTC (26 Dec) Filters of searches, 60 ways to write them (60,000 rows x 64, all now 0.05-0.15 ms when asked again): the
+  values of expressions (`json_extract(meta, '$.lang') = 'en'`, `lower(name)`, `LIKE`, `strftime`) are kept as column copies
+  once they were worked out for a table's worth of rows (computed.c: 7-16 -> 0.1 ms; also sums, GROUP BY, ORDER BY … LIMIT:
+  8-12 -> 0.3 ms; switch `MINIDB_FILTER_SCAN=stored`); texts are told by 16 bytes and a hash instead of 8 bytes (dates, URLs:
+  0.6 -> 0.1, `url = …` 6.4 -> 0.4 on 100,000); lists over columns with NULLs, `x > (SELECT …)`, `price < '10'` on the copies;
+  repeated filters of any shape are remembered. `-O3` for the files with array loops (gcc -O2 made SIMD code of few):
+  vec1m_build 81 -> 66 ms, group_by -10%. **Row order fixed** (since 09:58): an index minidb had made for itself gave
+  `k IN (SELECT …)` over up to 4,096 rows in another order than SQLite. `tools/probe_computed.py`, unittests computed.
 - 12:08 UTC (26 Dec) Permission filters: `EXISTS (SELECT 1 FROM acl a WHERE a.doc = c.doc AND a.usr = 42)` over a large table is
   run as `c.doc IN (SELECT …)` where that finds few values (existsin.c), and a search joined with such a table starts from
   the narrow side (select.c join_first): searches by EXISTS 2-8 -> 0.2 ms, by JOIN 3-28 -> 0.3-0.7. **Wrong rows fixed**

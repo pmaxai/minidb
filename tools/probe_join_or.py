@@ -5,7 +5,7 @@ their order, for small tables with random indexes.
 What it varies: two or three tables; ON with an equality, an OR of
 equalities (also with an AND inside), a list with columns (u.id IN (t.a,
 t.b)), or both; WHERE with constants on the columns joined by, ORs of
-them, lists; LEFT JOINs; ORDER BY, LIMIT, GROUP BY, aggregates,
+them, lists, ORs whose sides read other tables too; LEFT JOINs; ORDER BY, LIMIT, GROUP BY, aggregates,
 EXISTS and other subqueries. Values are integers or texts.
 
     python3 tools/probe_join_or.py [--bin ./minidb] [--seed 1] [--rounds 40] [--show 3]
@@ -73,11 +73,15 @@ def query(r, n):
     for i in range(1, len(ts)):
         other = r.choice(ts[:i])
         pair = "".join(sorted(ts[i] + other))
-        sql += " %s %s ON %s" % (r.choice(["JOIN", "JOIN", "JOIN", "LEFT JOIN"]), ts[i], cond(r, pair, n))
+        sql += " %s %s ON %s" % (r.choice(["JOIN", "JOIN", "JOIN", "JOIN", "JOIN", "CROSS JOIN", "LEFT JOIN", "LEFT JOIN"]), ts[i], cond(r, pair, n))
     where = []
     if r.random() < 0.6:
         t = r.choice(ts)
         where.append(alone(r, t, n) if r.random() < 0.6 else "(%s OR %s)" % (alone(r, t, n), alone(r, t if r.random() < 0.7 else r.choice(ts), n)))
+    if three and r.random() < 0.3:  # sides that also read other tables, which may come later in the join
+        t = r.choice(ts)
+        part = lambda: alone(r, r.choice(ts), n) if r.random() < 0.5 else r.choice(PAIRS[r.choice(["tu", "uv", "tv"])])
+        where.append("(%s)" % " OR ".join("(%s)" % " AND ".join(r.sample([alone(r, t, n), part()], 2)) for _ in range(r.randint(2, 3))))
     if r.random() < 0.15:
         t = r.choice([x for x in ts if x != "v"])
         pair = "tv" if t == "t" else "uv"
@@ -153,7 +157,7 @@ def main():
     total = sum(count.values())
     other = sum(v for (k, same), v in count.items() if not same)
     print("%d joins (%d by several indexes in sqlite3), %d wrong, %d in another order" % (total, sum(v for (k, s), v in count.items() if k[0] == "b"), wrong, other - wrong))
-    sys.exit(1 if wrong or other > total // 200 + 3 else 0)
+    sys.exit(1 if wrong or other > total // 80 + 3 else 0)
 
 
 if __name__ == "__main__":

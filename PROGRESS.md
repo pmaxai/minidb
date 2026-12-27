@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-27 01:00 UTC
+Updated: 2026-12-27 02:02 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (01:00 UTC 27 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (02:02 UTC 27 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,7 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 02:02 UTC (27 Dec) reports over star joins further: DISTINCT (65 -> 7 ms), window functions over the groups (`rank() OVER (ORDER BY sum(x))`, totals), uncorrelated subqueries, and all of them in the server while others read; fix: rows missing where the sides of an OR read a table that comes later in the join, `(p.a = 3 AND r.a = q.a) OR (p.a = 4 AND r.b = 5)` with an index on p.a (old; the new row estimates uncovered it); probe_join_or.py with such ORs and CROSS JOINs; tools/all_probes.sh runs every probe with a new seed (7 min)
 - 01:00 UTC (27 Dec) reports over a large table joined with others by their keys (sum of REALs by region, by category …) run on the large table alone, with lookups whose values are kept (starjoin.c: 500,000 rows 60-150 -> 2-26 ms; the first such query as long as before); fix: `expression IN (SELECT a NOCASE column)` compared as BINARY (since 00:14); tools/probe_star_join.py in the gate, with changes and rollbacks between the queries
 - 00:14 UTC (27 Dec) joins of a large table with small ones that have conditions of their own: the keys that pass filter the large table's scan first (keyfilter.c: 500,000 rows with 125 of 5,000 80 -> 2.4 ms, by an expression 226 -> 12), long text lists tested by a bit first (9 -> 3.3 ms), rows per key from a sample that generated data cannot fool (a join by the wrong table 103 -> 3 ms); fix: groups of a FULL JOIN that WHERE makes an inner one had rows of NULLs (joingroups.c, old); tools/probe_key_filter.py in the gate
 - 23:00 UTC (26 Dec) bulk changes of WITHOUT ROWID tables: the order found for the new rows also tells which keys are alone, so none is hashed, sorted input is not sorted again, and the table is merged instead of sorted (300,000 rows INSERT … SELECT 146 -> 70 ms, among as many others 339 -> 94, UPDATE of 50,000 keys 137 -> 33); probe_norowid.py with statements of up to 60 rows. Deep checks meanwhile: full checking run, fuzzer 10 min (6,260 scripts), few_rows.sh, 90 probes with new seeds: no difference
@@ -55,14 +56,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   8 -> 4-7 ms the first time, 0.1 then), judged by what the other terms of WHERE leave; terms on columns are tested before
   them wherever they stand. DISTINCT and count(DISTINCT x) from the copies (60,000 rows: 3.4 -> 0.35 ms, per group 7.6 -> 0.9),
   groups by texts of up to 16 bytes without looking at the rows (day 1.6 -> 0.5), `(a, b) IN ((1, 'x'), …)` on the copies.
-- 13:38 UTC (26 Dec) Filters of searches, 60 ways to write them (60,000 rows x 64, all now 0.05-0.15 ms when asked again): the
-  values of expressions (`json_extract(meta, '$.lang') = 'en'`, `lower(name)`, `LIKE`, `strftime`) are kept as column copies
-  once they were worked out for a table's worth of rows (computed.c: 7-16 -> 0.1 ms; also sums, GROUP BY, ORDER BY … LIMIT:
-  8-12 -> 0.3 ms; switch `MINIDB_FILTER_SCAN=stored`); texts are told by 16 bytes and a hash instead of 8 bytes (dates, URLs:
-  0.6 -> 0.1, `url = …` 6.4 -> 0.4 on 100,000); lists over columns with NULLs, `x > (SELECT …)`, `price < '10'` on the copies;
-  repeated filters of any shape are remembered. `-O3` for the files with array loops (gcc -O2 made SIMD code of few):
-  vec1m_build 81 -> 66 ms, group_by -10%. **Row order fixed** (since 09:58): an index minidb had made for itself gave
-  `k IN (SELECT …)` over up to 4,096 rows in another order than SQLite. `tools/probe_computed.py`, unittests computed.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's
@@ -99,15 +92,15 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   follows real SQLite since 2026-12-19, digit for digit since 2026-12-24.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-26 13:38 UTC, reflection 51 (same run, 17 commits since the last).
-- Deep checks: full checking run 6388/6388; fuzzer 10 min (8,073 scripts, 0 problems); tools/few_rows.sh found the row order
-  of `k IN (…)` over an index of our own (fixed), nothing else; probe_server_reads with race detection clean.
-- Gains: one search asked in all the ways people write it (51 forms, then 60 filters, permission tables): cases 20-5000 times
-  slower than the plain form, each a general gap (constants put in too late, no copy of a JSON field's values). Two wrong
-  results found on the way were old: `EXISTS (… = t.rowid)` and `ORDER BY v NULLS LAST` in joins.
-- What keeps coming back: a fast way that knows only plain columns. A stand-in that rewrites statements (rowid_shell.py,
-  30 lines) tests every such way at once with the probes that are there: cheaper than new probes.
-- Wasted: two gates stopped by random seeds that showed old, rare differences.
-- Speed: nothing slower than on 25 Dec (nine alternating quick runs).
-- Next: 1. the same sets of forms for keyword and hybrid searches (done 16:22 UTC); 2. INTERSECT/EXCEPT … LIMIT ended early;
-  3. DELETE of all rows, INSERT OR REPLACE; 4. groups by long texts from the copies.
+2026-12-27 02:00 UTC, reflection 52 (same run, 9 commits since the last).
+- Deep checks: full checking run 6388/6388; fuzzer 10 min (6,260 scripts, 0 problems); few_rows.sh, small_limits.sh, race
+  detection clean; every probe with three new seeds: one real wrong answer, an old one that new row estimates uncovered
+  (sides of an OR that read a later table; fixed).
+- Gains: correlated subqueries keep their memory (1 GB -> 20 MB), fixed conditions folded, key filters and star joins
+  (500,000 rows by the columns of three other tables: 60-150 -> 2-26 ms, beside sqlite3's 400-900).
+- What keeps coming back: two commits brought a wrong answer each that the next gate's seeds found. So: tools/all_probes.sh
+  with a new seed (7 min) before every push that changes a path that many queries share.
+- Wasted: two gates stopped by known ties; one claim that a gate had passed before it had.
+- Speed: nothing slower than on 26 Dec (alternating quick runs; differences of single runs were noise).
+- Next: 1. window functions by columns; 2. scalar subqueries as lookups in star joins; 3. INTERSECT/EXCEPT … LIMIT ended
+  early; 4. DELETE of all rows, INSERT OR REPLACE; 5. groups by long texts from the copies.
