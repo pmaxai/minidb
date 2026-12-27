@@ -558,9 +558,9 @@ static bool select_plain(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t 
     if (offset > 0 && (!s->where || sc.exact)) offset -= scan_skip(&sc, offset);
     while (limit != 0 && scan_next(&sc, &ok)) {
         if (s->where && !sc.exact) {
-            Value w;
-            if (!eval_expr(ctx, s->where, &w)) return false;
-            if (value_truth(w) != 1) continue;
+            bool yes;
+            if (!eval_test(ctx, s->where, false, &yes)) return false;
+            if (!yes) continue;
         }
         if (offset > 0) {
             offset--;

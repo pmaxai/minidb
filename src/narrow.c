@@ -424,7 +424,7 @@ static bool fixed_terms_hold(Scan *sc, const Expr *where) {
     const int n = narrow_terms(where, w, 0);
     bool none = n < AND_TERMS;
     for (int i = 0; i < n; i++) {
-        Value v;
+        bool yes;
         const bool sub = has_sub(w[i]);
         if (sub && !check_unrun(ctx, (Expr *)w[i])) { /* (bound first: it says what it reads) */
             sc->failed = true;
@@ -434,13 +434,13 @@ static bool fixed_terms_hold(Scan *sc, const Expr *where) {
         none = false;
         DbError *saved = ctx->err, scratch = {0};
         if (sub) ctx->err = &scratch;
-        const bool ok = eval_expr(ctx, w[i], &v);
+        const bool ok = eval_test(ctx, w[i], false, &yes);
         ctx->err = saved;
         if (!ok && !sub) {
             sc->failed = true;
             return false;
         }
-        if (!ok || value_truth(v) == 1) continue;
+        if (!ok || yes) continue;
         sc->done = true;
         return false;
     }

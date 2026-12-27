@@ -215,7 +215,7 @@ static Value compare_coll(EvalCtx *ctx, OpKind op, Value a, Value b, int coll) {
     }
 }
 
-static Value compare_exprs(EvalCtx *ctx, OpKind op, const Expr *ea, Value a, const Expr *eb, Value b, int coll) {
+Value compare_exprs(EvalCtx *ctx, OpKind op, const Expr *ea, Value a, const Expr *eb, Value b, int coll) {
     compare_affinity_of(ctx, expr_affinity(ea), expr_affinity(eb), &a, &b);
     return compare_coll(ctx, op, a, b, coll);
 }
@@ -633,18 +633,18 @@ static bool eval_case(EvalCtx *ctx, const Expr *e, Value *out) {
     Value base = v_null();
     if (e->a && !e->rown && !eval_expr(ctx, e->a, &base)) return false;
     for (int i = 0; i + 1 < e->nargs; i += 2) {
-        Value w = v_null();
-        if (!e->rown && !eval_expr(ctx, e->args[i], &w)) return false;
+        Value w;
         bool hit;
         if (e->rown) { /* CASE (a, b) WHEN (x, y) …: rows compared with = */
             Value r;
             if (!row_compare(ctx, OP_EQ, e->a, e->args[i], e->rown, NULL, &r)) return false;
             hit = r.type == VT_INT && r.u.i;
         } else if (e->a) {
+            if (!eval_expr(ctx, e->args[i], &w)) return false;
             Value r = compare_exprs(ctx, OP_EQ, e->a, base, e->args[i], w, compare_collation(e->a, e->args[i]));
             hit = r.type == VT_INT && r.u.i;
-        } else {
-            hit = value_truth(w) == 1;
+        } else if (!eval_test(ctx, e->args[i], false, &hit)) {
+            return false;
         }
         if (hit) return eval_expr(ctx, e->args[i + 1], out);
     }

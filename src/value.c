@@ -236,7 +236,7 @@ double value_as_real(Value v) {
 /* Leading integer of text for CAST(... AS INTEGER): digits only, clamped. */
 int64_t value_text_int(const char *s, size_t n) {
     size_t i = 0;
-    while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) i++;
+    while (i < n && is_space(s[i])) i++;
     bool neg = false;
     if (i < n && (s[i] == '+' || s[i] == '-')) neg = s[i++] == '-';
     uint64_t acc = 0;

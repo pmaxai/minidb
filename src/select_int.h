@@ -85,6 +85,7 @@ typedef struct GroupScan {
     int64_t first;        /* only so many groups are wanted, the first ones (0: all) */
     const struct JoinGroups *pre; /* the rows of one source stand for groups of its rows (NULL: no), */
     bool lost;            /* … whose states could not be added: nothing is known */
+    struct Nearest *near; /* the rows come from here instead (nearest.c; NULL: no) */
     VEC(Group) groups;    /* in the order of their first rows; the caller frees them */
 } GroupScan;
 /* False with ctx->err set on an error (the groups so far are there). */

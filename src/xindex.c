@@ -90,9 +90,9 @@ bool xkey_bytes(EvalCtx *ctx, XKey *k, const Value *vals, int64_t rowid, StrBuf 
     *in = false;
     bool ok = true;
     if (k->where) {
-        Value w;
-        ok = eval_expr(ctx, k->where, &w);
-        if (!ok || value_truth(w) != 1) goto done;
+        bool yes;
+        ok = eval_test(ctx, k->where, false, &yes);
+        if (!ok || !yes) goto done;
     }
     Value tmp[16], *kv = k->n <= 16 ? tmp : arena_alloc_raw(ctx->arena, sizeof(Value) * (size_t)k->n);
     for (int i = 0; ok && i < k->n; i++) {

@@ -262,10 +262,7 @@ static bool holds(Db *db, const Expr *when, bool *yes, DbError *err) {
     Expr *e = (Expr *)when;
     EvalCtx ctx;
     eval_ctx_for(&ctx, db, NULL, err);
-    Value v;
-    if (!bind_expr(e, NULL, err) || !eval_expr(&ctx, e, &v)) return false;
-    *yes = value_truth(v) == 1;
-    return true;
+    return bind_expr(e, NULL, err) && eval_test(&ctx, e, false, yes);
 }
 
 static bool run_program(Db *db, const TrigProg *p, const TrigRow *nw, const TrigRow *old, OnConflict oc, DbError *err) {

@@ -20,8 +20,8 @@ static bool key_of(EvalCtx *ctx, const Index *ix, const Row *r, Value *v) {
     }
     ctx->row = r->vals;
     ctx->rowid = r->rowid;
-    Value w;
-    if (ix->xp->where && (!eval_expr(ctx, ix->xp->where, &w) || value_truth(w) != 1)) return false;
+    bool yes;
+    if (ix->xp->where && (!eval_test(ctx, ix->xp->where, false, &yes) || !yes)) return false;
     for (int i = 0; i < ix->n; i++) {
         if (!eval_expr(ctx, ix->xp->e[i], &v[i]) || v[i].type == VT_NULL) return false;
         v[i] = value_coll_key(ctx->arena, v[i], ix->xp->coll[i]);

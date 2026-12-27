@@ -1,0 +1,15 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["CASE WHEN b AND like('a', 'b', 'cc') THEN 1 ELSE 2 END"], "rows": [[2]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "ESCAPE expression must be a single character", "line": 6, "column": 14, "hint": "expected one character after ESCAPE, e.g. LIKE '10\\%' ESCAPE '\\'"}}
+{"ok": true, "columns": ["iif(NOT (b OR like('a', 'b', 'cc')), 1, 2)"], "rows": [[2]]}
+{"ok": true, "columns": ["count(*) FILTER (WHERE a BETWEEN b AND like('a', 'b', 'cc'))"], "rows": [[0]]}
+{"ok": true, "columns": ["a", "b"], "rows": []}
+{"ok": false, "error": {"code": "syntax_error", "message": "ESCAPE expression must be a single character", "line": 10, "column": 47, "hint": "expected one character after ESCAPE, e.g. LIKE '10\\%' ESCAPE '\\'"}}
+{"ok": true, "columns": ["a"], "rows": [[null], [1], [2], [5], [5]]}
+{"ok": true, "columns": ["CASE WHEN (like('a', 'b', 'cc') OR 1) THEN 'yes' END", "CASE WHEN (like('a', 'b', 'cc') AND 0) THEN 'yes' ELSE 'no' END"], "rows": [["yes", "no"]]}
+{"ok": true, "columns": ["(NULL AND 0) IS NULL", "(NULL OR 1) IS TRUE", "(NULL AND 1) IS TRUE", "(NULL AND 1) IS FALSE", "(NULL AND 1) IS NOT FALSE", "(0 OR NULL) IS NOT TRUE"], "rows": [[0, 1, 0, 0, 1, 1]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["a", "b"], "rows": [[null, 3], [1, null], [2, 1], [5, 7], [5, 7]]}

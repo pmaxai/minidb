@@ -345,9 +345,9 @@ static bool new_key(EvalCtx *ctx, const Table *t, const Index *ix, const Value *
         if (ix->xp->reads[i] == t->ipk && row[t->ipk].type != VT_INT) return *ok = false; /* (its number comes later) */
     }
     if (ix->xp && ix->xp->where) {
-        Value w;
-        *ok = eval_expr(ctx, ix->xp->where, &w);
-        if (!*ok || value_truth(w) != 1) return false;
+        bool yes;
+        *ok = eval_test(ctx, ix->xp->where, false, &yes);
+        if (!*ok || !yes) return false;
     }
     for (int i = 0; i < 2 && i < ix->n; i++) {
         Value v;

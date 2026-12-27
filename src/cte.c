@@ -300,8 +300,9 @@ static bool run_plain(Rec *rc, const Row *r) {
     Value few[16], *vals = rc->ncols <= 16 ? few : arena_alloc(ctx.arena, sizeof *vals * (size_t)rc->ncols);
     for (const Select *s = rc->first_step; s; s = s->next) {
         if (s->where) {
-            if (!eval_expr(&ctx, s->where, &vals[0])) return false;
-            if (value_truth(vals[0]) != 1) continue;
+            bool yes;
+            if (!eval_test(&ctx, s->where, false, &yes)) return false;
+            if (!yes) continue;
         }
         for (int i = 0; i < s->nres; i++) {
             if (!eval_expr(&ctx, s->res[i], &vals[i])) return false;

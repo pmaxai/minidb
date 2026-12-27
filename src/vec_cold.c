@@ -111,9 +111,8 @@ static bool keep_hit(Search *s, double d, bool *stop) {
         ctx->err = &scratch;
         ctx->row = r->vals;
         ctx->rowid = r->rowid;
-        Value w;
-        if (!eval_expr(ctx, s->where, &w)) *stop = true; /* (the scan reports it) */
-        keep = !*stop && value_truth(w) == 1;
+        if (!eval_test(ctx, s->where, false, &keep)) *stop = true; /* (the scan reports it) */
+        keep = keep && !*stop;
         ctx->err = saved;
         ctx->row = row0;
         ctx->rowid = rowid0;

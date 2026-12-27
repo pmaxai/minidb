@@ -54,6 +54,11 @@ static inline Arena *eval_kept(const EvalCtx *ctx) { return ctx->keep ? ctx->kee
 
 /* Returns false and sets ctx->err on error. */
 bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out);
+/* Whether condition e is true (NULL counting as `null`), computing only
+ * what decides it (evaltest.c); false and ctx->err on error. */
+bool eval_test(EvalCtx *ctx, const Expr *e, bool null, bool *yes);
+/* a op b of the expressions ea and eb: affinities and collation coll applied. */
+Value compare_exprs(EvalCtx *ctx, OpKind op, const Expr *ea, Value a, const Expr *eb, Value b, int coll);
 /* EX_LOOKUP (starjoin.c). */
 bool dim_value(EvalCtx *ctx, const Expr *e, Value *out);
 /* … without setting it: whoever needs the value will report the error. */

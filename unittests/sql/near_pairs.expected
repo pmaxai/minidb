@@ -14,3 +14,7 @@
 {"ok": true, "columns": ["id", "id", "vec_distance_cosine(a.v, b.v)"], "rows": [[5, 3000, null], [5, 3001, null], [9, 3000, null], [9, 3001, null], [5, 249, 0.0007876192201967669], [9, 2475, 0.0020805366859057983]]}
 {"ok": true, "columns": ["id", "id"], "rows": [[31, 100], [15, 813], [41, 216]]}
 {"ok": true, "columns": ["id", "id"], "rows": [[2600, 1], [1, null]]}
+{"ok": true, "columns": ["sum(b * id)", "round(sum(d), 6)"], "rows": [[1398742, 0.128368]]}
+{"ok": true, "columns": ["sum(b * id)", "round(sum(d), 6)"], "rows": [[1398742, 0.128368]]}
+{"ok": true, "columns": ["count(*)", "round(sum(m), 6)"], "rows": [[59, 58.654884]]}
+{"ok": true, "columns": ["count(*)", "sum(n)"], "rows": [[19, 7064]]}

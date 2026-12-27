@@ -450,10 +450,9 @@ const uint32_t *early_list(Scan *sc, int k, uint32_t terms, const uint32_t *orde
         bool pass = true;
         scan_fill(sc, k, t->rows.items[p]);
         for (int j = 0; pass && ok && access_term(sc, j, &w, &from); j++) {
-            Value v;
             if (!(terms >> j & 1)) continue;
-            ok = eval_expr(ctx, w, &v);
-            pass = ok && value_truth(v) == 1;
+            ok = eval_test(ctx, w, false, &pass);
+            pass = pass && ok;
         }
         if (pass) list[m++] = p;
     }

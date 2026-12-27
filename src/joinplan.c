@@ -88,23 +88,22 @@ bool access_where_holds(const Scan *sc) {
  * not, -1 an error. */
 static int terms_pass(const Scan *sc, EvalCtx *ctx, int item) {
     const struct JoinTerms *t = sc->terms;
-    Value v;
+    bool yes;
     for (uint32_t left = (item <= TERMS ? t->of_item[item] : UINT32_MAX) & ~held(sc); left; left &= left - 1) {
         const int i = __builtin_ctz(left);
         if (i >= t->n) break;
         if (t->from[i] != item) continue;
-        if (!eval_expr(ctx, t->w[i], &v)) return -1;
-        if (value_truth(v) != 1) return 0;
+        if (!eval_test(ctx, t->w[i], false, &yes)) return -1;
+        if (!yes) return 0;
     }
     return 1;
 }
 
 int access_on_passes(Scan *sc, int item) {
-    Value v;
+    bool yes;
     if (sc->terms) return terms_pass(sc, sc->ctx, item);
     if (!sc->items[item].on) return 1;
-    if (!eval_expr(sc->ctx, sc->items[item].on, &v)) return -1;
-    return value_truth(v) == 1;
+    return eval_test(sc->ctx, sc->items[item].on, false, &yes) ? yes : -1;
 }
 
 bool scan_where_ok(const Scan *sc, EvalCtx *ctx, Expr *where, bool *keep) {

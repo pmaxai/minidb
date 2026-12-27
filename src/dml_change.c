@@ -103,12 +103,12 @@ static bool match_rows(EvalCtx *ctx, const SourceList *sl, Expr *where, bool in_
     bool ok = true;
     while (scan_next(&sc, &ok)) {
         if (where) {
-            Value w;
-            if (!eval_expr(ctx, where, &w)) {
+            bool yes;
+            if (!eval_test(ctx, where, false, &yes)) {
                 ok = false;
                 break;
             }
-            if (value_truth(w) != 1) continue;
+            if (!yes) continue;
         }
         if (sel[sc.cur]) continue;
         if (*n == cap) {

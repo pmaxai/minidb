@@ -519,9 +519,9 @@ int cons_row_checks(Cons *cs, Value *vals, int64_t rowid, OnConflict stmt, uint3
     cs->ctx.rowid = rowid;
     const OnConflict oc = cs->failed = action_of(stmt, OC_NONE);
     for (int k = 0; k < t->nchecks; k++) {
-        Value r;
-        if (!eval_expr(&cs->ctx, cs->checks[k], &r)) return 0;
-        if (value_truth(r) != 0) continue;
+        bool holds;
+        if (!eval_test(&cs->ctx, cs->checks[k], true, &holds)) return 0; /* (NULL passes) */
+        if (holds) continue;
         if (oc == OC_IGNORE) return -1;
         db_error(err, "check_violation", off, "CHECK constraint failed: %s", t->checks[k].sql);
         /* the values of the columns the constraint reads */

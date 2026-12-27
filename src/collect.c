@@ -332,9 +332,5 @@ bool collector_finish(Collector *c, int64_t limit, int64_t offset, RowSink *sink
 
 bool where_ok(EvalCtx *ctx, Expr *where, bool *keep) {
     *keep = true;
-    if (!where) return true;
-    Value w;
-    if (!eval_expr(ctx, where, &w)) return false;
-    *keep = value_truth(w) == 1;
-    return true;
+    return !where || eval_test(ctx, where, false, keep);
 }

@@ -137,12 +137,10 @@ static size_t sampled(size_t i, size_t tries, size_t n) {
  * hardly ever find two of them. */
 static size_t any_row(size_t i, size_t n) { return (size_t)(mix64(i + 1) % n); }
 
-/* (a term that is NULL ends it: the next ones may have subqueries) */
 static bool passes(EvalCtx *ctx, const Expr *w, bool *ok) {
-    if (w->kind == EX_BINARY && w->op == OP_AND) return passes(ctx, w->a, ok) && passes(ctx, w->b, ok);
-    Value v;
-    *ok = *ok && eval_expr(ctx, w, &v);
-    return *ok && value_truth(v) == 1;
+    bool yes = false;
+    *ok = *ok && eval_test(ctx, w, false, &yes);
+    return *ok && yes;
 }
 
 /* The share of t's rows that an equality among the conditions own lets

@@ -387,11 +387,9 @@ static inline __attribute__((always_inline)) bool seen_before(AggState *st, cons
 static inline bool step_value(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value v) {
     if (call->nargs) st->coll = expr_collation(call->args[0]);
     if (kind == AGG_JSON_ARRAY || kind == AGG_JSON_OBJECT) { /* NULLs count: [1,null] (one with DISTINCT) */
-        Value f;
-        if (call->agg_filter) { /* FILTER (WHERE c): rows where c is not true add nothing */
-            if (!eval_expr(ctx, call->args[call->nargs - 1], &f)) return false;
-            if (value_truth(f) != 1) return true;
-        }
+        bool counts = true; /* FILTER (WHERE c): rows where c is not true add nothing */
+        if (call->agg_filter && !eval_test(ctx, call->args[call->nargs - 1], false, &counts)) return false;
+        if (!counts) return true;
         if (call->distinct && seen_before(st, call, ctx, v)) return true;
         if (call->nagg_order) return agg_keep(st, kind, call, ctx, v);
         Value val = v_null();

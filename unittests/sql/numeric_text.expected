@@ -4,3 +4,4 @@
 {"ok": true, "columns": ["CAST('1e16' AS NUMERIC)", "CAST('2251799813685247.0' AS NUMERIC)", "CAST('2251799813685248.0' AS NUMERIC)", "CAST('-9223372036854775809' AS NUMERIC)", "CAST('123456789012345678' AS NUMERIC)"], "rows": [[10000000000000000.0, 2251799813685247, 2251799813685248.0, -9.223372036854776e+18, 123456789012345678]]}
 {"ok": false, "error": {"code": "syntax_error", "message": "hex literal too big: -0x8000000000000000", "line": 8, "column": 8, "hint": "-0x8000000000000000 has no integer value; write -9223372036854775808"}}
 {"ok": true, "columns": ["0x8000000000000000", "-0x8000000000000001"], "rows": [[-9223372036854775808, 9223372036854775807]]}
+{"ok": true, "columns": ["CAST(char(12) || '7' AS INT)", "CAST(char(11, 45, 55) AS INT)", "(char(12) || '7') << 1", "~(char(11) || '7')", "CAST(char(28) || '7' AS INT)", "(char(9, 10, 11, 12, 13, 32) || '7') + 0"], "rows": [[7, -7, 14, -8, 0, 7]]}

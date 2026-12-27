@@ -106,11 +106,11 @@ static bool passing(EvalCtx *ctx, const Table *t, const Expr *w, Rows *r, size_t
     size_t n = was;
     for (size_t i = was; i < r->n; i++) {
         const Row *row = t->rows.items[r->pos[i]];
-        Value v;
+        bool yes;
         in.row = row->vals;
         in.rowid = row->rowid;
-        if (!eval_expr(&in, w, &v)) return false;
-        if (value_truth(v) == 1) r->pos[n++] = r->pos[i];
+        if (!eval_test(&in, w, false, &yes)) return false;
+        if (yes) r->pos[n++] = r->pos[i];
     }
     r->n = n;
     return true;

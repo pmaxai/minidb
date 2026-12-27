@@ -49,7 +49,7 @@ Status is one of: default, kept, dropped, in progress.
 | Area | Method | Status | Key numbers | Branch or commit |
 |---|---|---|---|---|
 | vector_scan | the nearest pairs of two tables (ORDER BY their distance LIMIT k): a join level by nearness whose cap is the k-th best pair so far (vecnear.c `NearPairs`, 2026-12-27) | default | 10,000 × 10,000 vectors of 128: 5,390 → 74-84 ms | main |
-| vector_scan | the int8 copy of a column with 1,024-16,383 rows after 16 searches that read all its vectors from the rows; clusters after 32 searches of one statement (correlated subqueries, windows by row of another table), also for `EXISTS (… distance < c)` within a range of rowids (vecnear.c, 2026-12-27) | default | one search among 2,000 / 10,000 / 16,000 rows of 384: 219 / 806 / 1,262 → 83 / 297 / 383 µs; the nearest of 10,000 for each of 1,000 rows 280-293 → 43-62 ms (random vectors 290 → 75); near duplicates by EXISTS, 10,000 rows 6,700 → 116 | main |
+| vector_scan | the int8 copy of a column with 1,024-16,383 rows after 16 searches that read all its vectors from the rows; clusters after 32 searches of one statement (correlated subqueries, windows by row of another table), also for `EXISTS (… distance < c)` within a range of rowids (vecnear.c, 2026-12-27) | default | one search among 2,000 / 10,000 / 16,000 rows of 384: 219 / 806 / 1,262 → 83 / 297 / 383 µs; the nearest of 10,000 for each of 1,000 rows 280-293 → 43-62 ms (random vectors 290 → 75), as `min(distance) … GROUP BY a.id` 1,020 → 59 (nearest.c); near duplicates by EXISTS, 10,000 rows 6,700 → 116 | main |
 | access path | many lookups in one index on integers within a statement (from 1/32 of the rows on): the entries of each value by its number in an array, bounds on the second column by a binary search among its values side by side, no row read (colspans.c, 2026-12-27) | default | 200,000 × `b.user_id = a.user_id AND b.ts BETWEEN a.ts + 1 AND a.ts + 3600` 154 → 25 ms (sqlite3 36); joins by an indexed column 10-30% less | main |
 | constraints | hashes of a statement's rows 16 ahead, their slots and the rows there fetched from memory meanwhile (newkeys.c, 2026-12-27) | default | 200,000 rows INSERT OR IGNORE by a text key 85 → 57 ms (sqlite3 50); INSERT OR REPLACE 110 → 9-14, mostly for the largest rowid kept instead of looked for (it was quadratic) | main |
 | join | a level's other comparisons with earlier levels, `b.day BETWEEN a.day - 7 AND a.day` beside `b.cust = a.cust`, tested on the column's copy for all rows found, their other side worked out once per round; what the copy decides is not tested again and can be counted (joinbounds.c, 2026-12-27) | default | 300,000 rows with themselves, 60 per key: a week back 1490 → 155 ms (sqlite3 1000), `b.day < a.day` counted 990 → 114, 500 price ranges by region 2360 → 187 | main |
@@ -375,11 +375,10 @@ memmove, positions instead of slots because scans read it in order.
   EX_LOOKUP is one by key), kept until t changes: 20-50 ns a row the first
   time, 5 afterwards. The rows have to be visited in the window's order where
   sums of REALs or rows without ORDER BY show it.
-- vectors: **min(distance) GROUP BY the other table's row** (2026-12-27): `SELECT
-  a.id, b.id, min(d) FROM a JOIN b … GROUP BY a.id` computes all pairs (1,000 ×
-  10,000 of 128: 930 ms) where the same as a window or a subquery takes 43-62:
-  nearest.c could serve it (groups of one outer row each, the row of the first
-  least distance).
+- vectors: **the nearest row among those of the same kind** (2026-12-27): `JOIN b
+  ON b.topic = a.topic … GROUP BY a.id` (or as a window) computes all pairs of a
+  topic (2 million of 128: 260 ms); nearest.c could take the equality into each
+  search as a filter.
 - vectors: **clusters by the L2 distance**: nearest pairs and searches per row by
   vec_distance_l2 go by the int8 copy alone (10,000 × 10,000: 1,230 ms, cosine 74).
 - storage: **ALTER TABLE ADD COLUMN without touching the rows** (2026-12-27): 200,000

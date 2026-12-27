@@ -421,6 +421,25 @@ static bool nearest_scan(Nearest *near, Scan *sc, Select *s, const ResultCol *rc
     return ok;
 }
 
+/* SELECT q.id, c.id, min(vec_distance_cosine(c.v, q.v)) FROM q, c GROUP BY
+ * q.id: a search per row of q finds the row of c that counts (nearest.c); also
+ * max() of a score that falls with the distance. */
+static struct Nearest *nearest_of_each(Select *s, const SourceList *sl, EvalCtx *ctx, const Expr *call, AggKind kind, int nagg) {
+    Score of;
+    if (sl->n != 2 || !s->ngroup || nagg != 1 || (kind != AGG_MIN && kind != AGG_MAX) || call->nargs != 1 || call->agg_filter || call->nagg_order) return NULL;
+    if (!score_of(ctx, call->args[0], &of) || of.agg || of.down != (kind == AGG_MAX)) return NULL;
+    for (int i = 0; i < of.n; i++) {
+        if (of.step[i].op == OP_NONE) return NULL; /* (rounded: a farther row may count as much) */
+    }
+    OrderTerm *by = arena_alloc(ctx->arena, sizeof *by * (size_t)(s->ngroup + 1));
+    for (int i = 0; i < s->ngroup; i++) by[i].e = s->group[i];
+    by[s->ngroup] = (OrderTerm){.e = (Expr *)of.in, .nulls = 2}; /* (min() skips a distance that is NULL) */
+    const Value *row = ctx->row; /* (the scan's that is there already) */
+    struct Nearest *x = nearest_begin(s, sl, ctx, &(WinNeed){.each = 1, .by = by, .nby = s->ngroup + 1, .npart = s->ngroup});
+    if (!x) ctx->row = row;
+    return x;
+}
+
 static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
                     ExprList *wins, int64_t limit, int64_t offset, RowSink *sink, Nearest *near, GroupLead *lead);
 
@@ -600,6 +619,8 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
             return select_grouped(star->s, &star->sl, star->rcs, ncols, ref, &star->ctx, &star->wins, limit, offset, sink);
         }
     }
+    if (nagg && !first && !first_groups && !counts && !pre) gs.near = nearest_of_each(s, sl, ctx, calls.items[0], kinds[0], nagg);
+    if (gs.near) gs.copies = false;
     bool part = first_groups;
     if (ends && s->ngroup && !first_groups && !one_end && sl->n == 1) {
         const OrderTerm up = {.e = s->group[0]}, *by = s->norder ? &s->order[0] : &up;
@@ -609,6 +630,7 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
         part = key && scan_top_keys(&sc, s->where, e, by, wanted, TOP_VALUES);
     }
     bool ok = !sc.failed && group_rows(&gs);
+    nearest_end(gs.near);
     if (pre) join_groups_end(pre);
     if (gs.lost) { /* (from the rows themselves) */
         groups_free(&gs);

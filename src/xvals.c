@@ -250,9 +250,9 @@ static Row *make_row(Maker *m, XVals *x, Table *v, const Row *r, bool bulk) {
     m->ctx.row = r->vals;
     m->ctx.rowid = r->rowid;
     if (m->p.where) {
-        Value w;
-        if (!eval_expr(&m->ctx, m->p.where, &w)) return NULL;
-        if (value_truth(w) != 1) {
+        bool yes;
+        if (!eval_test(&m->ctx, m->p.where, false, &yes)) return NULL;
+        if (!yes) {
             if (!x->none) {
                 for (int i = 0; i < v->ncols; i++) m->vals[i] = v_null();
                 x->none = row_new(v, m->vals, 0);

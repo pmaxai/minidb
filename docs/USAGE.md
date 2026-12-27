@@ -551,7 +551,9 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   vec_distance_cosine(a.emb, b.emb)) AS rn FROM chunks a JOIN chunks b ON b.id
   <> a.id) WHERE rn <= 3`) are found by a search per row, not from the
   distances of all pairs: `PARTITION BY` has the id of the one table, and no
-  condition but `<>` ties it to the other.
+  condition but `<>` ties it to the other. So is the nearest one by a group:
+  `SELECT a.id, b.id, min(vec_distance_cosine(a.emb, b.emb)) FROM chunks a
+  JOIN chunks b ON b.id <> a.id GROUP BY a.id`.
 - `WHERE (a.x = b.y AND …) OR (a.x = b.y AND …)`, a join written in every side
   of an `OR`, joins by `a.x = b.y`; so does an `ON`. (An equality with a
   constant that all sides have finds rows by an index.)

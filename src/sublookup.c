@@ -275,11 +275,11 @@ static int before(const SubLookup *l, const Row *r, const Row *best) {
 
 /* Does the row in in->row pass l's terms (but number `but`)? -1: an error. */
 static int passes(EvalCtx *in, const SubLookup *l, int but) {
-    Value v;
+    bool yes;
     for (int j = 0; j < l->nrest; j++) {
         if (j == but) continue;
-        if (!eval_expr(in, l->rest[j], &v)) return -1;
-        if (value_truth(v) != 1) return 0;
+        if (!eval_test(in, l->rest[j], false, &yes)) return -1;
+        if (!yes) return 0;
     }
     return 1;
 }

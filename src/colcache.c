@@ -568,9 +568,9 @@ bool colcache_settle(EvalCtx *ctx, Expr *w, const Table *t, uint32_t *pos, size_
             const Row *r = t->rows.items[p];
             ctx->row = r->vals;
             ctx->rowid = r->rowid;
-            Value v;
-            ok = eval_expr(ctx, w, &v);
-            if (!ok || value_truth(v) != 1) continue;
+            bool yes;
+            ok = eval_test(ctx, w, false, &yes);
+            if (!ok || !yes) continue;
         }
         pos[o++] = p;
     }

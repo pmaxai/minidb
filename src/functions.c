@@ -97,8 +97,9 @@ static bool fn_iif(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value 
 static bool call_lazily(EvalCtx *ctx, const Expr *e, bool cases, Value *out) {
     int i = 0;
     for (; i + 1 < e->nargs; i += 1 + cases) {
-        if (!eval_expr(ctx, e->args[i], out)) return false;
-        if (cases ? value_truth(*out) == 1 : out->type != VT_NULL) return !cases || eval_expr(ctx, e->args[i + 1], out);
+        bool take;
+        if (!(cases ? eval_test(ctx, e->args[i], false, &take) : eval_expr(ctx, e->args[i], out))) return false;
+        if (cases ? take : out->type != VT_NULL) return !cases || eval_expr(ctx, e->args[i + 1], out);
     }
     *out = v_null();
     return i >= e->nargs || eval_expr(ctx, e->args[i], out);

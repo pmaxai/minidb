@@ -378,9 +378,7 @@ bool upsert_values(UpsertRun *x, const Value *old, int64_t old_rowid, const Valu
     x->ctx.rowid = old_rowid;
     *apply = true;
     if (u->where) {
-        Value w;
-        if (!eval_expr(&x->ctx, u->where, &w)) return false;
-        *apply = value_truth(w) == 1;
+        if (!eval_test(&x->ctx, u->where, false, apply)) return false;
         if (!*apply) return true;
     }
     for (int i = 0; i < u->n; i++) {
