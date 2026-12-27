@@ -31,6 +31,8 @@ struct LevelPath {
     int starts;
     const uint32_t *own;      /* … the rows that pass, nown of them */
     size_t nown;
+    struct LevelBounds *bounds; /* other conditions, tested on the rows it finds (joinbounds.h; NULL: none); */
+    bool cut;                 /* … which left some out in this round */
     int *by, nby;             /* SQLite reads the level through an automatic index: rows come in the order of these columns … */
     uint32_t *order;          /* … made when the level first starts: every row's position */
     uint32_t *rank;           /* … and, for some rows of it, its inverse */

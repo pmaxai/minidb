@@ -59,7 +59,7 @@ const Value *as_reals(const Table *t, const Value *vals, Value **buf, Arena *a) 
 bool table_sink_row(RowSink *k, const Value *vals) {
     TableSink *ts = k->ud;
     if (ts->reals) vals = as_reals(ts->t, vals, &ts->as_reals, &ts->db->stmt_arena);
-    table_insert(ts->t, vals);
+    table_insert_bulk(&ts->rows, ts->t, vals, ts->t->last_rowid + 1);
     return true;
 }
 
@@ -92,6 +92,7 @@ static Table *cte_table(Db *db, Cte *c, const FromItem *it, EvalCtx *ctx, bool l
         TableSink ts = {.db = db, .cte = c};
         RowSink sink = {.begin = table_sink_begin, .row = table_sink_row, .ud = &ts, .err = ctx->err, .typed = true};
         t = run_select(db, w, &sink, ctx->err, (EvalCtx *)c->outer) ? ts.t : NULL;
+        row_bulk_end(&ts.rows);
         if (t) t->expected = w->expected;
     }
     ctes_show(db, hidden);
@@ -136,6 +137,7 @@ bool view_run(Db *db, Select *s, Table **out, DbError *err) {
     RowSink sink = {.begin = table_sink_begin, .row = table_sink_row, .ud = &ts, .err = err, .typed = true};
     CtesHidden hidden = ctes_hide(db, 0); /* (a view sees no enclosing query and none of its WITH tables) */
     const bool ok = run_select(db, s, &sink, err, NULL);
+    row_bulk_end(&ts.rows);
     ctes_show(db, hidden);
     if (!ok) return false;
     *out = ts.t;
@@ -151,6 +153,7 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
         RowSink sink = {.begin = table_sink_begin, .row = table_sink_row, .ud = &ts, .err = ctx->err, .typed = true};
         /* a FROM subquery sees the enclosing queries, not its siblings */
         const bool ok = run_select(db, it->sub, &sink, ctx->err, ctx->parent);
+        row_bulk_end(&ts.rows);
         if (ts.t) ts.t->expected = it->sub->expected;
         if (it->sub->no_memo) outer_unsteady(ctx);
         if (it->sub->correlated && ctx->sel) { /* (and so does this query, through it) */

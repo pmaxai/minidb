@@ -132,6 +132,11 @@ static size_t sampled(size_t i, size_t tries, size_t n) {
     return step > 1 ? at + (size_t)mix64(i + 1) % step : at;
 }
 
+/* … of any row, by chance alone, for the pairs of rows with equal values:
+ * rows of one key often lie side by side, and one out of each stretch would
+ * hardly ever find two of them. */
+static size_t any_row(size_t i, size_t n) { return (size_t)(mix64(i + 1) % n); }
+
 /* (a term that is NULL ends it: the next ones may have subqueries) */
 static bool passes(EvalCtx *ctx, const Expr *w, bool *ok) {
     if (w->kind == EX_BINARY && w->op == OP_AND) return passes(ctx, w->a, ok) && passes(ctx, w->b, ok);
@@ -202,7 +207,7 @@ static double equal_pairs(const Table *t, int c) {
     int64_t *h = xmalloc(sizeof *h * LARGE_SAMPLE);
     size_t m = 0, pairs = 0;
     for (size_t i = 0; i < LARGE_SAMPLE; i++) {
-        const Value v = t->rows.items[sampled(i, LARGE_SAMPLE, n)]->vals[c];
+        const Value v = t->rows.items[any_row(i, n)]->vals[c];
         if (v.type != VT_NULL) h[m++] = (int64_t)value_hash(v);
     }
     ints_sort(h, m);
@@ -248,7 +253,7 @@ double own_per_key(const Table *t, int c, Arena *a) {
     const size_t tries = n < PAIRS ? n : PAIRS;
     size_t pairs = 0, ints = 0;
     for (size_t i = 0; i < tries; i++) {
-        v[i] = t->rows.items[sampled(i, tries, n)]->vals[c];
+        v[i] = t->rows.items[n > PAIRS ? any_row(i, n) : i]->vals[c];
         if (v[i].type == VT_INT) { /* (as most keys are) */
             for (size_t j = 0; j < ints; j++) pairs += whole[j] == v[i].u.i;
             whole[ints++] = v[i].u.i;

@@ -14,6 +14,7 @@
 #include "access_int.h"
 #include "colcache.h"
 #include "colindex.h"
+#include "joinbounds.h"
 #include "labels.h"
 #include "util.h"
 #include "vecscan.h"
@@ -175,6 +176,23 @@ static void hash_term(Scan *sc, int k, const Expr *w, LevelPath *p) {
     }
 }
 
+/* The other equalities of w that a hash table can look up. */
+static void hash_also(const Scan *sc, int k, const Expr *w, JoinHash *h) {
+    if (!w) return;
+    if (w->kind == EX_BINARY && w->op == OP_AND) {
+        hash_also(sc, k, w->a, h);
+        hash_also(sc, k, w->b, h);
+        return;
+    }
+    if (!access_is_equal(w)) return;
+    for (int side = 0; side < 2; side++) {
+        const Expr *own = side ? w->b : w->a, *key = side ? w->a : w->b;
+        if (key->konst || !access_local_to(sc->sl, k, own) || !access_key_ok(sc->sl, sc->lvl, k, key) || !join_hash_usable(own, key)) continue;
+        join_hash_also(h, own, key, w->coll, w->op == OP_IS);
+        return;
+    }
+}
+
 /* Keeps in *best the most selective usable term of the AND chain w. */
 static void find_terms(const Scan *sc, int k, const Expr *w, LevelPath *best) {
     if (!w) return;
@@ -332,6 +350,27 @@ static void hash_long_texts(Scan *sc, int k, const Expr *where, LevelPath *p) {
     if (h.kind == LP_HASH && h.col == p->col && !h.key->konst) *p = h;
 }
 
+/* A level with several equalities, b.cust = a.cust AND b.day = a.day - 1, of
+ * which p has one: a hash table of all of them, if p would find many rows
+ * each time, all to be tested, and often enough. */
+static void hash_several(Scan *sc, int k, const Expr *where, LevelPath *p) {
+    enum { MANY = 16 };
+    const Table *t = sc->sl->src[k].t, *o = sc->sl->src[sc->ord ? sc->ord[0] : 0].t;
+    if (p->keyed || p->key->konst || (p->kind == LP_INDEX && (p->by || t->rows.len < ROWS_FROM(256) || o->gen || o->stream || ends_early(sc)))) return;
+    LevelPath h = {.kind = LP_SCAN};
+    find_hash(sc, k, where, &h);
+    if (h.kind != LP_HASH || h.key->konst) return;
+    for (int j = 1; j < sc->sl->n; j++) hash_also(sc, k, access_cond(sc, where, k, j), h.hash);
+    hash_also(sc, k, access_cond(sc, where, k, 0), h.hash);
+    if (join_hash_keys(h.hash) < 2) return;
+    if (p->kind == LP_INDEX) {
+        const double found = own_per_key(t, p->col, sc->ctx->arena), starts = own_share(sc, sc->ord ? sc->ord[0] : 0) * (double)o->rows.len;
+        if (found < MANY || found * starts < MANY * (double)t->rows.len) return;
+        *p = h;
+    }
+    p->hash = h.hash;
+}
+
 enum { FOUND_FEW = 32 /* rows by a constant: to test an OR on them is faster than to look its sides up */ };
 
 /* Do the sides of an OR find far fewer rows than p, an equality beside it? */
@@ -362,6 +401,7 @@ void access_plan_join(Scan *sc, const Expr *where) {
             if (by) *p = (LevelPath){.kind = LP_INDEX, .keyed = by};
         }
         if (p->kind == LP_INDEX && !p->keyed && !p->by) hash_long_texts(sc, k, where, p);
+        if (p->kind == LP_INDEX || p->kind == LP_HASH) hash_several(sc, k, where, p);
         if (!p->by && !sc->rj && sl->src[k].t->rows.len > ORDERED_MAX && many_found(sc, k, p)) {
             LevelPath *h = arena_alloc(sc->ctx->arena, sizeof *h);
             find_hash(sc, k, where, h);
@@ -383,10 +423,12 @@ void access_plan_join(Scan *sc, const Expr *where) {
         if (p->kind == LP_SCAN && !p->by && (p->range = range_level_find(sc, k, where)) != NULL) p->kind = LP_RANGE;
         const bool many = p->kind == LP_SCAN || (p->kind == LP_RANGE && range_level_one_side(p->range));
         if (many && !sl->src[k].t->gen && !sl->src[k].t->stream) p->mask = early_own(sc, k);
-        any = any || p->kind != LP_SCAN || p->by || p->mask || (sc->by_key && sc->by_key[k]) || (sc->backs >> (k & 31) & 1); /* (in the order of an index that holds all it reads) */
+        p->bounds = level_bounds_find(sc, k, where, p);
+        any = any || p->bounds || p->kind != LP_SCAN || p->by || p->mask || (sc->by_key && sc->by_key[k]) || (sc->backs >> (k & 31) & 1); /* (in the order of an index that holds all it reads) */
     }
     sc->paths = any ? paths : NULL;
     for (int k = 0; k < sl->n; k++) {
+        if (paths[k].bounds) sc->by_bounds |= level_bounds_bits(sc, paths[k].bounds);
         if (paths[k].other) continue;
         sc->by_paths |= access_term_bit(sc, paths[k].term);
         if (paths[k].kind == LP_RANGE) sc->by_paths |= range_level_bits(sc, paths[k].range);
@@ -556,9 +598,17 @@ static const uint32_t *all_rows(Arena *a, size_t n) {
 
 void access_level_start(Scan *sc, int k) {
     LevelPath *p = &sc->paths[k];
+    struct LevelBounds *bounds = p->bounds;
     level_path_rows(sc, k, p);
     const TableKey *key = sc->by_key ? sc->by_key[k] : NULL;
     const bool back = sc->backs >> (k & 31) & 1;
+    p->bounds = bounds; /* (level_path_rows may have taken another way) */
+    p->cut = false;
+    if (bounds) {
+        const uint64_t bit = 1ull << (k & 63);
+        if ((p->mode == LM_LIST || (!key && !back)) && level_bounds_apply(sc, k, bounds, p)) sc->loose &= ~bit;
+        else sc->loose |= bit;
+    }
     if ((!key && !back) || k == (sc->ord ? sc->ord[0] : 0)) return; /* (the outermost one: scan_covering) */
     const Table *t = sc->sl->src[k].t;
     if (p->mode == LM_LIST && p->n > 1) {
@@ -578,14 +628,14 @@ void access_level_start(Scan *sc, int k) {
 
 bool access_level_void(const Scan *sc, int k) {
     const LevelPath *p = &sc->paths[k];
-    if (p->n || p->mode != LM_LIST || sc->fills[k] || sc->rj || (sc->unsure >> (k & 63) & 1)) return false;
+    if (p->n || p->cut || p->mode != LM_LIST || sc->fills[k] || sc->rj || (sc->unsure >> (k & 63) & 1)) return false;
     return (p->own && !p->nown) || ((p->kind == LP_HASH || p->kind == LP_INDEX) && !p->keyed && p->key->konst);
 }
 
 uint32_t access_exact_terms(const Scan *sc, int k) {
     const LevelPath *p = &sc->paths[k];
     if ((p->kind != LP_INDEX && p->kind != LP_MATCH) || p->by || p->other) return 0;
-    return p->keyed ? keyed_level_bits(sc, p->keyed) : access_term_bit(sc, p->term);
+    return (p->keyed ? keyed_level_bits(sc, p->keyed) : access_term_bit(sc, p->term)) | (p->bounds ? level_bounds_bits(sc, p->bounds) : 0);
 }
 
 const Expr *access_rowid_key(const Scan *sc, int k) {
@@ -594,7 +644,7 @@ const Expr *access_rowid_key(const Scan *sc, int k) {
 
 size_t access_level_rest(Scan *sc, int k) {
     const LevelPath *p = &sc->paths[k];
-    if (p->mode != LM_LIST || (sc->unsure >> (k & 63) & 1)) return 1;
+    if (p->mode != LM_LIST || ((sc->unsure | sc->loose) >> (k & 63) & 1)) return 1;
     const size_t rest = p->n - (size_t)sc->pos[k];
     sc->pos[k] = (long)p->n;
     return rest;
@@ -618,11 +668,22 @@ const Row *access_level_next(Scan *sc, int k) {
     return i < t->rows.len ? t->rows.items[i] : NULL;
 }
 
+static void describe_hash(const Scan *sc, int k, const LevelPath *p, char *buf, size_t size) {
+    const Table *t = sc->sl->src[k].t;
+    StrBuf sb = {0};
+    for (int i = 0; i < join_hash_keys(p->hash); i++) {
+        const int col = access_level_col(sc->sl, k, join_hash_own(p->hash, i));
+        sb_printf(&sb, "%s%s=?", i ? " AND " : "", col < 0 ? "expression" : col == t->ncols ? "rowid" : t->cols[col].name);
+    }
+    snprintf(buf, size, "AUTOMATIC HASH INDEX (%s)", sb_cstr(&sb));
+    sb_free(&sb);
+}
+
 void level_path_describe(const Scan *sc, int k, const LevelPath *p, char *buf, size_t size) {
     const Table *t = sc->sl->src[k].t;
     char ix[160];
     if (p->kind == LP_ROWID || (p->kind == LP_HASH && p->col == t->ncols)) snprintf(buf, size, "rowid=?");
-    else if (p->kind == LP_HASH) snprintf(buf, size, "AUTOMATIC HASH INDEX (%s=?)", p->col < 0 ? "expression" : t->cols[p->col].name);
+    else if (p->kind == LP_HASH) describe_hash(sc, k, p, buf, size);
     else if (p->kind == LP_RANGE) snprintf(buf, size, "a range");
     else if (p->keyed) keyed_level_describe(sc, k, p->keyed, buf, size);
     else colidx_describe(t, p->col, ix, sizeof ix), snprintf(buf, size, "%s (%s=?)", ix, t->cols[p->col].name);

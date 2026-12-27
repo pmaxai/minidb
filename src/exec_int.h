@@ -551,6 +551,7 @@ typedef struct TableSink {
     bool same_names;  /* columns of one name keep it (a bracketed join) */
     bool reals;       /* it has columns of affinity REAL */
     Value *as_reals;
+    RowBulk rows;     /* (row_bulk_end once the query has run) */
 } TableSink;
 /* A row for t, whose integers in columns of affinity REAL are reals: SQLite
  * reads them so from a subquery (that a compound has given some). vals
@@ -614,6 +615,8 @@ typedef struct Scan {
     struct JoinTerms *terms; /* joins: the conditions one by one (joinplan.c; NULL: too many) */
     uint32_t by_paths, by_outer; /* … those that hold for rows the levels' lookups, the outer scan found */
     uint32_t by_lists;  /* … those tested on all rows of a level (LevelPath.mask) */
+    uint32_t by_bounds; /* … those tested on the rows a level found (LevelPath.bounds) */
+    uint64_t loose;     /* … levels where that did not tell for sure in the current round */
     struct EarlyTerms *early; /* … those tested before the last level has a row (joinearly.c; NULL: none) */
     uint32_t by_early;        /* … the bits of those that passed; */
     uint64_t early_at;        /* … the levels where early_pass has something to do; */

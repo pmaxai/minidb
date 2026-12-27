@@ -122,7 +122,7 @@ def main():
     ap.add_argument("--schema", action="store_true", help="print the table of a difference too")
     ap.add_argument("--plain", action="store_true", help="for tools/procs_shell.py: without changes(), rows compared without their order (integrity_check looks at it after each change)")
     a = ap.parse_args()
-    asked = failed = differ = order = 0
+    asked = failed = differ = order = left = 0
     for seed in range(a.seed, a.seed + a.rounds):
         s = script(random.Random(seed), a.steps, a.rows)
         if a.plain: # (which rows a LIMIT without ORDER BY takes depends on the way they are read)
@@ -134,6 +134,7 @@ def main():
         if len(out) != len(s):
             print("seed %d: %d answers for %d statements\n%s" % (seed, len(out), len(s), run.stderr[:1500]))
             differ += 1
+        half = 0  # behind an OR FAIL that failed: which rows were changed before is a matter of the way they are read
         for q, line in zip(s, out):
             asked += 1
             got = json.loads(line)
@@ -146,6 +147,10 @@ def main():
                 same = got["error"]["message"] == want or "constraint failed" in want
             else:
                 same = got["ok"] and (got.get("rows", []) == want or (a.plain and loose(got.get("rows", [])) == loose(want)))
+            half = 3 if "OR FAIL" in q and isinstance(want, str) else half - 1
+            if not same and half > 0:
+                left += 1
+                break
             if not same:
                 differ += 1
                 order += got["ok"] and not isinstance(want, str) and sorted(map(repr, got.get("rows", []))) == sorted(map(repr, want))
@@ -154,7 +159,7 @@ def main():
                 if a.schema:
                     print("seed %d: %s | %s" % (seed, q, " ".join(x for x in s if x.startswith("CREATE"))))
                 break
-    print("%d statements, %d fail, %d differ (%d only in the order of the rows)" % (asked, failed, differ, order))
+    print("%d statements, %d fail, %d differ (%d only in the order of the rows), %d OR FAIL changed other rows" % (asked, failed, differ, order, left))
     return differ != 0
 
 

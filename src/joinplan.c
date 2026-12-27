@@ -64,7 +64,7 @@ bool access_only_terms(const Scan *sc, int k, uint32_t bits) {
 }
 
 uint32_t access_held_found(const Scan *sc) {
-    return (sc->unsure ? 0 : sc->by_paths) | sc->by_lists | (sc->outer && sc->outer->exact ? sc->by_outer : 0);
+    return (sc->unsure ? 0 : sc->by_paths) | (sc->loose ? 0 : sc->by_bounds) | sc->by_lists | (sc->outer && sc->outer->exact ? sc->by_outer : 0);
 }
 
 /* The conditions that hold for the current rows because of how they were

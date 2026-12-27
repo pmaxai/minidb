@@ -48,6 +48,11 @@ Status is one of: default, kept, dropped, in progress.
 
 | Area | Method | Status | Key numbers | Branch or commit |
 |---|---|---|---|---|
+| join | a level's other comparisons with earlier levels, `b.day BETWEEN a.day - 7 AND a.day` beside `b.cust = a.cust`, tested on the column's copy for all rows found, their other side worked out once per round; what the copy decides is not tested again and can be counted (joinbounds.c, 2026-12-27) | default | 300,000 rows with themselves, 60 per key: a week back 1490 → 155 ms (sqlite3 1000), `b.day < a.day` counted 990 → 114, 500 price ranges by region 2360 → 187 | main |
+| join | hash tables of several equalities, also with expressions on their own side (`a.day = b.day + 1`), where the index of one of them finds 16 rows or more each time (hashjoin.c, `hash_several`, 2026-12-27); scalar subqueries by several keys for all rows at once (subranges.c) | default | each day with the day before, 300,000 rows: 890 → 105 ms (sqlite3 500-970), as a scalar subquery 2450 → 320 | main |
+| join | rows per key estimated from pairs of any two rows, not of one row per stretch: rows of one key that lie side by side were hardly ever paired, and 60 per key taken for 3 (joinown.c, 2026-12-27) | default | (needed for the two above) | main |
+| window | rows sorted by numbers that stand for the keys' values (integers and reals less the least one, others by their place), several keys in a word, radix sort; partitions and equal rows told by those numbers, arguments gathered from the rows once (winkeys.c, 2026-12-27) | default | 300,000 rows: ranks and running sums 95-125 → 40-55 ms, a sum over them 170 → 65-90 (sqlite3 140-600) | main |
+| executor | rows of temporary tables (FROM subqueries, WITH, views) in chunks of 2 MB as those of a load, instead of a block each (scan.c `table_sink_row`, 2026-12-27) | default | 300,000 rows stored and summed 35 → 20-25 ms | main |
 | join | grouped joins whose other tables have one row at most per row of the large one (by rowid or a UNIQUE text) run on the large table alone, their columns as lookups whose values computed.c keeps, per version of both tables (starjoin.c, 2026-12-27) | default | 500,000 rows: sum of REALs by region 77 → 6 ms, by category and region 121 → 12, `sum(s.qty * p.price)` 81 → 7, rows without a partner 36 → 2, DISTINCT 65 → 7, ranks over the sums 88 → 8; the first such query as long as before | main |
 | join | the outermost table of a join filtered by the keys that the inner tables' own conditions leave (keyfilter.c, 2026-12-26): a term `key IN (…)` more for its scan, tested on the column's copy, also for keys that are expressions; the loops stay as they are, so rows and sums of REALs do | default | 500,000 rows joined with 125 of 5,000: 80 → 2.4 ms, by `'sku-' \|\| s.prod_id` 226 → 12 | main |
 | join | rows per key estimated from 1,024 rows chosen by a hash and kept with the column, instead of 128 at a multiplicative step, which generated data never repeats in (joinown.c, 2026-12-26) | default | a join that went by the wrong table 103 → 3 ms | main |
@@ -359,12 +364,13 @@ int8 copy up to date, which it does not use.
 memmove, positions instead of slots because scans read it in order.
 
 ## Ideas
-- executor: **window functions by columns** (2026-12-27): 230-500 ns a row now
-  (200,000 rows 45-100 ms), most of it for the values of keys and arguments,
-  taken row by row with a cache miss each, and for the rows of the result.
-  With the keys as numbers from the column copies (groupkeys.c has them), a
-  radix sort, the functions over arrays, and the result as columns for whoever
-  reads it (a filter, a sum), 20-50 ns should do.
+- executor: **window functions as columns** (2026-12-27): keys are numbers now
+  (winkeys.c: 130-180 ns a row, was 300-400), half of the rest is the rows of the
+  result. `SELECT sum(d) FROM (SELECT x - lag(x) OVER (…) AS d FROM t)` could
+  run on t itself, with the window's values as one more column by position (as
+  EX_LOOKUP is one by key), kept until t changes: 20-50 ns a row the first
+  time, 5 afterwards. The rows have to be visited in the window's order where
+  sums of REALs or rows without ORDER BY show it.
 - executor: **scalar subqueries as lookups** (2026-12-27): `(SELECT region FROM
   store WHERE id = s.store_id)` in SELECT, GROUP BY or WHERE is what starjoin.c
   makes of a join's column (EX_LOOKUP), for queries on one table, too: groups by

@@ -77,6 +77,10 @@ def queries(r, rows, customers):
     out = [
         "SELECT count(*), sum(p.w) FROM c JOIN p ON p.k = c.name WHERE c.vip = 1",
         "SELECT count(*) FROM p a JOIN p b ON b.w = a.w AND b.k < a.k",
+        f"SELECT count(*), sum(y.id) FROM o x JOIN o y ON y.cust = x.cust AND y.id > x.id AND y.amount < x.amount WHERE x.id < {b}",
+        "SELECT count(*), sum(y.amount) FROM o x JOIN o y ON y.cust = x.cust AND y.day = x.day AND y.status = x.status",
+        "SELECT count((SELECT y.amount FROM o y WHERE y.cust = x.cust AND y.day = x.day AND y.id = x.id + 1)) FROM o x",
+        f"SELECT id, rank() OVER (PARTITION BY status ORDER BY amount DESC), sum(cust) OVER (ORDER BY day, id) FROM o ORDER BY id LIMIT {a % 5 + 1}",
         "SELECT c.id, (SELECT count(*) FROM p WHERE p.k = c.name) FROM c ORDER BY c.id LIMIT 30",
         "SELECT c.id, (SELECT max(w) FROM p WHERE p.v = c.id) FROM c ORDER BY c.id LIMIT 40",
         "SELECT count(*) FROM c WHERE EXISTS (SELECT 1 FROM o WHERE o.cust = c.id AND o.amount > 50)",

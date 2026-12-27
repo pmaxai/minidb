@@ -1804,6 +1804,10 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 14:13 UTC (26 Dec) Copies of expressions' values are made at the first use, on all cores, when most rows need them (JSON filter
+  8 -> 4-7 ms the first time, 0.1 then), judged by what the other terms of WHERE leave; terms on columns are tested before
+  them wherever they stand. DISTINCT and count(DISTINCT x) from the copies (60,000 rows: 3.4 -> 0.35 ms, per group 7.6 -> 0.9),
+  groups by texts of up to 16 bytes without looking at the rows (day 1.6 -> 0.5), `(a, b) IN ((1, 'x'), …)` on the copies.
 - 13:38 UTC (26 Dec) Filters of searches, 60 ways to write them (60,000 rows x 64, all now 0.05-0.15 ms when asked again): the
   values of expressions (`json_extract(meta, '$.lang') = 'en'`, `lower(name)`, `LIKE`, `strftime`) are kept as column copies
   once they were worked out for a table's worth of rows (computed.c: 7-16 -> 0.1 ms; also sums, GROUP BY, ORDER BY … LIMIT:

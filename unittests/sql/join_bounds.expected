@@ -1,0 +1,14 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6000}
+{"ok": true, "changes": 7}
+{"ok": true, "columns": ["count(*)", "sum(b.day)"], "rows": [[38808, 1068606]]}
+{"ok": true, "columns": ["count(*)", "count(b.x)"], "rows": [[56565, 54564]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[354620]]}
+{"ok": true, "columns": ["rowid", "rowid"], "rows": [[1, 1], [1, 2], [2, 2], [2, 3], [6001, 187], [6001, 6001], [6006, 6006], [6007, 6007]]}
+{"ok": true, "columns": ["count(*)", "round(sum(a.x - b.x), 1)"], "rows": [[5903, 71.8]]}
+{"ok": true, "columns": ["count(*)", "round(sum(a.x - b.x), 1)"], "rows": [[6007, 0.0]]}
+{"ok": true, "columns": ["count(*)", "count(p)", "round(sum(p), 1)"], "rows": [[6007, 5901, 294797.0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[104]]}
+{"ok": true, "columns": ["max(r)", "sum(r)", "count(DISTINCT r)"], "rows": [[66, 183382, 66]]}
+{"ok": true, "columns": ["rowid", "dense_rank() OVER (ORDER BY day)", "lag(x) OVER (PARTITION BY cust ORDER BY day, x DESC)", "count(*) OVER (PARTITION BY tag COLLATE NOCASE)"], "rows": [[5999, 5, null, 1], [6000, 6, 16.2, 1], [6001, 4, 7.0, 7], [6002, 8, 6.0, 7], [6003, 1, null, 7], [6004, 9, 2.0, 7], [6005, 3, null, 7], [6006, 7, 1.0, 7], [6007, 2, 3.0, 7]]}
+{"ok": true, "columns": ["rowid", "sum(x) OVER (ORDER BY x DESC ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)", "percent_rank() OVER (ORDER BY tag, x)"], "rows": [[225, 85.6, 0.8333333333333334], [189, 162.8, 0.6666666666666666], [216, 221.3, 0.0], [207, 167.1, 0.16666666666666666], [234, 102.6, 0.5], [198, 48.4, 0.3333333333333333], [6003, 20.0, 1.0]]}

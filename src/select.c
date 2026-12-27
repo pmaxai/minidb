@@ -681,7 +681,9 @@ static bool subquery_again(FromItem *it, EvalCtx *ctx, Table *t) {
     for (int c = 0; c < t->ncols; c++) ts.reals = ts.reals || (t->cols[c].aff == AFF_REAL && !t->cols[c].no_aff);
     RowSink sink = {.begin = as_it_is, .row = table_sink_row, .ud = &ts, .err = ctx->err, .typed = true};
     db->rerun = it->sub;
-    return run_select(db, it->sub, &sink, ctx->err, ctx->parent);
+    const bool ok = run_select(db, it->sub, &sink, ctx->err, ctx->parent);
+    row_bulk_end(&ts.rows);
+    return ok;
 }
 
 static bool run_again(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) {

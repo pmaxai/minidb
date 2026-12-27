@@ -24,10 +24,17 @@ static bool steady(const Expr *e) {
 
 bool join_hash_usable(const Expr *own, const Expr *key) { return !own->konst && steady(own) && steady(key); }
 
-struct JoinHash {
+enum { KEYS_MOST = 6 };
+
+typedef struct HashKey {
     const Expr *own, *key;
     int coll;
-    bool nulls;             /* own IS key: NULLs are equal, too */
+    bool nulls; /* own IS key: NULLs are equal, too */
+} HashKey;
+
+struct JoinHash {
+    HashKey at[KEYS_MOST];
+    int n;
     int rounds;             /* begun without the table */
     bool built, unusable;
     size_t mask;
@@ -38,19 +45,48 @@ struct JoinHash {
 
 JoinHash *join_hash_new(Arena *a, const Expr *own, const Expr *key, int coll, bool nulls) {
     JoinHash *h = arena_alloc(a, sizeof *h);
-    h->own = own;
-    h->key = key;
-    h->coll = coll;
-    h->nulls = nulls;
+    h->at[h->n++] = (HashKey){own, key, coll, nulls};
     return h;
 }
 
+void join_hash_also(JoinHash *h, const Expr *own, const Expr *key, int coll, bool nulls) {
+    for (int i = 0; i < h->n; i++) {
+        if (h->at[i].own == own && h->at[i].key == key) return;
+    }
+    if (h->n < KEYS_MOST) h->at[h->n++] = (HashKey){own, key, coll, nulls};
+}
+
+int join_hash_keys(const JoinHash *h) { return h->n; }
+
+const Expr *join_hash_own(const JoinHash *h, int i) { return h->at[i].own; }
+
 void join_hash_ordered(JoinHash *h, const uint32_t *order) { h->order = order; }
 
-/* v's hash; false: it is equal to nothing. */
-static bool key_hash(EvalCtx *ctx, const JoinHash *h, Value v, uint64_t *x) {
-    *x = 0x9e3779b97f4a7c15u;
-    return equal_hash(ctx, h->own, h->key, v, h->coll, x) || h->nulls;
+/* x: also v's hash; false: it is equal to nothing. */
+static bool key_hash(EvalCtx *ctx, const HashKey *q, Value v, uint64_t *x) {
+    uint64_t one = 0x9e3779b97f4a7c15u;
+    if (!equal_hash(ctx, q->own, q->key, v, q->coll, &one) && !q->nulls) return false;
+    *x = (*x << 7 | *x >> 57) * 0x9e3779b97f4a7c15u ^ one;
+    return true;
+}
+
+/* The bucket of row r of level k (cols: the columns that its keys are, -1:
+ * none); UINT32_MAX: it is equal to nothing; *ok false: an error. */
+static uint32_t bucket_of(Scan *sc, int k, const JoinHash *h, const int *cols, const Row *r, bool *ok) {
+    uint64_t x = 0;
+    bool filled = false;
+    for (int i = 0; i < h->n; i++) {
+        Value v;
+        if (cols[i] >= 0) {
+            v = cols[i] == sc->sl->src[k].t->ncols ? v_int(r->rowid) : r->vals[cols[i]];
+        } else {
+            if (!filled) scan_fill(sc, k, r);
+            filled = true;
+            if (!(*ok = eval_quiet(sc->ctx, h->at[i].own, &v))) return UINT32_MAX;
+        }
+        if (!key_hash(sc->ctx, &h->at[i], v, &x)) return UINT32_MAX;
+    }
+    return (uint32_t)(x & h->mask);
 }
 
 /* Two passes over the hashes: the buckets' sizes, then their rows. */
@@ -66,27 +102,18 @@ static bool build(Scan *sc, int k, JoinHash *h) {
     uint32_t *at = arena_alloc_raw(ctx->arena, sizeof *at * (n + 1)); /* each row's bucket (UINT32_MAX: NULL, equal to nothing) */
     h->start = arena_alloc(ctx->arena, sizeof *h->start * (cap + 1));
     h->pos = arena_alloc_raw(ctx->arena, sizeof *h->pos * (n + 1));
-    const int col = h->own->kind == EX_COLUMN ? access_level_col(sc->sl, k, h->own) : -1;
+    int cols[KEYS_MOST];
+    for (int i = 0; i < h->n; i++) cols[i] = h->at[i].own->kind == EX_COLUMN ? access_level_col(sc->sl, k, h->at[i].own) : -1;
     Arena tmp; /* (texts made by conversions) */
     arena_init(&tmp, 1 << 16);
     Arena *arena = ctx->arena;
     bool ok = true;
     for (size_t i = 0; i < n && ok; i++) {
-        const Row *r = t->rows.items[i];
         if (i + 16 < n) __builtin_prefetch(t->rows.items[i + 16]);
-        Value v;
         eval_borrow(ctx, &tmp);
-        if (col >= 0) {
-            v = col == t->ncols ? v_int(r->rowid) : r->vals[col];
-        } else {
-            scan_fill(sc, k, r);
-            ok = eval_quiet(ctx, h->own, &v);
-        }
-        uint64_t x = 0;
-        const bool some = ok && key_hash(ctx, h, v, &x);
+        at[i] = bucket_of(sc, k, h, cols, t->rows.items[i], &ok);
         ctx->arena = arena;
-        at[i] = some ? (uint32_t)(x & h->mask) : UINT32_MAX;
-        if (some) h->start[at[i] + 1]++;
+        if (at[i] != UINT32_MAX) h->start[at[i] + 1]++;
         if ((i & 1023) == 1023) arena_reset(&tmp);
     }
     arena_free(&tmp);
@@ -114,11 +141,13 @@ bool join_hash_rows(Scan *sc, int k, JoinHash *h, const uint32_t **pos, size_t *
         }
         h->built = true;
     }
-    Value v;
-    uint64_t x;
+    uint64_t x = 0;
     *n = 0;
-    if (!eval_quiet(sc->ctx, h->key, &v)) return false; /* ON / WHERE reports it */
-    if (!key_hash(sc->ctx, h, v, &x)) return true;
+    for (int i = 0; i < h->n; i++) {
+        Value v;
+        if (!eval_quiet(sc->ctx, h->at[i].key, &v)) return false; /* ON / WHERE reports it */
+        if (!key_hash(sc->ctx, &h->at[i], v, &x)) return true;
+    }
     const size_t b = x & h->mask;
     *pos = h->pos + h->start[b];
     *n = h->start[b + 1] - h->start[b];

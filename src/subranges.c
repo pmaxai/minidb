@@ -4,6 +4,7 @@
  *   EXISTS (SELECT 1 FROM t b WHERE b.k = a.k AND b.x > a.x)
  *   (SELECT sum(b.n) FROM t b WHERE b.k = a.k AND b.x <= a.x)
  *   (SELECT b.n FROM t b WHERE b.k = a.k AND b.x < a.x ORDER BY b.x DESC LIMIT 1)
+ *   (SELECT b.n FROM t b WHERE b.k = a.k AND b.day = a.day - 1)
  *
  * The rows that pass the rest of WHERE are read once and sorted by x under
  * each list of keys. The rows a subquery asks for then lie together:
@@ -11,7 +12,7 @@
  * total, avg, min and max say of all up to one (or from one on) is found by
  * a binary search. An answer that could be another when SQLite reads the
  * rows in its order (a sum of reals that is not surely rounded alike, two
- * rows that are both the last) is not given: that subquery runs.
+ * rows that are both the last, or both of the keys) is not given: that subquery runs.
  *
  * Ownership: the statement arena has all but the numbers of the keys and
  * their rows' places (SubHeap, sub_groups_free). */
@@ -204,8 +205,13 @@ static bool calls_of(SubRanges *g, Expr *e) {
 
 static bool one(const Expr *e) { return e->kind == EX_LITERAL && !e->bound && e->lit.type == VT_INT && e->lit.u.i == 1; }
 
-/* ORDER BY x [DESC], … LIMIT 1: the first or the last row by x. */
+/* ORDER BY x [DESC], … LIMIT 1: the first or the last row by x. Or the only
+ * one of several keys (of one, the index on its column finds it). */
 static bool one_row(SubRanges *g, const Select *sub) {
+    if (!sub->norder && g->nkey > 1 && !g->x && !sub->distinct && (!sub->limit || one(sub->limit)) && sub_local(sub->cols[0].e) && steady(sub->cols[0].e)) {
+        g->what = ONE_ROW;
+        return true;
+    }
     if (sub->norder < 1 || sub->norder > CALLS || !sub->limit || !one(sub->limit) || sub->distinct) return false;
     if (!sub->order_ref || sub->ref_order != sub->order || !sub_local(sub->cols[0].e) || !steady(sub->cols[0].e)) return false;
     for (int i = 0; i < sub->norder; i++) {

@@ -531,6 +531,7 @@ Table *cte_recursive(Db *db, Cte *c, EvalCtx *ctx, bool lazy) {
     AnchorSink as = {.ts = {.db = db, .cte = c}};
     RowSink sink = {.begin = anchor_begin, .row = anchor_row, .ud = &as, .err = ctx->err, .typed = true};
     if (ok) ok = run_anchor(db, c, rc->first_step, &sink, ctx);
+    row_bulk_end(&as.ts.rows);
     Table *result = as.ts.t;
     if (ok) {
         rc->result = result;
