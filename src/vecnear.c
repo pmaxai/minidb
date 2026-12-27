@@ -139,7 +139,7 @@ bool scan_past_cap(Scan *sc, const Expr *where, const Expr *e) {
 bool vec_copy_pays(Table *t, int col, size_t m) {
     enum { AT_ONCE = 16384, LEAST = 1024, TIMES = 16 /* searches of all rows: they take as long as the copy */ };
     if (m >= AT_ONCE) return true;
-    if (m < LEAST) return false;
+    if (t->rows.len < LEAST) return false;
     return __atomic_add_fetch(&t->cols[col].searched, m, __ATOMIC_RELAXED) > TIMES * (uint64_t)t->rows.len;
 }
 
@@ -199,6 +199,23 @@ static bool rows_below(Db *db, Arena *a, Table *t, const DistanceCap *c, const u
     *out = pos;
     *n = o;
     return true;
+}
+
+bool near_some(EvalCtx *ctx, const Source *src, Expr *const *rest, int nrest, uint32_t *rows, size_t *n) {
+    Table *t = src->t;
+    DistanceCap c;
+    int i = 0;
+    while (i < nrest && !distance_cap(ctx, src, rest[i], &c)) i++;
+    if (i == nrest || t->stream || t->gen || t->origin || t->cols[c.col].vec_dims != (int)c.q.n) return false;
+    const ArenaMark m = arena_mark(ctx->arena);
+    uint32_t *found;
+    const char *how;
+    size_t o = 0;
+    const bool ok = rows_below(ctx->db, ctx->arena, t, &c, rows, *n, &found, &o, &how);
+    if (ok && o) memcpy(rows, found, sizeof *rows * o);
+    if (ok) *n = o;
+    arena_release(ctx->arena, m);
+    return ok;
 }
 
 enum { FEW = 1024 };

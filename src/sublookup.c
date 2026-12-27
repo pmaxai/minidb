@@ -7,10 +7,11 @@
 #include "narrow_int.h"
 #include "select_int.h"
 #include "util.h"
+#include "vecscan.h"
 
 #include <string.h>
 
-enum { TERMS = 16, KEYS = 8, CALLS = 8, SIDES = 16 };
+enum { TERMS = 16, KEYS = 8, CALLS = 8, SIDES = 16, NEAR_FROM = 8 };
 
 typedef struct SubLookup {
     bool ok;
@@ -31,6 +32,7 @@ typedef struct SubLookup {
     bool one_way;            /* there is but one index for it: the rows come in the order of SQLite's */
     struct SubLookup *side;  /* … nside of them find the rows, those of an OR (which is among rest) */
     int nside, any;          /* (any: which of rest) */
+    bool near;               /* rest has a condition on a distance between vectors */
     uint32_t *rows;          /* … these, room for so many */
     size_t room;
 } SubLookup;
@@ -200,6 +202,16 @@ static bool one_table(const EvalCtx *ctx, const Expr *e, SubLookup *l) {
     return l->t != ((const Db *)ctx->db)->changing;
 }
 
+static bool has_distance(const Expr *e) {
+    if (!e) return false;
+    if (e->kind == EX_FUNC && e->fdef && strncmp(e->fdef->name, "vec_distance", 12) == 0) return true;
+    if (has_distance(e->a) || has_distance(e->b) || has_distance(e->c)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (has_distance(e->args[i])) return true;
+    }
+    return false;
+}
+
 static SubLookup *plan(const EvalCtx *ctx, const Expr *e) {
     const Select *sub = e->sub;
     SubLookup *l = arena_alloc(eval_kept(ctx), sizeof *l);
@@ -222,6 +234,7 @@ static SubLookup *plan(const EvalCtx *ctx, const Expr *e) {
     } else if ((!unique && !order_by(l, sub, r)) || (reads(l->res) & OTHER)) {
         return l;
     }
+    for (int i = 0; i < l->nrest && !l->near; i++) l->near = has_distance(l->rest[i]);
     l->ok = true;
     return l;
 }
@@ -257,6 +270,16 @@ bool sub_one_row(const EvalCtx *ctx, const Expr *e, size_t most, SubOneRow *q) {
     return true;
 }
 
+static uint32_t *room_for(EvalCtx *ctx, SubLookup *l, size_t n) {
+    if (n > l->room) {
+        uint32_t *rows = arena_alloc_raw(eval_kept(ctx), sizeof *rows * 2 * n);
+        if (l->room) memcpy(rows, l->rows, sizeof *rows * l->room);
+        l->rows = rows;
+        l->room = 2 * n;
+    }
+    return l->rows;
+}
+
 static bool find(EvalCtx *in, SubLookup *l, const uint32_t **pos, size_t *from, size_t *n);
 
 /* … those of all sides, each once. */
@@ -267,12 +290,7 @@ static bool find_sides(EvalCtx *in, SubLookup *l, const uint32_t **pos, size_t *
         const uint32_t *at;
         size_t first, m;
         if (!find(in, &l->side[i], &at, &first, &m)) return false;
-        if (all + m > l->room) {
-            uint32_t *rows = arena_alloc_raw(eval_kept(in), sizeof *rows * 2 * (all + m));
-            if (all) memcpy(rows, l->rows, sizeof *rows * all);
-            l->rows = rows;
-            l->room = 2 * (all + m);
-        }
+        room_for(in, l, all + m);
         for (size_t j = 0; j < m; j++) l->rows[all++] = at ? at[j] : (uint32_t)(first + j);
     }
     u32_sort(l->rows, all);
@@ -360,6 +378,12 @@ int sub_lookup(EvalCtx *ctx, const Expr *e, const Value **vals, size_t *n) {
         return is == 2 ? 0 : is < 0 ? -1 : 1;
     }
     if (!find(&in, l, &pos, &from, &found)) return 0;
+    if (l->near && found >= NEAR_FROM) { /* (their distances together, and none that is too large) */
+        uint32_t *rows = room_for(ctx, l, found);
+        for (size_t j = 0; j < found && pos != rows; j++) rows[j] = pos ? pos[j] : (uint32_t)(from + j);
+        pos = rows;
+        l->near = near_some(&in, &sub->ready->sl->src[0], l->rest, l->nrest, rows, &found);
+    }
     AggState st[CALLS];
     if (l->ncall) memset(st, 0, sizeof *st * (size_t)l->ncall);
     const Row *best = NULL;

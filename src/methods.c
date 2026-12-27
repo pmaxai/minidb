@@ -4,6 +4,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdatomic.h>
 #include <string.h>
 
 #include "util.h"
@@ -59,7 +60,8 @@ static const MethodInfo methods[] = {
 };
 #define NMETHODS (sizeof methods / sizeof *methods)
 
-const char *default_method(const char *area) {
+/* (The variables are read once: searches ask in every round of a join.) */
+static const char *read_default(const char *area) {
     char env[64];
     snprintf(env, sizeof env, "MINIDB_%s", area);
     for (char *c = env; *c; c++) *c = (char)(*c >= 'a' && *c <= 'z' ? *c - 32 : *c);
@@ -70,6 +72,17 @@ const char *default_method(const char *area) {
         if (strcmp(methods[i].area, area) == 0) return methods[i].name;
     }
     return "";
+}
+
+const char *default_method(const char *area) {
+    static _Atomic(const char *) known[NMETHODS];
+    for (size_t i = 0; i < NMETHODS; i++) {
+        if (strcmp(methods[i].area, area) != 0) continue;
+        const char *v = atomic_load_explicit(&known[i], memory_order_relaxed);
+        if (!v) atomic_store_explicit(&known[i], v = read_default(area), memory_order_relaxed);
+        return v;
+    }
+    return read_default(area);
 }
 
 bool first_use_ahead(void) {

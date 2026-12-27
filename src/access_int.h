@@ -27,6 +27,7 @@ struct LevelPath {
     struct LevelPath *other;  /* LP_INDEX: the key is a constant that many rows have: from the third start on by a hash table */
     RangeLevel *range;        /* LP_RANGE: rows between two values (joinrange.h) */
     struct NearLevel *near;   /* LP_NEAR: rows near a vector (vecscan.h) */
+    struct NearLevel *close;  /* LP_INDEX, LP_HASH: … of those that it finds */
     struct SidesLevel *sides; /* LP_SIDES: rows by one side after the other of an OR (joinor.c) */
     struct MatchLevel *match; /* LP_MATCH: rows that match a text (exec_int.h; term: exactly those) */
     uint32_t mask;            /* LP_SCAN, LP_NEAR, LP_RANGE by rowids: terms on this table alone (early_own), tested on all its rows when it starts again */

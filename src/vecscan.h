@@ -22,6 +22,10 @@ const Expr *without_caps(EvalCtx *ctx, const Source *src, const Expr *w, int met
 /* A search is about to read m vectors of t's column col from the rows: is it
  * time for the int8 copy (of a smaller table: a larger one has it at once)? */
 bool vec_copy_pays(Table *t, int col, size_t m);
+/* Leaves of rows[0 .. *n) of src those near enough for one of a subquery's
+ * conditions rest, `distance < number` (vecnear.c). False: there is no such
+ * condition, or it is not known (rows are as they were). */
+bool near_some(EvalCtx *ctx, const Source *src, Expr *const *rest, int nrest, uint32_t *rows, size_t *n);
 /* One more search among all of the column's vectors: for the MANYth of a
  * statement, a correlated subquery's or a join's, they are clustered. */
 void vec_searches(Table *t, int col, int metric);

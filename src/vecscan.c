@@ -113,7 +113,7 @@ bool vec_distance_term(const Expr *e, const Source *src, int *metric, int *col, 
     else return false;
     for (int side = 0; side < 2; side++) {
         const Expr *c = e->args[side], *k = e->args[1 - side];
-        if (c->kind != EX_COLUMN || c->depth != 0 || c->col < 0 || c->col >= src->t->ncols || !k->konst) continue;
+        if (c->kind != EX_COLUMN || c->depth != 0 || c->col < 0 || c->col >= src->t->ncols || !expr_fixed(k)) continue;
         *col = c->col;
         *q = k;
         return true;

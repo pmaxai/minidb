@@ -371,7 +371,7 @@ static void hash_several(Scan *sc, int k, const Expr *where, LevelPath *p) {
     p->hash = h.hash;
 }
 
-enum { FOUND_FEW = 32 /* rows by a constant: to test an OR on them is faster than to look its sides up */ };
+enum { NEAR_FROM = 8 /* rows of an index: distances computed together */, FOUND_FEW = 32 /* rows by a constant: to test an OR on them is faster than to look its sides up */ };
 
 /* Do the sides of an OR find far fewer rows than p, an equality beside it? */
 static bool fewer(const Scan *sc, int k, const struct SidesLevel *sides, const LevelPath *p) {
@@ -421,6 +421,7 @@ void access_plan_join(Scan *sc, const Expr *where) {
             if (near) *p = (LevelPath){.kind = LP_NEAR, .near = near, .mask = early_own(sc, k)};
         }
         if (p->kind == LP_SCAN && !p->by && (p->range = range_level_find(sc, k, where)) != NULL) p->kind = LP_RANGE;
+        if (!p->by && (p->kind == LP_INDEX || p->kind == LP_HASH)) p->close = near_level_find(sc, k, where);
         const bool many = p->kind == LP_SCAN || (p->kind == LP_RANGE && range_level_one_side(p->range));
         if (many && !sl->src[k].t->gen && !sl->src[k].t->stream) p->mask = early_own(sc, k);
         p->bounds = level_bounds_find(sc, k, where, p);
@@ -599,15 +600,24 @@ static const uint32_t *all_rows(Arena *a, size_t n) {
 void access_level_start(Scan *sc, int k) {
     LevelPath *p = &sc->paths[k];
     struct LevelBounds *bounds = p->bounds;
+    struct NearLevel *close = p->close;
     level_path_rows(sc, k, p);
     const TableKey *key = sc->by_key ? sc->by_key[k] : NULL;
     const bool back = sc->backs >> (k & 31) & 1;
     p->bounds = bounds; /* (level_path_rows may have taken another way) */
+    p->close = close;
     p->cut = false;
     if (bounds) {
         const uint64_t bit = 1ull << (k & 63);
         if ((p->mode == LM_LIST || (!key && !back)) && level_bounds_apply(sc, k, bounds, p)) sc->loose &= ~bit;
         else sc->loose |= bit;
+    }
+    size_t near;
+    const uint32_t *list;
+    if (p->close && p->mode == LM_LIST && p->n >= NEAR_FROM && near_level_rows(sc, k, p->close, p->list, p->n, &list, &near)) {
+        p->cut = p->cut || near < p->n;
+        p->list = list;
+        p->n = near;
     }
     if ((!key && !back) || k == (sc->ord ? sc->ord[0] : 0)) return; /* (the outermost one: scan_covering) */
     const Table *t = sc->sl->src[k].t;

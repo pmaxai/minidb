@@ -125,10 +125,12 @@ def vectors(r, binary, nq):
             c = r.choice([0.0, 0.001, 0.05, 0.3, 0.7, 1, 2.5])
             near = r.choice(["K < %s" % c, "K <= %s" % c, "%s > K" % c, "1 - K > %s" % (1 - c), "1 / (1 + K) >= %s" % (1 / (1 + c)), "K < %s AND m.id %% 5 <> 2" % c])
             few = r.choice(["a.id < 12", "a.id < 80", "a.id % 50 = 3", "a.doc = 4"])
-            pair = r.choice(["", " AND m.id > a.id", " AND m.id <> a.id", " AND m.doc <> a.doc", " AND m.id < a.id + 1500"])
+            pair = r.choice(["", " AND m.id > a.id", " AND m.id <> a.id", " AND m.doc <> a.doc", " AND m.id < a.id + 1500", " AND m.doc = a.doc", " AND a.doc = m.doc AND m.id <> a.id", " AND m.doc = a.doc + 1"])
+            same = r.choice([" AND m.doc = a.doc", " AND a.doc = m.doc AND m.id < a.id", " AND m.doc = a.doc AND m.id % 4 <> 1"])
             side, up = r.choice([("K", ""), ("K", ""), ("K", " NULLS LAST"), ("1 - K", " DESC"), ("1 / (1 + K)", " DESC"), ("round(K, 1)", ""), ("K", " DESC")])
             lim = "LIMIT %d" % r.choice([1, 3, 10, 40]) + r.choice(["", "", " OFFSET 5"])
             what = "count(*), sum(m.id), sum(a.id * m.id), min(K)"
+            if "= a.doc" in same and nd >= 300 and r.random() < 0.3: few = "a.id > 0"
             q = r.choice([
                 "SELECT %s FROM chunks a JOIN chunks m ON %s%s WHERE %s" % (what, near, pair, few),
                 "SELECT %s FROM chunks a, chunks m WHERE %s AND %s%s" % (what, few, near, pair),
@@ -139,6 +141,12 @@ def vectors(r, binary, nq):
                 "SELECT a.id, m.id, %s FROM chunks a JOIN chunks m ON m.id > a.id WHERE %s ORDER BY %s%s, a.id, m.id %s" % (side, few, side, up, lim),
                 "SELECT a.id, m.id FROM chunks a, chunks m WHERE %s AND m.id <> a.id AND %s ORDER BY %s%s, m.id, a.id %s" % (few, near, side, up, lim),
                 "SELECT a.id, m.id, min(K) FROM chunks a JOIN chunks m ON m.id <> a.id WHERE %s GROUP BY a.id ORDER BY 1" % few,
+                "SELECT a.id, m.id, min(K) FROM chunks a JOIN chunks m ON m.id <> a.id%s WHERE %s GROUP BY a.id ORDER BY 1" % (same, few),
+                "SELECT x.aid, x.mid, x.d FROM (SELECT a.id AS aid, m.id AS mid, K AS d, %s() OVER (PARTITION BY a.id ORDER BY K%s) AS rn FROM chunks a JOIN chunks m ON m.id <> a.id%s WHERE %s) x WHERE x.rn <= %d ORDER BY 1, 3, 2" % (
+                    r.choice(["row_number", "rank"]), r.choice([", m.id", ", m.id", " DESC, m.id"]), same, few, r.choice([1, 2, 5])),
+                "SELECT count(*), sum(a.id) FROM chunks a WHERE EXISTS (SELECT 1 FROM chunks m WHERE m.id <> a.id%s AND %s)" % (same, near),
+                "SELECT a.id, (SELECT count(*) FROM chunks m WHERE %s%s), (SELECT sum(m.id) FROM chunks m WHERE %s%s) FROM chunks a WHERE %s ORDER BY 1" % (near, same, near, same, few),
+                "SELECT a.id, (SELECT m.id FROM chunks m WHERE m.id > 0%s ORDER BY K, m.id LIMIT 1) FROM chunks a WHERE %s ORDER BY 1" % (same, few),
                 "SELECT a.id, a.doc, max(1 - K), count(*) OVER () FROM chunks a, chunks m WHERE %s AND m.id %% 5 <> 1 GROUP BY a.id, a.doc HAVING max(1 - K) > 0.3 ORDER BY 1" % few,
                 "SELECT a.id, m.doc, min(K) FROM chunks a LEFT JOIN chunks m ON m.id > a.id WHERE %s GROUP BY a.id ORDER BY 1" % few,
                 "SELECT a.doc, max(1 / (1 + K)) FROM chunks a JOIN chunks m ON m.doc = a.doc WHERE %s GROUP BY a.doc, a.id ORDER BY 1, 2" % few,

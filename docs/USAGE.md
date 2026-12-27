@@ -550,8 +550,9 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   (SELECT a.id, b.title, row_number() OVER (PARTITION BY a.id ORDER BY
   vec_distance_cosine(a.emb, b.emb)) AS rn FROM chunks a JOIN chunks b ON b.id
   <> a.id) WHERE rn <= 3`) are found by a search per row, not from the
-  distances of all pairs: `PARTITION BY` has the id of the one table, and no
-  condition but `<>` ties it to the other. So is the nearest one by a group:
+  distances of all pairs: `PARTITION BY` has the id of the one table, and
+  what ties it to the other is `<>` or an equality with an indexed column (`b.topic
+  = a.topic`: the nearest of the same topic). So is the nearest one by a group:
   `SELECT a.id, b.id, min(vec_distance_cosine(a.emb, b.emb)) FROM chunks a
   JOIN chunks b ON b.id <> a.id GROUP BY a.id`.
 - `WHERE (a.x = b.y AND …) OR (a.x = b.y AND …)`, a join written in every side

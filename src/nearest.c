@@ -3,10 +3,12 @@
  * vec_distance_cosine(c.v, q.v)) AS rn FROM queries q, chunks c … WHERE rn
  * <= 5. For each row of q the best of c are found as by ORDER BY distance
  * LIMIT 5 (vector index, int8 copy; jointopk.c), not from the distances of
- * all pairs. Only if a partition is one row of q, and no condition ties the
- * two tables together (but c.id <> q.id): then no other row of c can be among
- * the first. */
+ * all pairs. Only if a partition is one row of q, and the conditions that tie
+ * the two tables together are c.id <> q.id (then no other row of c can be
+ * among the first), or an equality with an indexed column of c, c.topic =
+ * q.topic: that is a condition of each search. */
 #include "cold.h"
+#include "colindex.h"
 #include "exec_int.h"
 #include "select_int.h"
 
@@ -18,11 +20,12 @@ typedef struct Side {
     SourceList list;
     EvalCtx ctx;
     Scan sc;
-    const Expr *own; /* its conditions, as a query of it alone has them */
+    const Expr *own; /* its conditions, as a query of it alone has them, */
+    const Expr *now; /* … and those of the current search */
     const FromItem *item;
 } Side;
 
-enum { MOST_OUT = 4 };
+enum { MOST_OUT = 4, MOST_TIES = 4 };
 
 struct Nearest {
     EvalCtx *ctx;   /* the query's; its row is */
@@ -38,6 +41,8 @@ struct Nearest {
     ArenaMark empty;
     const Expr *out[MOST_OUT]; /* conditions on both, */
     int nout;                  /* so many */
+    const Expr *tie[MOST_TIES]; /* … equalities that each search takes along */
+    int ntie;
     bool on;        /* near has rows for the current one of `of` */
 };
 
@@ -70,18 +75,54 @@ static bool leaves_one_out(const SourceList *sl, int b, const Expr *w) {
     return c >= 0 && (c == sl->src[b].t->ncols || c == sl->src[b].t->ipk) && access_level_col(sl, 1 - b, x >= 0 ? w->b : w->a) >= 0;
 }
 
-/* Each condition reads one of the tables, but for some, at most MOST_OUT,
- * that leave one row out: into out. Their number, or -1. */
-static int apart(const Scan *sc, int b, const Expr **out) {
+static bool numbers(int aff) { return aff == AFF_INTEGER || aff == AFF_REAL || aff == AFF_NUMERIC; }
+
+/* `c.topic = q.topic`, columns compared as they are, and an index on c's
+ * finds its rows: which argument is c's, or -1. */
+static int tie_side(const SourceList *sl, int b, const Expr *w) {
+    if (w->kind != EX_BINARY || w->op != OP_EQ || w->rown || w->coll || w->a->kind != EX_COLUMN || w->b->kind != EX_COLUMN || w->a->depth || w->b->depth) return -1;
+    const int side = access_level_col(sl, b, w->a) >= 0 ? 0 : 1;
+    const Table *t = sl->src[b].t;
+    const int c = access_level_col(sl, b, side ? w->b : w->a);
+    if (c < 0 || c >= t->ncols || c == t->ipk || access_level_col(sl, 1 - b, side ? w->a : w->b) < 0) return -1;
+    if (w->a->aff != w->b->aff && !(numbers(w->a->aff) && numbers(w->b->aff))) return -1;
+    return colidx_of(t, c) ? side : -1;
+}
+
+/* Each condition reads one of the tables, but for some that leave one row out
+ * (x->out) and equalities (x->tie), or false. */
+static bool apart(const Scan *sc, int b, struct Nearest *x) {
     const Expr *w;
-    int from, n = 0;
-    if (!sc->terms) return -1;
+    int from;
+    if (!sc->terms) return false;
     for (int i = 0; access_term(sc, i, &w, &from); i++) {
         if (!w->konst && (access_local_to(sc->sl, 0, w) || access_local_to(sc->sl, 1, w))) continue;
-        if (w->konst || n == MOST_OUT || !leaves_one_out(sc->sl, b, w)) return -1;
-        out[n++] = w;
+        if (!w->konst && x->nout < MOST_OUT && leaves_one_out(sc->sl, b, w)) x->out[x->nout++] = w;
+        else if (!w->konst && x->ntie < MOST_TIES && tie_side(sc->sl, b, w) >= 0) x->tie[x->ntie++] = w;
+        else return false;
     }
-    return n;
+    return true;
+}
+
+/* near's own conditions and, for the current row of `of`, the ties. False:
+ * one is NULL, which equals nothing. */
+static bool own_now(struct Nearest *x, const Expr **own) {
+    *own = x->near.own;
+    for (int i = 0; i < x->ntie; i++) {
+        const int side = tie_side(x->sl, x->b, x->tie[i]);
+        const Value v = x->wide[(side ? x->tie[i]->a : x->tie[i]->b)->col];
+        if (v.type == VT_NULL) return false;
+        Expr *eq = access_rebased(&x->a, x->tie[i], &x->sl->src[x->b]), *at = side ? eq->a : eq->b;
+        *at = (Expr){.kind = EX_LITERAL, .off = at->off, .lit = v, .konst = true};
+        if (!*own) {
+            *own = eq;
+            continue;
+        }
+        Expr *and = arena_alloc(&x->a, sizeof *and);
+        *and = (Expr){.kind = EX_BINARY, .op = OP_AND, .a = (Expr *)*own, .b = eq, .off = eq->off, .bound = true};
+        *own = and;
+    }
+    return true;
 }
 
 /* PARTITION BY's terms make each row of source k a partition: they read no
@@ -101,7 +142,7 @@ static void side_init(Side *x, Scan *sc, int k) {
     x->src.base = 0;
     x->list = (SourceList){.src = &x->src, .n = 1, .width = x->src.t->ncols + 1};
     x->ctx = *sc->ctx;
-    x->own = access_own_terms(sc, k);
+    x->now = x->own = access_own_terms(sc, k);
     x->item = &sc->items[k];
 }
 
@@ -124,8 +165,7 @@ struct Nearest *nearest_begin(Select *s, const SourceList *sl, EvalCtx *ctx, con
         if (sc.rj || sc.fills[1]) return NULL;
         access_terms(&sc, s->where);
         struct Nearest *x = arena_alloc(ctx->arena, sizeof *x);
-        x->nout = apart(&sc, b, x->out);
-        if (x->nout < 0) return NULL;
+        if (!apart(&sc, b, x)) return NULL;
         x->ctx = ctx;
         x->wide = arena_alloc(ctx->arena, sizeof(Value) * (size_t)(sl->width + 1));
         side_init(&x->of, &sc, 1 - b);
@@ -161,7 +201,7 @@ static void put(struct Nearest *x, int which, const Side *from) {
 static bool side_next(Side *x, bool *ok) {
     while (scan_next(&x->sc, ok)) {
         bool keep = true;
-        if (!x->sc.exact) *ok = where_ok(&x->ctx, (Expr *)x->own, &keep);
+        if (!x->sc.exact) *ok = where_ok(&x->ctx, (Expr *)x->now, &keep);
         if (!*ok || keep) return *ok;
     }
     return false;
@@ -186,13 +226,15 @@ bool nearest_next(struct Nearest *x, bool *ok) {
         x->j.e = distance_from(x->sl, x->b, x->e, x->side, x->wide[x->e->args[x->side]->col], &x->a);
         x->j.order.e = (Expr *)x->j.e;
         bool all;
+        const Expr *own;
+        x->on = own_now(x, &own);
         scan_init(&near->sc, &near->list, near->item, &near->ctx);
-        if (!join_topk_best(&x->j, &near->sc, near->own, &all) && !near->sc.failed) {
+        if (x->on && !join_topk_best(&x->j, &near->sc, own, &all) && !near->sc.failed) {
             scan_init(&near->sc, &near->list, near->item, &near->ctx);
-            scan_narrow(&near->sc, near->own);
+            scan_narrow(&near->sc, own);
         }
+        near->now = own;
         db->plan = plan;
-        x->on = true;
     }
 }
 

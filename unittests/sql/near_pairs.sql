@@ -24,3 +24,18 @@ SELECT sum(b * id), round(sum(d), 6) FROM (SELECT a.id, b.id AS b, min(vec_dista
 SELECT sum(b * id), round(sum(d), 6) FROM (SELECT a.id, b.id AS b, min(max(vec_distance_cosine(a.v, b.v), vec_distance_cosine(a.v, b.v))) AS d FROM p a JOIN p b ON b.id <> a.id WHERE a.id < 60 GROUP BY a.id);
 SELECT count(*), round(sum(m), 6) FROM (SELECT max(1 - vec_distance_cosine(a.v, b.v)) AS m FROM p a JOIN p b ON b.g = a.g AND b.id <> a.id WHERE a.id < 60 GROUP BY a.id);
 SELECT count(*), sum(n) FROM (SELECT count(*) AS n FROM p a JOIN p b ON b.g = a.g WHERE a.id < 20 GROUP BY a.id);
+-- … among the rows of the same group, which an index finds
+CREATE INDEX p_g ON p (g);
+INSERT INTO p VALUES (3002, NULL, '[1,2,3,4]'), (3003, 99, '[1,2,3,4]');
+SELECT sum(b * id), round(sum(d), 6) FROM (SELECT a.id, b.id AS b, min(vec_distance_cosine(a.v, b.v)) AS d FROM p a JOIN p b ON b.g = a.g AND b.id <> a.id WHERE a.id > 2550 AND b.id < 3000 GROUP BY a.id);
+SELECT sum(b * id), round(sum(d), 6) FROM (SELECT a.id, b.id AS b, min(max(vec_distance_cosine(a.v, b.v), vec_distance_cosine(a.v, b.v))) AS d FROM p a JOIN p b ON b.g = a.g AND b.id <> a.id WHERE a.id > 2550 AND b.id < 3000 GROUP BY a.id);
+SELECT count(*), sum(x * y), sum(k) FROM (SELECT a.id AS x, b.id AS y, row_number() OVER (PARTITION BY a.id ORDER BY vec_distance_l2(b.v, a.v), b.id) AS k FROM p a JOIN p b ON a.g = b.g AND b.id <> a.id WHERE a.id > 2550) WHERE k <= 3;
+SELECT count(*), sum(x * y), sum(k) FROM (SELECT a.id AS x, b.id AS y, row_number() OVER (PARTITION BY a.id ORDER BY max(vec_distance_l2(b.v, a.v), vec_distance_l2(b.v, a.v)), b.id) AS k FROM p a JOIN p b ON a.g = b.g AND b.id <> a.id WHERE a.id > 2550) WHERE k <= 3;
+SELECT count(*), sum(a.id * b.id) FROM p a JOIN p b ON a.g = b.g AND a.id < b.id WHERE vec_distance_cosine(a.v, b.v) < 0.01;
+SELECT count(*), sum(a.id * b.id) FROM p a JOIN p b ON a.g = b.g AND a.id < b.id WHERE max(vec_distance_cosine(a.v, b.v), vec_distance_cosine(a.v, b.v)) < 0.01;
+SELECT count(*), sum(a.id) FROM p a WHERE EXISTS (SELECT 1 FROM p b WHERE b.g = a.g AND b.id < a.id AND vec_distance_cosine(a.v, b.v) < 0.003);
+SELECT count(*), sum(a.id) FROM p a WHERE EXISTS (SELECT 1 FROM p b WHERE b.g = a.g AND b.id < a.id AND max(vec_distance_cosine(a.v, b.v), vec_distance_cosine(a.v, b.v)) < 0.003);
+SELECT sum((SELECT count(*) FROM p b WHERE b.g = a.g AND vec_distance_l2(a.v, b.v) <= 20) * a.id) FROM p a;
+SELECT sum((SELECT count(*) FROM p b WHERE b.g = a.g AND max(vec_distance_l2(a.v, b.v), vec_distance_l2(a.v, b.v)) <= 20) * a.id) FROM p a;
+SELECT a.id, b.id FROM p a JOIN p b ON a.g = b.g AND a.id < b.id ORDER BY vec_distance_cosine(a.v, b.v) NULLS LAST, a.id, b.id LIMIT 4;
+SELECT a.id, b.id FROM p a JOIN p b ON a.g = b.g AND a.id < b.id ORDER BY max(vec_distance_cosine(a.v, b.v), vec_distance_cosine(a.v, b.v)) NULLS LAST, a.id, b.id LIMIT 4;

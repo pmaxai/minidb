@@ -18,3 +18,17 @@
 {"ok": true, "columns": ["sum(b * id)", "round(sum(d), 6)"], "rows": [[1398742, 0.128368]]}
 {"ok": true, "columns": ["count(*)", "round(sum(m), 6)"], "rows": [[59, 58.654884]]}
 {"ok": true, "columns": ["count(*)", "sum(n)"], "rows": [[19, 7064]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["sum(b * id)", "round(sum(d), 6)"], "rows": [[214083347, 0.33838]]}
+{"ok": true, "columns": ["sum(b * id)", "round(sum(d), 6)"], "rows": [[214083347, 0.33838]]}
+{"ok": true, "columns": ["count(*)", "sum(x * y)", "sum(k)"], "rows": [[156, 745063409, 312]]}
+{"ok": true, "columns": ["count(*)", "sum(x * y)", "sum(k)"], "rows": [[156, 745063409, 312]]}
+{"ok": true, "columns": ["count(*)", "sum(a.id * b.id)"], "rows": [[3021, 5249041632]]}
+{"ok": true, "columns": ["count(*)", "sum(a.id * b.id)"], "rows": [[3021, 5249041632]]}
+{"ok": true, "columns": ["count(*)", "sum(a.id)"], "rows": [[609, 967650]]}
+{"ok": true, "columns": ["count(*)", "sum(a.id)"], "rows": [[609, 967650]]}
+{"ok": true, "columns": ["sum((SELECT count(*) FROM p b WHERE b.g = a.g AND vec_distance_l2(a.v, b.v) <= 20) * a.id)"], "rows": [[37743981]]}
+{"ok": true, "columns": ["sum((SELECT count(*) FROM p b WHERE b.g = a.g AND max(vec_distance_l2(a.v, b.v), vec_distance_l2(a.v, b.v)) <= 20) * a.id)"], "rows": [[37743981]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[844, 1817], [1396, 1571], [54, 852], [367, 1165]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[844, 1817], [1396, 1571], [54, 852], [367, 1165]]}
