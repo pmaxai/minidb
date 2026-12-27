@@ -32,6 +32,8 @@ typedef struct TreeList {
     int nreal;
     const double *reals;    /* ascending */
     const TextKey *texts;   /* ascending */
+    const uint64_t *hashed[2]; /* more than a few texts: a bit for each text's hash_bits bits of hash, by a, or by a and b (columns that have both); NULL: none */
+    int hash_bits;
     bool null;              /* a NULL is among them: no other value is known to be none of them */
     bool none;              /* there are no values at all */
 } TreeList;
@@ -120,6 +122,23 @@ static bool whole_number(Value v, int64_t *i) {
     return *i = (int64_t)v.u.r, true;
 }
 
+static inline uint64_t key_hash_bits(uint64_t a, uint64_t b, int bits) { return ((a ^ (b * 0xC2B2AE3D27D4EB4FULL)) * 0x9E3779B97F4A7C15ULL) >> (64 - bits); }
+
+/* Most texts of a column are in no long list, and one bit says so. */
+static void hash_texts(TreeList *l, Arena *a) {
+    if (l->ntext <= LIST_FEW) return;
+    l->hash_bits = 12;
+    while (l->hash_bits < 24 && ((size_t)1 << l->hash_bits) < (size_t)l->ntext * 16) l->hash_bits++;
+    for (int both = 0; both < 2; both++) {
+        uint64_t *bits = arena_alloc(a, (size_t)8 << (l->hash_bits - 6));
+        for (int i = 0; i < l->ntext; i++) {
+            const uint64_t at = key_hash_bits(l->texts[i].a, both ? l->texts[i].b : 0, l->hash_bits);
+            bits[at / 64] |= 1ull << (at % 64);
+        }
+        l->hashed[both] = bits;
+    }
+}
+
 static const TreeNode *list_term(Build *b, const Expr *w) {
     EvalCtx *ctx = b->ctx;
     Arena *a = ctx->arena;
@@ -159,6 +178,7 @@ static const TreeNode *list_term(Build *b, const Expr *w) {
     l->ints = ints;
     l->reals = reals;
     l->texts = texts;
+    hash_texts(l, a);
     const uint64_t span = l->nint ? (uint64_t)ints[l->nint - 1] - (uint64_t)ints[0] : 0;
     if (l->nint > LIST_FEW && span < BITS_MOST && span < (uint64_t)l->nint * 4096) {
         uint64_t *bits = arena_alloc(a, (size_t)(span / 64 + 1) * 8);
@@ -391,6 +411,10 @@ static int list_at(const TreeNode *n, const ColCache *c, size_t i) {
     if (k == 4) {
         const TextKey x = {.a = (uint64_t)c->iv[i], .b = c->i2 ? (uint64_t)c->i2[i] : 0, .h = c->i2 ? c->th[i] : 0};
         int lo = 0, hi = l->ntext;
+        if (l->hash_bits) {
+            const uint64_t at = key_hash_bits(x.a, x.b, l->hash_bits);
+            if (!(l->hashed[c->i2 != NULL][at / 64] >> (at % 64) & 1)) return l->null ? ROW_NULL : 0;
+        }
         while (lo < hi) {
             const int mid = (lo + hi) / 2;
             if (by_key(&l->texts[mid], &x) < 0) lo = mid + 1;

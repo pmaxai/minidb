@@ -39,6 +39,7 @@ typedef struct Column {
     char *gen_fp;      /* weights fingerprint when the column was made (else NULL) */
     int coll;          /* COLLATE of the column (Collation) */
     char strict;       /* STRICT table: 'i' INT/INTEGER, 'r' REAL, 't' TEXT, 'b' BLOB, 'a' ANY; 0 not strict */
+    uint64_t alike;    /* what a sample said of its equal values (joinown.c own_per_key; 0: not asked yet) */
 } Column;
 
 /* PRIMARY KEY / UNIQUE: no two rows with equal, non-NULL values in all of

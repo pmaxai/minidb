@@ -1,0 +1,26 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 500}
+{"ok": true, "changes": 30}
+{"ok": true, "changes": 12000}
+{"ok": true, "columns": ["count(*)", "sum(s.amount)"], "rows": [[523, 37324.142857142855]]}
+{"ok": true, "columns": ["count(*)", "sum(s.amount)"], "rows": [[500, 36642.857142857145]]}
+{"ok": true, "columns": ["count(*)", "sum(s.amount)"], "rows": [[1092, 78262.71428571429]]}
+{"ok": true, "columns": ["id", "sku", "region"], "rows": [[48, "sku-62", "r1"], [108, "sku-2", "r1"], [198, "sku-462", "r1"], [258, "sku-402", "r1"], [318, "sku-342", "r1"], [378, "sku-282", "r1"], [438, "sku-222", "r1"]]}
+{"ok": true, "columns": ["id", "amount"], "rows": [[5999, 142.71428571428572], [6999, 142.71428571428572], [1997, 142.42857142857142], [2997, 142.42857142857142], [4994, 142.0]]}
+{"ok": true, "columns": ["id", "amount"], "rows": [[6997, 142.42857142857142], [7997, 142.42857142857142], [8997, 142.42857142857142], [9997, 142.42857142857142], [10997, 142.42857142857142]]}
+{"ok": true, "columns": ["region", "count(*)", "sum(s.amount)", "group_concat(s.id)"], "rows": [["r0", 15, 955.0, "229,1429,1879,3079,3529,4729,5179,6379,6829,8029,8479,9679,10129,11329,11779"], ["r2", 15, 1133.5714285714287, "329,779,1979,2429,3629,4079,5279,5729,6929,7379,8579,9029,10229,10679,11879"], ["r4", 14, 1108.0, "879,1329,2529,2979,4179,4629,5829,6279,7479,7929,9129,9579,10779,11229"]]}
+{"ok": true, "columns": ["count(*)", "sum(p.price)"], "rows": [[12000, 26870.5]]}
+{"ok": true, "columns": ["count(*)", "sum(s.amount)"], "rows": [[2000, 142857.14285714287]]}
+{"ok": true, "columns": ["count(*)", "sum(s.amount)"], "rows": [[110, 7762.285714285715]]}
+{"ok": true, "columns": ["count(*)", "sum(s.amount)"], "rows": [[0, null]]}
+{"ok": true, "columns": ["count(*)", "sum(s.amount)"], "rows": [[544, 38877.0]]}
+{"ok": true, "columns": ["id"], "rows": [[11971], [11951], [11911], [11891], [11851]]}
+{"ok": true, "columns": ["(SELECT count(*) FROM sales s JOIN prod p ON p.id = s.prod WHERE p.cat = 'cat' || t.id AND s.store = t.id)"], "rows": [[0], [0], [0], [0], [0]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6000}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["a", "count(*)", "count(q.id)"], "rows": [[1, 666, 666], [2, 666, 666]]}
+{"ok": true, "columns": ["a", "count(*)", "count(r.id)"], "rows": [[0, 1332, 1332], [1, 1332, 1332], [2, 1332, 1332], [3, 1332, 1332], [4, 1332, 1332], [5, 1332, 1332], [6, 1332, 1332], [7, 1330, 1330], [8, 1330, 1330]]}

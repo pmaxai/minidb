@@ -16,6 +16,7 @@
 #include "colindex.h"
 #include "exec_int.h"
 #include "hashjoin.h"
+#include "inset.h"
 #include "vecscan.h"
 
 #include <math.h>
@@ -25,7 +26,7 @@
 #define OWN_ROWS 4096
 #endif
 
-enum { TABLES = 6, WAYS = 24, SAMPLE = 128, PAIRS = 128, SIZE_CACHED = 16384, FEW = 2000, COPIED = 2048 /* scan_cc.c */ };
+enum { TABLES = 6, WAYS = 24, SAMPLE = 128, PAIRS = 128, SMALL_TABLE = 8192, LARGE_SAMPLE = 1024, SIZE_CACHED = 16384, FEW = 2000, COPIED = 2048 /* scan_cc.c */ };
 
 /* ---- does the order show? ---- */
 
@@ -123,11 +124,12 @@ bool own_order_free(const Scan *sc) {
 
 /* ---- sizes ---- */
 
-/* The i-th of `tries` rows of n: spread over all, but not evenly, or the
- * values of generated rows would come up again and again. */
+/* The i-th of `tries` rows of n: one out of each stretch, by chance. (Evenly
+ * spread ones have the values of generated rows again and again, or, as i
+ * times a constant, never twice.) */
 static size_t sampled(size_t i, size_t tries, size_t n) {
     const size_t at = (size_t)((double)i * (double)n / (double)tries), step = n / tries;
-    return step > 1 ? at + (size_t)(((uint32_t)i * 2654435761u) >> 8) % step : at;
+    return step > 1 ? at + (size_t)mix64(i + 1) % step : at;
 }
 
 /* (a term that is NULL ends it: the next ones may have subqueries) */
@@ -185,6 +187,37 @@ double own_passing(const Scan *sc, const Table *t, const Expr *own) {
 
 double own_share(Scan *sc, int s) { return sc->fills[s] ? 1 : own_passing(sc, sc->sl->src[s].t, access_own_terms(sc, s)); }
 
+/* The share of pairs of rows with equal values in column c, from a sample
+ * large enough to tell a thousand rows per key from one, and kept with the
+ * column (any thread) until the table has twice or half as many rows. */
+static double equal_pairs(const Table *t, int c) {
+    typedef struct Kept {
+        float rows, share;
+    } Kept;
+    const size_t n = t->rows.len;
+    Kept k;
+    uint64_t bits = __atomic_load_n(&t->cols[c].alike, __ATOMIC_RELAXED);
+    memcpy(&k, &bits, sizeof k);
+    if (bits && (double)n < 2.0 * (double)k.rows && (double)n > 0.5 * (double)k.rows) return (double)k.share;
+    int64_t *h = xmalloc(sizeof *h * LARGE_SAMPLE);
+    size_t m = 0, pairs = 0;
+    for (size_t i = 0; i < LARGE_SAMPLE; i++) {
+        const Value v = t->rows.items[sampled(i, LARGE_SAMPLE, n)]->vals[c];
+        if (v.type != VT_NULL) h[m++] = (int64_t)value_hash(v);
+    }
+    ints_sort(h, m);
+    for (size_t i = 1, run = 1; i <= m; i++, run++) {
+        if (i < m && h[i] == h[i - 1]) continue;
+        pairs += run * (run - 1) / 2;
+        run = 0;
+    }
+    free(h);
+    k = (Kept){(float)n, (float)((double)pairs * 2 / ((double)LARGE_SAMPLE * (LARGE_SAMPLE - 1)))};
+    memcpy(&bits, &k, sizeof k);
+    __atomic_store_n(&t->cols[c].alike, bits, __ATOMIC_RELAXED);
+    return (double)k.share;
+}
+
 double own_per_key(const Table *t, int c, Arena *a) {
     const size_t n = t->rows.len;
     if (c == t->ncols || c == t->ipk || !n) return 1;
@@ -206,6 +239,10 @@ double own_per_key(const Table *t, int c, Arena *a) {
         return tried ? tried / sum : 1;
     }
     /* the fewer values there are, the more pairs of a sample are equal */
+    if (n > SMALL_TABLE) {
+        const double same = (double)n * equal_pairs(t, c);
+        return same > 1 ? same : 1;
+    }
     Value v[PAIRS];
     int64_t whole[PAIRS];
     const size_t tries = n < PAIRS ? n : PAIRS;

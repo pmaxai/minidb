@@ -326,15 +326,32 @@ void access_plan_outer(Scan *sc) {
     const Source *s = &sc->sl->src[k];
     const Table *t = s->t;
     sc->outer = NULL;
+    sc->keyed = NULL;
     sc->by_outer = 0;
     if (!sc->terms || sc->rj || s->lateral || t->stream || t->gen || t->rows.len < 2) return;
     const bool big = t->rows.len >= BIG_ROWS && colcache_on();
     Expr *own = outer_terms(sc, k, big, false, NULL);
     if (big && in_sets(sc, k) && (!own || own_passing(sc, t, own) * (double)t->rows.len > FEW)) own = outer_terms(sc, k, big, true, own);
-    if (!own) return;
     Scan *o = access_alone(sc, k);
     o->may_stop = sc->may_stop;
-    scan_narrow(o, own);
+    if (own) scan_narrow(o, own);
+    if (!o->narrowed && !o->failed && big) {
+        Expr *keys = key_filters(sc, k, own);
+        Scan *f = keys ? access_alone(sc, k) : NULL;
+        if (f) {
+            f->may_stop = sc->may_stop;
+            scan_narrow(f, and_also(sc->ctx->arena, own, keys));
+            if (f->ix) scan_by_rowid(f); /* (as if all had been read) */
+            if (!f->narrowed) scan_cc_now(f, t);
+            if (!f->failed && (f->narrowed || scan_cc_any(f))) {
+                sc->outer = f;
+                sc->own = own;
+                sc->keyed = keys;
+                return;
+            }
+        }
+    }
+    if (!own) return;
     if (!o->narrowed) scan_cc_now(o, t);
     if (o->failed) sc->failed = true;
     else if (o->narrowed || scan_cc_any(o)) sc->outer = o;

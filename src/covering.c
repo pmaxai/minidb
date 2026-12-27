@@ -83,8 +83,7 @@ const uint32_t *key_order(Arena *a, const Table *t, const TableKey *k) {
     return pos;
 }
 
-/* The rows found by an index in the order of the table. */
-static void scan_by_rowid(Scan *sc) {
+void scan_by_rowid(Scan *sc) {
     uint32_t *pos = arena_alloc_raw(sc->ctx->arena, sizeof *pos * (sc->ix_n + 1));
     memcpy(pos, sc->ix, sizeof *pos * sc->ix_n);
     u32_sort(pos, sc->ix_n);

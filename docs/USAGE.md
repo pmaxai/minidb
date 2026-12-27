@@ -673,7 +673,8 @@ the sides of an `OR`,
 for `IN` lists and for `IN (SELECT …)` of a subquery that does not read
 the outer row, whose own lines follow), `LEFT-JOIN SEARCH …`, `SEARCH t USING FTS5 POSTINGS
 (MATCH)`, `TOP k BY rank FROM THE POSTINGS`, `VECTOR TOP k BY …`,
-`SEMI-JOIN FILTER ON t`, `USE TEMP B-TREE FOR ORDER BY` / `DISTINCT` and
+`SEMI-JOIN FILTER ON t`, `FILTER t BY THE KEYS OF u` (the rows of `u` are
+read first, then those of `t` that have a partner among them), `USE TEMP B-TREE FOR ORDER BY` / `DISTINCT` and
 `USE HASH TABLE FOR GROUP BY`. Queries without a table list nothing.
 
 ### More SQL (stage 13)

@@ -620,6 +620,7 @@ typedef struct Scan {
     bool early_first;         /* … early_row has: terms on the outermost table alone, tested before its row is copied */
     bool early_more;          /* … some may still become early (early_look) */
     uint64_t unsure;    /* … levels whose lookup could not be used in the current round */
+    const Expr *keyed; /* joins: the key filters of outer (keyfilter.c), as a scan of the outermost table alone reads them */
     const Expr *derived; /* joins: terms on constants that follow from the query's (access_derive) */
     const Expr *own;    /* … outer's WHERE */
     Table **past;       /* joins: … per level that is a function run again and again: a table that holds the rows it had */
@@ -735,6 +736,8 @@ void scan_narrow(Scan *sc, const Expr *where);
 int64_t scan_skip(Scan *sc, int64_t n);
 /* The rows a narrowed one-table scan found, in the order of index k. */
 void scan_by_key(Scan *sc, const TableKey *k);
+/* The rows found by an index in the order of the table. */
+void scan_by_rowid(Scan *sc);
 /* … and n row positions of t. */
 void rows_by_key(const Table *t, const TableKey *k, uint32_t *pos, size_t n);
 bool rows_in_key_order(const Table *t, const TableKey *k, const uint32_t *pos, size_t n);
@@ -1093,6 +1096,10 @@ void access_derive(Scan *sc);
  * may find its rows as in a query of one table (rowids, indexes, column
  * copies): Scan.outer. */
 void access_plan_outer(Scan *sc);
+/* keyfilter.c: terms `key IN (…)` for a scan of source s alone, the outermost
+ * table of which own leaves many rows: the keys of the inner tables' rows that
+ * pass their own conditions, where they are few. NULL: none. */
+Expr *key_filters(Scan *sc, int s, const Expr *own);
 Scan *access_alone(Scan *sc, int k);
 /* Whether join level k has no lookup path (it scans its table). */
 bool access_level_scans(const Scan *sc, int k);

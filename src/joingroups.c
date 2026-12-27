@@ -241,7 +241,8 @@ struct JoinGroups *join_groups_begin(Scan *sc, Select *s, Expr *const *calls, co
     memcpy(s->from, j->from, sizeof *s->from * (size_t)sl->n);
     for (int i = 0; i < sl->n; i++) {
         s->from[i].on = on[i];
-        if (s->from[i].join == JOIN_LEFT && !sc->fills[i]) s->from[i].join = JOIN_INNER; /* (by a condition that may be gone from WHERE now) */
+        const JoinKind was = s->from[i].join; /* (a condition that makes it another one may be gone from WHERE now) */
+        if (was == JOIN_LEFT || was == JOIN_RIGHT || was == JOIN_FULL) s->from[i].join = sc->fills[i] ? JOIN_LEFT : JOIN_INNER;
     }
     return j;
 }

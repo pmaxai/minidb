@@ -19,7 +19,7 @@ uint64_t mix64(uint64_t h) {
     return h ^ (h >> 33);
 }
 
-static uint64_t value_hash(Value v) {
+uint64_t value_hash(Value v) {
     if (v.type == VT_REAL && v.u.r >= -9223372036854775808.0 && v.u.r < 9223372036854775808.0 &&
         (double)(int64_t)v.u.r == v.u.r) {
         v = v_int((int64_t)v.u.r);

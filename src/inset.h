@@ -23,6 +23,8 @@ static inline int in_affinity(int fa, int fb) {
 }
 
 uint64_t mix64(uint64_t h);
+/* The same for equal values (1 and 1.0), compared as they are; NULL: 0. */
+uint64_t value_hash(Value v);
 void in_set_build(EvalCtx *ctx, struct InCache *c, const Expr *left, const Expr *col, const Value *vals, size_t n, int coll);
 /* 1 found, 0 not (NULL if the set holds a NULL); a is not NULL. */
 Value in_set_probe(EvalCtx *ctx, const struct InCache *c, const Expr *left, const Expr *col, Value a, int coll);

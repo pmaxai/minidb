@@ -151,7 +151,13 @@ static bool find_first(Scan *sc, int k, const Expr *e, bool desc, int64_t take, 
     Arena *a = sc->ctx->arena;
     const size_t few = (size_t)take * 4;
     Scan *o = access_alone(sc, k);
-    *f = (First){.o = o, .own = access_own_terms(sc, k), .e = access_rebased(a, e, &sc->sl->src[k]), .take = (size_t)take, .most = few + 1024};
+    const Expr *own = access_own_terms(sc, k);
+    if (sc->keyed && k == (sc->ord ? sc->ord[0] : 0)) { /* (those that find no partner do not lead) */
+        Expr *both = arena_alloc(a, sizeof *both);
+        *both = (Expr){.kind = EX_BINARY, .op = OP_AND, .a = (Expr *)own, .b = (Expr *)sc->keyed};
+        own = own ? both : sc->keyed;
+    }
+    *f = (First){.o = o, .own = own, .e = access_rebased(a, e, &sc->sl->src[k]), .take = (size_t)take, .most = few + 1024};
     f->by = (OrderTerm){.e = (Expr *)f->e, .desc = desc};
     f->ix = arena_alloc_raw(a, sizeof *f->ix * (f->most + 1));
     const Select q = {.where = (Expr *)f->own, .order = &f->by, .norder = 1};
