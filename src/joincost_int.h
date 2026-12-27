@@ -126,6 +126,7 @@ typedef struct FixedCols {
 
 typedef struct Plan {
     const Scan *sc;
+    const Expr *where;
     int n;
     FixedCols fixed;
     Term t[TERMS];

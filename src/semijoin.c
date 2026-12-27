@@ -246,7 +246,9 @@ void access_plan_semi(Scan *sc, const Expr *where) {
     if (!where) return;
     size_t others = 0;
     for (int k = 1; k < sl->n; k++) others += sl->src[k].t->rows.len;
-    if (others * 4 > sl->src[0].t->rows.len) return; /* sets cost more than they save */
+    const Scan *o = sc->outer;
+    const size_t rows = o && o->narrowed ? (o->ix ? o->ix_n : o->end - o->next) : sl->src[0].t->rows.len;
+    if (others * 4 > rows || (sc->enough && sc->ctx->sel && sc->ctx->sel->correlated)) return; /* sets cost more than they save */
     SemiParts parts = {0};
     if (semi_terms(sc, where, &parts)) {
         struct SemiFilter *f = arena_alloc(sc->ctx->arena, sizeof *f);

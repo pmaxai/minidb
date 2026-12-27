@@ -94,6 +94,11 @@ static bool find_cap(EvalCtx *ctx, const Source *src, const Expr *w, DistanceCap
     return distance_cap(ctx, src, w, c);
 }
 
+bool near_capped(EvalCtx *ctx, const Source *src, const Expr *w) {
+    DistanceCap c;
+    return w && find_cap(ctx, src, w, &c);
+}
+
 /* The distance e, computed by itself. */
 static bool distance_itself(EvalCtx *ctx, const Source *src, const Expr *e, DistanceCap *out) {
     const Expr *qe;
@@ -220,13 +225,42 @@ bool near_some(EvalCtx *ctx, const Source *src, Expr *const *rest, int nrest, ui
 
 enum { FEW = 1024 };
 
+/* So many rows that come first are wanted (0: all, or those that an order asks for). */
+static int64_t wanted(const Scan *sc) {
+    if (sc->first_rows < 0) return sc->enough;
+    return sc->order_by < 0 || sc->order_rowid ? sc->first_rows : 0;
+}
+
+bool near_found_soon(Scan *sc, const Expr *where, const uint32_t *ix, size_t from, size_t n) {
+    enum { TRIED = 256, ENOUGH = 8, ROW_NS = 200 };
+    const Table *t = sc->sl->src[0].t;
+    const int64_t want = wanted(sc);
+    EvalCtx *ctx = sc->ctx;
+    const EvalCtx was = *ctx;
+    DistanceCap c;
+    if (sc->found_soon) return true;
+    if (!want || want > TRIED || !find_cap(ctx, &sc->sl->src[0], where, &c)) return false;
+    size_t i = 0, passed = 0;
+    for (; i < TRIED && i < n && passed < ENOUGH; i++) {
+        const Row *r = t->rows.items[ix ? ix[i] : from + i];
+        Value v;
+        ctx->row = r->vals;
+        ctx->rowid = r->rowid;
+        if (!eval_silent(ctx, where, &v)) break;
+        passed += value_truth(v) == 1;
+    }
+    *ctx = was;
+    sc->found_soon = passed && (double)want * (double)i / (double)passed * ROW_NS < (double)n * (8 + t->cols[c.col].vec_dims / 16);
+    return sc->found_soon;
+}
+
 void scan_vec_below(Scan *sc, const Expr *where) {
     const Source *src = &sc->sl->src[0];
     Table *t = src->t;
     EvalCtx *ctx = sc->ctx;
     const size_t n = t->rows.len;
     const bool part = sc->narrowed; /* (some rowids: those from sc->next to sc->end) */
-    if (!where || sc->ix || t->stream || t->gen || n < FEW || n >= CC_UNDECIDED || (part && sc->end < sc->next + FEW)) return;
+    if (!where || t->stream || t->gen || n < FEW || n >= CC_UNDECIDED || (part && (sc->ix ? sc->ix_n : sc->end - sc->next) < FEW)) return;
     DistanceCap c, top;
     const bool best = distance_itself(ctx, src, sc->topk_e, &top); /* scan_vec_topk finds the best by that one: only a cap on another matters */
     const Expr *caps = best ? without_caps(ctx, src, where, top.metric, top.col, top.q) : where;
@@ -245,9 +279,19 @@ void scan_vec_below(Scan *sc, const Expr *where) {
         for (size_t i = 0; pos && i < m; i++) pos[i] &= ~CC_UNDECIDED;
     }
     const char *how;
-    if (!pos) vec_searches(t, c.col, c.metric);
-    if (!rows_below(ctx->db, ctx->arena, t, &c, pos, m, &found, &o, &how) || (best && o > n / 4)) return;
-    if (part) { /* (they are in the table's order) */
+    if (sc->ix && ((sc->first_rows >= 0 && !wanted(sc)) || (sc->may_stop && !wanted(sc)))) return;
+    if ((sc->ix || pos || !(vindex_find(ctx->db, t, c.col, c.metric == 1, &how, &how) || vclusters_there(t, c.col, c.metric == 1))) &&
+        near_found_soon(sc, where, sc->ix ? sc->ix : pos, part ? sc->next : 0, sc->ix ? sc->ix_n : pos ? m : part ? sc->end - sc->next : n)) return;
+    if (!pos && !sc->ix) vec_searches(t, c.col, c.metric);
+    const size_t some = sc->ix ? sc->ix_n : m; /* (few of them are looked at one by one) */
+    if ((pos || (sc->ix && !sc->in_order && n > LARGE_TABLE_ROWS)) && some > clusters_from(n) &&
+        vindex_within(ctx->db, t, c.col, c.metric == 1, c.q.u.v, c.q.n, c.below, ctx->arena, &found, &o) && o < some) {
+        how = "the index or clusters";
+        if (sc->ix) sc->ix_key = NULL, sc->ix_neq = 0, sc->xp = NULL; /* (the table's order) */
+    } else if (!rows_below(ctx->db, ctx->arena, t, &c, sc->ix ? sc->ix : pos, sc->ix ? sc->ix_n : m, &found, &o, &how) || (best && o > n / 4)) {
+        return;
+    }
+    if (part && !sc->ix) { /* (they are in the table's order) */
         size_t from = 0;
         while (from < o && found[from] < sc->next) from++;
         while (o > from && found[o - 1] >= sc->end) o--;

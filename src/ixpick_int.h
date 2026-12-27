@@ -37,6 +37,7 @@ typedef struct Terms {
     Term t[AND_TERMS];
     int n;
     bool all;           /* these are all of WHERE */
+    Arena *arena;
 } Terms;
 
 /* An index: one of the table's column indexes, or one that needs values of

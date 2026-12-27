@@ -84,7 +84,11 @@ static bool pays(EvalCtx *ctx, const Select *s, const SourceList *sl, const Sele
     if (found_by(ctx, &out, s->where, at, true) <= FEW) return false;
     /* (of a join another table may let few rows through) */
     const double rows = (double)t->rows.len, most = out.n == 1 ? rows / 2 : rows / 64 > SOME ? rows / 64 : SOME;
-    return (in.n == 1 && (double)in.t[0]->rows.len <= most) || found_by(ctx, &in, k->rest, -1, false) <= most;
+    if ((in.n == 1 && (double)in.t[0]->rows.len <= most) || found_by(ctx, &in, k->rest, -1, false) <= most) return true;
+    if (in.n > 1 || (double)in.t[0]->rows.len > rows / 2 || found_by(ctx, &out, s->where, -1, true) <= FEW) return false;
+    const Scan sc = {.ctx = ctx}; /* (a scan of the subquery's table that finds few) */
+    const Source src = {.t = (Table *)in.t[0], .base = 0};
+    return own_passing(&sc, in.t[0], access_rebased(ctx->arena, k->rest, &src)) * (double)in.t[0]->rows.len <= most;
 }
 
 /* e as IN, in place. */

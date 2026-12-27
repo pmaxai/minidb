@@ -498,7 +498,10 @@ static void chain(const Expr *w, const Expr **terms, int *n, int max) {
 
 /* w as a term, or as a tree of terms. */
 static bool plain_term(EvalCtx *ctx, const Expr *w, const Table *t, NumTerm *out) {
-    if (colcache_term(ctx, w, t, out)) return true;
+    static const Expr zero = {.kind = EX_LITERAL, .lit = {.type = VT_INT}, .aff = -1, .konst = true};
+    const bool truth = w->kind == EX_COLUMN && !w->depth && (w->col >= COMPUTED ? w->number : w->aff >= AFF_NUMERIC); /* (WHERE flag, or a copy of the values of a LIKE) */
+    const Expr not_zero = {.kind = EX_BINARY, .op = OP_NE, .a = (Expr *)w, .b = (Expr *)&zero};
+    if (colcache_term(ctx, truth ? &not_zero : w, t, out)) return true;
     const ColTree *x = coltree_of(ctx, w, t);
     if (x) *out = (NumTerm){.col = x->cols[0], .tree = x};
     return x != NULL;

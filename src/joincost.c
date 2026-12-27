@@ -320,6 +320,7 @@ static void place_ons(Scan *sc) {
 
 static void plan_init(Plan *p, const Scan *sc, const Expr *where) {
     p->sc = sc;
+    p->where = where;
     p->n = sc->sl->n;
     p->nt = p->nl = p->want.n = 0;
     p->want.any = p->want.group = p->want.cut = p->raw = false;
@@ -498,7 +499,7 @@ RowOrder access_row_order(Scan *sc, const Expr *where) {
     RowOrder o = {ROWS_AS_THEY_ARE, NULL, false, false, false, NULL, NULL};
     const Table *t = sc->sl->src[0].t;
     Select *q = sc->ctx->sel;
-    if (!t->indexes.len && !t->keys.len && !(q && q->ngroup) && !has_or(where)) return o;
+    if (!t->indexes.len && !t->keys.len && !t->xindexes.len && !(q && q->ngroup) && !has_or(where)) return o;
     if (q && q->plan && q->plan->where == where && q->from == sc->items) return q->plan->one;
     if (!bind_subqueries(sc)) return o;
     const bool keep = q && (q->correlated || q->part_again) && q->from == sc->items;

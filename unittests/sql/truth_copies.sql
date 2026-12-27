@@ -1,0 +1,23 @@
+-- A bare column, or an expression, as a condition: texts count by the number they start with.
+CREATE TABLE t (id INTEGER PRIMARY KEY, flag INT, e, x REAL);
+INSERT INTO t WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 9000) SELECT i, CASE i % 7 WHEN 0 THEN 'abc' WHEN 1 THEN '3x' WHEN 2 THEN NULL WHEN 3 THEN 0 ELSE i % 3 END, CASE i % 5 WHEN 0 THEN 'k' || i WHEN 1 THEN i WHEN 2 THEN x'31' WHEN 3 THEN 0.0 ELSE '0.5q' END, CASE i % 6 WHEN 0 THEN 'zz' WHEN 1 THEN -0.0 ELSE i / 10.0 - 3 END FROM c;
+SELECT count(*), sum(id) FROM t WHERE flag;
+SELECT count(*), sum(id) FROM t WHERE flag;
+SELECT count(*), sum(id) FROM t WHERE NOT flag;
+SELECT count(*), sum(id) FROM t WHERE x;
+SELECT count(*), sum(id) FROM t WHERE x AND id > 50;
+SELECT count(*), sum(id) FROM t WHERE e;
+SELECT count(*), sum(id) FROM t WHERE CAST(e AS TEXT);
+SELECT count(*), sum(id) FROM t WHERE CAST(e AS TEXT);
+SELECT count(*), sum(id) FROM t WHERE CAST(e AS TEXT);
+SELECT count(*), sum(id) FROM t WHERE CAST(e AS TEXT) AND id < 7000;
+SELECT count(*), sum(id) FROM t WHERE substr(e, 2) AND id < 7000;
+SELECT count(*), sum(id) FROM t WHERE substr(e, 2) AND id < 7000;
+SELECT count(*), sum(id) FROM t WHERE substr(e, 2) AND id < 7000;
+SELECT count(*), sum(id) FROM t WHERE e LIKE '%5%' AND flag;
+SELECT count(*), sum(id) FROM t WHERE e LIKE '%5%' AND flag;
+SELECT count(*), sum(id) FROM t WHERE e LIKE '%5%' AND flag;
+SELECT count(*), sum(id) FROM t WHERE coalesce(e, 1) AND id < 7000;
+SELECT count(*), sum(id) FROM t WHERE coalesce(e, 1) AND id < 7000;
+SELECT count(*), sum(id) FROM t WHERE coalesce(e, 1) AND id < 7000;
+SELECT flag, count(*) FROM t WHERE CAST(flag AS TEXT) GROUP BY flag;

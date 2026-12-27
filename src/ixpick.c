@@ -136,6 +136,7 @@ static void take(Scan *sc, Table *t, const Terms *ts, const Pick *p, const Found
         sc->end = f->from + f->n;
     }
     sc->picked = true;
+    sc->by_own = p->ix.automatic;
     sc->exact = all_exact(ts, p);
     const Db *db = sc->ctx->db;
     if (db && db->plan) note(sc, t, &p->ix, !p->whole, ix_conditions(t, ts, p, sc->ctx->arena), plan_at, again);
@@ -246,7 +247,7 @@ bool scan_pick(Scan *sc, Table *t, const Expr *where) {
             return true;
         }
     }
-    if (best < 0) return false;
+    if (best < 0 || scan_vec_wide(sc, where, f.pos, f.from, f.n, p[best].in >= 0)) return false;
     take(sc, t, &ts, &p[best], &f, false, plan_at);
     return true;
 }

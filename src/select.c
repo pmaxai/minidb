@@ -115,9 +115,9 @@ static int join_topk(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most
     j.exact = j.exact || c->keep;
     j.late = late;
     j.own = own;
-    if (late) j.take = (size_t)((double)most * 1.5 / share) + 32;
-    else if (sl->n == 1) j.take = (size_t)most + 8; /* (a few may go again: jointopk.c drop_last) */
     const bool rank = j.e->kind == EX_FTS_AUX;
+    if (late) j.take = rank ? (size_t)((double)most * 1.5 / share) + 32 : (size_t)((double)most * 2 / share) + 4; /* (searches by clusters take longer for more) */
+    else if (sl->n == 1) j.take = (size_t)most + 8; /* (a few may go again: jointopk.c drop_last) */
     if (sl->n > 1 ? join_topk_first(&j, s, sl, ctx, most) : rank && late && among_few(&sc, s, &j)) return 0;
     for (;;) {
         bool all, ok = true;
@@ -142,7 +142,7 @@ static int join_topk(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most
         if (keep) collector_keep(c, keep - 1);
         const bool now = !looked && !j.needed && sl->n > 1 && !rank; /* (tables still in the file before) */
         looked = true;
-        if ((now && join_topk_first(&j, s, sl, ctx, most)) || !join_topk_next(&j, most, got)) {
+        if ((now && join_topk_first(&j, s, sl, ctx, most)) || !join_topk_next(&j, s, most, got)) {
             cold_unfill(&sc);
             return 0;
         }
@@ -534,6 +534,7 @@ static bool select_plain(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t 
     scan_init(&sc, r->sl, s->from, ctx);
     if (limit >= 0 && limit < INT64_MAX - offset) sc.first_rows = limit + offset;
     sc.may_stop = limit >= 0 || sink->few;
+    sc.enough = sink->ends;
     if (r->sl->n == 1 && !s->where) sc.skip_rows = offset;
     sc.can_cover = true;
     sc.can_stream = !r->embeds; /* (rows of embed() wait in batches) */

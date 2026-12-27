@@ -122,6 +122,7 @@ static bool sides(Arena *a, const Expr *w, const Table *t, bool exprs, Term *x) 
 void ix_terms_of(Arena *a, const Expr *const *w, int n, const Table *t, bool exprs, Terms *ts) {
     ts->n = n;
     ts->all = false;
+    ts->arena = a;
     for (int i = 0; i < n; i++) {
         Term *x = &ts->t[i];
         memset(x, 0, sizeof *x);
@@ -324,8 +325,30 @@ static bool null_with(const Expr *e, const Expr *x) {
     }
 }
 
+/* Is w `x LIKE 'k%'`, a pattern that starts with characters of its own, which
+ * do not look like a number if x is no column of texts? (SQLite adds bounds
+ * of x to it then.) */
+static bool like_prefix(Arena *a, const Expr *w, const Expr *x) {
+    if (w->kind != EX_LIKE || w->negated || w->b->kind != EX_LITERAL || w->b->lit.type != VT_TEXT || (w->c && w->c->kind != EX_LITERAL) || !xpath_same(w->a, x, 0)) return false;
+    const Value p = w->b->lit;
+    const char *any = w->glob ? "*?[" : "%_";
+    const int esc = w->c && w->c->lit.type == VT_TEXT && w->c->lit.n ? w->c->lit.u.s[0] : -1;
+    char *s = arena_alloc_raw(a, (size_t)p.n + 1);
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < p.n && !(p.u.s[i] && strchr(any, p.u.s[i])); i++) {
+        if (p.u.s[i] == esc && i + 1 < p.n) i++;
+        s[n++] = p.u.s[i];
+    }
+    if (!n) return false;
+    if (w->a->kind == EX_COLUMN && w->a->aff == AFF_TEXT) return true;
+    const bool number = apply_affinity(a, v_text(s, n), AFF_NUMERIC).type != VT_TEXT || (n == 1 && s[0] == '-');
+    s[n - 1]++;
+    return !number && apply_affinity(a, v_text(s, n), AFF_NUMERIC).type == VT_TEXT;
+}
+
 /* Is w, a term of WHERE, true in no row where x is NULL? */
-static bool needs(const Expr *w, const Expr *x) {
+static bool needs(Arena *a, const Expr *w, const Expr *x) {
+    if (like_prefix(a, w, x)) return true;
     if (w->kind == EX_BETWEEN && !w->negated && !w->rown) return null_with(w->a, x) || null_with(w->b, x) || null_with(w->c, x);
     if (w->kind == EX_IN && w->sub && !w->negated && !w->rown) return null_with(w->a, x);
     if (w->kind == EX_BINARY && w->op == OP_IS && w->b->truefalse) return null_with(w->a->a, x); /* (x IS TRUE is (x AND 1) IS 1) */
@@ -334,8 +357,8 @@ static bool needs(const Expr *w, const Expr *x) {
 
 /* Does WHERE, with the terms ts, imply p (a partial index's condition, as
  * SQLite sees it)? The terms that are parts of p go into *holds. */
-static bool implied(const Terms *ts, const Expr *p, uint32_t *holds) {
-    if (p->kind == EX_BINARY && p->op == OP_AND) return implied(ts, p->a, holds) && implied(ts, p->b, holds);
+static bool implied(Arena *a, const Terms *ts, const Expr *p, uint32_t *holds) {
+    if (p->kind == EX_BINARY && p->op == OP_AND) return implied(a, ts, p->a, holds) && implied(a, ts, p->b, holds);
     for (int i = 0; i < ts->n; i++) {
         const Expr *w = ts->t[i].w;
         const bool turned = w->kind == EX_BINARY && p->kind == EX_BINARY && w->op == p->op && (w->op == OP_EQ || w->op == OP_IS) && w->coll == p->coll &&
@@ -346,16 +369,23 @@ static bool implied(const Terms *ts, const Expr *p, uint32_t *holds) {
     }
     if (p->kind == EX_BINARY && p->op == OP_OR) {
         uint32_t part = 0; /* (a term that is one side of it says no more than that) */
-        return implied(ts, p->a, &part) || implied(ts, p->b, &part);
+        return implied(a, ts, p->a, &part) || implied(a, ts, p->b, &part);
     }
     if (p->kind == EX_BINARY && p->op == OP_ISNOT && p->b->kind == EX_LITERAL && p->b->lit.type == VT_NULL) {
         for (int i = 0; i < ts->n; i++) { /* (x = 5 is not true for a NULL) */
             const Term *x = &ts->t[i];
-            if (x->e && !(x->how == T_EQ && x->w->op == OP_IS) && xpath_same(x->e, bare(p->a), 0)) return true;
-            if (needs(x->w, bare(p->a))) return true;
+            if (x->e && !x->like && !(x->how == T_EQ && x->w->op == OP_IS) && xpath_same(x->e, bare(p->a), 0)) return true;
+            if (needs(a, x->w, bare(p->a))) return true;
         }
     }
     return false;
+}
+
+bool ix_holds(Arena *a, const Expr *where, const Table *t, const Expr *condition) {
+    Terms ts;
+    uint32_t holds = 0;
+    ix_terms(a, where, t, true, &ts);
+    return implied(a, &ts, condition, &holds);
 }
 
 /* What the conditions do for index ix. */
@@ -363,7 +393,7 @@ Pick ix_pick(const Table *t, const Terms *ts, Index ix) {
     static const unsigned char fan[5] = {33, 32, 30, 28, 27}; /* rows of one key: 10, 9, 8, 7, 6 */
     Pick p = {.ix = ix, .in = -1};
     int lists = 0;
-    if (ix.xp && ix.xp->where && !implied(ts, ix.xp->where, &p.holds)) {
+    if (ix.xp && ix.xp->where && !implied(ts->arena, ts, ix.xp->where, &p.holds)) {
         p.holds = 0;
         return p;
     }

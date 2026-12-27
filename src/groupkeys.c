@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "ast.h"
+#include "computed.h"
 #include "util.h"
 
 enum { SAMPLE = 1024, AHEAD = 12 };
@@ -232,6 +233,7 @@ static bool number_key(const Table *t, const GroupKey *k, const uint32_t *ix, si
     const size_t some = m - count[0];
     const int class = count[1] == some ? 1 : count[2] == some ? 2 : count[4] == some ? 4 : 3;
     if (class == 3 || (class != 1 && k->op) || (class == 4 && k->col < 0)) return false;
+    if (class == 4 && !k->short_texts && !k->i2 && k->col >= COMPUTED) return false; /* (another statement put that copy out: what its keys tell is not known) */
     if (class == 4 && !k->short_texts && k->i2) { /* (the first halves, then the second) */
         GroupKey half = *k;
         half.short_texts = true;

@@ -94,12 +94,18 @@ static bool make_ready(EvalCtx *ctx, Table *t, Made *mk, size_t rows) {
     return true;
 }
 
-static bool may_be_ready(EvalCtx *ctx, const Table *t, const Made *mk) {
+/* (Distances are worked out where they are asked for.) */
+static bool possible(EvalCtx *ctx, const Expr *e, Table *t) {
+    const ColExpr *x = NULL;
+    return computed_possible(ctx, e, t) || ((x = colexpr_of(ctx, e, t, t->rows.len)) != NULL && x->ndist);
+}
+
+static bool may_be_ready(EvalCtx *ctx, Table *t, const Made *mk) {
     for (int i = 0; i < mk->nagg; i++) {
-        if (mk->cols[i] == -2 && !computed_possible(ctx, mk->calls[i]->args[0], t)) return false;
+        if (mk->cols[i] == -2 && !possible(ctx, mk->calls[i]->args[0], t)) return false;
     }
     for (int k = 0; k < mk->nk; k++) {
-        if (mk->kcols[k] < 0 && !mk->kmade[k] && !computed_possible(ctx, mk->keys[k], t)) return false;
+        if (mk->kcols[k] < 0 && !mk->kmade[k] && !possible(ctx, mk->keys[k], t)) return false;
     }
     return true;
 }
@@ -147,12 +153,17 @@ bool agg_copy_setup(Scan *sc, const Expr *where, Expr *const *calls, const AggKi
     const bool any_made = mk.any;
     if (*hi < *lo + AGG_COPIES_MIN_ROWS) return false;
     if (any_made) { /* (for every row of the table) */
-        if ((*hi - *lo) * 2 < t->rows.len) return false;
+        bool far = true; /* (distances cost the most: those of the rows listed do) */
+        for (int i = 0; i < nagg; i++) far = far && (!made[i] || made[i]->ndist);
+        for (int k = 0; k < nk; k++) far = far && (!kmade[k] || kmade[k]->ndist);
+        const uint32_t *some = *ixp ? *ixp + *lo : NULL;
+        const size_t n = *hi - *lo;
+        if (n * (far && some ? 32 : 2) < t->rows.len) return false;
         for (int i = 0; i < nagg; i++) {
-            if (made[i] && !colexpr_view(sc->ctx, made[i], t, &view[i])) return false;
+            if (made[i] && !colexpr_view(sc->ctx, made[i], t, some, n, &view[i])) return false;
         }
         for (int k = 0; k < nk; k++) {
-            if (kmade[k] && !colexpr_view(sc->ctx, kmade[k], t, &kviews[k])) return false;
+            if (kmade[k] && !colexpr_view(sc->ctx, kmade[k], t, some, n, &kviews[k])) return false;
         }
     }
     /* the whole table: every row would be read anyway, so the copies are

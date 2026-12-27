@@ -37,10 +37,11 @@ typedef struct XPath {
     int n;
     Expr **e;               /* the items */
     int *coll;
-    const bool *desc;       /* per item (NULL: none is; the value table's index ascends all the same) */
+    bool *desc;             /* per item (NULL: none is; the value table's index ascends all the same) */
     Expr *where;            /* partial: the condition */
     TableKey over;          /* the key of the value table's index */
     int *reads, nreads;     /* the columns its items and WHERE read */
+    TableKey plain;         /* a partial index of columns alone as a key of the table (else n is 0) */
 } XPath;
 
 /* The value table's column of item i. */

@@ -229,6 +229,22 @@ static bool goes_down(const Table *t, int col) {
     return false;
 }
 
+/* The rows that an index of our own found in the order in which SQLite, which
+ * has none, goes through the newest index on x: equal values show it. */
+static bool as_walked(Scan *sc, const Expr *x, bool back) {
+    const Table *t = sc->sl->src[0].t;
+    if (!sc->by_own || !sc->ix || t->rows.len >= LARGE_TABLE_ROWS || x->kind != EX_COLUMN || x->depth) return false;
+    const TableKey *k = NULL;
+    for (size_t i = 0; i < t->indexes.len; i++) {
+        const TableKey *o = &t->indexes.items[i];
+        if (o->cols[0] == x->col && key_coll(t, o, 0) == expr_collation(x) && (!k || o->seq > k->seq)) k = o;
+    }
+    if (!k) return false;
+    scan_by_key(sc, k);
+    if (back) scan_reverse(sc);
+    return true;
+}
+
 /* The only aggregate is min() or max() of a column whose order the scan
  * can follow (the rowid, or an index; no index narrowed it for WHERE, or
  * the same one with a range): as in SQLite, the scan goes in that order
@@ -244,7 +260,8 @@ static bool scan_to_end(Scan *sc, const Select *s, Expr *const *calls, const Agg
     if (kinds[0] == AGG_MAX && (bare || x->coll) && x->kind == EX_COLUMN && !x->depth && goes_down(t, x->col)) return false;
     if (x->kind != EX_COLUMN || x->depth != 0 || x->coll) { /* (an index on the expression, or with the collation) */
         const bool shows = bare || x->coll; /* (equal texts differ: 'b' and 'B') */
-        if (nagg > 1 || calls[0]->agg_filter || (t->rows.len < ROWS_FROM(64) && !shows) || !scan_order_index(sc, s->where, &x, 1, shows)) return false;
+        if (nagg > 1 || calls[0]->agg_filter || (t->rows.len < ROWS_FROM(64) && !shows)) return false;
+        if (!scan_order_index(sc, s->where, &x, 1, shows)) return shows && as_walked(sc, x, kinds[0] == AGG_MAX);
         if (kinds[0] == AGG_MAX) scan_descend(sc, &x->col, x->kind == EX_COLUMN && !x->depth);
         return true;
     }
@@ -270,7 +287,7 @@ static bool scan_to_end(Scan *sc, const Select *s, Expr *const *calls, const Agg
             if (!scan_index_order(sc, x->col)) return false;
         }
     }
-    if (!scan_sorted_by(sc, &x->col, 1) && !(sc->ix_n > 16 && scan_order_index(sc, s->where, &x, 1, false))) return false;
+    if (!scan_sorted_by(sc, &x->col, 1) && !(sc->ix_n > 16 && scan_order_index(sc, s->where, &x, 1, false))) return bare && as_walked(sc, x, kinds[0] == AGG_MAX);
     if (kinds[0] == AGG_MAX) scan_descend(sc, &x->col, x->kind == EX_COLUMN && !x->depth);
     return true;
 }
@@ -420,6 +437,8 @@ static bool nearest_scan(Nearest *near, Scan *sc, Select *s, const ResultCol *rc
         j.needed = near->j.needed;
     } else if (sc->sl->n > 1 && join_topk_first(&j, s, sc->sl, sc->ctx, most)) {
         return false;
+    } else if (sc->sl->n == 1 && !s->ngroup) {
+        j.take = j.score ? 9 : 1; /* (rows with the last score go: jointopk.c drop_last) */
     }
     near->j = j;
     near->take = j.take;
@@ -472,7 +491,7 @@ bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
         near.again = false;
         const bool ok = grouped(s, sl, rcs, ncols, ref, ctx, wins, limit, offset, sink, &near, NULL);
         if (!ok || !near.again) return ok;
-        if (near.off || !join_topk_next(&near.j, s->ngroup ? limit + offset : 1, near.got)) break;
+        if (near.off || !join_topk_next(&near.j, s, s->ngroup ? limit + offset : 1, near.got)) break;
         near.take = near.j.take;
     }
     const bool some = sl->n > 1 && s->ngroup && limit > 0 && limit < INT64_MAX - offset && !s->distinct && !wins->len;

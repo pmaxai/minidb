@@ -595,7 +595,8 @@ typedef struct Scan {
     size_t ix_n;
     const int *ix_key;  /* ix comes in this index order (ix_nkey columns, then rowid) */
     int ix_nkey, ix_neq; /* … the first ix_neq columns have one value */
-    bool picked;        /* one source: narrowed by scan_pick (ixpick.c); */
+    bool picked;        /* one source: narrowed by scan_pick (ixpick.c), */
+    bool by_own;        /* … by an index that SQLite does not have; */
     bool in_order;      /* … the order of the rows matters (UPDATE OR IGNORE): the index is built if it is not there yet */
     bool one_value;     /* … scan_order_index: WHERE gives all terms one value, any order will do */
     bool only_used;     /* … scan_order_index: only an index that also finds the rows by conditions, few or all that pass */
@@ -655,6 +656,8 @@ typedef struct Scan {
     bool cc_on;         /* … in use: rows come from cc_buf */
     bool may_stop;      /* the caller may need only the first few rows that come (LIMIT without a sort): no copies made for them, */
     bool cc_later;      /* … these rows are tested by WHERE itself */
+    bool found_soon;    /* … and they come soon if row after row is tested (near_found_soon) */
+    int enough;         /* after so many rows the caller will likely have what it wants: EXISTS (0: not known, or first_rows) */
     uint32_t *cc_buf;   /* positions of the current block that the terms do not reject */
     size_t cc_lo, cc_bn, cc_bi; /* next block's first position; rows in the buffer; next one */
     size_t cc_end, cc_step;     /* the scan's end (positions, or entries of ix); entries of the next block of ix */
@@ -685,7 +688,7 @@ typedef struct Scan {
     const struct TableKey **by_key; /* joins: the index SQLite reads source k by, whose order the rows have (small tables; NULL: none; joincost.c) */
     uint32_t backs;     /* joins: the sources, but the outermost, that it reads from the end of that index, or of their rowids */
     const struct GroupOrder *groups; /* joins: the order of GROUP BY's groups if it is the loops' */
-    bool by_rowids;     /* joins: SQLite reads the outermost table by its rowids */
+    bool by_rowids;     /* SQLite reads the (outermost) table by its rowids, and sorts */
     bool planned;       /* one source: the rows come in the order SQLite plans (covering.c) */
     bool **autos;       /* joins: the columns SQLite's automatic index on source k would look up (NULL: none) */
     /* one source without WHERE: only the first (last) so many rows in rowid
@@ -878,6 +881,8 @@ typedef struct JoinTopk {
     OrderTerm by;
     size_t take, rows; /* rows: the table's */
     size_t needed;     /* so many are likely to be enough (_first; 0: not known) */
+    double join_ns;    /* what the join takes without them (_first; 0: not known) */
+    double among;      /* so many rows the table's own conditions let through (known if join_ns is) */
     bool nones;        /* a round took rows without a distance, too */
     bool late;         /* one table: the best of all rows that satisfy own (NULL: of all), WHERE to be tested on them */
     const Expr *own;
@@ -888,7 +893,7 @@ bool join_topk_plan(JoinTopk *j, Scan *sc, const Expr *e, const OrderTerm *by, i
  * leave, by the join as any other, than to join the nearest (best) ones? */
 bool join_topk_first(JoinTopk *j, struct Select *s, const SourceList *sl, EvalCtx *ctx, int64_t most);
 /* got of `most` rows came of the last round's: how many to take in the next. False: too many. */
-bool join_topk_next(JoinTopk *j, int64_t most, size_t got);
+bool join_topk_next(JoinTopk *j, struct Select *s, int64_t most, size_t got);
 /* What a run learnt: were the nearest rows of any help (not: it took all, or the join is faster)? */
 void join_topk_told(struct Select *s, bool help);
 bool join_topk_skip(struct Select *s); /* … then this run does without */
@@ -898,6 +903,10 @@ bool join_topk_round(JoinTopk *j, Scan *sc, const Select *s, bool *all);
  * and are among the best j->take, ties included (*all: every such row).
  * False: not possible, or o->failed. */
 bool join_topk_best(JoinTopk *j, Scan *o, const Expr *own, bool *all);
+/* One table: an index would find m rows for WHERE, but by the lists of a vector
+ * index, by clusters, or by a pass over the column copies of WHERE and the
+ * vectors the rows that are near enough, or the nearest (Scan.topk_e), are found sooner. */
+bool scan_vec_wide(Scan *sc, const Expr *where, const uint32_t *pos, size_t from, size_t m, bool list);
 /* One table, ORDER BY the distance e: with no index, and a WHERE that takes
  * longer to test than a distance to compute and that many rows pass (*share),
  * the nearest rows are worth testing first (JoinTopk.late, own). */
@@ -1023,6 +1032,8 @@ typedef struct RowOrder {
     const Expr *sides; /* ROWS_BY_SIDES: the OR (joinsides.c) */
 } RowOrder;
 RowOrder access_row_order(Scan *sc, const Expr *where);
+/* ixterms.c: does WHERE let only rows through for which the condition of a partial index of t holds? */
+bool ix_holds(Arena *a, const Expr *where, const Table *t, const Expr *condition);
 /* joinor.c: the sides of w, an OR, a list too with an equality for each of its
  * values; how many (more than max: too many). */
 int or_sides_of(Arena *a, const Expr *w, const Expr **at, int n, int max);
@@ -1193,7 +1204,8 @@ struct RowSink {
     void *ud;
     DbError *err;
     bool one;   /* a scalar subquery: its first row is all that is read */
-    bool few;   /* … or EXISTS: the first row that comes ends the query */
+    bool few;   /* … or EXISTS: the first row that comes ends the query, */
+    bool ends;  /* … also where it runs for each row of another one */
     bool typed; /* the columns' affinities and collations matter (a temporary table): scalar subqueries among them are bound first */
     /* set by the query for begin(): per result column its comparison
      * affinity (-1 = none); NULL = unknown (compounds) */

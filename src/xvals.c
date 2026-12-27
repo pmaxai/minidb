@@ -99,6 +99,16 @@ static Expr *column_expr(Arena *a, const Table *t, int col, int coll) {
     return e;
 }
 
+/* p, a partial index, as a key if its items are columns. */
+static void as_key(Arena *a, XPath *p) {
+    int *cols = arena_alloc(a, sizeof *cols * (size_t)p->n);
+    for (int i = 0; i < p->n; i++) {
+        if (p->e[i]->kind != EX_COLUMN || p->e[i]->col < 0) return;
+        cols[i] = p->e[i]->col;
+    }
+    p->plain = (TableKey){.cols = cols, .colls = p->coll, .desc = p->desc, .n = p->n, .name = p->x->name, .sql = p->x->sql, .seq = p->x->seq};
+}
+
 /* Index x or k of t, bound in a. */
 static bool path_bind(Arena *a, Table *t, const XIndex *x, const TableKey *k, XPath *p) {
     memset(p, 0, sizeof *p);
@@ -119,6 +129,7 @@ static bool path_bind(Arena *a, Table *t, const XIndex *x, const TableKey *k, XP
         for (int i = 0; i < p->n; i++) {
             while (p->e[i]->kind == EX_COLLATE) p->e[i] = p->e[i]->a; /* (coll says it) */
         }
+        if (p->where) as_key(a, p);
     } else {
         p->seq = k->seq;
         p->name = k->name;
@@ -163,6 +174,8 @@ const XPath *xpaths_of(Db *db, Table *t, int *n) {
         *n = b->n;
         return b->p;
     }
+    NameProbe *probe = name_probe; /* (what these texts name are no places in the one that a rename looks at) */
+    name_probe = NULL;
     BoundPaths *b = arena_alloc(&db->stmt_arena, sizeof *b + sizeof(XPath) * m);
     b->t = t;
     b->seq = t->seq;
@@ -174,6 +187,7 @@ const XPath *xpaths_of(Db *db, Table *t, int *n) {
         if (collated(t, &t->indexes.items[i])) b->n += path_bind(&db->stmt_arena, t, NULL, &t->indexes.items[i], &b->p[b->n]);
     }
     for (size_t i = 0; i < t->xindexes.len; i++) b->n += path_bind(&db->stmt_arena, t, &t->xindexes.items[i], NULL, &b->p[b->n]);
+    name_probe = probe;
     b->next = db->xpaths;
     db->xpaths = b;
     *n = b->n;

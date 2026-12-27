@@ -1061,7 +1061,9 @@ removes it. Methods:
   full scan's; below, as soon as the number of the k nearest rows expected
   in the lists left out is small enough for the target. `WHERE` terms are
   tested on the way. A filter that keeps under ~5% of the rows of a
-  smaller table is applied first instead. Creating the index takes
+  smaller table is applied first instead. An index on the filter's
+  column finds the rows where it leaves few (2,048 + 1/200 of the
+  table); a wider range goes by the lists, as without that index. Creating the index takes
   20–70 ms for 200,000 to 1,000,000 vectors that were loaded by large
   `INSERT`s (these cluster them, see below), else about 0.2 s and 1.4 s.
   Inserts, updates and deletes are picked up row by row by the next query.

@@ -18,5 +18,8 @@ done
     tail -n 1 /tmp/races.out | cut -c1-200
     [ $bad = 0 ] || break
 done
+[ $bad = 0 ] && for i in 0 1; do # (statements of one session that read side by side, more expressions than a table keeps copies of)
+    ./minidb-threads --json < unittests/sql/copies_put_out.sql 2> /tmp/races.out | cmp -s - unittests/sql/copies_put_out.expected && ! grep -q WARNING /tmp/races.out || bad=1
+done
 [ $bad = 0 ] && echo "races: seed $seed, none" || { echo "races: seed $seed, see /tmp/races.out:"; grep -A8 "WARNING: Thread" /tmp/races.out | cut -c1-120 | head -20; }
 exit $bad

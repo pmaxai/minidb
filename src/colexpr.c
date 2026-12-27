@@ -3,12 +3,15 @@
 
 #include "colcache_int.h"
 #include "coltree.h"
+#include "distance.h"
 #include "functions.h"
+#include "threads.h"
+#include "vecscan.h"
 
 #include <math.h>
 #include <string.h>
 
-typedef enum { EN_COL, EN_CONST, EN_NEG, EN_ABS, EN_ADD, EN_SUB, EN_MUL, EN_DIV, EN_MOD, EN_IF, EN_COND, EN_ELSE, EN_CHOOSE, EN_CMP, EN_AND, EN_OR, EN_NOT } NodeKind;
+typedef enum { EN_COL, EN_CONST, EN_NEG, EN_ABS, EN_ADD, EN_SUB, EN_MUL, EN_DIV, EN_MOD, EN_IF, EN_COND, EN_ELSE, EN_CHOOSE, EN_CMP, EN_AND, EN_OR, EN_NOT, EN_DIST, EN_CALL } NodeKind;
 
 enum { COLS_MOST = 8 };
 
@@ -16,11 +19,14 @@ typedef struct ExprNode {
     NodeKind kind;
     int slot;             /* EN_COL: its place in ColExpr.cols */
     const ColTree *cond;  /* EN_IF, EN_COND */
-    const Expr *w;        /* … as written, for rows it cannot decide */
+    const Expr *w;        /* … as written, for rows it cannot decide; EN_CALL: the call, its arguments a, b, c */
     ColCache *cs[TREE_COLS];
     const struct ExprNode *a, *b, *c; /* (EN_CHOOSE: c, if a then b) */
     OpKind op;            /* EN_CMP */
     bool texts;           /* … texts compare byte by byte, too */
+    int metric;           /* EN_DIST: 1: l2; of column slot */
+    Value q;              /* … to this vector */
+    bool whole;           /* … k and v are those of all rows */
     uint8_t *k;           /* a block's values (all but EN_COL) */
     int64_t *v;
 } ExprNode;
@@ -160,6 +166,46 @@ static const ExprNode *column_node(Build *b, int col) {
     return n;
 }
 
+/* A distance to a vector that is the same for all rows: worked out for whole
+ * blocks, so not where few rows are asked for. */
+static const ExprNode *distance_node(Build *b, const Expr *e) {
+    const Source src = {.t = b->t};
+    const Db *db = b->ctx->db;
+    const Expr *qe;
+    int metric, col;
+    Value q;
+    DbError scratch = {0};
+    ColExpr *x = b->x;
+    if (b->rows * 64 < b->t->rows.len || !vec_distance_term(e, &src, &metric, &col, &qe) || (db && (db->plan || db->dry)) || x->ndist == 4) return NULL;
+    if (!eval_silent(b->ctx, qe, &q) || (q.type == VT_TEXT && !vector_of_text(b->ctx, (Expr *)qe, q, &q, &scratch)) || q.type != VT_VECTOR) return NULL;
+    ExprNode *n = node(b, EN_DIST, NULL, NULL);
+    if (!n) return NULL;
+    n->slot = col;
+    n->metric = metric;
+    n->q = q;
+    return x->dist[x->ndist++] = n;
+}
+
+/* A function of numbers, called for each row. */
+static const ExprNode *of_call(Build *b, const Expr *e) {
+    const char *name = e->fdef->name;
+    if (!e->fdef->fn || e->fdef->nondet || e->nargs < 1 || e->nargs > 3 || strcmp(name, "iif") == 0 || strcmp(name, "if") == 0 || strcmp(name, "coalesce") == 0) return NULL;
+    const ColExpr was = *b->x;
+    const int nodes = b->nodes;
+    const ExprNode *arg[3] = {NULL};
+    bool ok = true;
+    for (int i = 0; i < e->nargs && ok; i++) ok = (arg[i] = of(b, e->args[i])) != NULL;
+    ExprNode *n = ok && b->x->ndist > was.ndist ? node(b, EN_CALL, arg[0], arg[1]) : NULL;
+    if (!n) {
+        *b->x = was;
+        b->nodes = nodes;
+        return NULL;
+    }
+    n->c = arg[2];
+    n->w = e;
+    return n;
+}
+
 static const ExprNode *of_nodes(Build *b, const Expr *e);
 static const ExprNode *of(Build *b, const Expr *e) {
     const ColExpr was = *b->x;
@@ -197,11 +243,17 @@ static const ExprNode *of_nodes(Build *b, const Expr *e) {
     }
     case EX_CASE: return e->nargs >= 2 ? case_from(b, e, 0) : NULL;
     case EX_FUNC: {
+        const ExprNode *d = distance_node(b, e);
+        if (d) return d;
         if (e->fdef && e->nargs == 1 && strcmp(e->fdef->name, "abs") == 0) {
             const ExprNode *a = of(b, e->args[0]);
             return a ? node(b, EN_ABS, a, NULL) : NULL;
         }
-        if (!e->fdef || e->nargs < 2) return NULL;
+        if (!e->fdef) return NULL;
+        const int far = b->x->ndist;
+        const ExprNode *call = of_call(b, e);
+        if (call && b->x->ndist > far) return call; /* (else its values may have a copy) */
+        if (e->nargs < 2) return NULL;
         if (strcmp(e->fdef->name, "iif") == 0 || strcmp(e->fdef->name, "if") == 0) {
             if (e->nargs > 3) return NULL;
             const ExprNode *l = of(b, e->args[1]), *r = !l ? NULL : e->nargs == 3 ? of(b, e->args[2]) : constant(b, v_null());
@@ -231,7 +283,7 @@ const ColExpr *colexpr_of(EvalCtx *ctx, const Expr *e, Table *t, size_t rows) {
     ColExpr *x = arena_alloc(ctx->arena, sizeof *x);
     Build b = {ctx, t, x, rows, 0};
     x->root = of(&b, e);
-    if (!x->root || x->root->kind == EN_CONST || !x->ncols) return NULL;
+    if (!x->root || x->root->kind == EN_CONST || !(x->ncols || x->ndist)) return NULL;
     x->e = e;
     x->text = texts_of(x, x->root);
     return x;
@@ -375,6 +427,59 @@ static inline int truth(Run *r, size_t i, uint8_t k, int64_t v) {
     return k == 1 ? v != 0 : k == 2 ? real_at(k, v) != 0 : -1;
 }
 
+/* Rows lo … hi - 1's distances; odd: those that have none to tell (another
+ * kind or number of dimensions; NULL: such rows get the kind 3). */
+typedef struct Distances {
+    const Table *t;
+    const ExprNode *n;
+    size_t lo, hi, base;
+    const uint32_t *ix; /* (NULL: all) rows ix[lo] … */
+    uint8_t *k;
+    int64_t *v;
+} Distances;
+
+static void *distances_run(void *arg) {
+    enum { AHEAD_ROW = 24, AHEAD_VEC = 6 };
+    const Distances *j = arg;
+    const ExprNode *n = j->n;
+    Row *const *rows = j->t->rows.items;
+    const uint32_t *ix = j->ix;
+    for (size_t x = j->lo; x < j->hi; x++) {
+        const size_t p = ix ? ix[x] : x;
+        if (x + AHEAD_ROW < j->hi) __builtin_prefetch(rows[ix ? ix[x + AHEAD_ROW] : x + AHEAD_ROW]);
+        if (x + AHEAD_VEC < j->hi) {
+            const Value *next = &rows[ix ? ix[x + AHEAD_VEC] : x + AHEAD_VEC]->vals[n->slot];
+            for (size_t off = 0; next->type == VT_VECTOR && off < (size_t)next->n * sizeof(float); off += 64) __builtin_prefetch((const char *)next->u.v + off);
+        }
+        const Value *v = &rows[p]->vals[n->slot];
+        const size_t i = p - j->base;
+        double d = 0;
+        j->v[i] = 0;
+        j->k[i] = v->type == VT_NULL ? 0 : v->type == VT_VECTOR && v->n == n->q.n ? 2 : 3;
+        if (j->k[i] != 2) continue;
+        if (n->metric == 1) d = distance_l2(v->u.v, n->q.u.v, n->q.n);
+        else if (!distance_cosine(v->u.v, n->q.u.v, n->q.n, &d)) d = NAN;
+        put_real(d, &j->k[i], &j->v[i]);
+    }
+    return NULL;
+}
+
+/* All rows' distances at once, on all cores (of the m that ix lists, if it does). */
+static void distances_of_all(EvalCtx *ctx, const Table *t, ExprNode *n, const uint32_t *ix, size_t m) {
+    enum { MIN_PER_THREAD = 8192, MOST = 64 };
+    if (!ix) m = t->rows.len;
+    size_t nt = (size_t)threads_max() < m / MIN_PER_THREAD ? (size_t)threads_max() : m / MIN_PER_THREAD;
+    nt = nt < 1 ? 1 : nt > MOST ? MOST : nt;
+    Distances job[MOST];
+    n->k = arena_alloc_raw(ctx->arena, t->rows.len + 1);
+    n->v = arena_alloc_raw(ctx->arena, sizeof *n->v * (t->rows.len + 1));
+    if (ix) memset(n->k, 0, t->rows.len);
+    n->whole = true;
+    (void)distance_method(); /* (before the threads read it) */
+    for (size_t i = 0; i < nt; i++) job[i] = (Distances){t, n, m * i / nt, m * (i + 1) / nt, 0, ix, n->k, n->v};
+    threads_run(job, sizeof *job, (int)nt, distances_run);
+}
+
 static bool block(Run *r, const ExprNode *n, const uint8_t **k, const int64_t **v);
 
 /* The condition's masks; what it does not decide is evaluated. */
@@ -410,6 +515,14 @@ static bool block(Run *r, const ExprNode *n, const uint8_t **k, const int64_t **
     *k = n->k;
     *v = n->v;
     if (n->kind == EN_CONST) return true;
+    if (n->kind == EN_DIST) {
+        if (n->whole) *k += r->lo, *v += r->lo;
+        else distances_run(&(Distances){r->t, n, r->lo, r->lo + r->n, r->lo, NULL, n->k, n->v});
+        for (size_t i = 0; i < r->n; i++) {
+            if ((*k)[i] == 3) r->odd[i] = 1, r->any_odd = true;
+        }
+        return true;
+    }
     const uint8_t *ka = NULL, *kb = NULL, *kc = NULL;
     const int64_t *a = NULL, *b = NULL, *c = NULL;
     if (n->a && !block(r, n->a, &ka, &a)) return false;
@@ -438,6 +551,25 @@ static bool block(Run *r, const ExprNode *n, const uint8_t **k, const int64_t **
     case EN_CMP:
         comparison(r, n, ka, a, kb, b, to, out);
         return true;
+    case EN_CALL: {
+        DbError *was = r->ctx->err, scratch = {0};
+        r->ctx->err = &scratch;
+        for (size_t i = 0; i < r->n; i++) {
+            const uint8_t kinds[3] = {ka[i], kb ? kb[i] : 0, kc ? kc[i] : 0};
+            const int64_t of[3] = {a[i], b ? b[i] : 0, c ? c[i] : 0};
+            Value arg[3], y;
+            bool ok = kinds[0] <= 2 && kinds[1] <= 2 && kinds[2] <= 2;
+            for (int j = 0; j < 3; j++) arg[j] = kinds[j] ? number_at(kinds[j], of[j]) : v_null();
+            ok = ok && n->w->fdef->fn(r->ctx, n->w, n->w->nargs, arg, &y) && (y.type == VT_NULL || y.type == VT_INT || y.type == VT_REAL);
+            to[i] = 0;
+            out[i] = 0;
+            if (!ok) r->odd[i] = 1, r->any_odd = true;
+            else if (y.type == VT_INT) to[i] = 1, out[i] = y.u.i;
+            else if (y.type == VT_REAL) put_real(y.u.r, &to[i], &out[i]);
+        }
+        r->ctx->err = was;
+        return true;
+    }
     case EN_AND:
     case EN_OR:
         for (size_t i = 0; i < r->n; i++) {
@@ -513,10 +645,11 @@ static bool caches(Table *t, const ExprNode *n) {
     return caches(t, n->a) && caches(t, n->b) && caches(t, n->c);
 }
 
-bool colexpr_view(EvalCtx *ctx, const ColExpr *x, Table *t, ColView *out) {
+bool colexpr_view(EvalCtx *ctx, const ColExpr *x, Table *t, const uint32_t *ix, size_t m, ColView *out) {
     ColView cols[COLS_MOST];
     if (!colcache_views(t, x->cols, x->ncols, cols) || !caches(t, x->root)) return false;
     const size_t n = t->rows.len;
+    for (int i = 0; i < x->ndist; i++) distances_of_all(ctx, t, x->dist[i], ix, m);
     uint8_t *k = arena_alloc_raw(ctx->arena, n + 1);
     int64_t *v = arena_alloc_raw(ctx->arena, sizeof *v * (n + 1));
     Run *r = arena_alloc(ctx->arena, sizeof *r);

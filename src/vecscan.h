@@ -26,6 +26,14 @@ bool vec_copy_pays(Table *t, int col, size_t m);
  * conditions rest, `distance < number` (vecnear.c). False: there is no such
  * condition, or it is not known (rows are as they were). */
 bool near_some(EvalCtx *ctx, const Source *src, Expr *const *rest, int nrest, uint32_t *rows, size_t *n);
+/* Is `distance < number` a term of the AND chain w? */
+bool near_capped(EvalCtx *ctx, const Source *src, const Expr *w);
+/* From so many rows on the vectors' clusters find the near ones of them sooner than a look at each does. */
+size_t clusters_from(size_t n);
+/* Will the rows wanted (Scan.enough, first_rows) be found by testing row after
+ * row of the n in ix (NULL: those from `from` on) before a look at the vectors
+ * of all these could be done? A few are tried. */
+bool near_found_soon(Scan *sc, const Expr *where, const uint32_t *ix, size_t from, size_t n);
 /* One more search among all of the column's vectors: for the MANYth of a
  * statement, a correlated subquery's or a join's, they are clustered. */
 void vec_searches(Table *t, int col, int metric);

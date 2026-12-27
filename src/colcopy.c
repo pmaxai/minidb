@@ -360,7 +360,8 @@ bool colcache_short_texts(Table *t, int col) {
 
 bool colcache_view_sorted(Table *t, int col, ColView *v) {
     if (!colcache_view(t, col, v)) return false;
-    ColCache *c = found(t, col); /* (cc_get made it: the set is held) */
+    ColCache *c = found(t, col);
+    if (!c) return false; /* (an expression's that another statement put out meanwhile) */
     if (__atomic_load_n(&c->sorted_at, __ATOMIC_ACQUIRE) != t->version + 1) {
         cache_build_lock(c->cs);
         bool ok = true;

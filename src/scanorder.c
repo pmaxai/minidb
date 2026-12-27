@@ -17,14 +17,14 @@ bool where_fixes(const Expr *w, int col) {
     if (!w) return false;
     if (w->kind == EX_BINARY && w->op == OP_AND) return where_fixes(w->a, col) || where_fixes(w->b, col);
     if (w->kind == EX_IN) { /* (a list of one constant is an equality to SQLite, too) */
-        return !w->sub && !w->negated && w->nargs == 1 && !w->coll && w->a->kind == EX_COLUMN && w->a->depth == 0 && w->a->col == col && w->args[0]->konst;
+        return !w->sub && !w->negated && w->nargs == 1 && !w->coll && w->a->kind == EX_COLUMN && w->a->depth == 0 && w->a->col == col && reads_no_row(NULL, w->args[0]);
     }
     if (w->kind != EX_BINARY || (w->op != OP_EQ && w->op != OP_IS)) return false;
     const Expr *a = w->a, *b = w->b;
     if (w->op == OP_IS && (a->truefalse || b->truefalse)) return false; /* (IS TRUE: every number but 0) */
     if (w->coll && !(w->op == OP_IS && b->kind == EX_LITERAL && b->lit.type == VT_NULL)) return false; /* (NOCASE: 'a' and 'A' pass) */
-    return (a->kind == EX_COLUMN && a->depth == 0 && a->col == col && b->konst) ||
-           (b->kind == EX_COLUMN && b->depth == 0 && b->col == col && a->konst);
+    return (a->kind == EX_COLUMN && a->depth == 0 && a->col == col && reads_no_row(NULL, b)) ||
+           (b->kind == EX_COLUMN && b->depth == 0 && b->col == col && reads_no_row(NULL, a));
 }
 
 /* The rows of t pass through from the file in rowid order (cold_stream.c). */
@@ -55,12 +55,13 @@ bool presorted_scan(const Select *s, const SourceList *sl, const ResultCol *rcs,
     int *cols = arena_alloc(ctx->arena, sizeof(int) * (size_t)s->norder);
     const Expr **by = arena_alloc(ctx->arena, sizeof *by * (size_t)s->norder);
     int n = 0, ndesc = 0, nfirst = 0;
-    bool plain = true;
+    bool plain = true, columns = true;
     Table *t = sl->src[0].t;
     for (int i = 0; i < s->norder; i++) {
         const Expr *e = ref[i] >= 0 ? rcs[ref[i]].e : s->order[i].e;
         if (!e) return false;
         const bool col = e->kind == EX_COLUMN && e->depth == 0 && !e->coll;
+        columns = columns && e->kind == EX_COLUMN;
         plain = plain && col; /* (else only an index on the expression, or with the collation, has the order) */
         if (col && where_fixes(s->where, e->col)) continue;
         if (s->order[i].desc) {
@@ -78,7 +79,8 @@ bool presorted_scan(const Select *s, const SourceList *sl, const ResultCol *rcs,
     /* (a DESC walk needs the index now: its tie order is SQLite's) */
     if (!(plain && (sc->narrowed || !sc->only_used) && scan_sorted_by(sc, cols, n))) {
         const bool rowid = by[0]->kind == EX_COLUMN && (cols[0] == -1 || cols[0] == t->ipk) && plain;
-        if ((rowid && !sc->narrowed) || !scan_order_index(sc, s->where, by, n, ndesc)) return false;
+        if (!sc->narrowed && (rowid || (sc->by_rowids && columns))) return false; /* (or: equal rows by an index would come in another order) */
+        if (!scan_order_index(sc, s->where, by, n, ndesc)) return false;
     }
     if (!sc->one_value && scan_desc_walk(sc, n, ndesc)) return nfirst == 0;
     if (ndesc && !sc->one_value) scan_descend(sc, cols, n);
@@ -223,7 +225,7 @@ int sorted_prefix(const Select *s, const SourceList *sl, const ResultCol *rcs, c
         if (!e || e->kind != EX_COLUMN || e->depth != 0 || e->coll || s->order[m].desc != desc || s->order[m].nulls) break;
         if (where_fixes(s->where, e->col)) continue;
         cols[n++] = e->col;
-        if (!m && !sc->narrowed && scan_index_order(sc, e->col)) {
+        if (!m && !sc->narrowed && !(sc->by_rowids && sl->n == 1) && scan_index_order(sc, e->col)) {
             /* (rows are read in the index's order, all over memory: worth it for a small part) */
             if (e->col < 0 || !rows_soon(sc, t, s->where, e->col, desc, keep)) {
                 sc->ix = NULL; /* back to a plain scan */

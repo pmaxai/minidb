@@ -258,6 +258,32 @@ static bool many_kept(EvalCtx *ctx, const Table *t, IndexFilter *f) {
  * condition such as id % 100 = 7 could go along with. */
 static uint32_t sample_at(size_t i, size_t n) { return (uint32_t)(((uint64_t)(uint32_t)(i * 2654435761u) * n) >> 32); }
 
+/* For how many of n rows the searches of a run of a statement test where,
+ * about, one after the other (a subquery's, for each row around it). */
+static size_t tested_so_far(const Db *db, const Expr *where, size_t n) {
+    enum { LOOKED_AT = 16 }; /* (a search tests one row in so many) */
+    static _Thread_local struct {
+        const Db *db;
+        const Expr *where;
+        uint64_t run;
+        size_t rows;
+    } last;
+    if (last.db != db || last.where != where || last.run != db->runs) {
+        last.db = db;
+        last.where = where;
+        last.run = db->runs;
+        last.rows = 0;
+    }
+    return last.rows += n / LOOKED_AT;
+}
+
+/* With clusters and copies of the filter's columns: from about so many of n
+ * rows kept on they find the nearest sooner than a look at each of those
+ * rows (96,000 x 64: 1% kept 0.06 ms by each, 0.12 by clusters, 2% 0.14 and
+ * 0.11, 5% 0.26 and 0.11; 960,000: 0.2% 0.15 and 0.40, 0.5% 0.36 and 0.32, 2%
+ * 1.1 and 0.28). */
+size_t clusters_from(size_t n) { return 2048 + n / 200; }
+
 /* With a filter, an index search tests about 1/share times as many rows to
  * find k that pass; where they are asked one by one, the filter-first scan
  * below is faster from below ~5% kept (estimated on 128 rows spread over
@@ -269,7 +295,8 @@ static bool index_pays(EvalCtx *ctx, Table *t, int col, int metric, const Expr *
     *f = (IndexFilter){.share = 1};
     if (!where) return true;
     const char *name, *method;
-    if (colcache_on() && vindex_find(ctx->db, t, col, metric == 1, &name, &method) &&
+    const bool indexed = vindex_find(ctx->db, t, col, metric == 1, &name, &method); /* (else clusters) */
+    if (colcache_on() && indexed &&
         (vector_recall() < 1 ? strcmp(method, "ivf_est") == 0 || strcmp(method, "ivf_rank") == 0
                              : strncmp(method, "ivf", 3) == 0)) {
         f->n = colcache_terms(ctx, where, t, 0, f->nt, 8, &f->all);
@@ -293,11 +320,28 @@ static bool index_pays(EvalCtx *ctx, Table *t, int col, int metric, const Expr *
     f->asked = SAMPLE;
     if (!ok) return false;
     if (kept * 20 >= SAMPLE) return true; /* ≥ 5% */
+    if (!indexed && colcache_on()) f->n = colcache_terms(ctx, where, t, tested_so_far(ctx->db, where, n), f->nt, 8, &f->all);
     if (f->n && f->all) { /* the scan needs the copies as well */
         filter_copies(t, f);
-        return f->tests && many_kept(ctx, t, f);
+        return f->tests && many_kept(ctx, t, f) && (indexed || f->share * (double)n > (double)clusters_from(n));
     }
     return false;
+}
+
+bool scan_vec_wide(Scan *sc, const Expr *where, const uint32_t *pos, size_t from, size_t m, bool list) {
+    enum { FEW = 2048, SCANNED = 8 };
+    const Source *src = &sc->sl->src[0];
+    Table *t = src->t;
+    const size_t n = t->rows.len;
+    int metric, col;
+    const Expr *q;
+    const char *name, *method;
+    if (t->origin || t->stream || m < FEW) return false;
+    if (!sc->topk_e || !vec_distance_term(sc->topk_e, src, &metric, &col, &q)) {
+        return m > n / SCANNED && !sc->topk_e && (sc->first_rows < 0 || sc->order_rowid) && !sc->may_stop && !sc->in_order && near_capped(sc->ctx, src, where) && !near_found_soon(sc, where, pos, from, m);
+    }
+    if ((size_t)sc->topk_k > n / 64) return false;
+    return m > n / SCANNED || (m > clusters_from(n) * (list ? 4 : 1) && /* (a list's values are looked up one by one) */ (vindex_find(sc->ctx->db, t, col, metric == 1, &name, &method) || vclusters_there(t, col, metric == 1)));
 }
 
 /* A term `col IS NOT NULL` of w, or NULL. */
@@ -415,15 +459,17 @@ static bool vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int 
     IndexFilter f;
     const char *found, *how_found;
     const bool indexed = vindex_find(ctx->db, t, col, metric == 1, &found, &how_found);
-    if (!indexed && !sc->ix && !sc->narrowed && !desc && !rows_threaded) vec_searches(src->t, col, metric);
+    if (!indexed && ((!sc->ix && !sc->narrowed) || n > t->rows.len / 8) && !desc && !rows_threaded) vec_searches(src->t, col, metric);
     const bool lists = indexed || vclusters_there(t, col, metric == 1);
     if (lists && !sc->ix && !sc->narrowed && !desc && (size_t)k < n && index_pays(ctx, src->t, col, metric, where, &f)) {
-        /* an exact search (target 1) tests the filter's terms on the column
+        /* an exact search (target 1, or by clusters) tests the filter's terms on the column
          * copies too, before each member's int8 bound (made here only once
-         * the index was chosen, so the choice stays as it was) */
-        if (where && !f.tests && colcache_on() && vector_recall() >= 1 && indexed && strncmp(how_found, "ivf", 3) == 0) {
-            f.n = colcache_terms(ctx, where, src->t, 0, f.nt, 8, &f.all);
-            if (f.n && colcache_worth(src->t, f.nt, f.n, 0)) filter_copies(src->t, &f);
+         * the index was chosen, so the choice stays as it was); where most
+         * rows pass, the few that are near enough are asked instead */
+        if (where && !f.tests && colcache_on() && (!indexed ? f.share < 0.5 : vector_recall() >= 1 && strncmp(how_found, "ivf", 3) == 0)) {
+            const size_t rows = tested_so_far(ctx->db, where, n);
+            f.n = colcache_terms(ctx, where, src->t, rows, f.nt, 8, &f.all);
+            if (f.n && colcache_worth(src->t, f.nt, f.n, indexed ? rows : n)) filter_copies(src->t, &f); /* (a copy of an expression's values that is made for it is read at once) */
         }
         KeepCtx kc = {ctx, t, where, f.asked};
         uint32_t *ipos;

@@ -3,10 +3,11 @@
  * SQLite's planner thinks they cost without statistics (joincost.c). */
 #include "hashjoin.h"
 #include "joincost_int.h"
+#include "labels.h"
 #include "vecscan.h"
+#include "xvals.h"
 
 #include <string.h>
-#include "labels.h"
 
 static int most(int a, int b) { return a > b ? a : b; }
 
@@ -208,13 +209,13 @@ static bool in_index(const SourceList *sl, int s, const TableKey *k, const Expr 
     return true;
 }
 
-/* Is w = (or <, ...) between two columns? For SQLite that is two conditions,
- * one for each. BETWEEN is three. */
+/* Is w = (or <, ...) between two columns (one may be of a query around this
+ * one)? For SQLite that is two conditions, one for each. BETWEEN is three. */
 static int copies(const Plan *p, const Expr *w) {
     if (w->kind == EX_BETWEEN && !w->negated && !w->rown) return 2;
     if (jc_is_null(w) && w->op == OP_ISNOT) return w->a->kind == EX_COLUMN && !w->a->depth; /* (… also x > NULL) */
     if (w->kind != EX_BINARY || !(w->op == OP_EQ || (w->op >= OP_LT && w->op <= OP_GE))) return 0;
-    return w->a->kind == EX_COLUMN && w->b->kind == EX_COLUMN && !w->a->depth && !w->b->depth && !jc_is_fixed(p, w->b);
+    return w->a->kind == EX_COLUMN && w->b->kind == EX_COLUMN && !jc_is_fixed(p, w->b);
 }
 
 /* L of reading the table's rows while index k is walked: the first
@@ -295,6 +296,29 @@ static int index_width(const Table *t, const TableKey *k) {
     return w;
 }
 
+/* Loops over the partial indexes of the only table (thought to have half of its rows), the newest
+ * first: those with numbers from `from` up to `to`. */
+static void partial_loops(Plan *p, Loop l, const Expr *where, int wide, uint64_t from, uint64_t to) {
+    enum { HALF = N_ROWS - 10 };
+    const Source *src = &p->sc->sl->src[l.src];
+    int n = 0;
+    const XPath *x = src->t->xindexes.len ? xpaths_of(p->sc->ctx->db, src->t, &n) : NULL;
+    for (int i = n - 1; i >= 0; i--) {
+        const TableKey *k = &x[i].plain;
+        if (!k->n || k->seq < from || k->seq >= to || !where || !ix_holds(p->sc->ctx->arena, where, src->t, x[i].where)) continue;
+        l.key = k;
+        l.unique = x[i].unique;
+        l.width = jc_l((uint64_t)index_width(src->t, k) * 4);
+        l.covers = jc_covered(src, k);
+        l.sort = gives_order(p, l.src, k) ? (int)(src->t->keys.len + src->t->indexes.len) + i + 2 : 0;
+        const int at = 15 * l.width / (wide ? wide : 1), walk = HALF + 1 + at;
+        l.out = HALF;
+        l.run = l.covers ? walk : jc_sum(walk, walk_rows(p, l.src, k) - 10);
+        add_loop(p, l);
+        index_loops(p, l, l.covers, at, 0);
+    }
+}
+
 void jc_source_loops(Plan *p, int s) {
     const Scan *sc = p->sc;
     const Source *src = &sc->sl->src[s];
@@ -359,6 +383,8 @@ void jc_source_loops(Plan *p, int s) {
     const size_t nk = t->keys.len, all = nk + t->indexes.len;
     uint64_t last = UINT64_MAX;
     bool found = !by || !*by;
+    const bool partial = p->n == 1 && !p->side && !(by && *by) && t->xindexes.len;
+    const Loop part = {.src = s, .need = before, .order = BY_INDEX};
     for (size_t left = all, at_last = all; left--;) { /* (SQLite looks at the newest first: ties) */
         size_t hit = all;
         for (size_t i = 0; i < all; i++) {
@@ -367,6 +393,7 @@ void jc_source_loops(Plan *p, int s) {
         }
         const TableKey *k = KEY_AT(t, hit);
         const bool unique = hit < nk;
+        if (partial) partial_loops(p, part, p->where, wide, k->seq, last);
         last = k->seq;
         at_last = hit;
         if (by && (*by ? !k->name || ascii_casecmp_n(by, strlen(by), k->name, strlen(k->name)) != 0 : !k->primary)) continue;
@@ -382,6 +409,7 @@ void jc_source_loops(Plan *p, int s) {
         }
         index_loops(p, l, covers, at, 0);
     }
+    if (partial) partial_loops(p, part, p->where, wide, 0, last);
     jc_side_loops(p, s);
     if (!found) add_loop(p, (Loop){.src = s, .need = before, .run = rows + 16, .out = rows, .order = BY_ROWID}); /* (another table's index: an error in SQLite) */
 }

@@ -165,16 +165,16 @@ static bool best_is_common(const TopKeys *w, const uint32_t *ix, size_t lo, size
 }
 
 /* The key's values from the copy of its column, or computed from copies. */
-static bool keys_view(Scan *sc, const Expr *e, Table *t, size_t rows, TopKeys *w) {
+static bool keys_view(Scan *sc, const Expr *e, Table *t, const uint32_t *ix, size_t rows, TopKeys *w) {
     w->col = -1;
     if (e->kind == EX_COLUMN) {
         if (e->depth || e->col < 0 || e->col >= t->ncols || e->coll) return false;
         w->col = e->col;
         return rows == t->rows.len ? colcache_view(t, e->col, &w->view) : colcache_view_cheap(t, e->col, rows, &w->view); /* (all rows would be read anyway) */
     }
-    if (rows * 2 < t->rows.len) return false;
+    if (rows * (ix ? 32 : 2) < t->rows.len) return false;
     const ColExpr *x = colexpr_of(sc->ctx, e, t, rows);
-    return x && x->text == -1 && colexpr_view(sc->ctx, x, t, &w->view);
+    return x && x->text == -1 && (x->ndist || rows * 2 >= t->rows.len) && colexpr_view(sc->ctx, x, t, ix, rows, &w->view);
 }
 
 /* The rows of WHERE, if all its terms compare numbers of columns with constants. */
@@ -203,16 +203,18 @@ bool scan_top_keys(Scan *sc, Expr *where, const Expr *e, const OrderTerm *by, in
     size_t lo = !ix && sc->narrowed ? sc->next : 0, hi = ix ? sc->ix_n : sc->narrowed && sc->end < n ? sc->end : n;
     if (hi < lo + MIN_ROWS) return false;
     TopKeys w = {.t = t, .desc = by->desc, .k = (size_t)k};
-    if (!keys_view(sc, e, t, hi - lo, &w)) return false;
     bool exact = !where || (sc->narrowed && sc->exact);
+    const bool plain = e->kind == EX_COLUMN;
+    if (plain && !keys_view(sc, e, t, NULL, hi - lo, &w)) return false;
     if (!exact && !sc->narrowed && filtered(sc, where, t, &ix, &hi)) {
         exact = true;
         lo = 0;
     }
-    /* the kind of the values, and whether there are NULLs */
     for (size_t x = lo; x < hi && ix; x++) {
         if (ix[x] >= n) return false;
     }
+    if (!plain && !keys_view(sc, e, t, ix ? ix + lo : NULL, hi - lo, &w)) return false; /* (distances only of these) */
+    /* the kind of the values, and whether there are NULLs */
     const size_t m = hi - lo;
     size_t count[5];
     colcache_kinds(&w.view, ix, lo, m, count);

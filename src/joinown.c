@@ -453,6 +453,11 @@ static bool by_copies(const Scan *sc, const Table *t, const Expr *own) {
     return own && t->rows.len >= COPIED && colcache_on() && colcache_terms(sc->ctx, own, t, 0, nt, 8, &every) > 0;
 }
 
+/* What a scan of all rows of t for the conditions takes, ns, but for the rows that pass. */
+static double scan_ns(const Scan *sc, const Table *t, const Expr *own) {
+    return (double)t->rows.len * (!own ? 12 : by_copies(sc, t, own) ? 4 : 37 + eval_ns(own));
+}
+
 /* What it takes to read source s first. */
 static void read_first(Own *o, Scan *sc, int s, const Expr *own) {
     const double n = o->rows[s];
@@ -460,7 +465,7 @@ static void read_first(Own *o, Scan *sc, int s, const Expr *own) {
     const double found = found_first(sc, s, all);
     o->first[s] = n * (all == own ? o->pass[s] : own_passing(sc, sc->sl->src[s].t, all));
     if (found >= 0 && found < o->first[s]) o->first[s] = found;
-    o->start[s] = found >= 0 ? 200 + found * (10 + miss(n)) : n * (!all ? 12 : by_copies(sc, sc->sl->src[s].t, all) ? 4 + 20 * o->first[s] / (n + 1) : 37 + eval_ns(all));
+    o->start[s] = found >= 0 ? 200 + found * (10 + miss(n)) : scan_ns(sc, sc->sl->src[s].t, all) + (by_copies(sc, sc->sl->src[s].t, all) ? 20 * o->first[s] : 0);
 }
 
 /* Does w bound a rowid or an indexed column by other tables' values? How
@@ -506,12 +511,15 @@ static bool plain_tables(const Scan *sc) {
     return true;
 }
 
-/* If a table's other conditions let few rows through, subqueries hardly run. */
+/* If a table's other conditions let few rows through, which are found soon,
+ * subqueries hardly run. */
 static bool sets_count(const Scan *sc) {
+    enum { SOON = 500000 }; /* ns */
     for (int s = 0; s < sc->sl->n; s++) {
         const Table *t = sc->sl->src[s].t;
         const Expr *plain = access_own_plain(sc, s);
-        if (plain && own_passing(sc, t, plain) * (double)t->rows.len <= FEW) return false;
+        if (!plain || own_passing(sc, t, plain) * (double)t->rows.len > FEW) continue;
+        if (found_by(sc, s, plain) || scan_ns(sc, t, plain) < SOON) return false;
     }
     return true;
 }
@@ -532,6 +540,18 @@ static bool keyword_table(Own *o, Scan *sc, const Expr *w, int from) {
 /* The tables' rows and the ways to find them; false: something that has a
  * way of its own (joinloops.c). */
 /* subs: conditions with subqueries that run for each row of a table count, too. */
+/* a.k = b.k and b.k = c.k: a by c, too (joinplan.c derive_equal). */
+static void derived_ways(Own *o, const Expr *w) {
+    if (!w || w->kind != EX_BINARY) return;
+    if (w->op == OP_AND) {
+        derived_ways(o, w->a);
+        derived_ways(o, w->b);
+    } else if (w->op == OP_EQ && !w->a->konst && !w->b->konst) {
+        add_way(o, w->a, w->b, w);
+        add_way(o, w->b, w->a, w);
+    }
+}
+
 static bool measure(Own *o, Scan *sc, bool sets, bool subs) {
     const SourceList *sl = sc->sl;
     const int n = sl->n;
@@ -578,6 +598,7 @@ static bool measure(Own *o, Scan *sc, bool sets, bool subs) {
             if (sc->fills[from] ? o->way[j].src != from : sc->fills[o->way[j].src]) o->way[j--] = o->way[--o->nways];
         }
     }
+    derived_ways(o, sc->derived);
     return true;
 }
 
@@ -619,14 +640,16 @@ bool own_order(Scan *sc, int *ord) {
     const bool free = own_order_free(sc);
     /* (of large tables equal rows may come in any order: covering.c. The
      * usual loops stop early or have found few rows unless a condition on
-     * a table inside takes most of them away) */
+     * a table inside takes most of them away. A subquery's plan is kept for
+     * all its runs: worth a closer look) */
+    const bool kept = n > 2 && sc->ctx->sel && sc->ctx->sel->correlated;
     bool inside = free;
-    if (!free && (!sc->sorts || sl->src[ord[0]].t->rows.len <= 4096)) return false;
+    if (!free && (!sc->sorts || (!kept && sl->src[ord[0]].t->rows.len <= 4096))) return false;
     const bool sets = sets_count(sc);
     for (int s = 0; s < n && !inside; s++) inside = s != ord[0] && !sc->fills[s] && all_own(sc, s, access_own_terms(sc, s), sc->derived, sets);
     if (!inside) return false;
     const double few = found_first(sc, ord[0], all_own(sc, ord[0], sets ? access_own_terms(sc, ord[0]) : access_own_plain(sc, ord[0]), sc->derived, sets));
-    if (few >= 0 && few <= (FEW < OWN_ROWS ? FEW : OWN_ROWS)) return false; /* (nothing to gain) */
+    if (!kept && few >= 0 && few <= (FEW < OWN_ROWS ? FEW : OWN_ROWS)) return false; /* (nothing to gain) */
     Own o;
     if (!measure(&o, sc, sets, free && !sc->ctx->sel->correlated && bind_unrun(sc->ctx))) return false;
     int at[TABLES], best[TABLES];

@@ -1,0 +1,26 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 600}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id"], "rows": [[19]]}
+{"ok": true, "columns": ["id"], "rows": [[19], [43]]}
+{"ok": true, "columns": ["id"], "rows": [[595], [571], [547], [523], [499]]}
+{"ok": true, "columns": ["id"], "rows": [[595], [571], [547], [523], [499], [475], [451], [427], [403], [379], [355], [331], [307], [283], [259], [235], [211], [187], [163], [139], [115], [91], [67], [43], [19], [583], [559], [535], [511], [487], [463], [439], [415], [391], [367], [343], [319], [295], [271], [247], [223], [199], [175], [151], [127], [103], [79], [55], [31], [7]]}
+{"ok": true, "columns": ["id"], "rows": [[10]]}
+{"ok": true, "columns": ["id"], "rows": [[598], [586], [574]]}
+{"ok": true, "columns": ["id"], "rows": [[598], [586], [574], [562], [550], [538], [526], [514], [502], [490], [478], [466], [454], [442], [430], [418], [406], [394], [382], [370]]}
+{"ok": true, "columns": ["id"], "rows": [[597]]}
+{"ok": true, "columns": ["id", "(SELECT u.id FROM t u WHERE u.a = t.a ORDER BY u.a DESC LIMIT 1)"], "rows": [[1, 1], [2, 2], [3, 3], [4, 4], [5, 5], [6, 6], [7, 7], [8, 8]]}
+{"ok": true, "columns": ["id", "(SELECT u.id FROM t u WHERE u.b = t.b ORDER BY u.a DESC LIMIT 1)"], "rows": [[1, 1], [2, 2], [3, 9], [4, 10], [5, 17], [6, 18], [7, 1], [8, 2]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "(SELECT group_concat(id) FROM (SELECT u.id FROM t u WHERE u.a = t.a ORDER BY u.e LIMIT 5))"], "rows": [[1, "1,9,17,25,33"], [2, "2,10,18,26,34"], [3, "3,11,19,27,35"], [4, "4,12,20,28,36"], [5, "5,13,21,29,37"], [6, "6,14,22,30,38"], [7, "7,15,23,31,39"], [8, "8,16,24,32,40"]]}
+{"ok": true, "columns": ["id", "(SELECT u.id FROM t u WHERE u.b = t.b LIMIT 1)"], "rows": [[1, 7], [2, 8], [3, 21], [4, 22], [5, 23], [6, 24], [7, 7], [8, 8]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "b"], "rows": [[11, "k1"], [23, "k1"], [35, "k1"], [47, "k1"], [59, "k1"]]}
+{"ok": true, "columns": ["id", "b"], "rows": [[12, "k0"], [24, "k0"], [36, "k0"], [48, "k0"], [60, "k0"]]}
+{"ok": true, "columns": ["id", "b"], "rows": [[1, "k5"], [2, "k4"], [3, "k3"], [4, "k2"], [5, "k1"]]}
+{"ok": true, "columns": ["id", "b"], "rows": [[6, "k0"], [14, "k4"], [22, "k2"], [30, "k0"], [46, "k2"]]}
+{"ok": true, "columns": ["id", "(SELECT u.id FROM t u WHERE u.b = t.b ORDER BY u.a DESC LIMIT 1)"], "rows": [[1, 1], [2, 2], [3, 9], [4, 10], [5, 17], [6, 18], [7, 1], [8, 2]]}
+{"ok": true, "columns": ["id", "(SELECT u.id FROM t u WHERE u.a = t.a AND u.b > 'k2' LIMIT 1)"], "rows": [[1, 9], [2, 2], [3, 43], [4, 20], [5, 21], [6, 14], [7, 7], [8, 8]]}

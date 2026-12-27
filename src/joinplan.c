@@ -391,12 +391,14 @@ void access_plan_outer(Scan *sc) {
     if (big && in_sets(sc, k) && (!own || own_passing(sc, t, own) * (double)t->rows.len > FEW)) own = outer_terms(sc, k, big, true, own);
     Scan *o = access_alone(sc, k);
     o->may_stop = sc->may_stop;
+    o->enough = sc->enough * 8; /* (some that no other table joins) */
     if (own) scan_narrow(o, own);
     if (!o->narrowed && !o->failed && big) {
         Expr *keys = key_filters(sc, k, own);
         Scan *f = keys ? access_alone(sc, k) : NULL;
         if (f) {
             f->may_stop = sc->may_stop;
+            f->enough = o->enough;
             scan_narrow(f, and_also(sc->ctx->arena, own, keys));
             if (f->ix) scan_by_rowid(f); /* (as if all had been read) */
             if (!f->narrowed) scan_cc_now(f, t);

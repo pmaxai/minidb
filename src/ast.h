@@ -127,6 +127,7 @@ struct Expr {
     bool hexmin;           /* EX_LITERAL 0x8000000000000000 (a minus in front is an error, as SQLite) */
     bool folded;           /* EX_LITERAL 0 that the parser made of x AND 0 */
     bool truefalse;        /* EX_LITERAL TRUE or FALSE (not a column number in ORDER/GROUP BY) */
+    bool number;           /* EX_COLUMN, a copy of computed values (computed.h): each is a number or NULL */
     bool bound;            /* EX_LITERAL: a parameter's value (not a column number either) */
     bool json_own;         /* EX_FUNC that makes JSON: what reads its value knows that, or nothing else in the statement could tell JSON from a text (parser) */
     bool json_arg;         /* EX_COLUMN, a window function: its value goes into a function that takes a JSON text for JSON (parser) */
@@ -198,6 +199,11 @@ struct Expr {
         const uint32_t *hit_rows;
         size_t nhit_rows;
         const uint16_t *hit_tf; /* how often it occurs in each (pair index), or NULL */
+        /* rows tested one by one with query bits_q, and after some of them a
+         * bit per slot of the index bits_ix says which match (else NULL) */
+        const struct FqNode *bits_q;
+        uint64_t *bits, bits_ix;
+        size_t tested;
     } fts_store;
 };
 

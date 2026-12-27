@@ -576,7 +576,8 @@ bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint3
     VcQuery vq;
     if (!vc || !vcache_query(vc, q, dims, &vq)) return false;
     *name = *method = NULL;
-    bool ok = ivf_search(ix, t, col, q, dims, k, keep, ud, a, pos, n, st, &vq, NULL);
+    const IvfMode mode = {.share = sel, .tests = tests}; /* (exact) */
+    bool ok = ivf_search(ix, t, col, q, dims, k, keep, ud, a, pos, n, st, &vq, &mode);
     vcache_query_free(&vq);
     if (ok) none_too(ix, col, none, st, a);
     return ok;

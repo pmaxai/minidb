@@ -2,7 +2,8 @@
  * column copies a block of rows at a time and laid out as a copy is
  * (ColView): numbers, + - * / %, abs(), CASE and FILTER conditions
  * (coltree.h), comparisons of two such expressions, AND, OR and NOT as 0 / 1,
- * coalesce(). What a block's loops cannot do (a text in a sum, a comparison
+ * coalesce(), the distance of a column's vectors to a fixed one and functions
+ * of it. What a block's loops cannot do (a text in a sum, a comparison
  * of long texts) is evaluated for its row alone. For aggregates over whole
  * tables (aggscan.c), and for WHERE (scan_cc.c).
  *
@@ -18,13 +19,17 @@ typedef struct ColExpr {
     const Expr *e;
     int ncols, cols[8]; /* the columns it reads */
     int text;           /* its texts are this column's (their rows'), or -1: it has none */
+    struct ExprNode *dist[4]; /* its distances */
+    int ndist;
 } ColExpr;
 
 /* NULL: not such an expression over t's columns. rows: for how many e is
  * about to be worked out otherwise (0: not known, or few; computed.h). */
 const ColExpr *colexpr_of(EvalCtx *ctx, const Expr *e, Table *t, size_t rows);
-/* False: it cannot be had this way (nothing is reported). */
-bool colexpr_view(EvalCtx *ctx, const ColExpr *x, Table *t, ColView *out);
+/* False: it cannot be had this way (nothing is reported). Of distances those
+ * of the m rows ix lists are worked out (NULL: of all); what the view says of
+ * the others means nothing then. */
+bool colexpr_view(EvalCtx *ctx, const ColExpr *x, Table *t, const uint32_t *ix, size_t m, ColView *out);
 
 /* x as a condition, block by block. NULL: it cannot be had. */
 typedef struct ColCond ColCond;

@@ -208,17 +208,29 @@ ColToks *fts_forward_row(EvalCtx *ctx, FtsMatchCache *fc, const FtsIndex *ix, si
     return cols;
 }
 
-/* The stored row that a join's row is a copy of; if it may be another one by
- * now, the copy. */
-static const Value *stored_row(const Table *t, const Value *copy) {
+/* The position of the stored row that a join's row is a copy of; -1: it may
+ * be another one by now. */
+static long stored_at(const Table *t, const Value *copy) {
+    if (t->unsorted) return -1;
     const Value id = copy[t->ncols];
-    const long at = id.type != VT_INT || t->unsorted ? -1 : rowid_position(t, id.u.i);
-    if (at < 0) return copy;
-    const Value *vals = t->rows.items[at]->vals;
-    for (int c = 0; c < t->ncols; c++) {
-        if (vals[c].type != copy[c].type || vals[c].n != copy[c].n || (vals[c].type != VT_NULL && vals[c].u.i != copy[c].u.i)) return copy;
+    const long at = id.type != VT_INT ? -1 : rowid_position(t, id.u.i);
+    const Value *vals = at < 0 ? NULL : t->rows.items[at]->vals;
+    for (int c = 0; c < t->ncols && vals; c++) {
+        if (vals[c].type != copy[c].type || vals[c].n != copy[c].n || (vals[c].type != VT_NULL && vals[c].u.i != copy[c].u.i)) return -1;
     }
-    return vals;
+    return at;
+}
+
+/* The slot of a row in index ix, or -1: it is none of the table's stored rows. */
+static long slot_of(const EvalCtx *ctx, const FtsMatchCache *fc, const FtsIndex *ix, const Value *row) {
+    const Table *t = fts_match_table(fc);
+    long at = t->unsorted ? -1 : rowid_position(t, ctx->rowid);
+    if (at >= 0 && t->rows.items[at]->vals != row) at = -1; /* (not the row around) */
+    if (at < 0 && fc->joined) {
+        at = stored_at(t, row);
+        if (at >= 0) row = t->rows.items[at]->vals;
+    }
+    return at >= 0 && fts_index_nslots(ix) == t->rows.len ? at : fts_index_row_of(ix, row); /* (no gaps: its position) */
 }
 
 /* The row's tokens for testing query q: from the forward index when the
@@ -226,7 +238,7 @@ static const Value *stored_row(const Table *t, const Value *copy) {
 static ColToks *row_toks(EvalCtx *ctx, FtsMatchCache *fc, FqNode *q, const Value *row) {
     const FtsIndex *ix = fts_index_get(fts_match_table(fc), ctx->arena);
     if (ix) {
-        long r = fts_index_row_of(ix, fc->joined ? stored_row(fts_match_table(fc), row) : row);
+        long r = slot_of(ctx, fc, ix, row);
         if (r >= 0) {
             fts_resolve_tree(q, ix, ctx->arena);
             return fts_forward_row(ctx, fc, ix, (size_t)r);
@@ -235,9 +247,38 @@ static ColToks *row_toks(EvalCtx *ctx, FtsMatchCache *fc, FqNode *q, const Value
     return fts_tokenize_row(ctx, fc, row);
 }
 
+/* Does the row in slot r of ix match, if that is known without its tokens?
+ * Once some rows were tested, all that match are marked. -1: not known. */
+static int marked(EvalCtx *ctx, FtsMatchCache *fc, const FtsIndex *ix, size_t r) {
+    enum { SOME = 64, SHARE = 256 };
+    const size_t n = fts_index_nslots(ix);
+    if (fc->bits_q != fc->q || fc->bits_ix != fts_index_serial(ix)) {
+        fc->bits_q = fc->q;
+        fc->bits_ix = fts_index_serial(ix);
+        fc->bits = NULL;
+        fc->tested = 0;
+    }
+    if (!fc->bits) {
+        if (++fc->tested != SOME + n / SHARE || fc->only_col >= 0 || !fts_cands_exact(fc->q)) return -1;
+        const FtsCand c = fts_index_candidates(ix, fc->q, ctx->arena);
+        if (c.all) return -1;
+        fc->bits = arena_alloc(ctx->arena, (n / 64 + 1) * sizeof(uint64_t));
+        for (size_t i = 0; i < c.n; i++) fc->bits[c.pos[i] / 64] |= 1ull << (c.pos[i] % 64);
+    }
+    return r < n && (fc->bits[r / 64] >> (r % 64) & 1);
+}
+
 bool fts_match_row(EvalCtx *ctx, FtsMatchCache *fc, const Value *row, Value q, Value *out) {
     if (!fts_ensure_query(ctx, fc, q)) return false;
-    ColToks *cols = row_toks(ctx, fc, fc->q, row);
+    const FtsIndex *ix = fts_index_get(fts_match_table(fc), ctx->arena);
+    const long r = ix && !fts_index_is_cold(ix) ? slot_of(ctx, fc, ix, row) : -1;
+    const int known = r < 0 ? -1 : marked(ctx, fc, ix, (size_t)r);
+    if (known >= 0) {
+        *out = v_int(known);
+        return true;
+    }
+    if (r >= 0) fts_resolve_tree(fc->q, ix, ctx->arena);
+    const ColToks *cols = r >= 0 ? fts_forward_row(ctx, fc, ix, (size_t)r) : row_toks(ctx, fc, fc->q, row);
     *out = v_int(fts_node_match(fc->q, cols, fts_match_table(fc)->fts, fc->only_col));
     return true;
 }

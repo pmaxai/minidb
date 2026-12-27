@@ -1,0 +1,27 @@
+-- Which of equal rows come, and in which order: as SQLite reads the table.
+CREATE TABLE t (id INTEGER PRIMARY KEY, a INT, b TEXT, c INT, e TEXT COLLATE NOCASE);
+INSERT INTO t WITH RECURSIVE x(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM x WHERE i < 600) SELECT i, i * 7 % 8, CASE WHEN i % 19 THEN 'k' || (i * 5 % 6) END, i * 11 % 12, CASE i * 3 % 4 WHEN 0 THEN 'x' WHEN 1 THEN 'X' WHEN 2 THEN 'y' ELSE 'Y' END FROM x;
+CREATE INDEX t_a ON t (a);
+CREATE INDEX t_e ON t (e);
+SELECT id FROM t WHERE c = 5 ORDER BY a DESC LIMIT 1;
+SELECT id FROM t WHERE c = 5 ORDER BY a DESC LIMIT 2;
+SELECT id FROM t WHERE c = 5 ORDER BY a DESC LIMIT 5;
+SELECT id FROM t WHERE c = 5 ORDER BY a DESC;
+SELECT id FROM t WHERE c = 2 ORDER BY e DESC LIMIT 1;
+SELECT id FROM t WHERE c = 2 ORDER BY e DESC LIMIT 3;
+SELECT id FROM t WHERE c = 2 ORDER BY e DESC LIMIT 20;
+SELECT id FROM t WHERE c > 2 ORDER BY e DESC LIMIT 1;
+SELECT id, (SELECT u.id FROM t u WHERE u.a = t.a ORDER BY u.a DESC LIMIT 1) FROM t WHERE id < 9;
+SELECT id, (SELECT u.id FROM t u WHERE u.b = t.b ORDER BY u.a DESC LIMIT 1) FROM t WHERE id < 9;
+CREATE INDEX t_acb ON t (c, a, b);
+SELECT id, (SELECT group_concat(id) FROM (SELECT u.id FROM t u WHERE u.a = t.a ORDER BY u.e LIMIT 5)) FROM t WHERE id < 9;
+SELECT id, (SELECT u.id FROM t u WHERE u.b = t.b LIMIT 1) FROM t WHERE id < 9;
+DROP INDEX t_acb;
+DROP INDEX t_a;
+CREATE INDEX t_part ON t (c) WHERE b IS NOT NULL;
+SELECT id, b FROM t WHERE b = 'k1' ORDER BY e LIMIT 5;
+SELECT id, b FROM t WHERE b LIKE 'k%' LIMIT 5;
+SELECT id, b FROM t WHERE b LIKE '%k%' LIMIT 5;
+SELECT id, b FROM t WHERE e = 'y' AND b LIKE 'k%' ORDER BY a LIMIT 5;
+SELECT id, (SELECT u.id FROM t u WHERE u.b = t.b ORDER BY u.a DESC LIMIT 1) FROM t WHERE id < 9;
+SELECT id, (SELECT u.id FROM t u WHERE u.a = t.a AND u.b > 'k2' LIMIT 1) FROM t WHERE id < 9;

@@ -100,7 +100,7 @@ static void prepare(Scan *sc, const Table *t, const Expr *where, size_t rows) {
         for (int i = 0; i < m; i++) {
             if (done >> i & 1) continue;
             if (like_term(sc->ctx, w[i], t, &like[nlike])) nlike++;
-            else if (whole && (expr[nexpr] = colexpr_of(sc->ctx, w[i], (Table *)t, rows)) != NULL) nexpr++;
+            else if (whole && (expr[nexpr] = colexpr_of(sc->ctx, w[i], (Table *)t, rows)) != NULL && !(expr[nexpr]->ndist && (n || nlike || sc->first_rows >= 0))) nexpr++; /* (distances: only if all rows need them) */
         }
         all = n + nlike + nexpr == m;
     }

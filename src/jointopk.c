@@ -79,6 +79,7 @@ bool join_topk_plan(JoinTopk *j, Scan *sc, const Expr *e, const OrderTerm *by, i
     }
     j->take = (size_t)most * 4 + 32;
     j->needed = 0;
+    j->join_ns = 0;
     return true;
 }
 
@@ -100,14 +101,19 @@ void join_topk_told(Select *s, bool help) {
 
 enum { MORE = 2 }; /* so many times more of the nearest rows than would do on average */
 
-bool join_topk_next(JoinTopk *j, int64_t most, size_t got) {
+enum { SOME = 1000, SOME_NS = 600, ROW_NS = 4000, FOUND_NS = 500 }; /* one of the nearest that is joined (up to SOME are cheap to find); a row that the join finds, and its distance */
+
+bool join_topk_next(JoinTopk *j, Select *s, int64_t most, size_t got) {
     const bool rank = j->e->kind == EX_FTS_AUX;
     const double seen = rank ? 0 : (double)most * MORE * (double)j->take / (double)(got + 1); /* (as the last round had them) */
     if (seen > (double)j->rows / 8) return false;
-    j->take *= 8;
+    j->take *= s->nfrom == 1 && !got ? 64 : 8; /* (one table: 1 row to begin with) */
     if (j->take < j->needed) j->take = j->needed;
     if ((double)j->take < seen) j->take = (size_t)seen;
-    return j->take <= j->rows / 8;
+    const double looked_at = (double)j->take < j->among ? (double)j->take : j->among;
+    const bool more = j->take <= j->rows / 8 && (!j->join_ns || looked_at * (looked_at < SOME ? SOME_NS : ROW_NS) < j->join_ns);
+    if (!more) join_topk_told(s, false);
+    return more;
 }
 
 bool join_topk_first(JoinTopk *j, Select *s, const SourceList *sl, EvalCtx *ctx, int64_t most) {
@@ -119,19 +125,22 @@ bool join_topk_first(JoinTopk *j, Select *s, const SourceList *sl, EvalCtx *ctx,
         if (take > (double)j->take && take < all / 8) j->take = (size_t)take; /* (enough for the first round) */
         return false;
     }
-    enum { SOME = 1000, SOME_NS = 600, ROW_NS = 4000, FOUND_NS = 500 }; /* one of the nearest that is joined (up to SOME are cheap to find); a row that is found, and its distance */
     if (join_topk_skip(s)) return true;
     if (s->subs && !bind_unrun(ctx)) return true; /* (an unknown name: the join says so) */
     const double ns = own_least(ctx, s, sl, j->src, &found, &all), needed = (double)most * MORE * (all > 1 ? all : 1) / (found > 1 ? found : 1);
     const bool first = ns + found * FOUND_NS < (needed < all / 8 ? needed : all) * (needed < SOME ? SOME_NS : ROW_NS);
     if (ns < INFINITY) {
         j->needed = needed < (double)j->rows ? (size_t)needed + 1 : j->rows;
+        if (j->needed + 8 < j->take) j->take = j->needed + 8;
+        j->join_ns = ns + found * FOUND_NS;
+        j->among = all;
         join_topk_told(s, !first);
     }
     return first;
 }
 
 bool join_topk_best(JoinTopk *j, Scan *o, const Expr *own, bool *all) {
+    enum { FEW = 64 }; /* (among so few vec_topk looks for none) */
     const bool rank = j->e->kind == EX_FTS_AUX;
     o->topk_exact = j->exact;
     if (!j->order.desc) {
@@ -162,7 +171,7 @@ bool join_topk_best(JoinTopk *j, Scan *o, const Expr *own, bool *all) {
     if (rank ? !own || !scan_rank_topk(o, &q, NULL, &ref, (int64_t)j->take) : !scan_vec_topk(o, &q, NULL, &ref, (int64_t)j->take)) return false;
     if (!o->ix) return false; /* (a NULL distance, a MATCH with other conditions …) */
     j->nones = o->topk_nones;
-    *all = best ? there < j->take : there <= j->take;
+    *all = best ? there < j->take : there <= j->take || (there <= FEW && o->ix_n == there);
     if (!*all && !best && o->ix_n == there && there > j->take * 2) return false; /* (nothing was left out) */
     if (!*all && !rank && !j->order.desc) *all = scan_past_cap(o, own, j->e);
     return true;
