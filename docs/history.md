@@ -1804,6 +1804,15 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 19:35 UTC (26 Dec) Queries on a UNION ALL (view, subquery, WITH table), alone or joined, go into its parts (fold_union.c), whose
+  indexes, copies and searches then answer: two tables of 200,000 rows: count(*) 70 -> 0.1 ms, `… LIMIT 10` with any
+  condition 9-87 -> 0.1; the nearest 10 of two tables with vectors 10 -> 0.6. **Two old crashes fixed**: `(subquery) NOT IN
+  (0, 'b')` as a condition of a join with some rows; a correlated WITH table read twice at different depths. Also fixed: a
+  result column's alias is known in the subqueries of WHERE, HAVING and ORDER BY; an UPDATE whose subquery reads the table
+  through a view or a grouped subquery sees the rows changed before, where SQLite does; GROUP BY an alias or number that
+  stands for a number, bound twice. Found by probe_nested.py with aliases and `--rows 40`, which was in no gate: now it is
+  (both builds), as are tools/probe_union_all.py and probe_update_sub.py. New: tools/warm_shell.py (indexes and copies of
+  our own before each query). unittests union_all, outer_alias, with_outer_names, update_through_view.
 - 17:26 UTC (26 Dec) **Wrong order fixed** (since 13:38 today): on tables of up to 4,096 rows for which minidb had made an index of its
   own (joins had looked the column up), `WHERE e IN (…) ORDER BY e LIMIT n` gave the rows by rowid. Also: `ORDER BY x DESC`
   over such an index gave equal rows last to first (SQLite, which has no such index, sorts them), `max(x), id` the last

@@ -80,6 +80,7 @@ bool presorted_scan(const Select *s, const SourceList *sl, const ResultCol *rcs,
         const bool rowid = by[0]->kind == EX_COLUMN && (cols[0] == -1 || cols[0] == t->ipk) && plain;
         if ((rowid && !sc->narrowed) || !scan_order_index(sc, s->where, by, n, ndesc)) return false;
     }
+    if (!sc->one_value && scan_desc_walk(sc, n, ndesc)) return nfirst == 0;
     if (ndesc && !sc->one_value) scan_descend(sc, cols, n);
     return nfirst == 0;
 }

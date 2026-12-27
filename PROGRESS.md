@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-27 05:34 UTC
+Updated: 2026-12-27 05:59 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (05:34 UTC 27 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (05:59 UTC 27 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,7 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 05:59 UTC (27 Dec) partial and expression indexes with DESC items give their rows in that order, as SQLite's, also ties under ORDER BY (tables of up to 4,096 rows); an ignored row of `INSERT OR IGNORE … ON CONFLICT` uses up its AUTOINCREMENT number; tools/probe_bulk_keys.py in the gate (statements of 20 to 900 rows against every kind of unique key: would have found this morning's regression at once)
 - 05:34 UTC (27 Dec) **fix of a regression of a988d82 (04:44 today)**: statements that write more than some 60 rows could leave equal values in a UNIQUE key that is known only when a row is checked (a generated column of the rowid, a DEFAULT in the place of a NULL): hashes of keys are made ahead only where the keys cannot change any more. The nearest pairs of two tables' vectors (ORDER BY their distance LIMIT k) are found by nearness, the k-th best pair so far says how near (10,000 x 10,000: 5,390 -> 74 ms); near duplicates by EXISTS 6,700 -> 116 ms, the nearest row for each of 1,000 280 -> 43-62; the int8 copy of smaller tables' vectors after 16 searches (one among 10,000 rows of 384 0.81 -> 0.30 ms)
 - 04:55 UTC (27 Dec) many index lookups in one statement by integers go by arrays (colspans.c: events of the same user within the hour 154 -> 25 ms); INSERT OR REPLACE / OR IGNORE of many rows by a text key 110 -> 9-14 and 85 -> 57 ms (the largest rowid left is kept instead of looked for: it was quadratic; keys' places fetched ahead); constraint.c split (tablekeys.c, embed_batch.c). Beside sqlite3 on 70 analysts' and cleaning statements only ALTER TABLE ADD COLUMN, EXCEPT ... LIMIT and joins by long texts are slower now
 - 03:46 UTC (27 Dec) joins with a second condition beside the equality that finds the rows, as in "each day with the day before" or "the week before", were 1.5-6 times slower than sqlite3's: now a level's other comparisons are tested on the column's copy for all rows found (joinbounds.c), several equalities, also with expressions, share one hash table (hashjoin.c), scalar subqueries by several keys are answered for all rows at once, and rows of one key that lie side by side no longer fool the estimates (300,000 rows, 60 per key: 890-2450 -> 105-320 ms, sqlite3 500-1300); window functions sort and compare by numbers that stand for the keys (winkeys.c: 95-125 -> 40-55 ms), rows of FROM subqueries and WITH tables lie in chunks (35 -> 22 ms); probe_join_bounds.py, probe_window_keys.py in the gate
@@ -31,15 +32,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
 - 23:00 UTC (26 Dec) bulk changes of WITHOUT ROWID tables: the order found for the new rows also tells which keys are alone, so none is hashed, sorted input is not sorted again, and the table is merged instead of sorted (300,000 rows INSERT … SELECT 146 -> 70 ms, among as many others 339 -> 94, UPDATE of 50,000 keys 137 -> 33); probe_norowid.py with statements of up to 60 rows. Deep checks meanwhile: full checking run, fuzzer 10 min (6,260 scripts), few_rows.sh, 90 probes with new seeds: no difference
 - 22:05 UTC (26 Dec) fixed parts of conditions go before they are planned (wherefix.c): `(5 IS NULL OR cat = 5)`, `cat = coalesce(5, cat)`, CASE, iif, NOT … use the index (nearest 10 of 100,000 vectors with such a filter 6.9 -> 0.05 ms); LIMIT 0 and WHERE 1 = 0 read nothing (norows.c: 5-290 -> 0.1 ms); fixes: wrong rows by (a, b) IN (a correlated SELECT) of more than 32 rows (a regression of 6293b21), unknown names in subqueries of UNION … ORDER BY … LIMIT and behind FALSE AND are errors again; tools/probe_where_fix.py in the gate
 - 20:54 UTC (26 Dec) memory of correlated subqueries: what a run of a compound, of a query on a subquery in FROM (windows, DISTINCT, GROUP BY) or of an IN list allocates goes with it (20,000 runs over 300 rows: 100-1400 -> 11 MB, some ended with "needs more than 1536 MB" before) and later runs start from what the first bound (20-45% faster); tools/probe_memory.py in the gate; probe_own_index.py no longer counts ties
-- 19:35 UTC (26 Dec) Queries on a UNION ALL (view, subquery, WITH table), alone or joined, go into its parts (fold_union.c), whose
-  indexes, copies and searches then answer: two tables of 200,000 rows: count(*) 70 -> 0.1 ms, `… LIMIT 10` with any
-  condition 9-87 -> 0.1; the nearest 10 of two tables with vectors 10 -> 0.6. **Two old crashes fixed**: `(subquery) NOT IN
-  (0, 'b')` as a condition of a join with some rows; a correlated WITH table read twice at different depths. Also fixed: a
-  result column's alias is known in the subqueries of WHERE, HAVING and ORDER BY; an UPDATE whose subquery reads the table
-  through a view or a grouped subquery sees the rows changed before, where SQLite does; GROUP BY an alias or number that
-  stands for a number, bound twice. Found by probe_nested.py with aliases and `--rows 40`, which was in no gate: now it is
-  (both builds), as are tools/probe_union_all.py and probe_update_sub.py. New: tools/warm_shell.py (indexes and copies of
-  our own before each query). unittests union_all, outer_alias, with_outer_names, update_through_view.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

@@ -10,6 +10,7 @@
  * known from two binary searches, so when the first finds many, others get
  * their chance. */
 #include "ixpick_int.h"
+#include "keysort.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,6 +51,7 @@ static void read_index(Scan *sc, const Table *t, const Index *ix, const uint32_t
     sc->ix_nkey = 0;
     sc->ix_neq = fixed;
     sc->xp = ix->xp;
+    sc->xp_desc = false;
     if (ix->k) sc->ix_key = colidx_key_of(t, ix->k, &sc->ix_nkey);
 }
 
@@ -67,6 +69,54 @@ static void read_rows(Scan *sc, Table *t, const uint32_t *pos, size_t n) {
     sc->ix_key = colidx_rowid_ordered(t) ? rowids : NULL; /* (no columns: by rowid, if the table is) */
 }
 
+static const Value *values_at(const void *ud, uint32_t at) { return ((const Table *)ud)->rows.items[at]->vals; }
+
+/* The rows that an index with DESC items finds, the first `fixed` of which have
+ * one value, in its order, as SQLite gives them (ours ascends): small tables.
+ * NULL: it is not so. */
+static uint32_t *by_desc(Scan *sc, Table *t, const XPath *xp, int fixed, const uint32_t *found, size_t n) {
+    enum { SMALL = 4096, ITEMS = 16 };
+    bool any = false, desc[ITEMS] = {false};
+    int col[ITEMS];
+    if (!xp || !xp->desc || xp->n > ITEMS || n < 2 || t->rows.len > SMALL) return NULL;
+    for (int i = 0; i < xp->n; i++) {
+        col[i] = xpath_col(xp, i);
+        desc[i] = xp->desc[i];
+        any |= desc[i] && i >= fixed;
+    }
+    const Table *v = any ? xvals_table(sc->ctx->db, t, xp) : NULL;
+    if (!v) return NULL;
+    KeyAt *a = arena_alloc_raw(sc->ctx->arena, sizeof *a * n);
+    uint32_t *pos = arena_alloc_raw(sc->ctx->arena, sizeof *pos * n);
+    memcpy(pos, found, sizeof *pos * n);
+    u32_sort(pos, n);
+    for (size_t i = 0; i < n; i++) a[i].at = pos[i];
+    key_sort(&(KeySort){.vals = values_at, .ud = v, .col = col, .n = xp->n, .desc = desc}, a, n, false);
+    for (size_t i = 0; i < n; i++) pos[i] = a[i].at;
+    return pos;
+}
+
+bool scan_desc_walk(Scan *sc, int n, bool desc) {
+    const XPath *xp = sc->xp;
+    if (!xp || !xp->desc || !sc->ix || sc->reverse || sc->ix_neq + n > xp->n) return false;
+    const bool its = xp->desc[sc->ix_neq];
+    for (int i = 1; i < n; i++) {
+        if (xp->desc[sc->ix_neq + i] != its) return false;
+    }
+    uint32_t *pos = by_desc(sc, sc->sl->src[0].t, xp, sc->ix_neq, sc->ix, sc->ix_n);
+    if (!pos) return false;
+    for (size_t i = 0, j = sc->ix_n; its != desc && i + 1 < j; i++) { /* (backwards) */
+        const uint32_t was = pos[i];
+        pos[i] = pos[--j];
+        pos[j] = was;
+    }
+    sc->ix = pos;
+    sc->xp = NULL;
+    sc->ix_neq = 0;
+    sc->xp_desc = true;
+    return true;
+}
+
 /* The scan reads what p found; sorted: in p's order, which was asked for. */
 static void take(Scan *sc, Table *t, const Terms *ts, const Pick *p, const Found *f, bool sorted, size_t plan_at) {
     const bool again = sc->picked;
@@ -76,7 +126,10 @@ static void take(Scan *sc, Table *t, const Terms *ts, const Pick *p, const Found
         u32_sort(pos, f->n);
         read_rows(sc, t, pos, f->n);
     } else if (f->pos) {
-        read_index(sc, t, &p->ix, f->pos, f->n, p->in >= 0 ? p->in : p->n);
+        const int fixed = p->in >= 0 ? p->in : p->n;
+        const uint32_t *pos = sorted ? NULL : by_desc(sc, t, p->ix.xp, fixed, f->pos, f->n);
+        read_index(sc, t, &p->ix, pos ? pos : f->pos, f->n, fixed);
+        if (pos) sc->xp = NULL, sc->ix_neq = 0, sc->xp_desc = true; /* (no ORDER BY from it) */
     } else {
         read_index(sc, t, &(Index){0}, NULL, 0, 0);
         sc->next = f->from;

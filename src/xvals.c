@@ -114,6 +114,7 @@ static bool path_bind(Arena *a, Table *t, const XIndex *x, const TableKey *k, XP
         p->n = b.n;
         p->e = b.exprs;
         p->coll = b.colls;
+        p->desc = b.desc;
         p->where = b.where;
         for (int i = 0; i < p->n; i++) {
             while (p->e[i]->kind == EX_COLLATE) p->e[i] = p->e[i]->a; /* (coll says it) */

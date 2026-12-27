@@ -26,6 +26,7 @@ typedef struct XKey {
     int n;
     Expr *where;       /* NULL: every row */
     int *colls;        /* per item: the collation equality uses */
+    const bool *desc;  /* per item (NULL: none is) */
     const int *cols;   /* per item: the column when all items are plain columns, else NULL */
     /* the statement's new rows: key bytes -> chain of their positions */
     bool built;

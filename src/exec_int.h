@@ -601,6 +601,7 @@ typedef struct Scan {
     bool only_used;     /* … scan_order_index: only an index that also finds the rows by conditions, few or all that pass */
     size_t note_at;     /* … EXPLAIN's line of it */
     const struct XPath *xp; /* … by an index on expressions, a collated or a partial one (NULL: not) */
+    bool xp_desc;       /* … by one with DESC items, and they stand in its order */
     int order_col;      /* one source: ix is an index that starts with this column, for ORDER BY (-1 = not) */
     bool reverse;       /* one source: yield the rows last to first (ORDER BY … DESC) */
     bool changes;       /* for joincost.c: the rows are to be updated (SQLite walks no index for that) */
@@ -1136,6 +1137,10 @@ void scan_covering(Scan *sc, const struct Select *s);
  * the scan, as SQLite, which has no such index, sorts them. */
 void scan_reverse(Scan *sc);
 void scan_descend(Scan *sc, const int *cols, int n);
+/* ixpick.c: the rows of an index with DESC items, which the scan is in the
+ * order of (ascending), for ORDER BY its first n that vary, all `desc` or none: as
+ * SQLite walks it, so ties come as there. False: it has none, or is large. */
+bool scan_desc_walk(Scan *sc, int n, bool desc);
 bool scan_sorted_by(Scan *sc, const int *cols, int n);
 void access_level_start(Scan *sc, int k);
 /* … it has no row now and will never have one (a constant key that is not

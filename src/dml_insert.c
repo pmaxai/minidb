@@ -460,7 +460,10 @@ bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
         }
         vec_free(&one.rows);
         if (!ok) break;
-        if (checked < 0) continue; /* (IGNORE) */
+        if (checked < 0) { /* (IGNORE) */
+            if (t->autoinc && own > t->last_rowid) t->last_rowid = own; /* (the number is used up) */
+            continue;
+        }
         if (!hit) { /* no conflict: an ordinary insert of the raw row */
             InsertBuf ib = *b;
             ib.t = t;
@@ -476,7 +479,7 @@ bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
             stay = !ok && db->failed == OC_FAIL;
             continue;
         }
-        if (t->autoinc && own > t->last_rowid) t->last_rowid = own; /* (the number is used up) */
+        if (t->autoinc && own > t->last_rowid) t->last_rowid = own; /* (here, too) */
         if (!u->do_update) continue; /* DO NOTHING */
         Value *nv = arena_alloc(a, sizeof(Value) * (size_t)(u->n + 1));
         bool apply;

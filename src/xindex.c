@@ -30,6 +30,7 @@ static bool bind_def(const IndexDef *d, const SourceList *sl, Arena *a, XKey *k,
     k->exprs = d->exprs;
     k->n = d->nexprs;
     k->where = d->where;
+    k->desc = d->desc;
     k->colls = arena_alloc(a, sizeof(int) * (size_t)(d->nexprs + 1));
     int *cols = arena_alloc(a, sizeof(int) * (size_t)(d->nexprs + 1));
     bool plain = true;

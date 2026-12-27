@@ -101,7 +101,7 @@ static void one_table(Scan *sc, Table *t, const Select *s) {
     if (n < 2 || t->stream || t->gen) return;
     const RowOrder o = access_row_order(sc, s->where);
     if (sc->failed || o.how == ROWS_AS_THEY_ARE) return;
-    if (sc->xp && sc->xp->x && sc->ix && (o.how == ROWS_BY_ROWID || !o.finds)) return; /* (an index on an expression found them, which that knows nothing of) */
+    if (((sc->xp && sc->xp->x) || sc->xp_desc) && sc->ix && (o.how == ROWS_BY_ROWID || !o.finds)) return; /* (an index on an expression found them, which that knows nothing of) */
     sc->picked = false; /* (this index is to stay: scan_order_index) */
     sc->planned = true;
     if (o.how == ROWS_BY_SIDES) {
