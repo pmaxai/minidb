@@ -206,6 +206,17 @@ Row *key_find_still(const Table *t, const TableKey *key, const Value *vals, bool
     return NULL;
 }
 
+void key_fetch(const Table *t, const TableKey *key, uint64_t h, bool row) {
+    for (int i = 0; i < t->nkeyidx; i++) {
+        const KeyIdx *ki = &t->keyidx[i];
+        if (ki->seq != key->seq || !ki->cap) continue;
+        const KeySlot *s = &ki->slot[h & (ki->cap - 1)];
+        if (!row) __builtin_prefetch(s);
+        else if (s->row) __builtin_prefetch(s->row), __builtin_prefetch((const char *)s->row + 64);
+        return;
+    }
+}
+
 long rowid_position(const Table *t, int64_t rowid) {
     size_t lo = 0, hi = t->rows.len;
     const uint64_t dense = hi ? (uint64_t)rowid - (uint64_t)t->rows.items[0]->rowid : 0; /* (rowids without gaps) */

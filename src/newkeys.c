@@ -11,28 +11,32 @@ typedef struct Slot {
     uint32_t tag, row1;
 } Slot;
 
+enum { RING = 32, FAR = 16, NEAR = 8 }; /* rows whose hashes are kept; rows ahead whose slots, whose rows are fetched */
+
 struct NewKeys {
     const Table *t;
+    size_t n;
     Value *const *vals;
     const int64_t *rowids;
     const bool *skip, *same_key, *alone;
     int nkeys;
     size_t cap, added; /* rows [0, added) are in the tables */
     Slot **slot;       /* per key, then the rowids' (made when one is asked for) */
-    /* the last row whose hashes were wanted: they are asked for up to three times */
-    size_t at;
-    uint64_t *hash;
-    char *have;        /* per key: 0 not computed, 1 yes, 2 it has a NULL */
+    /* the last rows whose hashes were wanted: they are asked for up to five times */
+    size_t at[RING];
+    uint64_t *hash;    /* per row of the ring and key */
+    char *have;        /* … 0 not computed, 1 yes, 2 it has a NULL */
 };
 
 NewKeys *newkeys_new(const Table *t, size_t n, Value *const *vals, const int64_t *rowids, const bool *skip,
                      const bool *same_key, const bool *alone) {
     NewKeys *nk = xcalloc(1, sizeof *nk);
-    *nk = (NewKeys){.t = t, .vals = vals, .rowids = rowids, .skip = skip, .same_key = same_key, .alone = alone, .nkeys = (int)t->keys.len, .cap = 64, .at = SIZE_MAX};
+    *nk = (NewKeys){.t = t, .n = n, .vals = vals, .rowids = rowids, .skip = skip, .same_key = same_key, .alone = alone, .nkeys = (int)t->keys.len, .cap = 64};
+    for (int r = 0; r < RING; r++) nk->at[r] = SIZE_MAX;
     while (nk->cap < 2 * n) nk->cap *= 2;
     nk->slot = xcalloc((size_t)nk->nkeys + 1, sizeof *nk->slot);
-    nk->hash = xcalloc((size_t)nk->nkeys + 1, sizeof *nk->hash);
-    nk->have = xcalloc((size_t)nk->nkeys + 1, 1);
+    nk->hash = xcalloc((size_t)nk->nkeys * RING + 1, sizeof *nk->hash);
+    nk->have = xcalloc((size_t)nk->nkeys * RING + 1, 1);
     return nk;
 }
 
@@ -50,13 +54,27 @@ bool newkeys_hash(NewKeys *nk, int k, size_t i, uint64_t *h) {
         *h = int_hash(nk->rowids[i]);
         return true;
     }
-    if (nk->at != i) {
-        memset(nk->have, 0, (size_t)nk->nkeys);
-        nk->at = i;
+    const size_t r = i % RING, x = r * (size_t)nk->nkeys + (size_t)k;
+    if (nk->at[r] != i) {
+        memset(&nk->have[r * (size_t)nk->nkeys], 0, (size_t)nk->nkeys);
+        nk->at[r] = i;
     }
-    if (!nk->have[k]) nk->have[k] = key_hash(nk->t, &nk->t->keys.items[k], nk->vals[i], &nk->hash[k]) ? 1 : 2;
-    *h = nk->hash[k];
-    return nk->have[k] == 1;
+    if (!nk->have[x]) nk->have[x] = key_hash(nk->t, &nk->t->keys.items[k], nk->vals[i], &nk->hash[x]) ? 1 : 2;
+    *h = nk->hash[x];
+    return nk->have[x] == 1;
+}
+
+void newkeys_ahead(NewKeys *nk, size_t i) {
+    uint64_t h;
+    for (int k = 0; k < nk->nkeys; k++) {
+        if (nk->same_key && nk->same_key[k]) continue;
+        const TableKey *key = &nk->t->keys.items[k];
+        if (i + FAR < nk->n && newkeys_hash(nk, k, i + FAR, &h)) {
+            key_fetch(nk->t, key, h, false);
+            if (nk->slot[k]) __builtin_prefetch(&nk->slot[k][h & (nk->cap - 1)]);
+        }
+        if (i + NEAR < nk->n && newkeys_hash(nk, k, i + NEAR, &h)) key_fetch(nk->t, key, h, true);
+    }
 }
 
 static bool same(const NewKeys *nk, int k, size_t i, size_t j) {

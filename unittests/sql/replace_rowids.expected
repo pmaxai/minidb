@@ -1,0 +1,18 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 300}
+{"ok": true, "changes": 200}
+{"ok": true, "columns": ["count(*)", "min(rowid)", "max(rowid)", "sum(rowid * (v % 17))"], "rows": [[300, 1, 500, 680268]]}
+{"ok": true, "changes": 300}
+{"ok": true, "columns": ["count(*)", "min(rowid)", "max(rowid)", "sum(rowid * (v % 17))"], "rows": [[301, 7, 800, 708100]]}
+{"ok": true, "changes": 301}
+{"ok": true, "changes": 341}
+{"ok": true, "columns": ["count(*)", "min(rowid)", "max(rowid)", "sum(rowid * (abs(v) % 17))"], "rows": [[341, 9, 1241, 2387811]]}
+{"ok": true, "changes": 341}
+{"ok": true, "changes": 500}
+{"ok": true, "changes": 90}
+{"ok": true, "columns": ["rowid", "k", "v"], "rows": [[502, "other 2", 2], [504, "other 4", 4], [506, "other 6", 6], [508, "other 8", 8], [510, "other 10", 10], [512, "other 12", 12], [514, "other 14", 14], [516, "other 16", 16], [518, "other 18", 18], [520, "other 20", 20], [522, "other 22", 22], [524, "other 24", 24], [526, "other 26", 26], [528, "other 28", 28], [530, "other 30", 30], [532, "other 32", 32], [534, "other 34", 34], [536, "other 36", 36], [538, "other 38", 38], [540, "other 40", 40], [542, "other 42", 42], [544, "other 44", 44], [546, "other 46", 46], [548, "other 48", 48], [550, "other 50", 50], [552, "other 52", 52], [554, "other 54", 54], [556, "other 56", 56], [558, "other 58", 58], [560, "other 60", 60], [562, "other 62", 62], [564, "other 64", 64], [566, "other 66", 66], [568, "other 68", 68], [570, "other 70", 70], [572, "other 72", 72], [574, "other 74", 74], [576, "other 76", 76], [578, "other 78", 78], [580, "other 80", 80], [582, "other 82", 82], [584, "other 84", 84], [586, "other 86", 86], [588, "other 88", 88], [589, "same", 89], [590, "other 90", 90]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 52}
+{"ok": true, "columns": ["count(*)", "max(rowid)", "sum(rowid * v)"], "rows": [[98, 642, 4743180]]}
+{"ok": true, "changes": 200}
+{"ok": true, "columns": ["count(*)", "max(rowid)", "sum(rowid * v)"], "rows": [[100, 842, 9202100]]}

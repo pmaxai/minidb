@@ -1,6 +1,7 @@
 /* Scalar subqueries on one table whose rows an index finds by values of the
  * query around them, without running them as a query (select_int.h). */
 #include "colindex.h"
+#include "colspans.h"
 #include "functions.h"
 #include "narrow_int.h"
 #include "select_int.h"
@@ -14,6 +15,7 @@ typedef struct SubLookup {
     bool ok;
     Table *t;
     const TableKey *k;       /* NULL: by the rowid */
+    ColFinder finder;
     const Expr *key[KEYS];   /* the outer side for each of its first nkey columns */
     int aff[KEYS], nkey;
     Expr *rest[TERMS];       /* the other terms of WHERE */
@@ -253,7 +255,7 @@ static bool find(EvalCtx *in, SubLookup *l, const uint32_t **pos, size_t *from, 
         if (!narrow_converted(in, l->key[i], l->aff[i], &v[i])) return false;
         if (v[i].type == VT_NULL) return true; /* (equal to nothing) */
     }
-    if (l->k) return colidx_find(l->t, l->k, &(KeyProbe){.eq = v, .neq = l->nkey}, in->arena, pos, n);
+    if (l->k) return colfinder_find(&l->finder, l->t, l->k, &(KeyProbe){.eq = v, .neq = l->nkey}, eval_kept(in), in->arena, pos, n);
     size_t to;
     if (!colidx_rowid_span(l->t, v, false, v, false, from, &to)) return false;
     *n = to - *from;

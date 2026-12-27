@@ -284,8 +284,8 @@ def as_older(before, q, got):
     nothing (it refuses some statements)?"""
     old = two_sqlites.older([s for s in before if not s.startswith(('SELECT', 'WITH'))] + [q])
     if not old: return False
-    if isinstance(old[-1], str): return 'FULL JOIN' in q or 'RIGHT JOIN' in q
-    return alike(sorted(old[-1], key=key), got)
+    if isinstance(old[-1], str): return old[-1] == got or 'FULL JOIN' in q or 'RIGHT JOIN' in q
+    return isinstance(got, list) and alike(sorted(old[-1], key=key), got)
 
 
 total = bad = both = looser = parted = 0

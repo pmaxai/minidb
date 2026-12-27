@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "colspans.h"
 #include "narrow_int.h"
 #include "xvals.h"
 
@@ -27,6 +28,7 @@ struct KeyedLevel {
     const XPath *xp;      /* … one with values of its own */
     int nitems;
     int n;                /* its first items are equal to eq[0..n) */
+    ColFinder finder;
     Key eq[WIDE], lo, hi; /* and the next (after the last: the rowid) lies between lo and hi (e NULL: no bound) */
 };
 
@@ -212,7 +214,8 @@ bool keyed_level_rows(Scan *sc, int k, KeyedLevel *p, const uint32_t **list, siz
     q.neq += partial;
     if (p->lo.e) q.lo = &lo;
     if (p->hi.e) q.hi = &hi;
-    return colidx_find(v, p->xp ? &v->indexes.items[0] : p->k, &q, sc->ctx->arena, list, n);
+    if (p->xp) return colidx_find(v, &v->indexes.items[0], &q, sc->ctx->arena, list, n);
+    return colfinder_find(&p->finder, t, p->k, &q, sc->ctx->arena, sc->ctx->arena, list, n);
 }
 
 bool keyed_level_fixed(const KeyedLevel *p) {

@@ -3,6 +3,7 @@
 #ifndef MINIDB_ACCESS_INT_H
 #define MINIDB_ACCESS_INT_H
 
+#include "colspans.h"
 #include "exec_int.h"
 #include "hashjoin.h"
 #include "joinkeys.h"
@@ -18,6 +19,7 @@ struct LevelPath {
     int col;                  /* LP_INDEX: column of the level's table */
     const Expr *key;          /* LP_ROWID / LP_INDEX: the other side of the = */
     bool to_num, to_text;     /* convert the key as the comparison does */
+    ColFinder finder;         /* LP_INDEX: many lookups */
     bool nulls;               /* LP_INDEX: … of an IS: a NULL finds the NULLs */
     const Expr *term;         /* LP_ROWID / LP_INDEX: … of this condition, true for exactly the rows found */
     KeyedLevel *keyed;        /* LP_INDEX: … by several columns instead */

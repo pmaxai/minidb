@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-27 03:46 UTC
+Updated: 2026-12-27 04:55 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (03:46 UTC 27 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (04:55 UTC 27 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,7 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 04:55 UTC (27 Dec) many index lookups in one statement by integers go by arrays (colspans.c: events of the same user within the hour 154 -> 25 ms); INSERT OR REPLACE / OR IGNORE of many rows by a text key 110 -> 9-14 and 85 -> 57 ms (the largest rowid left is kept instead of looked for: it was quadratic; keys' places fetched ahead); constraint.c split (tablekeys.c, embed_batch.c). Beside sqlite3 on 70 analysts' and cleaning statements only ALTER TABLE ADD COLUMN, EXCEPT ... LIMIT and joins by long texts are slower now
 - 03:46 UTC (27 Dec) joins with a second condition beside the equality that finds the rows, as in "each day with the day before" or "the week before", were 1.5-6 times slower than sqlite3's: now a level's other comparisons are tested on the column's copy for all rows found (joinbounds.c), several equalities, also with expressions, share one hash table (hashjoin.c), scalar subqueries by several keys are answered for all rows at once, and rows of one key that lie side by side no longer fool the estimates (300,000 rows, 60 per key: 890-2450 -> 105-320 ms, sqlite3 500-1300); window functions sort and compare by numbers that stand for the keys (winkeys.c: 95-125 -> 40-55 ms), rows of FROM subqueries and WITH tables lie in chunks (35 -> 22 ms); probe_join_bounds.py, probe_window_keys.py in the gate
 - 02:02 UTC (27 Dec) reports over star joins further: DISTINCT (65 -> 7 ms), window functions over the groups (`rank() OVER (ORDER BY sum(x))`, totals), uncorrelated subqueries, and all of them in the server while others read; fix: rows missing where the sides of an OR read a table that comes later in the join, `(p.a = 3 AND r.a = q.a) OR (p.a = 4 AND r.b = 5)` with an index on p.a (old; the new row estimates uncovered it); probe_join_or.py with such ORs and CROSS JOINs; tools/all_probes.sh runs every probe with a new seed (7 min)
 - 01:00 UTC (27 Dec) reports over a large table joined with others by their keys (sum of REALs by region, by category …) run on the large table alone, with lookups whose values are kept (starjoin.c: 500,000 rows 60-150 -> 2-26 ms; the first such query as long as before); fix: `expression IN (SELECT a NOCASE column)` compared as BINARY (since 00:14); tools/probe_star_join.py in the gate, with changes and rollbacks between the queries
@@ -44,15 +45,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   row with the maximum; `b IN ('one')` with ORDER BY b DESC and an index walks forwards, as `b = 'one'` does.
   tools/probe_own_index.py (in the gate), and the gate now runs tools/few_rows.sh --short (a minute): a program that does
   from 4 rows on what others do from hundreds, with nine probes; it was what found this.
-- 16:22 UTC (26 Dec) Searches filtered by other tables: a keyword search joined with tables whose conditions leave few rows starts
-  from those rows (40,000 chunks: within one document 6.2 -> 0.15 ms, one owner's documents 6.4 -> 0.28, `rowid IN (SELECT few)`
-  6.2 -> 1.3); a value in a JSON list (`'x' IN (SELECT value FROM json_each(tags))`, EXISTS) is an internal function (jsonhas.c:
-  keyword 42 -> 2.4, count 42 -> 0.9, vector 9 -> 1.6 ms); what a costly condition said of a row is kept in joins (joinearly.c).
-  **Wrong rows fixed**, found by the gate's random seeds: (1) old: a scalar subquery run for all keys at once grouped by the
-  column's collation, not the comparison's (`(SELECT count(DISTINCT n) FROM t WHERE s.b = t.e)`, e NOCASE); (2) since 13:38
-  today: a text column compared with an untyped column of an enclosing query (`x.b > o.d`) took its number for a text.
-  New: tools/probe_search_filters.py, probe_collations.py (both in the gate), probe_affinity_lookup.py with all comparisons,
-  lists, expressions and larger tables (now in the gate). unittests search_filters, sub_collations, untyped_bounds.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

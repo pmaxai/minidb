@@ -25,5 +25,8 @@ void newkeys_add(NewKeys *nk, size_t j);
 size_t newkeys_find(NewKeys *nk, int k, size_t i);
 /* Row i's key k as key_hash gives it; false: a part of it is NULL. */
 bool newkeys_hash(NewKeys *nk, int k, size_t i, uint64_t *h);
+/* Row i comes next: what its keys and those of the rows soon after it will be
+ * looked for in is on its way from memory. */
+void newkeys_ahead(NewKeys *nk, size_t i);
 
 #endif

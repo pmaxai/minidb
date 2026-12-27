@@ -48,6 +48,8 @@ Status is one of: default, kept, dropped, in progress.
 
 | Area | Method | Status | Key numbers | Branch or commit |
 |---|---|---|---|---|
+| access path | many lookups in one index on integers within a statement (from 1/32 of the rows on): the entries of each value by its number in an array, bounds on the second column by a binary search among its values side by side, no row read (colspans.c, 2026-12-27) | default | 200,000 × `b.user_id = a.user_id AND b.ts BETWEEN a.ts + 1 AND a.ts + 3600` 154 → 25 ms (sqlite3 36); joins by an indexed column 10-30% less | main |
+| constraints | hashes of a statement's rows 16 ahead, their slots and the rows there fetched from memory meanwhile (newkeys.c, 2026-12-27) | default | 200,000 rows INSERT OR IGNORE by a text key 85 → 57 ms (sqlite3 50); INSERT OR REPLACE 110 → 9-14, mostly for the largest rowid kept instead of looked for (it was quadratic) | main |
 | join | a level's other comparisons with earlier levels, `b.day BETWEEN a.day - 7 AND a.day` beside `b.cust = a.cust`, tested on the column's copy for all rows found, their other side worked out once per round; what the copy decides is not tested again and can be counted (joinbounds.c, 2026-12-27) | default | 300,000 rows with themselves, 60 per key: a week back 1490 → 155 ms (sqlite3 1000), `b.day < a.day` counted 990 → 114, 500 price ranges by region 2360 → 187 | main |
 | join | hash tables of several equalities, also with expressions on their own side (`a.day = b.day + 1`), where the index of one of them finds 16 rows or more each time (hashjoin.c, `hash_several`, 2026-12-27); scalar subqueries by several keys for all rows at once (subranges.c) | default | each day with the day before, 300,000 rows: 890 → 105 ms (sqlite3 500-970), as a scalar subquery 2450 → 320 | main |
 | join | rows per key estimated from pairs of any two rows, not of one row per stretch: rows of one key that lie side by side were hardly ever paired, and 60 per key taken for 3 (joinown.c, 2026-12-27) | default | (needed for the two above) | main |
@@ -371,6 +373,12 @@ memmove, positions instead of slots because scans read it in order.
   EX_LOOKUP is one by key), kept until t changes: 20-50 ns a row the first
   time, 5 afterwards. The rows have to be visited in the window's order where
   sums of REALs or rows without ORDER BY show it.
+- storage: **ALTER TABLE ADD COLUMN without touching the rows** (2026-12-27): 200,000
+  rows 38 ms, sqlite3 0.2: every row is made anew with room for one more value.
+  Rows with fewer values than the table has columns would need every reader of
+  `vals[c]` to know; or the new column's values come with the first change.
+- compounds: **EXCEPT and INTERSECT with ORDER BY … LIMIT** (2026-12-27): 64 ms for
+  5 rows of 200,000 where sqlite3 merges two indexes and ends after 0.2.
 - executor: **scalar subqueries as lookups** (2026-12-27): `(SELECT region FROM
   store WHERE id = s.store_id)` in SELECT, GROUP BY or WHERE is what starjoin.c
   makes of a join's column (EX_LOOKUP), for queries on one table, too: groups by

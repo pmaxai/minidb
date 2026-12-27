@@ -17,144 +17,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Stores the constraints of a CREATE TABLE in the new table t. */
-/* A key on the same columns with the same collations. */
-static TableKey *same_key(Table *t, const TableKey *k) {
-    for (size_t i = 0; i < t->keys.len; i++) {
-        TableKey *o = &t->keys.items[i];
-        bool same = o->n == k->n;
-        for (int j = 0; j < k->n && same; j++) same = o->cols[j] == k->cols[j] && key_coll(t, o, j) == key_coll(t, k, j);
-        if (same) return o;
-    }
-    return NULL;
-}
-
-/* key (owned from now on) for t; one that is there already is not made
- * twice, as in SQLite. */
-static bool add_key(Table *t, TableKey *key, uint32_t off, DbError *err) {
-    TableKey *twin = same_key(t, key);
-    if (!twin) {
-        vec_push(&t->keys, *key);
-        return true;
-    }
-    twin->primary |= key->primary;
-    const bool other = key->conflict != OC_NONE && twin->conflict != OC_NONE && key->conflict != twin->conflict;
-    if (twin->conflict == OC_NONE) twin->conflict = key->conflict;
-    table_key_free(key);
-    return !other || db_error(err, "syntax_error", off, "conflicting ON CONFLICT clauses specified");
-}
-
-/* A PRIMARY KEY (b, b, a) WITHOUT ROWID is one of (b, a). */
-static void drop_twins(const Table *t, TableKey *key) {
-    int n = 0;
-    for (int j = 0; j < key->n; j++) {
-        bool there = false;
-        for (int i = 0; i < n && !there; i++) there = key->cols[i] == key->cols[j] && key_coll(t, key, i) == key_coll(t, key, j);
-        if (there) continue;
-        key->cols[n] = key->cols[j];
-        if (key->colls) key->colls[n] = key->colls[j];
-        if (key->desc) key->desc[n] = key->desc[j];
-        n++;
-    }
-    key->n = n;
-}
-
-/* The PRIMARY KEY and UNIQUE constraints; *late: the one to add at last. */
-static bool set_keys(Table *t, const CreateTable *c, TableKey *late, DbError *err) {
-    bool have_pk = false;
-    for (int k = 0; k < c->nkeys; k++) {
-        const KeyDef *kd = &c->keys[k];
-        if (kd->primary) {
-            if (have_pk) {
-                return db_error(err, "syntax_error", kd->offs[0], "table %s has more than one primary key",
-                                t->name);
-            }
-            have_pk = true;
-        }
-        TableKey key = {.cols = xmalloc(sizeof(int) * (size_t)kd->n), .colls = key_colls_dup(kd->colls, kd->n), .desc = key_desc_dup(kd->descs, kd->n),
-                        .n = kd->n, .primary = kd->primary, .conflict = kd->conflict, .seq = catalog_next_seq()};
-        t->conflicts |= kd->conflict != OC_NONE;
-        for (int j = 0; j < kd->n; j++) {
-            key.cols[j] = table_find_column(t, kd->cols[j]);
-            if (key.cols[j] < 0) {
-                table_key_free(&key);
-                return db_error(err, "no_such_column", kd->offs[j], "no such column: %s", kd->cols[j]);
-            }
-        }
-        const char *ty = t->cols[key.cols[0]].decl_type;
-        bool last = false;
-        if (kd->primary && t->norowid) {
-            for (int j = 0; j < kd->n; j++) t->cols[key.cols[j]].not_null = true;
-            t->ipk_conflict = kd->conflict;
-            if (kd->n == 1 && !kd->desc && ascii_casecmp_n(ty, strlen(ty), "INTEGER", 7) == 0) last = true;
-            if (last) { /* (its COLLATE is forgotten there) */
-                free(key.colls);
-                key.colls = NULL;
-            }
-        } else if (kd->primary && kd->n == 1 && !kd->desc && ascii_casecmp_n(ty, strlen(ty), "INTEGER", 7) == 0) {
-            t->ipk = key.cols[0]; /* rowid alias: unique through the rowid */
-            t->ipk_conflict = kd->conflict;
-            table_key_free(&key);
-            continue;
-        } else if (kd->primary && c->strict) {
-            for (int j = 0; j < kd->n; j++) t->cols[key.cols[j]].not_null = true;
-        }
-        if (last) {
-            *late = key;
-            continue;
-        }
-        if (!add_key(t, &key, kd->offs[0], err)) return false;
-    }
-    return have_pk || !t->norowid || db_error(err, "syntax_error", c->norowid - 1, "PRIMARY KEY missing on table %s", t->name);
-}
-
-bool table_set_constraints(Table *t, const CreateTable *c, DbError *err) {
-    for (int i = 0; i < c->ncols; i++) {
-        const ColumnDef *cd = &c->cols[i];
-        t->cols[i].not_null = cd->not_null;
-        t->cols[i].nn_conflict = cd->nn_conflict;
-        t->conflicts |= cd->nn_conflict != OC_NONE;
-        if (cd->default_sql) t->cols[i].default_sql = xstrndup(cd->default_sql, strlen(cd->default_sql));
-        if (cd->gen_sql) {
-            if (cd->default_sql) {
-                return db_error(err, "syntax_error", cd->gen_off, "generated column %s cannot have a default value",
-                                cd->name);
-            }
-            t->cols[i].gen_sql = xstrndup(cd->gen_sql, strlen(cd->gen_sql));
-            t->cols[i].gen_stored = cd->gen_stored;
-            if (!column_track_model(&t->cols[i], cd->gen_off, err)) return false;
-        }
-    }
-    for (int i = 0; i < c->ncols; i++) { /* AUTOINCREMENT: only on the INTEGER PRIMARY KEY (checked below) */
-        t->autoinc = t->autoinc || c->cols[i].autoinc;
-    }
-    if (c->norowid && t->autoinc) return db_error(err, "syntax_error", c->norowid - 1, "AUTOINCREMENT not allowed on WITHOUT ROWID tables");
-    t->norowid = c->norowid != 0;
-    TableKey late = {0}; /* (SQLite makes the index of an INTEGER PRIMARY KEY WITHOUT ROWID last) */
-    if (!set_keys(t, c, &late, err)) {
-        if (late.n) table_key_free(&late);
-        return false;
-    }
-    if (late.n) {
-        late.seq = catalog_next_seq();
-        if (!add_key(t, &late, c->norowid - 1, err)) return false;
-    }
-    for (size_t k = 0; k < t->keys.len && t->norowid; k++) {
-        if (t->keys.items[k].primary) drop_twins(t, &t->keys.items[k]);
-    }
-    for (int i = 0; i < c->ncols; i++) {
-        if (c->cols[i].autoinc && i != t->ipk) {
-            return db_error(err, "syntax_error", c->cols[i].off, "AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY");
-        }
-    }
-    if (c->nchecks) {
-        t->checks = xmalloc(sizeof *t->checks * (size_t)c->nchecks);
-        for (int i = 0; i < c->nchecks; i++) t->checks[i] = (TableCheck){xstrndup(c->checks[i], strlen(c->checks[i])), c->check_cols[i]};
-        t->nchecks = c->nchecks;
-    }
-    return true;
-}
-
 static const Expr *find_embed(const Expr *e) {
     if (!e) return NULL;
     if (e->kind == EX_FUNC && ascii_casecmp_n(e->name, strlen(e->name), "embed", 5) == 0) return e;
@@ -270,96 +132,6 @@ bool cons_generated(Cons *cs, int col, const Value *vals, int64_t rowid, Value *
     bool ok = eval_expr(&cs->ctx, cs->gens[col], out);
     cs->ctx.row = NULL;
     return ok;
-}
-
-/* Finds up to max embed() calls with a constant (or no) model argument. */
-static void find_embeds(const Expr *e, const Expr **found, int *nfound, int max) {
-    if (!e || *nfound >= max || e->sub) return;
-    if (e->kind == EX_FUNC && !e->agg && e->nargs >= 1 && strcasecmp(e->name, "embed") == 0 &&
-        (e->nargs < 2 || e->args[1]->konst)) {
-        /* a constant text is computed once per statement anyway */
-        if (!e->args[0]->konst) found[(*nfound)++] = e;
-        return; /* an embed() inside the text argument stays unbatched */
-    }
-    find_embeds(e->a, found, nfound, max);
-    find_embeds(e->b, found, nfound, max);
-    find_embeds(e->c, found, nfound, max);
-    for (int i = 0; i < e->nargs; i++) find_embeds(e->args[i], found, nfound, max);
-}
-
-/* The slot of model m in b (added if there is room), or -1. */
-static int batch_slot(EmbedBatch *b, LoadedModel *m) {
-    for (int k = 0; k < b->n; k++) {
-        if (b->m[k] == m) return k;
-    }
-    if (b->n == EMBED_BATCH_MODELS) return -1;
-    b->m[b->n] = m;
-    return b->n++;
-}
-
-void embed_batch_add(EmbedBatch *b, EvalCtx *ctx, const Expr *e) {
-    const Expr *calls[4];
-    int ncalls = 0;
-    find_embeds(e, calls, &ncalls, 4);
-    if (!ncalls) return;
-    Arena *a = ctx->arena;
-    DbError *keep = ctx->err, scratch = {0};
-    ctx->err = &scratch; /* problems skip the text: embed() reports them */
-    for (int k = 0; k < ncalls; k++) {
-        const Expr *c = calls[k];
-        const char *name = NULL;
-        Value mv, purpose = v_null(), v;
-        scratch = (DbError){0};
-        if (c->nargs >= 2) {
-            if (!eval_expr(ctx, c->args[1], &mv)) continue;
-            if (mv.type != VT_NULL) {
-                Value t = value_to_text(a, mv);
-                name = arena_strndup(a, t.u.s, t.n);
-            }
-        }
-        const ModelInfo *info = embed_model_info(name, &scratch, c->off);
-        LoadedModel *m = info ? embed_load(info, &scratch, c->off) : NULL;
-        int slot = m ? batch_slot(b, m) : -1;
-        if (slot < 0) continue;
-        if (c->nargs >= 3) {
-            if (!eval_expr(ctx, c->args[2], &purpose)) continue;
-            if (purpose.type != VT_NULL) purpose = value_to_text(a, purpose);
-        }
-        if (!eval_expr(ctx, c->args[0], &v) || v.type == VT_NULL) continue;
-        Value t = value_to_text(a, v);
-        size_t len;
-        const char *text = embed_with_prompt(info, purpose.type == VT_NULL ? NULL : purpose.u.s,
-                                             purpose.type == VT_NULL ? 0 : purpose.n, t.u.s, t.n, a, &len);
-        vec_push(&b->texts[slot], text);
-        vec_push(&b->lens[slot], len);
-    }
-    ctx->err = keep;
-}
-
-void embed_batch_run(EmbedBatch *b) {
-    for (int k = 0; k < b->n; k++) {
-        if (b->texts[k].len >= 2) embed_prefetch(b->m[k], b->texts[k].items, b->lens[k].items, b->texts[k].len);
-    }
-}
-
-void embed_batch_free(EmbedBatch *b) {
-    for (int k = 0; k < b->n; k++) {
-        vec_free(&b->texts[k]);
-        vec_free(&b->lens[k]);
-    }
-    b->n = 0;
-}
-
-void embed_batch_forget(EmbedBatch *b) {
-    for (int k = 0; k < b->n; k++) embed_prefetch_forget(b->m[k], b->texts[k].items, b->lens[k].items, b->texts[k].len);
-    embed_batch_free(b);
-}
-
-bool embed_calls_in(const Expr *e) {
-    const Expr *calls[1];
-    int n = 0;
-    find_embeds(e, calls, &n, 1);
-    return n > 0;
 }
 
 void cons_embed_prefetch(Cons *cs, int col, Value *const *rows, const int64_t *rowids, size_t n) {
@@ -507,25 +279,22 @@ static int64_t random_free_rowid(const Table *t, const bool *gone, const int64_t
 }
 
 /* The largest rowid among the table's rows an earlier row's REPLACE did
- * not delete (gone; NULL = none was); false if there is none. */
-static bool live_max(Table *t, const bool *gone, int64_t *max) {
+ * not delete (gone; NULL = none was); false if there is none. The rows from
+ * *end on are deleted: the next call starts there. */
+static bool live_max(Table *t, const bool *gone, size_t *end, int64_t *max) {
     if (!gone) { /* nothing deleted: the table's own (an order check or a scan per statement cost O(rows)) */
         if (!t->rows.len) return false;
         *max = t->last_rowid;
         return true;
     }
     if (colidx_rowid_ordered(t)) {
-        for (size_t r = t->rows.len; r-- > 0;) {
-            if (!gone || !gone[r]) {
-                *max = t->rows.items[r]->rowid;
-                return true;
-            }
-        }
-        return false;
+        while (*end && gone[*end - 1]) --*end;
+        if (*end) *max = t->rows.items[*end - 1]->rowid;
+        return *end > 0;
     }
     bool any = false;
     for (size_t r = 0; r < t->rows.len; r++) {
-        if (gone && gone[r]) continue;
+        if (gone[r]) continue;
         if (!any || t->rows.items[r]->rowid > *max) *max = t->rows.items[r]->rowid;
         any = true;
     }
@@ -781,6 +550,50 @@ static void note_gone(Cons *cs, size_t r) {
     cs->gone[cs->ngone++] = r;
 }
 
+/* The largest rowid of the rows of the statement that are taken so far. */
+typedef struct Taken {
+    int64_t max;
+    bool any;     /* there are some */
+    bool dirty;   /* the largest one was replaced by a later row */
+    bool falling; /* a rowid was below one before it */
+    size_t *live; /* else: the rows taken, in order, those replaced only while others are behind them (NULL: none was replaced yet) */
+    size_t nlive;
+} Taken;
+
+static void took(Taken *k, const int64_t *rowids, size_t i) {
+    k->falling |= k->any && rowids[i] <= k->max;
+    if (!k->any || rowids[i] > k->max) k->max = rowids[i];
+    k->any = true;
+    if (k->live) k->live[k->nlive++] = i;
+}
+
+/* What it is now that row j of the first i is gone; n: of the statement. */
+static void replaced(Taken *k, const int64_t *rowids, const bool *skip, size_t j, size_t i, size_t n, Arena *a) {
+    if (!k->live) {
+        k->live = arena_alloc_raw(a, sizeof *k->live * n);
+        for (size_t x = 0; x < i; x++) {
+            if (!skip[x] || x == j) k->live[k->nlive++] = x;
+        }
+    }
+    k->dirty |= rowids[j] == k->max;
+}
+
+static void settle(Taken *k, const int64_t *rowids, const bool *skip, size_t i) {
+    if (!k->dirty) return;
+    k->dirty = k->any = false;
+    if (!k->falling) {
+        while (k->nlive && skip[k->live[k->nlive - 1]]) k->nlive--;
+        k->any = k->nlive > 0;
+        if (k->any) k->max = rowids[k->live[k->nlive - 1]];
+        return;
+    }
+    for (size_t x = 0; x < i; x++) {
+        if (skip[x]) continue;
+        if (!k->any || rowids[x] > k->max) k->max = rowids[x];
+        k->any = true;
+    }
+}
+
 static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *gone, bool *skip, OnConflict stmt,
                        bool assign, bool rowid_set, uint32_t off, DbError *err) {
     Table *t = cs->t;
@@ -789,11 +602,13 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
     /* SQLite's next rowid: the largest of the rows in the table at that
      * moment, + 1 (1 if there are none): the old rows an earlier row's
      * REPLACE deleted no longer count, the rows taken so far do */
-    int64_t emax = 0, nmax = 0;
+    int64_t emax = 0;
+    size_t live = t->rows.len; /* (no row from it on is left: for live_max) */
+    Taken taken = {0};
     cs->auto_max = t->last_rowid;
     size_t nkeys = 0; /* keys to check */
     for (size_t k = 0; k < t->keys.len; k++) nkeys += !(cs->same_key && cs->same_key[k]);
-    bool eany = false, nany = false, edirty = true, ndirty = false, any_gone = false;
+    bool eany = false, edirty = true, any_gone = false;
     for (size_t i = 0; i < n; i++) {
         int64_t max_before = next;
         cs->at = i;
@@ -808,17 +623,9 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
         if (assign || rowid_set) {
             int64_t auto_id = 0;
             if (assign) {
-                if (edirty) eany = live_max(t, any_gone ? gone : NULL, &emax), edirty = false;
-                if (ndirty) { /* a taken row was replaced by a later one */
-                    nany = false;
-                    for (size_t k = 0; k < i; k++) {
-                        if (skip && skip[k]) continue;
-                        if (!nany || rowids[k] > nmax) nmax = rowids[k];
-                        nany = true;
-                    }
-                    ndirty = false;
-                }
-                int64_t m = eany && nany ? (emax > nmax ? emax : nmax) : eany ? emax : nany ? nmax : 0;
+                if (edirty) eany = live_max(t, any_gone ? gone : NULL, &live, &emax), edirty = false;
+                settle(&taken, rowids, skip, i);
+                int64_t m = eany && taken.any ? (emax > taken.max ? emax : taken.max) : eany ? emax : taken.any ? taken.max : 0;
                 if (t->autoinc && cs->auto_max > m) m = cs->auto_max; /* (past every rowid ever) */
                 auto_id = m == INT64_MAX ? random_free_rowid(t, gone, rowids, skip, i) : m + 1;
             }
@@ -838,8 +645,7 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
         /* a rowid above every rowid so far is unique without a scan */
         bool check_rowid = (assign || rowid_set) && rowids[i] <= max_before && !cs->labels;
         if (!check_rowid && nkeys == 0 && cs->nxkeys == 0) {
-            if (!nany || rowids[i] > nmax) nmax = rowids[i];
-            nany = true;
+            took(&taken, rowids, i);
             cs->done_rows++;
             cs->done_rowid = rowids[i];
             if (cs->newkeys) newkeys_add(cs->newkeys, i);
@@ -851,6 +657,7 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
                 if (!(skip && skip[x])) newkeys_add(cs->newkeys, x);
             }
         }
+        if (cs->newkeys) newkeys_ahead(cs->newkeys, i);
         long r, j;
         const TableKey *key;
         int xk;
@@ -872,13 +679,13 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
                 note_gone(cs, (size_t)r);
             }
             else {
-                skip[j] = ndirty = true;
+                skip[j] = true;
+                replaced(&taken, rowids, skip, (size_t)j, i, n, cs->ctx.arena);
                 if (cs->later) cs->later[j] = true;
             }
         }
         if (!skip || !skip[i]) {
-            if (!nany || rowids[i] > nmax) nmax = rowids[i];
-            nany = true;
+            took(&taken, rowids, i);
             cs->done_rows++;
             cs->done_rowid = rowids[i];
             if (cs->newkeys) newkeys_add(cs->newkeys, i);

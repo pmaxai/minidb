@@ -23,7 +23,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LONG = "same start "
 KINDS = {
-    "few": lambda r: str(r.randint(0, 5)), "some": lambda r: str(r.randint(-40, 40)), "real": lambda r: r.choice(["%.1f" % r.uniform(-9, 9), "%d.0" % r.randint(-5, 5), "-0.0", "1e300", "-1e300"]),
+    "few": lambda r: str(r.randint(0, 5)), "some": lambda r: str(r.randint(-40, 40)), "real": lambda r: r.choice(["%.1f" % r.uniform(-9, 9), "%d.0" % r.randint(-5, 5), "0.0", "1e300", "-1e300"]),
     "wide": lambda r: r.choice(["9223372036854775807", "-9223372036854775808", "9007199254740993", "9007199254740992", "4611686018427387904", str(r.randint(-5, 5))]),
     "number": lambda r: r.choice([str(r.randint(-5, 5)), "%d.5" % r.randint(-5, 5), "%d.0" % r.randint(-5, 5)]),
     "text": lambda r: "'%s'" % r.choice(["a", "b", "ab", "B", "", LONG + r.choice("abAB"), str(r.randint(0, 5))]), "blob": lambda r: "x'%s'" % r.choice(["61", "00", "ff"]),

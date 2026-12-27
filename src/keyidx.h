@@ -25,6 +25,9 @@ Row *key_find_hash(Table *t, const TableKey *key, const Value *vals, uint64_t h,
 /* The same without making or counting anything, so for several threads at
  * once: *used = false if the lookup is not there, or not up to date. */
 Row *key_find_still(const Table *t, const TableKey *key, const Value *vals, bool *used);
+/* The place of a key with this hash (row: the row there) is on its way from
+ * memory, if the lookup is there. */
+void key_fetch(const Table *t, const TableKey *key, uint64_t h, bool row);
 void keyidx_free(KeyIdx *ki);
 /* The position of the row with this rowid, -1 = none: for tables in rowid
  * order (not Table.unsorted). */

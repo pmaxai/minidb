@@ -567,7 +567,7 @@ void level_path_rows(Scan *sc, int k, LevelPath *p) {
             return;
         }
         p->mode = LM_RANGE;
-    } else if (colidx_equal(t, p->col, key, ctx->arena, &p->list, &p->n)) {
+    } else if (colfinder_find(&p->finder, t, colidx_key_for(t, p->col), &(KeyProbe){.eq = &key, .neq = 1}, ctx->arena, ctx->arena, &p->list, &p->n)) {
         p->mode = LM_LIST;
     } else {
         return;
