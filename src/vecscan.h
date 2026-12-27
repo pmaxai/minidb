@@ -28,6 +28,10 @@ bool vec_copy_pays(Table *t, int col, size_t m);
 bool near_some(EvalCtx *ctx, const Source *src, Expr *const *rest, int nrest, uint32_t *rows, size_t *n);
 /* Is `distance < number` a term of the AND chain w? */
 bool near_capped(EvalCtx *ctx, const Source *src, const Expr *w);
+/* … by whose vector index or clusters the rows under it are found? */
+bool near_indexed(EvalCtx *ctx, const Source *src, const Expr *w);
+/* … what that takes, ns (INFINITY: it is not possible); *found: at most so many rows (or fewer). */
+double near_search_ns(EvalCtx *ctx, const Source *src, const Expr *w, double *found);
 /* From so many rows on the vectors' clusters find the near ones of them sooner than a look at each does. */
 size_t clusters_from(size_t n);
 /* Will the rows wanted (Scan.enough, first_rows) be found by testing row after

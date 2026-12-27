@@ -657,6 +657,7 @@ typedef struct Scan {
     bool may_stop;      /* the caller may need only the first few rows that come (LIMIT without a sort): no copies made for them, */
     bool cc_later;      /* … these rows are tested by WHERE itself */
     bool found_soon;    /* … and they come soon if row after row is tested (near_found_soon) */
+    bool cap_asked, cap_kept; /* the vector index was asked for the rows under WHERE's distance (scan_vec_first), and they are read */
     int enough;         /* after so many rows the caller will likely have what it wants: EXISTS (0: not known, or first_rows) */
     uint32_t *cc_buf;   /* positions of the current block that the terms do not reject */
     size_t cc_lo, cc_bn, cc_bi; /* next block's first position; rows in the buffer; next one */
@@ -896,6 +897,7 @@ bool join_topk_first(JoinTopk *j, struct Select *s, const SourceList *sl, EvalCt
 bool join_topk_next(JoinTopk *j, struct Select *s, int64_t most, size_t got);
 /* What a run learnt: were the nearest rows of any help (not: it took all, or the join is faster)? */
 void join_topk_told(struct Select *s, bool help);
+double join_topk_ns(const JoinTopk *j); /* about what the rounds, or the join, take */
 bool join_topk_skip(struct Select *s); /* … then this run does without */
 bool same_score(const Scan *sc, const Expr *x, const Expr *y); /* … the same one, of the same source */
 bool join_topk_round(JoinTopk *j, Scan *sc, const Select *s, bool *all);
@@ -915,6 +917,9 @@ bool scan_vec_late(Scan *sc, const Expr *where, const Expr *e, const Expr **own,
  * visits only the rows it can keep (their distances, or bounds, computed
  * in one loop), unless scan_vec_topk serves an ORDER BY such a distance. */
 void scan_vec_below(Scan *sc, const Expr *where);
+/* … by a vector index or clusters, if they are fewer than the rows a list of
+ * so many values has. */
+bool scan_vec_first(Scan *sc, const Expr *where, size_t listed);
 /* The scan visits the rows with the least distance e, ties included: does
  * where put a number on e that one of them is above? Then no other row
  * passes. */
@@ -1072,6 +1077,8 @@ uint32_t access_exact_terms(const Scan *sc, int k);
  * its columns; all conditions on source k alone, so. */
 Expr *access_rebased(Arena *a, const Expr *e, const Source *s);
 const Expr *access_own_terms(const Scan *sc, int k);
+/* w reads source k alone, if by a look into what a subquery gives (it is bound). */
+bool access_alone_term(const SourceList *sl, int k, const Expr *w);
 const Expr *access_own_plain(const Scan *sc, int k); /* … but those with a subquery */
 bool access_only_terms(const Scan *sc, int k, uint32_t bits);
 size_t access_level_rest(Scan *sc, int k);
@@ -1446,6 +1453,9 @@ bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint3
  * better (many rows, a query far from all of them). */
 bool vindex_within(Db *db, const Table *t, int col, bool l2, const float *q, uint32_t dims, double within, Arena *a,
                    uint32_t **pos, size_t *n);
+/* How many rows that would read, and a few of them; false: it would not be used. */
+bool vindex_within_look(Db *db, const Table *t, int col, bool l2, const float *q, uint32_t dims, double within, Arena *a, size_t *rows,
+                        uint32_t **some, size_t *n);
 /* w without its AND terms `column col IS NOT NULL` (NULL: nothing else is
  * left; *gone: there was one). */
 /* Is w `col IS NOT NULL`? */

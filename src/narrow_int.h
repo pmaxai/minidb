@@ -28,6 +28,8 @@ bool narrow_converted(EvalCtx *ctx, const Expr *k, int aff, Value *v);
  * comparison converts them, NULLs left out; false also when a subquery
  * gives more than max of them. */
 bool narrow_in_list(EvalCtx *ctx, const Expr *w, int caff, size_t max, Value **vals, int *n);
+/* How many values w, x IN (SELECT …), has if they are the same for all rows (0: not known). */
+size_t narrow_set_size(EvalCtx *ctx, const Expr *w);
 /* … each: also of a subquery that reads the current row. */
 bool narrow_in_values(EvalCtx *ctx, const Expr *w, int caff, size_t max, bool each, Value **vals, int *n);
 /* Lookups beat a scan for at most this many values of a subquery. */

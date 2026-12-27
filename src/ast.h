@@ -381,6 +381,7 @@ typedef struct Select {
     const int *order_ref;  /* per ORDER BY term the result column it names (-1: an expression of its own); once known, */
     const OrderTerm *ref_order; /* … for these terms (a copy of the query may have others) */
     bool no_join_groups;   /* joingroups.c: tried, and its states could not be added */
+    bool no_star;          /* starjoin.c: it runs for each row of another query, and its loops find few rows soon */
     bool any_order;     /* its rows are a set to whoever runs it */
     int64_t xspent, xlong; /* … nanoseconds spent on running it per row before that is decided, but
                               for the longest run (it may have built an index) */

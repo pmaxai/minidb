@@ -152,12 +152,26 @@ static void candidates(const Ivf *ix, const BitQuery *bq, const ListView *v, con
     c->n = o;
 }
 
-/* Whether reading all rows the filter keeps, on all cores, is quicker than
- * this search is likely to be; the k-th nearest is within D (squared). In
- * nanoseconds per row: tested and, if it passes, looked at. */
+/* Nanoseconds that the search takes for `rows` tested by the filter's terms
+ * (those that pass are looked at, one after the other as the lists have them),
+ * and that it takes to test all and look at all that pass (side by side, on
+ * all cores). */
+static double lists_ns(const Ivf *ix, const IvfMode *mode, double rows) { return rows * (8 + mode->share * (30 + 0.18 * ix->dims)); }
+static double scan_ns(const Ivf *ix, const IvfMode *mode) { return (double)(ix->slots.live - ix->none.len) * (0.1 + mode->share * (10 + 0.13 * ix->dims)); }
+
+/* Whether reading all rows the filter keeps is quicker than this search is
+ * likely to be; the k-th nearest is within D (squared). */
 static bool scan_better(const Ivf *ix, IvfEstQuery *e, const IvfMode *mode, bool tests, double D) {
-    double rows = (double)ivf_est_rows(e, D), all = (double)(ix->slots.live - ix->none.len);
-    return tests ? rows * (8 + mode->share * 100) > all * (0.1 + mode->share * 60) : rows > all / 4;
+    const double rows = (double)ivf_est_rows(e, D);
+    return tests ? lists_ns(ix, mode, rows) > scan_ns(ix, mode) : rows > (double)(ix->slots.live - ix->none.len) / 4;
+}
+
+/* The nearest rows that pass are not where the filter's share promised them,
+ * and this has taken as long as all would (half of that if there are not
+ * even k). */
+static bool far_fewer(const Ivf *ix, const IvfMode *mode, bool tests, size_t tested, size_t k, size_t have) {
+    enum { TIMES = 6, LEAST = 8 };
+    return tests && mode->share < FEW_SHARE && (double)tested * mode->share > (double)(k * TIMES + LEAST) && lists_ns(ix, mode, (double)tested) * (have < k ? 2 : 1) > scan_ns(ix, mode);
 }
 
 static bool rank_walk(const Ivf *ix, int col, const float *q, const float *qn, double qq, IvfKeep keep, void *ud,
@@ -209,22 +223,20 @@ bool ivf_est_walk(const Ivf *ix, int col, const float *q, const float *qn, doubl
                arena_alloc_raw(a, sizeof(float) * PART), 0};
     Walk w = {ix, col, q, keep, ud, top, {0}, {0}, 0};
     const bool few = few_pass(mode, tests), tables = ivf_by_tables(ix) && !few;
-    bool asked = false;
-    if (tests && mode->share < 0.02) { /* so few rows that the k nearest may be all over the lists */
-        asked = true;
-        if (scan_better(ix, &e, mode, true, INFINITY)) return false;
-    }
+    size_t ask_at = 8; /* lists */
+    if (tests && mode->share < 0.02 && scan_better(ix, &e, mode, true, INFINITY)) return false; /* so few rows that the k nearest may be all over the lists */
     size_t look = 1; /* lists to read before the next look at whether that is enough */
     for (;;) {
         if (top->hn == top->k && st->lists_scanned >= look) {
             double D = ix->l2 ? top->h[0] * top->h[0] : 2 * top->h[0];
             if (ivf_est_enough(&e, D)) return true;
-            if (!asked && st->lists_scanned >= 8) {
-                asked = true;
+            if (st->lists_scanned >= ask_at) {
+                ask_at = mode->share < FEW_SHARE ? st->lists_scanned * 2 : SIZE_MAX; /* (they may be far from the query) */
                 if (scan_better(ix, &e, mode, tests != NULL, D)) return false;
             }
             look = st->lists_scanned + 1 + st->lists_scanned / 8;
         }
+        if (far_fewer(ix, mode, tests != NULL, st->rows_tested, top->k, top->hn)) return false;
         int at = ivf_est_next(&e);
         if (at < 0) return true;
         const IvfList *L = &ix->lists[at];
@@ -388,22 +400,20 @@ static bool rank_walk(const Ivf *ix, int col, const float *q, const float *qn, d
     Ranked *all = arena_alloc_raw(a, sizeof(Ranked) * cap);
     float more = 0; /* (the largest of the lists'; a few ulps) */
     const bool few = few_pass(mode, tests), tables = ivf_by_tables(ix) && !few;
-    bool asked = false;
-    if (tests && mode->share < 0.02) {
-        asked = true;
-        if (scan_better(ix, &e, mode, true, INFINITY)) return false;
-    }
+    size_t ask_at = 8;
+    if (tests && mode->share < 0.02 && scan_better(ix, &e, mode, true, INFINITY)) return false;
     size_t look = 1;
     for (;;) {
         if (nkth == k && st->lists_scanned >= look) {
             double D = 2.0 * kth[0];
             if (ivf_est_enough(&e, D)) break;
-            if (!asked && st->lists_scanned >= 8) {
-                asked = true;
+            if (st->lists_scanned >= ask_at) {
+                ask_at = mode->share < FEW_SHARE ? st->lists_scanned * 2 : SIZE_MAX; /* (they may be far from the query) */
                 if (scan_better(ix, &e, mode, tests != NULL, D)) return false;
             }
             look = st->lists_scanned + 1 + st->lists_scanned / 8;
         }
+        if (far_fewer(ix, mode, tests != NULL, st->rows_tested, k, nkth)) return false;
         int at = ivf_est_next(&e);
         if (at < 0) break;
         const IvfList *L = &ix->lists[at];

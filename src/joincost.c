@@ -486,6 +486,7 @@ static void plan_order(Scan *sc, const Expr *where) {
  * nothing it depends on changes within a statement. */
 struct JoinPlan {
     const Expr *where;
+    int runs, look; /* so often it was taken; the plan is made again at run `look`: then sets, copies and indexes are there */
     Scan as; /* its plan's fields only */
     RowOrder one; /* one table: how its rows come */
 };
@@ -582,17 +583,32 @@ static void take_plan(Scan *sc, const Scan *from) {
 }
 
 void access_plan_order(Scan *sc, const Expr *where) {
+    enum { LOOK = 16 };
     Select *q = sc->ctx->sel;
     if (q && q->from != sc->items) q = NULL;
     if (sc->first) q = NULL;
+    int look = LOOK;
     if (q && q->plan && q->plan->where == where) {
-        take_plan(sc, &q->plan->as);
-        return;
+        if (++q->plan->runs < q->plan->look || sc->sl->n < 2) {
+            take_plan(sc, &q->plan->as);
+            return;
+        }
+        look = q->plan->look * LOOK;
+    }
+    Arena *arena = sc->ctx->arena;
+    if (look > LOOK) {
+        sc->ctx->arena = eval_kept(sc->ctx);
+        bool *fills = arena_alloc(sc->ctx->arena, sizeof *fills * (size_t)sc->sl->n); /* (scan_init's are this run's) */
+        memcpy(fills, sc->fills, sizeof *fills * (size_t)sc->sl->n);
+        sc->fills = fills;
     }
     plan_order(sc, where);
     if (!sc->failed) place_ons(sc);
-    if (!q || !(q->correlated || q->part_again) || sc->failed || eval_kept(sc->ctx) != sc->ctx->arena) return; /* (what it points to has to stay) */
-    q->plan = arena_alloc(sc->ctx->arena, sizeof *q->plan);
+    const bool kept = eval_kept(sc->ctx) == sc->ctx->arena;
+    sc->ctx->arena = arena;
+    if (!q || !(q->correlated || q->part_again) || sc->failed || !kept) return; /* (what it points to has to stay) */
+    q->plan = arena_alloc(eval_kept(sc->ctx), sizeof *q->plan);
     q->plan->where = where;
+    q->plan->look = look;
     take_plan(&q->plan->as, sc);
 }

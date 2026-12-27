@@ -221,7 +221,7 @@ static bool wanted(CacheSet *cs, const Table *t, const Db *db, uint64_t hash, si
         now.run = db->runs;
     }
     if (now.rows < now.before + (double)rows) now.rows = now.before + (double)rows;
-    const bool yes = now.before * 2 >= (double)t->rows.len || (costly && rows * 2 >= t->rows.len && t->rows.len >= SHARED && threads_max() > 1);
+    const bool yes = now.before * (costly ? 8 : 2) >= (double)t->rows.len || /* (made on all cores, without the scan around it) */ (costly && rows * 2 >= t->rows.len && t->rows.len >= SHARED && threads_max() > 1);
     memmove(s + 1, s, sizeof *s * (size_t)(i < SEEN ? i : SEEN - 1)); /* (the latest first) */
     s[0] = now;
     return yes;
@@ -237,7 +237,10 @@ static bool always_fails(Computed *x, const Table *t) {
     return true;
 }
 
-static ColCache *copy_new(CacheSet *cs, const Table *t, uint64_t hash, const Expr *e) {
+/* Was x made for the statement that runs? It may want it for its next row. */
+static bool of_run(const Computed *x, const Db *db) { return x->db == db && x->run_nr == db->runs; }
+
+static ColCache *copy_new(CacheSet *cs, const Table *t, const Db *db, uint64_t hash, const Expr *e) {
     if (mem_full(t->rows.len * 20)) return NULL;
     Computed *x = xcalloc(1, sizeof *x);
     x->run = run_new(e);
@@ -252,7 +255,12 @@ static ColCache *copy_new(CacheSet *cs, const Table *t, uint64_t hash, const Exp
         if (!(*p)->of) continue;
         n++;
         const Computed *x1 = (*p)->of, *x0 = oldest ? (*oldest)->of : NULL; /* (first those that no other query asked for) */
+        if (of_run(x1, db)) continue;
         if (!x0 || (x1->again == x0->again ? x1->used < x0->used : !x1->again)) oldest = p;
+    }
+    if (n >= MOST_COMPUTED && !oldest) {
+        computed_free(x);
+        return NULL;
     }
     if (n >= MOST_COMPUTED) { /* (others may be reading it) */
         ColCache *gone = *oldest;
@@ -315,7 +323,7 @@ static Expr *column_for(const Swap *s, const Expr *e) {
     ColCache *c = copy_of(s->cs, hash, e);
     if (!c || !mostly_read(c)) {
         const bool now = s->rows && (costly || has_vectors(s->t)) && wanted(s->cs, s->t, s->ctx->db, hash, s->rows, costly);
-        c = !now ? NULL : c ? c : copy_new(s->cs, s->t, hash, e);
+        c = !now ? NULL : c ? c : copy_new(s->cs, s->t, s->ctx->db, hash, e);
     }
     if (c) {
         Computed *x = c->of;

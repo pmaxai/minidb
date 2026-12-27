@@ -5,7 +5,7 @@ hits, both together; with joins, lists, EXISTS, windows and rows of a query tabl
 12,000 documents in 96,000 chunks. Prints the slowest, and with two programs also those whose answers
 differ and those that got slower. The times are the best of three runs. For finding what to speed up
 next: probe_*.py look for wrong answers."""
-import argparse, os, random, subprocess, threading, time
+import argparse, math, os, random, subprocess, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORDS = ("ledger harbor signal copper meadow lantern orbit thread granite willow cipher anchor velvet summit "
@@ -172,6 +172,9 @@ def main():
         differ = [i for i in every if got[0][i][1] != got[1][i][1]]
         print("%d answers differ" % len(differ))
         for i in differ[:6]: print("  %s\n    %s\n    %s" % (queries[i], got[0][i][1][:300].strip(), got[1][i][1][:300].strip()))
+        more = [(got[0][i][0] + 0.05) / (got[1][i][0] + 0.05) for i in every]
+        print("time beside the other program: geometric mean %.3f, all %.0f and %.0f ms, %d faster and %d slower by a quarter" % (
+            math.exp(sum(map(math.log, more)) / len(more)), *(sum(g[i][0] for i in every) for g in got[:2]), sum(m < 0.8 for m in more), sum(m > 1.25 for m in more)))
         print("ms, slower than the other program:")
         for i in sorted(every, key=lambda i: -got[0][i][0] / max(got[1][i][0], 0.3))[:a.show]: print(row(i))
     failed = [i for i in every if not got[0][i][1].startswith('{"ok": true')]

@@ -40,8 +40,18 @@ def query(r):
     if k < 0.55: return "SELECT %s, avg(%s), max(%s), count(*) FROM t%s GROUP BY 1 ORDER BY 1 LIMIT 20" % (r.choice(["a", "s", "a % 3"]), e, f, w)
     if k < 0.62: return "SELECT round(%s, 1) AS k, count(*), sum(b) FROM t%s GROUP BY k ORDER BY k LIMIT 20" % (e, w)
     if k < 0.85: return "SELECT id, %s FROM t%s ORDER BY %s%s, id LIMIT %d" % (f, w, e, r.choice(["", " DESC"]), r.choice([1, 5, 30]))
-    if k < 0.93: return "SELECT count(*), sum(id) FROM t WHERE %s" % condition(r)
+    if k < 0.9: return "SELECT count(*), sum(id) FROM t WHERE %s" % condition(r)
+    if k < 0.95: return "SELECT q.id, (SELECT %s FROM t%s) FROM qs q ORDER BY q.id" % (r.choice(["avg(%s)" % e, "max(%s)" % e, "count(*)", "sum(b)"]), w)
     return "SELECT id FROM (SELECT id, row_number() OVER (PARTITION BY a ORDER BY %s, id) AS n FROM t%s) WHERE n <= 2 ORDER BY id" % (e, w)
+
+
+def joined(r, q):
+    """… the same with another table, whose columns are part of the scores"""
+    how = r.choice(["JOIN", "JOIN", "LEFT JOIN"])
+    q = q.replace(" FROM t", " FROM t %s d ON d.did = t.a" % how)
+    for c, x in (("b)", "w)"), ("b,", "w,"), ("a %", "w %"), ("SELECT s,", "SELECT d.name,"), ("a < 5", "w < 5")):
+        if r.random() < 0.6: q = q.replace(c, x)
+    return q
 
 
 def setup(r, n):
@@ -52,7 +62,7 @@ def setup(r, n):
         v = "NULL" if odd and r.random() < 0.02 else "'[%s]'" % ",".join("0" * 12) if odd and r.random() < 0.01 else "'%s'" % vec(12)
         rows.append("(%d,%s,%s,'s%d',%s)" % (i, "NULL" if r.random() < 0.02 else r.randint(0, 9), "%.2f" % r.gauss(0, 5), r.randint(0, 30), v))
     return ["CREATE TABLE t (id INTEGER PRIMARY KEY, a INT, b REAL, s TEXT, v %s)" % ("" if wrong else "VECTOR(12)")] + ["INSERT INTO t VALUES " + ",".join(rows[i:i + 1000]) for i in range(0, n, 1000)] + \
-        (["UPDATE t SET v = '[1,2,3]' WHERE id = %d" % (n - 5)] if wrong else []) + ["CREATE TABLE qs (id INTEGER PRIMARY KEY, v VECTOR(12))", "INSERT INTO qs VALUES " + ",".join("(%d,'%s')" % (i, vec(12)) for i in range(1, 10))]
+        (["UPDATE t SET v = '[1,2,3]' WHERE id = %d" % (n - 5)] if wrong else []) + ["CREATE TABLE d (did INTEGER PRIMARY KEY, name TEXT, w REAL)", "INSERT INTO d VALUES " + ",".join("(%d,'n%d',%.2f)" % (i, i % 4, r.gauss(0, 3)) for i in range(0, 9)), "CREATE TABLE qs (id INTEGER PRIMARY KEY, v VECTOR(12))", "INSERT INTO qs VALUES " + ",".join("(%d,'%s')" % (i, vec(12)) for i in range(1, 10))]
 
 
 def near(a, b):
@@ -74,6 +84,7 @@ def main():
         r = random.Random(a.seed * 1000 + i)
         load = setup(r, a.rows or r.choice([1500, 5000, 20000]))
         asked = [query(r) for _ in range(a.queries)]
+        asked = [joined(r, q) if r.random() < 0.35 else q for q in asked]
         text = ";\n".join(load + asked) + ";\n"
         run = lambda env: subprocess.run([a.bin, "--json"], input=text, text=True, capture_output=True, env=dict(os.environ, **env)).stdout.splitlines()[len(load):]
         got, want = run({}), run({"MINIDB_FILTER_SCAN": "rows"})

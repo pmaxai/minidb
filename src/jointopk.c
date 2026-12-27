@@ -101,18 +101,25 @@ void join_topk_told(Select *s, bool help) {
 
 enum { MORE = 2 }; /* so many times more of the nearest rows than would do on average */
 
-enum { SOME = 1000, SOME_NS = 600, ROW_NS = 4000, FOUND_NS = 500 }; /* one of the nearest that is joined (up to SOME are cheap to find); a row that the join finds, and its distance */
+enum { SOME = 1000, SOME_NS = 600, ROW_NS = 4000, FOUND_NS = 200 }; /* one of the nearest that is joined (up to SOME are cheap to find); a row that the join finds, and its distance */
+
+double join_topk_ns(const JoinTopk *j) {
+    if (!j->needed) return 0;
+    const double rounds = (double)j->needed * ((double)j->needed < SOME ? SOME_NS : ROW_NS);
+    return j->join_ns && j->join_ns < rounds ? j->join_ns : rounds;
+}
 
 bool join_topk_next(JoinTopk *j, Select *s, int64_t most, size_t got) {
     const bool rank = j->e->kind == EX_FTS_AUX;
     const double seen = rank ? 0 : (double)most * MORE * (double)j->take / (double)(got + 1); /* (as the last round had them) */
     if (seen > (double)j->rows / 8) return false;
     j->take *= s->nfrom == 1 && !got ? 64 : 8; /* (one table: 1 row to begin with) */
-    if (j->take < j->needed) j->take = j->needed;
+    if (j->take < j->needed / MORE) j->take = j->needed;
     if ((double)j->take < seen) j->take = (size_t)seen;
     const double looked_at = (double)j->take < j->among ? (double)j->take : j->among;
     const bool more = j->take <= j->rows / 8 && (!j->join_ns || looked_at * (looked_at < SOME ? SOME_NS : ROW_NS) < j->join_ns);
     if (!more) join_topk_told(s, false);
+    if (j->needed < j->take) j->needed = j->take; /* (known better now) */
     return more;
 }
 

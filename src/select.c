@@ -94,8 +94,9 @@ static bool among_few(Scan *sc, const Select *s, const JoinTopk *j) {
 }
 
 /* The first `most` rows of a join in the order of a distance or rank of one
- * of its tables (jointopk.c), in c: 1, or 0 if not so, -1 on an error. */
-static int join_topk(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most, Collector *c) {
+ * of its tables (jointopk.c), in c: 1, or 0 if not so, -1 on an error; 2: *star
+ * has them. */
+static int join_topk(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most, Collector *c, struct Star **star) {
     const SourceList *sl = r->sl;
     ResultCol *rcs = r->rcs;
     const int ncols = r->ncols;
@@ -119,6 +120,7 @@ static int join_topk(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most
     if (late) j.take = rank ? (size_t)((double)most * 1.5 / share) + 32 : (size_t)((double)most * 2 / share) + 4; /* (searches by clusters take longer for more) */
     else if (sl->n == 1) j.take = (size_t)most + 8; /* (a few may go again: jointopk.c drop_last) */
     if (sl->n > 1 ? join_topk_first(&j, s, sl, ctx, most) : rank && late && among_few(&sc, s, &j)) return 0;
+    if (sl->n > 1 && !rank && !j.order.desc && !c->keep && !r->embeds && (*star = star_near(s, sl, ctx, rcs, ncols, ref, &r->wins, &j, most)) != NULL) return 2;
     for (;;) {
         bool all, ok = true;
         if (j.take > j.rows / 8 || !join_topk_round(&j, &sc, s, &all)) {
@@ -191,7 +193,16 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
     const bool shown = !s->distinct || order_in_result(s, rcs, ncols, ref);
     const bool some = limit > 0 && limit < INT64_MAX - offset, leads = some && shown;
     if (sl->n && some) {
-        int got = s->distinct ? 0 : join_topk(s, r, ctx, limit + offset, &c);
+        struct Star *star = NULL;
+        int got = s->distinct ? 0 : join_topk(s, r, ctx, limit + offset, &c, &star);
+        if (star) {
+            collector_free(&c);
+            ReadySelect one = *r;
+            one.of = star->s;
+            one.sl = &star->sl;
+            one.rcs = star->rcs;
+            return select_buffered(star->s, &one, &star->ctx, limit, offset, sink, false);
+        }
         if (!got && leads) got = lead_join(s, r, ctx, limit + offset, &c);
         if (got) {
             ok = got > 0 && collector_finish(&c, limit, offset, sink);

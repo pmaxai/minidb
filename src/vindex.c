@@ -598,6 +598,16 @@ static Ivf *ivf_of(Db *db, const Table *t, int col, bool l2) {
     return vclusters_get(t, col, l2);
 }
 
+bool vindex_within_look(Db *db, const Table *t, int col, bool l2, const float *q, uint32_t dims, double within, Arena *a, size_t *rows,
+                        uint32_t **some, size_t *n) {
+    Ivf *ix = ivf_of(db, t, col, l2);
+    const IvfMode mode = {.share = 1, .range = true, .within = within, .look = true};
+    IvfStats st;
+    if (!ix || !ivf_search(ix, t, col, q, dims, 1, NULL, NULL, a, some, n, &st, NULL, &mode)) return false;
+    *rows = st.rows_tested;
+    return true;
+}
+
 bool vindex_within(Db *db, const Table *t, int col, bool l2, const float *q, uint32_t dims, double within, Arena *a,
                    uint32_t **pos, size_t *n) {
     Ivf *ix = ivf_of(db, t, col, l2);

@@ -466,7 +466,7 @@ static bool vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int 
          * copies too, before each member's int8 bound (made here only once
          * the index was chosen, so the choice stays as it was); where most
          * rows pass, the few that are near enough are asked instead */
-        if (where && !f.tests && colcache_on() && (!indexed ? f.share < 0.5 : vector_recall() >= 1 && strncmp(how_found, "ivf", 3) == 0)) {
+        if (where && !f.tests && colcache_on() && (!indexed || strncmp(how_found, "ivf", 3) == 0) && (f.share < 0.5 || (indexed && vector_recall() >= 1))) {
             const size_t rows = tested_so_far(ctx->db, where, n);
             f.n = colcache_terms(ctx, where, src->t, rows, f.nt, 8, &f.all);
             if (f.n && colcache_worth(src->t, f.nt, f.n, indexed ? rows : n)) filter_copies(src->t, &f); /* (a copy of an expression's values that is made for it is read at once) */

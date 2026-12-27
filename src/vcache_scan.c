@@ -165,6 +165,19 @@ bool vcache_query(const VCache *vc, const float *q, uint32_t dims, VcQuery *out)
     return prep_query(vc, q, dims, out);
 }
 
+bool vcache_query_in(const VCache *vc, const float *q, uint32_t dims, Arena *a, VcQuery *out) {
+    VcQuery vq;
+    if (!prep_query(vc, q, dims, &vq)) return false;
+    *out = vq;
+    const size_t pad = (dims + 63) / 64 * 64;
+    out->q = memcpy(arena_alloc_raw(a, sizeof *vq.q * (dims + 16)), vq.q, sizeof *vq.q * dims);
+    memset(out->q + dims, 0, sizeof *vq.q * 16);
+    if (vq.qb) out->qb = memcpy(arena_alloc_raw(a, 2 * pad), vq.qb, 2 * pad);
+    if (vq.q4) out->q4 = memcpy(arena_alloc_raw(a, 2 * (size_t)vc->pad4), vq.q4, 2 * (size_t)vc->pad4);
+    vcache_query_free(&vq);
+    return true;
+}
+
 void vcache_query_free(VcQuery *vq) {
     free(vq->q);
     free(vq->qb);
@@ -240,20 +253,24 @@ bool vcache_bounds(const VCache *vc, const float *q, uint32_t dims, const uint32
                    float *ub) {
     VcQuery vq;
     if (!prep_query(vc, q, dims, &vq)) return false;
+    vcache_bounds_by(&vq, pos, m, lb, ub);
+    vcache_query_free(&vq);
+    return true;
+}
+
+void vcache_bounds_by(const VcQuery *vq, const uint32_t *pos, size_t m, float *lb, float *ub) {
     uint32_t *mem;
-    pos = in_slots(vc, pos, m, &mem);
+    pos = in_slots(vq->vc, pos, m, &mem);
     int nt = vc_ncpu();
     if ((size_t)nt > m / 16384) nt = (int)(m / 16384);
     if (nt < 1) nt = 1;
     BoundJob *jobs = xmalloc(sizeof *jobs * (size_t)nt);
     for (int k = 0; k < nt; k++) {
-        jobs[k] = (BoundJob){&vq, pos, m * (size_t)k / (size_t)nt, m * (size_t)(k + 1) / (size_t)nt, lb, ub};
+        jobs[k] = (BoundJob){vq, pos, m * (size_t)k / (size_t)nt, m * (size_t)(k + 1) / (size_t)nt, lb, ub};
     }
     threads_run(jobs, sizeof *jobs, nt, bound_run);
     free(jobs);
     free(mem);
-    vcache_query_free(&vq);
-    return true;
 }
 
 /* ---- top-k candidates ---- */

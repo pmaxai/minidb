@@ -99,6 +99,14 @@ bool near_capped(EvalCtx *ctx, const Source *src, const Expr *w) {
     return w && find_cap(ctx, src, w, &c);
 }
 
+bool near_indexed(EvalCtx *ctx, const Source *src, const Expr *w) {
+    const Table *t = src->t;
+    DistanceCap c;
+    const char *how;
+    return w && t->rows.len > LARGE_TABLE_ROWS && !t->stream && !t->gen && !t->origin && find_cap(ctx, src, w, &c) &&
+           (vindex_find(ctx->db, t, c.col, c.metric == 1, &how, &how) || vclusters_there(t, c.col, c.metric == 1));
+}
+
 /* The distance e, computed by itself. */
 static bool distance_itself(EvalCtx *ctx, const Source *src, const Expr *e, DistanceCap *out) {
     const Expr *qe;
@@ -172,8 +180,8 @@ void vec_searches(Table *t, int col, int metric) {
 
 /* Of t's rows some[0 .. m) (NULL: all), those that can be under c, in their
  * order; false: not known (an error the usual scan reports). */
-static bool rows_below(Db *db, Arena *a, Table *t, const DistanceCap *c, const uint32_t *some, size_t m, uint32_t **out, size_t *n,
-                       const char **how) {
+static bool rows_below(Db *db, Arena *a, Table *t, const DistanceCap *c, const VcQuery *ready, const uint32_t *some, size_t m, uint32_t **out,
+                       size_t *n, const char **how) {
     if (!some) {
         *how = "the index or clusters";
         if (vindex_within(db, t, c->col, c->metric == 1, c->q.u.v, c->q.n, c->below, a, out, n)) return true;
@@ -188,7 +196,8 @@ static bool rows_below(Db *db, Arena *a, Table *t, const DistanceCap *c, const u
         *how = "int8 bounds";
         if (vcache_none(vc)) m = vcache_split(vc, pos, m, arena_alloc_raw(a, sizeof *pos * (m + 1)));
         float *lb = arena_alloc_raw(a, sizeof *lb * (m + 1)), *ub = arena_alloc_raw(a, sizeof *ub * (m + 1));
-        if (!vcache_bounds(vc, c->q.u.v, c->q.n, pos, m, lb, ub)) return false;
+        if (ready && ready->vc == vc) vcache_bounds_by(ready, pos, m, lb, ub);
+        else if (!vcache_bounds(vc, c->q.u.v, c->q.n, pos, m, lb, ub)) return false;
         for (size_t i = 0; i < m; i++) {
             if (lb[i] <= c->below) pos[o++] = pos[i];
         }
@@ -216,7 +225,7 @@ bool near_some(EvalCtx *ctx, const Source *src, Expr *const *rest, int nrest, ui
     uint32_t *found;
     const char *how;
     size_t o = 0;
-    const bool ok = rows_below(ctx->db, ctx->arena, t, &c, rows, *n, &found, &o, &how);
+    const bool ok = rows_below(ctx->db, ctx->arena, t, &c, NULL, rows, *n, &found, &o, &how);
     if (ok && o) memcpy(rows, found, sizeof *rows * o);
     if (ok) *n = o;
     arena_release(ctx->arena, m);
@@ -254,13 +263,62 @@ bool near_found_soon(Scan *sc, const Expr *where, const uint32_t *ix, size_t fro
     return sc->found_soon;
 }
 
+double near_search_ns(EvalCtx *ctx, const Source *src, const Expr *w, double *found) {
+    const Table *t = src->t;
+    const double n = (double)t->rows.len;
+    DistanceCap c;
+    size_t rows, m = 0, near = 0;
+    uint32_t *pos;
+    if (!near_indexed(ctx, src, w) || !find_cap(ctx, src, w, &c)) return INFINITY;
+    const ArenaMark was = arena_mark(ctx->arena);
+    const bool lists = vindex_within_look(ctx->db, t, c.col, c.metric == 1, c.q.u.v, c.q.n, c.below, ctx->arena, &rows, &pos, &m);
+    if (lists && m) {
+        VScored *d = arena_alloc_raw(ctx->arena, sizeof *d * m);
+        bool none;
+        if (!vec_distances(t, c.col, c.metric, false, c.q, pos, m, d, &none)) m = 0;
+        for (size_t i = 0; i < m; i++) near += d[i].d <= c.below;
+    }
+    arena_release(ctx->arena, was);
+    if (!lists) return n * 7 + *found * 200;
+    const double close = (double)rows * (m ? ((double)near + 0.5) / (double)m : 1);
+    if (close < *found) *found = close;
+    return 12000 + (double)rows * (3 + (double)c.q.n / 32) + close * 250;
+}
+
+/* The scan reads the n rows pos. */
+static void take_near(Scan *sc, const DistanceCap *c, uint32_t *pos, size_t n, const char *how) {
+    const Source *src = &sc->sl->src[0];
+    sc->ix = pos;
+    sc->ix_n = n;
+    sc->next = 0;
+    sc->narrowed = true;
+    plan_note(sc->ctx->db, "VECTOR FILTER %s ON %s.%s: %zu of %zu rows left by %s", c->metric ? "vec_distance_l2" : "vec_distance_cosine", src->name,
+              src->t->cols[c->col].name, n, src->t->rows.len, how);
+}
+
+bool scan_vec_first(Scan *sc, const Expr *where, size_t listed) {
+    const Source *src = &sc->sl->src[0];
+    const Table *t = src->t;
+    EvalCtx *ctx = sc->ctx;
+    DistanceCap c;
+    uint32_t *found;
+    size_t o;
+    if (listed <= clusters_from(t->rows.len) || sc->narrowed || sc->in_order || sc->topk_e || sc->cap_kept || !near_indexed(ctx, src, where) || !find_cap(ctx, src, where, &c)) return false;
+    if (wanted(sc) && near_found_soon(sc, where, NULL, 0, t->rows.len)) return false;
+    sc->cap_asked = true;
+    if (!vindex_within(ctx->db, t, c.col, c.metric == 1, c.q.u.v, c.q.n, c.below, ctx->arena, &found, &o) || o >= listed) return false;
+    take_near(sc, &c, found, o, "the index or clusters");
+    sc->cap_kept = true;
+    return true;
+}
+
 void scan_vec_below(Scan *sc, const Expr *where) {
     const Source *src = &sc->sl->src[0];
     Table *t = src->t;
     EvalCtx *ctx = sc->ctx;
     const size_t n = t->rows.len;
     const bool part = sc->narrowed; /* (some rowids: those from sc->next to sc->end) */
-    if (!where || t->stream || t->gen || n < FEW || n >= CC_UNDECIDED || (part && (sc->ix ? sc->ix_n : sc->end - sc->next) < FEW)) return;
+    if (!where || sc->cap_kept || t->stream || t->gen || n < FEW || n >= CC_UNDECIDED || (part && (sc->ix ? sc->ix_n : sc->end - sc->next) < FEW)) return;
     DistanceCap c, top;
     const bool best = distance_itself(ctx, src, sc->topk_e, &top); /* scan_vec_topk finds the best by that one: only a cap on another matters */
     const Expr *caps = best ? without_caps(ctx, src, where, top.metric, top.col, top.q) : where;
@@ -284,11 +342,11 @@ void scan_vec_below(Scan *sc, const Expr *where) {
         near_found_soon(sc, where, sc->ix ? sc->ix : pos, part ? sc->next : 0, sc->ix ? sc->ix_n : pos ? m : part ? sc->end - sc->next : n)) return;
     if (!pos && !sc->ix) vec_searches(t, c.col, c.metric);
     const size_t some = sc->ix ? sc->ix_n : m; /* (few of them are looked at one by one) */
-    if ((pos || (sc->ix && !sc->in_order && n > LARGE_TABLE_ROWS)) && some > clusters_from(n) &&
+    if ((pos || (sc->ix && !sc->in_order && n > LARGE_TABLE_ROWS)) && some > clusters_from(n) && !sc->cap_asked &&
         vindex_within(ctx->db, t, c.col, c.metric == 1, c.q.u.v, c.q.n, c.below, ctx->arena, &found, &o) && o < some) {
         how = "the index or clusters";
         if (sc->ix) sc->ix_key = NULL, sc->ix_neq = 0, sc->xp = NULL; /* (the table's order) */
-    } else if (!rows_below(ctx->db, ctx->arena, t, &c, sc->ix ? sc->ix : pos, sc->ix ? sc->ix_n : m, &found, &o, &how) || (best && o > n / 4)) {
+    } else if (!rows_below(ctx->db, ctx->arena, t, &c, NULL, sc->ix ? sc->ix : pos, sc->ix ? sc->ix_n : m, &found, &o, &how) || (best && o > n / 4)) {
         return;
     }
     if (part && !sc->ix) { /* (they are in the table's order) */
@@ -298,12 +356,7 @@ void scan_vec_below(Scan *sc, const Expr *where) {
         found += from;
         o -= from;
     }
-    sc->ix = found;
-    sc->ix_n = o;
-    sc->next = 0;
-    sc->narrowed = true;
-    plan_note(ctx->db, "VECTOR FILTER %s ON %s.%s: %zu of %zu rows left by %s", c.metric ? "vec_distance_l2" : "vec_distance_cosine", src->name,
-              t->cols[c.col].name, o, n, how);
+    take_near(sc, &c, found, o, how);
 }
 
 /* ---- as a join level ---- */
@@ -313,6 +366,9 @@ struct NearLevel {
     DistanceCap c;  /* (c.q: this round's) */
     uint32_t *list; /* the last round's rows, cap of them have room */
     size_t cap;
+    VcQuery ready;  /* for bounds: c.q as it was `asked`, if that is one vector for many rounds */
+    Value asked;
+    int changed;
     const struct NearPairs *pairs; /* the cap is, or may be lower than c.below: that of the best pairs so far (NULL: not) */
 };
 
@@ -445,6 +501,22 @@ struct NearLevel *near_level_find(Scan *sc, int k, const Expr *where) {
     return at;
 }
 
+/* q made ready for the bounds, which takes as long as those of some 20 rows:
+ * a level that is asked for the few rows of a key has the same q again and
+ * again. NULL: not so. */
+static const VcQuery *ready_query(struct NearLevel *nl, Table *t, Value q, Arena *a) {
+    enum { CHANGES = 4 };
+    const VCache *vc = q.type == VT_VECTOR && nl->changed < CHANGES && vector_scan_codes() ? vcache_peek(t, nl->c.col, nl->c.metric == 1) : NULL;
+    if (!vc) return NULL;
+    if (nl->ready.vc == vc && nl->asked.n == q.n && memcmp(nl->asked.u.v, q.u.v, sizeof(float) * q.n) == 0) return &nl->ready;
+    nl->changed++;
+    nl->ready.vc = NULL;
+    float *v = arena_alloc_raw(a, sizeof *v * (q.n + 1));
+    nl->asked = q;
+    nl->asked.u.v = memcpy(v, q.u.v, sizeof *v * q.n);
+    return vcache_query_in(vc, q.u.v, q.n, a, &nl->ready) ? &nl->ready : NULL;
+}
+
 bool near_level_rows(Scan *sc, int k, struct NearLevel *nl, const uint32_t *some, size_t nsome, const uint32_t **list, size_t *n) {
     Table *t = sc->sl->src[k].t;
     EvalCtx *ctx = sc->ctx;
@@ -457,6 +529,7 @@ bool near_level_rows(Scan *sc, int k, struct NearLevel *nl, const uint32_t *some
     *list = nl->list;
     if (q.type == VT_NULL) return true; /* (no distance is under a number) */
     if (!some) vec_searches(t, cap.col, cap.metric);
+    const VcQuery *ready = some ? ready_query(nl, t, q, a) : NULL;
     const ArenaMark m = arena_mark(a);
     DbError scratch = {0};
     bool ok = q.type == VT_VECTOR || (q.type == VT_TEXT && vector_from_json(a, q.u.s, q.n, &q, &scratch, nl->q->off));
@@ -464,7 +537,7 @@ bool near_level_rows(Scan *sc, int k, struct NearLevel *nl, const uint32_t *some
     const char *how;
     size_t o = 0;
     cap.q = q;
-    ok = ok && (int)q.n == t->cols[cap.col].vec_dims && rows_below(ctx->db, a, t, &cap, some, nsome, &found, &o, &how);
+    ok = ok && (int)q.n == t->cols[cap.col].vec_dims && rows_below(ctx->db, a, t, &cap, ready, some, nsome, &found, &o, &how);
     if (ok && o) {
         keep = xmalloc(sizeof *keep * o); /* (the search's memory goes, round for round) */
         memcpy(keep, found, sizeof *keep * o);

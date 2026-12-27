@@ -50,6 +50,8 @@ typedef struct VcQuery {
 } VcQuery;
 bool vcache_query(const VCache *vc, const float *q, uint32_t dims, VcQuery *out);
 void vcache_query_free(VcQuery *vq);
+/* … in the arena: not to be freed. */
+bool vcache_query_in(const VCache *vc, const float *q, uint32_t dims, Arena *a, VcQuery *out);
 /* lb ≤ distance(row pos, q) ≤ ub (the same bounds as vcache_bounds). */
 void vcache_bound(const VcQuery *vq, uint32_t pos, float *lb, float *ub);
 /* Row pos's int8 codes (pointing into the cache: copy them) and its
@@ -75,6 +77,7 @@ void vcache_prefetch(const VCache *vc, uint32_t pos);
  * long), on all cores. False if q is unusable (zero for cosine). */
 bool vcache_bounds(const VCache *vc, const float *q, uint32_t dims, const uint32_t *pos, size_t m, float *lb,
                    float *ub);
+void vcache_bounds_by(const VcQuery *vq, const uint32_t *pos, size_t m, float *lb, float *ub);
 
 /* The rows among pos[0 … m) that can be among the k nearest to q
  * (0 < k < m): those whose lower bound reaches the k-th smallest upper

@@ -63,6 +63,8 @@ typedef struct IvfStats {
 } IvfStats;
 
 /* How exact a search is. */
+enum { IVF_LOOKS = 48 };
+
 typedef struct IvfMode {
     int nprobe;   /* > 0 (method ivf_probe): lists in order of their centroids' distance, at most nprobe of them
                      (more while a filter has kept fewer than k rows) */
@@ -76,6 +78,7 @@ typedef struct IvfMode {
                      rows of the best estimates by the short codes (ivf_walk.c rank_walk) */
     float slack;  /* ivf_rank: the codes' error bounds are trusted times this (ivf_rank_slack; 0: 1) */
     bool range;   /* not the k nearest (k 1, no keep) but every row at most `within` away, exactly */
+    bool look;    /* … no, only how many rows that would read (IvfStats.rows_tested), and up to IVF_LOOKS of them */
     double within;
 } IvfMode;
 

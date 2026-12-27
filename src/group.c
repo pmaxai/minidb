@@ -415,9 +415,10 @@ typedef struct Nearest {
     size_t got;    /* so many groups came of the last round */
     bool again;    /* too few groups in them: take more */
     bool off;      /* not that kind of query, or no use */
+    struct Star *star; /* … as a query on one table alone (star_near) */
 } Nearest;
 
-static bool nearest_scan(Nearest *near, Scan *sc, Select *s, const ResultCol *rcs, const int *ref, Expr *const *calls,
+static bool nearest_scan(Nearest *near, Scan *sc, Select *s, const ResultCol *rcs, int ncols, const int *ref, const ExprList *wins, Expr *const *calls,
                          const AggKind *kinds, int nagg, int64_t most, bool *all) {
     JoinTopk j;
     if (!s->ngroup && !nagg) return false;
@@ -435,7 +436,10 @@ static bool nearest_scan(Nearest *near, Scan *sc, Select *s, const ResultCol *rc
     if (near->take) {
         j.take = near->take;
         j.needed = near->j.needed;
+        if (sc->sl->n > 1 && !by.desc && (near->star = star_near(s, sc->sl, sc->ctx, rcs, ncols, ref, wins, &j, 0)) != NULL) return false;
     } else if (sc->sl->n > 1 && join_topk_first(&j, s, sc->sl, sc->ctx, most)) {
+        return false;
+    } else if (sc->sl->n > 1 && !by.desc && (near->star = star_near(s, sc->sl, sc->ctx, rcs, ncols, ref, wins, &j, 0)) != NULL) {
         return false;
     } else if (sc->sl->n == 1 && !s->ngroup) {
         j.take = j.score ? 9 : 1; /* (rows with the last score go: jointopk.c drop_last) */
@@ -586,9 +590,11 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     sc.end_rows = !wins->len && !s->ngroup && sl->n == 1 && rowid_ends(calls.items, kinds, nagg, sl->src[0].t->ipk);
     const int64_t most = limit > INT64_MAX - offset ? INT64_MAX : limit + offset;
     bool near_all = false;
-    if (near && !nearest_scan(near, &sc, s, rcs, ref, calls.items, kinds, nagg, s->ngroup ? most : 1, &near_all)) {
-        near->off = near->again = true;
+    if (near && !nearest_scan(near, &sc, s, rcs, ncols, ref, wins, calls.items, kinds, nagg, s->ngroup ? most : 1, &near_all)) {
+        struct Star *star = near->star;
+        near->off = near->again = !star;
         vec_free(&calls);
+        if (star) return select_grouped(star->s, &star->sl, star->rcs, ncols, ref, &star->ctx, &star->wins, limit, offset, sink);
         return !sc.failed;
     }
     const bool bare = reads_bare(s, rcs, ncols, ref);

@@ -303,7 +303,8 @@ static double phrase_rows(FtsIndex *ix, const FqPhrase *p, Arena *a) {
     return least;
 }
 
-static double tree_rows(FtsIndex *ix, const FqNode *q, Arena *a) {
+/* Of all rows; words are taken to have little to do with one another. */
+static double tree_rows(FtsIndex *ix, const FqNode *q, double all, Arena *a) {
     if (q->kind == FQ_PHRASE) {
         double least = INFINITY;
         for (int i = 0; i < q->nphrases; i++) {
@@ -312,10 +313,10 @@ static double tree_rows(FtsIndex *ix, const FqNode *q, Arena *a) {
         }
         return least;
     }
-    const double l = tree_rows(ix, q->l, a);
+    const double l = tree_rows(ix, q->l, all, a);
     if (q->kind == FQ_NOT) return l;
-    const double r = tree_rows(ix, q->r, a);
-    return q->kind == FQ_OR ? l + r : l < r ? l : r;
+    const double r = tree_rows(ix, q->r, all, a), least = l < r ? l : r, both = 2 * l * r / (all + 1);
+    return q->kind == FQ_OR ? l + r : both < least ? both : least;
 }
 
 double fts_rows_about(EvalCtx *ctx, const Expr *w) {
@@ -328,6 +329,6 @@ double fts_rows_about(EvalCtx *ctx, const Expr *w) {
     ctx->err = &scratch;
     const FqNode *tree = eval_expr(ctx, w->b, &q) ? fts_match_query(ctx, w->fts, q) : NULL;
     ctx->err = saved;
-    const double n = tree ? tree_rows(ix, tree, ctx->arena) : all;
+    const double n = tree ? tree_rows(ix, tree, all, ctx->arena) : all;
     return n < all ? n : all;
 }

@@ -10,6 +10,13 @@
  * A subquery that finds one row by its key, (SELECT region FROM store WHERE id =
  * s.store_id), is a lookup in the same way, also where there is no join.
  *
+ * The nearest rows of such a join (star_near: ORDER BY a distance LIMIT, or
+ * min of one) are a search on the large table with the others' columns as a
+ * filter on copies, once those pay: where the join's own ways take long, or
+ * have taken long over the runs of a subquery.
+ *
+ * Where the loops would find few rows soon, they are left to it (loops_pay).
+ *
  * For grouped queries and DISTINCT. The rows come in the order of the large table, which
  * is the outermost one of the join's loops, too (or the order does not show),
  * so sums of REALs, group_concat() and the like are what the loops give.
@@ -18,8 +25,10 @@
 #include "aggregate.h"
 #include "colcache.h"
 #include "functions.h"
+#include "astwalk.h"
 #include "keyidx.h"
 #include "select_int.h"
+#include "vecscan.h"
 
 #include <string.h>
 
@@ -140,12 +149,16 @@ static Expr *lookup_in(Map *m, Table *t, int by, const Expr *key, int col, const
 static Expr *lookup(Map *m, int s, int col, const Expr *as) { return lookup_in(m, m->sl->src[s].t, m->by[s], m->key[s], col, as); }
 
 static Expr *mapped_column(Map *m, const Expr *e) {
-    const int s = e->depth ? -1 : access_src_of_col(m->sl, e->col);
+    if (e->depth) { /* (of a query around this one: the same for all rows) */
+        Expr *o = arena_alloc(m->a, sizeof *o);
+        *o = *e;
+        return o;
+    }
+    const int s = access_src_of_col(m->sl, e->col);
     if (s < 0 || !(m->known >> s & 1)) return m->fails = true, NULL;
     const Table *t = m->sl->src[s].t;
     const int c = access_level_col(m->sl, s, e);
     if (s != m->base) return lookup(m, s, c, e);
-    if (c < t->ncols && t->cols[c].vec_dims > 0) return m->fails = true, NULL;
     Expr *o = arena_alloc(m->a, sizeof *o);
     *o = *e;
     o->col = c == t->ncols ? -1 : c;
@@ -418,15 +431,43 @@ struct Star *star_alone(const Select *s, const SourceList *sl, EvalCtx *ctx, con
     if (m.fails) return NULL;
     Scan one;
     scan_init(&one, sl, s->from, ctx);
-    return made(&m, s, s->from, rcs, ncols, ref, where, access_row_order(&one, s->where).groups);
+    struct Star *star = made(&m, s, s->from, rcs, ncols, ref, where, access_row_order(&one, s->where).groups);
+    return m.nmade ? star : NULL; /* (else its subqueries are of one answer: as it was) */
 }
 
-struct Star *star_begin(Scan *sc, const Select *s, const ResultCol *rcs, int ncols, const int *ref, const ExprList *wins) {
+/* A star's scan reads all rows of its large table k: do the loops find the
+ * few that the conditions on the others leave sooner? */
+static bool loops_pay(Scan *sc, Select *s, int k, const struct Star *star) {
+    enum { SCAN_NS = 3, NEAR_NS = 8, ROW_NS = 100 }; /* a row that is tested by the copies, and then by its distance; one that the loops join */
+    double rows, own;
+    const double ns = own_least(sc->ctx, s, sc->sl, k, &rows, &own);
+    EvalCtx ctx = star->ctx;
+    const bool near = near_capped(&ctx, &star->sl.src[0], star->s->where);
+    if (!(ns + rows * ROW_NS < (double)sc->sl->src[k].t->rows.len * (near ? NEAR_NS : SCAN_NS))) return false;
+    s->no_star = s->correlated;
+    return true;
+}
+
+struct Star *star_begin(Scan *sc, Select *s, const ResultCol *rcs, int ncols, const int *ref, const ExprList *wins) {
+    const int k = large_one(sc);
+    if (!star_likely(sc->sl) || sc->sl->src[k].t->rows.len < MIN_STAR || s->no_star) return NULL;
+    struct Star *star = star_of(sc, k, false, s, rcs, ncols, ref, wins);
+    return star && !loops_pay(sc, s, k, star) ? star : NULL;
+}
+
+/* Is w true for no row that has no partner in source d? */
+static bool asks_partner(const SourceList *sl, const Expr *w, int d) {
+    const bool cmp = w->kind == EX_BINARY && (w->op == OP_EQ || w->op == OP_NE || (w->op >= OP_LT && w->op <= OP_GE));
+    if (!cmp && !((w->kind == EX_IN || w->kind == EX_LIKE || w->kind == EX_BETWEEN) && !w->negated)) return false;
+    if (w->rown) return false;
+    return access_level_col(sl, d, w->a) >= 0 || (cmp && access_level_col(sl, d, w->b) >= 0);
+}
+
+struct Star *star_of(Scan *sc, int k, bool near, const Select *s, const ResultCol *rcs, int ncols, const int *ref, const ExprList *wins) {
     const SourceList *sl = sc->sl;
     const Db *db = sc->ctx->db;
-    if (sl->n < 2 || sl->n > SOURCES || sc->rj || sc->first || sc->failed || sc->done || !sc->terms || !colcache_on() || s->correlated || s->outer_aggs ||
+    if (sl->n < 2 || sl->n > SOURCES || sc->rj || sc->first || sc->failed || sc->done || !sc->terms || !colcache_on() || s->outer_aggs ||
         !db || db->plan || db->dry || sc->keyed || (sc->outer && sc->outer->narrowed)) return NULL;
-    const int k = large_one(sc);
     const Table *large = sl->src[k].t;
     if (large->rows.len < MIN_STAR || sc->fills[k]) return NULL;
     for (int i = 0; i < sl->n; i++) {
@@ -447,21 +488,69 @@ struct Star *star_begin(Scan *sc, const Select *s, const ResultCol *rcs, int nco
         }
         if (m.fails) return NULL;
     }
-    if (m.known != (1u << sl->n) - 1 || own_share(sc, k) < 0.25) return NULL; /* (few rows: the loops do) */
+    if (m.known != (1u << sl->n) - 1 || (!near && own_share(sc, k) < 0.25)) return NULL; /* (few rows: the loops do) */
     Expr *where = NULL;
+    uint32_t there = 0; /* (tables whose row a condition asks for) */
     for (int i = 0; access_term(sc, i, &w, &from); i++) {
         bool done = false;
         for (int d = 0; d < sl->n; d++) done = done || used[d] == w;
         if (done) continue;
         if (sc->fills[from]) return NULL; /* (a partner that has to pass more than the equality) */
         where = also(a, where, mapped(&m, w));
+        for (int d = 0; d < sl->n; d++) there |= asks_partner(sl, w, d) ? 1u << d : 0;
     }
     for (int d = 0; d < sl->n; d++) {
-        if (d == k || sc->fills[d]) continue;
+        if (d == k || sc->fills[d] || (there >> d & 1)) continue;
         Expr *is = arena_alloc(a, sizeof *is), *null = arena_alloc(a, sizeof *null);
         *null = (Expr){.kind = EX_LITERAL, .lit = v_null(), .konst = true};
         *is = (Expr){.kind = EX_BINARY, .op = OP_ISNOT, .a = lookup(&m, d, sl->src[d].t->ncols, NULL), .b = null};
         where = also(a, where, is);
     }
     return made(&m, s, &sc->items[k], rcs, ncols, ref, where, sc->groups);
+}
+
+/* Is the search on the star's table worth it? It is once the columns of the
+ * others in WHERE have copies, which are made when the runs of s, or
+ * statements like it, have spent as much; the other way takes about ns. */
+static bool near_pays(const struct Star *star, const Select *s, double ns) {
+    enum { COPY_NS = 20, TEST_NS = 100 }; /* a row's value put into a copy, on all cores; worked out for a test */
+    static _Thread_local struct {
+        const Db *db;
+        const Select *s;
+        uint64_t run;
+        double ns;
+    } spent;
+    const Table *t = star->sl.src[0].t;
+    const Db *db = star->ctx.db;
+    const Expr *w = star->s->where;
+    EvalCtx ctx = star->ctx;
+    NumTerm nt[8];
+    bool all;
+    if (!w) return true;
+    colcache_terms(&ctx, w, t, 0, nt, 8, &all);
+    if (all) return true;
+    if (spent.db != db || spent.s != s || spent.run != db->runs) {
+        spent.db = db;
+        spent.s = s;
+        spent.run = db->runs;
+        spent.ns = 0;
+    }
+    spent.ns += ns;
+    const double n = (double)t->rows.len;
+    colcache_terms(&ctx, w, t, spent.ns > COPY_NS * n ? t->rows.len : (size_t)(spent.ns / TEST_NS), nt, 8, &all);
+    return all;
+}
+
+struct Star *star_near(const Select *s, const SourceList *sl, EvalCtx *ctx, const ResultCol *rcs, int ncols, const int *ref, const ExprList *wins, const JoinTopk *j, int64_t sorts_most) {
+    enum { LITTLE = 60000 }; /* ns */
+    const double ns = join_topk_ns(j);
+    if (s->distinct || !star_likely(sl) || (!s->correlated && (ns < LITTLE || (s->where && expr_has_subquery(s->where))))) return NULL; /* (sets take longer to prepare) */
+    Scan sc;
+    EvalCtx own = *ctx; /* (the scan that is going on has its row there) */
+    scan_init(&sc, sl, s->from, &own);
+    sc.sorts = s->correlated; /* (the plan is kept for the join itself, too) */
+    sc.sorts_most = sorts_most;
+    access_plan_order(&sc, s->where);
+    struct Star *star = star_of(&sc, j->src, true, s, rcs, ncols, ref, wins);
+    return star && near_pays(star, s, ns) ? star : NULL;
 }

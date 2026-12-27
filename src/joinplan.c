@@ -309,13 +309,12 @@ static bool match_term(const SourceList *sl, int k, const Expr *w) {
     return w->kind == EX_MATCH && w->fts && w->b && w->b->konst && w->a && access_src_of_col(sl, w->a->col) == k;
 }
 
-/* w reads source k alone, if by a look into what a subquery gives (it is bound). */
-static bool alone_term(const SourceList *sl, int k, const Expr *w) {
+bool access_alone_term(const SourceList *sl, int k, const Expr *w) {
     if (w->kind == EX_IN && w->sub && !w->rown) return narrow_sub_fixed(w->sub) && access_local_to(sl, k, w->a);
     return access_local_to(sl, k, w);
 }
 
-static bool own_term(const SourceList *sl, int k, const Expr *w) { return !w->konst && (match_term(sl, k, w) || alone_term(sl, k, w)); }
+static bool own_term(const SourceList *sl, int k, const Expr *w) { return !w->konst && (match_term(sl, k, w) || access_alone_term(sl, k, w)); }
 
 /* … those with a subquery, or the others, joined to own by AND. */
 static Expr *own_terms(const Scan *sc, int k, bool subs, Expr *own) {

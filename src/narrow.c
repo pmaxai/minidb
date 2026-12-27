@@ -288,6 +288,16 @@ bool narrow_in_values(EvalCtx *ctx, const Expr *w, int caff, size_t max, bool ea
     return true;
 }
 
+size_t narrow_set_size(EvalCtx *ctx, const Expr *w) {
+    DbError *saved = ctx->err, scratch = {0};
+    ctx->err = &scratch;
+    const Value *src;
+    size_t m = 0;
+    const bool ok = ctx->subquery && (w->sub->ran || check_unrun(ctx, (Expr *)w)) && narrow_sub_fixed(w->sub) && ctx->subquery(ctx, w, 0, &src, &m);
+    ctx->err = saved;
+    return ok ? m : 0;
+}
+
 bool narrow_in_list(EvalCtx *ctx, const Expr *w, int caff, size_t max, Value **vals, int *n) { return narrow_in_values(ctx, w, caff, max, false, vals, n); }
 
 bool narrow_rowids(EvalCtx *ctx, const Expr *w, size_t max, int64_t **ids, int *n) {
@@ -408,6 +418,8 @@ bool reads_no_row(const SourceList *sl, const Expr *e) {
     }
     return true;
 }
+
+bool expr_fixed(const Expr *e) { return e->konst || reads_no_row(NULL, e); }
 
 static bool has_sub(const Expr *e) {
     if (!e) return false;

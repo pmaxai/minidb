@@ -168,6 +168,27 @@ static uint64_t none_wanted(const Scan *sc) {
     return s;
 }
 
+/* a.x = b.y AND b.y IN (SELECT …): the outermost table's a.x is in that set,
+ * too, or its row has no partner that is (Scan.derived; its scan may have
+ * found the rows another way). */
+static void add_sets(const Scan *sc, struct EarlyTerms *et, const Expr *w) {
+    const int first = sc->ord ? sc->ord[0] : 0;
+    if (!w) return;
+    if (w->kind == EX_BINARY && w->op == OP_AND) {
+        add_sets(sc, et, w->a);
+        add_sets(sc, et, w->b);
+    } else if (w->kind == EX_IN && w->sub && et->n < TERMS && access_alone_term(sc->sl, first, w)) {
+        et->t[et->n++] = (Early){.w = w, .usual = -1, .where = true, .alone = access_rebased(sc->ctx->arena, w, &sc->sl->src[first]), .own = -1};
+    }
+}
+
+static struct EarlyTerms *early_new(const Scan *sc, bool strict) {
+    struct EarlyTerms *et = arena_alloc(sc->ctx->arena, sizeof *et);
+    et->look = et->look_on = WAKE;
+    et->strict = strict;
+    return et;
+}
+
 void early_plan(Scan *sc) {
     const SourceList *sl = sc->sl;
     sc->early = NULL;
@@ -191,11 +212,7 @@ void early_plan(Scan *sc) {
         const bool start = from && sc->fills[from];
         const int usual = from ? (sc->ord && !start ? sc->on_lvl[from] : level_of(sc, from)) : sl->n - 1; /* where it is tested anyway */
         if (from && !sub && L >= usual) continue;
-        if (!et) {
-            et = arena_alloc(sc->ctx->arena, sizeof *et);
-            et->look = et->look_on = WAKE;
-            et->strict = strict;
-        }
+        if (!et) et = early_new(sc, strict);
         const int first = sc->ord ? sc->ord[0] : 0;
         const bool alone = !sub && !L && !start && access_local_to(sl, first, w);
         const int own = !from && !sub && L && takes_time(w) ? only_source(sc, access_reads(sl, w)) : -1;
@@ -207,6 +224,12 @@ void early_plan(Scan *sc) {
             et->t[et->n++] = e;
         }
         any = any || sub || L < usual || (strict && !from) || own >= 0;
+    }
+    if (sc->derived && sc->ctx->sel && sc->ctx->sel->correlated) { /* (else the set may never be needed) */
+        if (!et) et = early_new(sc, strict);
+        const int n = et->n;
+        add_sets(sc, et, sc->derived);
+        any = any || et->n > n;
     }
     if (!any) return;
     et->ctx = arena_alloc(sc->ctx->arena, sizeof *et->ctx);

@@ -94,30 +94,51 @@ bool ivf_query(bool l2, const float *q, uint32_t dims, float *qn) {
 #define IVF_BATCH 4
 #endif
 
-/* Members of the lists ord[0..n) (any order; no groups among those within
- * kth) that the k-th distance kth does not exclude (list bound and
- * annulus). */
+/* The members [*from, *to) of the list o that the k-th distance kth does not
+ * exclude (list bound and annulus). */
+static void annulus(const Ivf *ix, const IvfOrder *o, double kth, uint32_t *from, uint32_t *to) {
+    *from = *to = 0;
+    if (o->lb > kth + 1e-6 + 1e-6 * kth || o->list < 0) return;
+    const IvfList *L = &ix->lists[o->list];
+    const double kl2 = ivf_reach(ix->l2, kth, o->dhi), lo = o->dlo - kl2, hi = o->dhi + kl2;
+    uint32_t a = 0, b = L->n;
+    while (a < b) {
+        const uint32_t mid = (a + b) / 2;
+        if (L->r[mid] < lo) a = mid + 1;
+        else b = mid;
+    }
+    *from = a;
+    b = L->n;
+    while (a < b) {
+        const uint32_t mid = (a + b) / 2;
+        if (L->r[mid] <= hi) a = mid + 1;
+        else b = mid;
+    }
+    *to = a;
+}
+
+/* … of all the lists ord[0..n) (any order; no groups among those within kth). */
 static size_t annulus_rows(const Ivf *ix, const IvfOrder *ord, int n, double kth) {
     size_t total = 0;
+    uint32_t from, to;
     for (int i = 0; i < n; i++) {
-        if (ord[i].lb > kth + 1e-6 + 1e-6 * kth || ord[i].list < 0) continue;
-        const IvfList *L = &ix->lists[ord[i].list];
-        double kl2 = ivf_reach(ix->l2, kth, ord[i].dhi), lo = ord[i].dlo - kl2, hi = ord[i].dhi + kl2;
-        uint32_t a0 = 0, b0 = L->n;
-        while (a0 < b0) {
-            uint32_t mid = (a0 + b0) / 2;
-            if (L->r[mid] < lo) a0 = mid + 1;
-            else b0 = mid;
-        }
-        uint32_t a1 = a0, b1 = L->n;
-        while (a1 < b1) {
-            uint32_t mid = (a1 + b1) / 2;
-            if (L->r[mid] <= hi) a1 = mid + 1;
-            else b1 = mid;
-        }
-        total += a1 - a0;
+        annulus(ix, &ord[i], kth, &from, &to);
+        total += to - from;
     }
     return total;
+}
+
+/* Up to IVF_LOOKS of those total rows, one out of each stretch. */
+static size_t annulus_some(const Ivf *ix, const IvfOrder *ord, int n, double kth, size_t total, uint32_t *pos) {
+    const size_t step = total / IVF_LOOKS + 1;
+    size_t at = step / 2, seen = 0, m = 0;
+    uint32_t from, to;
+    for (int i = 0; i < n; i++) {
+        annulus(ix, &ord[i], kth, &from, &to);
+        for (; at < seen + (to - from); at += step) pos[m++] = slots_pos(&ix->slots, ix->lists[ord[i].list].ent[from + (at - seen)]);
+        seen += to - from;
+    }
+    return m;
 }
 
 /* All rows of those lists: at least annulus_rows, without reading them. */
@@ -560,9 +581,15 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
                 if (d2lo[c] <= w * w) ord[nord++] = list_order(ix, c, d2lo[c], d2hi[c]), rows += ix->lists[c].n;
             }
             /* (the annuli hold at most all the rows of these lists) */
-            doubt = rows > some / 4 && annulus_rows(ix, ord, nord, um) > some / 4;
+            doubt = rows > some / 4 && ((mode && mode->look) || annulus_rows(ix, ord, nord, um) > some / 4);
             if (range && doubt) return false;
             if (range && !nord) return true; /* (no list reaches into it) */
+            if (range && mode->look) {
+                st->rows_tested = annulus_rows(ix, ord, nord, um);
+                *pos = arena_alloc_raw(a, sizeof **pos * (IVF_LOOKS + 1));
+                *n = annulus_some(ix, ord, nord, um, st->rows_tested, *pos);
+                return true;
+            }
         }
     }
     if (!nord) {

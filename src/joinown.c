@@ -17,6 +17,7 @@
 #include "exec_int.h"
 #include "hashjoin.h"
 #include "inset.h"
+#include "narrow_int.h"
 #include "vecscan.h"
 
 #include <math.h>
@@ -26,7 +27,7 @@
 #define OWN_ROWS 4096
 #endif
 
-enum { TABLES = 6, WAYS = 24, SAMPLE = 128, PAIRS = 128, SMALL_TABLE = 8192, LARGE_SAMPLE = 1024, SIZE_CACHED = 16384, FEW = 2000, COPIED = 2048 /* scan_cc.c */ };
+enum { TABLES = 6, LINKS = 32, EARLY = 8, WAYS = 24, SAMPLE = 128, PAIRS = 128, SMALL_TABLE = 8192, LARGE_SAMPLE = 1024, SIZE_CACHED = 16384, FEW = 2000, COPIED = 2048 /* scan_cc.c */, AGAIN = 256 /* ixpick.c automatic */, SETS_NS = 50000 /* what a set may take */ };
 
 /* ---- does the order show? ---- */
 
@@ -280,7 +281,7 @@ enum { SLOW_NS = 40 }; /* (from about here on its answers are kept per row: join
 
 /* A way to find the rows of source src by an equality with others. */
 typedef struct Way {
-    int src;
+    int src, col; /* (col -1: of an expression, or several) */
     uint32_t need;
     double matches, look, setup;
 } Way;
@@ -291,9 +292,13 @@ typedef struct Own {
     bool sets;     /* what follows from x IN (SELECT …) counts (which runs it) */
     double rows[TABLES], pass[TABLES]; /* pass: the share of its rows that its own conditions let through, */
     double test[TABLES];               /* … which take so many ns */
-    double first[TABLES], start[TABLES]; /* as the outermost table: so many rows, read in so many ns */
+    double first[TABLES], start[TABLES]; /* as the outermost table: so many rows, read in so many ns, */
+    double before_any[TABLES];           /* … so many of them before the first row comes, */
+    double again[TABLES];                /* … and so many times more rows if not for conditions that follow from other tables' */
     uint32_t before[TABLES];                          /* a LEFT JOIN's table comes after those */
     Way way[WAYS];
+    uint32_t links[LINKS]; /* the tables each condition on several of them reads */
+    int nlinks;
 } Own;
 
 static double miss(double rows) { return rows > SIZE_CACHED ? 45 : 5; }
@@ -305,7 +310,7 @@ static void add_way(Own *o, const Expr *mine, const Expr *key, const Expr *w) {
     const int s = __builtin_ctz(at), c = access_level_col(sc->sl, s, mine);
     const Table *t = sc->sl->src[s].t;
     const double n = o->rows[s];
-    Way x = {.src = s, .need = need, .matches = c >= 0 ? own_per_key(t, c, sc->ctx->arena) : n / 100 + 1};
+    Way x = {.src = s, .col = c, .need = need, .matches = c >= 0 ? own_per_key(t, c, sc->ctx->arena) : n / 100 + 1};
     /* (of a unique key each row here has one at most: on average so many of
      * them have the key, if some keys come up often others do not at all) */
     const int j = key->kind == EX_COLUMN && !key->depth ? access_src_of_col(sc->sl, key->col) : -1;
@@ -327,6 +332,7 @@ static void add_way(Own *o, const Expr *mine, const Expr *key, const Expr *w) {
 /* … by both sides of an OR, all values of a list, or the best of an AND
  * (joinor.c). False: not all find rows. */
 static bool way_by(Own *o, int s, const Expr *w, Way *sum) {
+    sum->col = -1;
     const bool any = w->kind == EX_BINARY && w->op == OP_OR, all = w->kind == EX_BINARY && w->op == OP_AND;
     if (any || all) {
         Way x = {.src = s}, y = {.src = s};
@@ -357,13 +363,45 @@ static bool way_by(Own *o, int s, const Expr *w, Way *sum) {
 
 /* The cost of the loops in the order at[0 .. n), and how many rows come of
  * them. */
+/* The share of all pairs that conditions on s and tables among placed leave, where none finds rows. */
+static double cross_share(const Own *o, int s, uint32_t placed) {
+    for (int i = 0; i < o->nlinks; i++) {
+        if ((o->links[i] >> s & 1) && !(o->links[i] & ~(placed | 1u << s))) return 0.3;
+    }
+    return 1;
+}
+
+/* How many rows of s a row of the placed tables goes with: all equalities
+ * have to hold, but several on one column say the same. */
+static double partners(const Own *o, int s, uint32_t placed) {
+    int col[WAYS], n = 0;
+    double least[WAYS], other = o->rows[s], all;
+    for (int i = 0; i < o->nways; i++) {
+        const Way *w = &o->way[i];
+        if (w->src != s || (w->need & ~placed)) continue;
+        int j = 0;
+        while (j < n && col[j] != w->col) j++;
+        if (w->col < 0) {
+            if (w->matches < other) other = w->matches;
+        } else if (j == n) {
+            col[n] = w->col;
+            least[n++] = w->matches;
+        } else if (w->matches < least[j]) {
+            least[j] = w->matches;
+        }
+    }
+    all = n ? o->rows[s] : other;
+    for (int j = 0; j < n && all > 0; j++) all *= least[j] / o->rows[s];
+    return all < other ? all : other;
+}
+
 static double cost(const Own *o, const int *at, double *out_rows) {
     uint32_t placed = 1u << at[0];
     double rows = o->first[at[0]], ns = o->start[at[0]];
     for (int L = 1; L < o->n; L++) {
         const int s = at[L];
         const double read = rows * o->rows[s], test = o->test[s];
-        double best = read * 8 + 20 * o->rows[s] + 10 * read * o->pass[s], out = read * o->pass[s] * 0.3; /* (scanned again and again) */
+        double best = read * 8 + 20 * o->rows[s] + 10 * read * o->pass[s], out = read * o->pass[s] * cross_share(o, s, placed); /* (scanned again and again) */
         bool found = false;
         for (int i = 0; i < o->nways; i++) {
             const Way *w = &o->way[i];
@@ -371,15 +409,24 @@ static double cost(const Own *o, const int *at, double *out_rows) {
             const double m = rows * w->matches, tested = test >= SLOW_NS && m > o->rows[s] && !o->sc->sl->src[s].t->fts ? o->rows[s] : m;
             const double c = w->setup + rows * w->look + m * (30 + miss(o->rows[s])) + tested * test;
             if (!found || c < best) best = c;
-            if (!found || m * o->pass[s] < out) out = m * o->pass[s]; /* (any other equality has to hold, too) */
             found = true;
+        }
+        if (found) {
+            const double all = rows * partners(o, s, placed), pass = L == 1 ? o->pass[s] * o->again[at[0]] : o->pass[s];
+            out = pass < 1 ? all * pass : all; /* (they hold here already) */
         }
         ns += best;
         rows = o->sc->fills[s] && out < rows ? rows : out;
         placed |= 1u << s;
     }
     if (out_rows) *out_rows = rows;
-    return ns + rows * 25;
+    ns += rows * 25;
+    const int enough = o->sc->enough;
+    if (enough && rows > enough) { /* (the first rows will do: EXISTS; they may come late, though) */
+        const double most = (double)enough * EARLY, all = o->before_any[at[0]];
+        ns = all + (ns - all) * enough / (rows < most ? rows : most);
+    }
+    return ns;
 }
 
 static void try_all(const Own *o, int *at, int L, uint32_t placed, double *least, int *best) {
@@ -398,7 +445,7 @@ static void try_all(const Own *o, int *at, int L, uint32_t placed, double *least
     }
 }
 
-/* Can an index find the rows of source s for WHERE's constants? */
+/* Can an index on a column find the rows of source s for WHERE's constants? */
 static bool found_by(const Scan *sc, int s, const Expr *own) {
     if (!own) return false;
     if (own->kind == EX_BINARY && own->op == OP_AND) return found_by(sc, s, own->a) || found_by(sc, s, own->b);
@@ -415,7 +462,7 @@ static bool found_by(const Scan *sc, int s, const Expr *own) {
 static const Expr *all_own(const Scan *sc, int s, const Expr *own, const Expr *more, bool sets) {
     if (!more || (more->sub && !sets)) return own;
     if (more->kind == EX_BINARY && more->op == OP_AND) return all_own(sc, s, all_own(sc, s, own, more->a, sets), more->b, sets);
-    if (sc->fills[s] || !access_local_to(sc->sl, s, more)) return own;
+    if (sc->fills[s] || !access_alone_term(sc->sl, s, more)) return own;
     const Expr *e = access_rebased(sc->ctx->arena, more, &sc->sl->src[s]);
     if (!own) return e;
     Expr *both = arena_alloc(sc->ctx->arena, sizeof *both);
@@ -437,6 +484,7 @@ static double found_first(Scan *sc, int s, const Expr *all) {
     *ctx = *sc->ctx;
     Scan *x = arena_alloc(a, sizeof *x);
     scan_init(x, one, &sc->items[s], ctx);
+    x->cap_kept = true; /* (no search by a distance now) */
     Db *db = ctx->db;
     const __typeof__(db->plan) plan = db->plan;
     db->plan = NULL; /* (not what is done) */
@@ -446,26 +494,60 @@ static double found_first(Scan *sc, int s, const Expr *all) {
     return x->ix ? (double)x->ix_n : (double)(x->end - x->next);
 }
 
-/* Does own begin with terms that are tested on the copies of the columns? */
-static bool by_copies(const Scan *sc, const Table *t, const Expr *own) {
+/* What testing a row by the copies of the columns takes, ns: a term on
+ * numbers first, if there is one, else one that asks a set; 0: neither. */
+static double copies_ns(const Scan *sc, const Table *t, const Expr *own) {
     NumTerm nt[8];
     bool every;
-    return own && t->rows.len >= COPIED && colcache_on() && colcache_terms(sc->ctx, own, t, 0, nt, 8, &every) > 0;
+    if (!own || t->rows.len < COPIED || !colcache_on()) return 0;
+    if (own->kind == EX_BINARY && own->op == OP_AND) {
+        const double a = copies_ns(sc, t, own->a), b = copies_ns(sc, t, own->b);
+        return !a || (b && b < a) ? b : a;
+    }
+    if (own->sub) return own->kind == EX_IN && !own->rown && own->a->kind == EX_COLUMN && own->a->aff == AFF_INTEGER ? 12 : 0; /* (its values are not listed for this) */
+    return colcache_terms(sc->ctx, own, t, 0, nt, 8, &every) > 0 ? 4 : 0;
 }
 
 /* What a scan of all rows of t for the conditions takes, ns, but for the rows that pass. */
 static double scan_ns(const Scan *sc, const Table *t, const Expr *own) {
-    return (double)t->rows.len * (!own ? 12 : by_copies(sc, t, own) ? 4 : 37 + eval_ns(own));
+    const double copies = copies_ns(sc, t, own);
+    return (double)t->rows.len * (!own ? 12 : copies ? copies : 37 + eval_ns(own));
+}
+
+/* Does a term of own ask for one value of a column, another one for each row
+ * of the query around it? Such a column gets an index of our own. */
+static bool asks_value(const Expr *own) {
+    if (!own || own->kind != EX_BINARY) return false;
+    if (own->op == OP_AND) return asks_value(own->a) || asks_value(own->b);
+    if (own->op != OP_EQ || own->coll || own->a->konst || own->b->konst) return false;
+    return (own->a->kind == EX_COLUMN && !own->a->depth && narrow_fixed(own->b)) || (own->b->kind == EX_COLUMN && !own->b->depth && narrow_fixed(own->a));
+}
+
+/* What it takes to find the rows that WHERE wants near to something through a
+ * vector index, ns (INFINITY: not so). */
+static double near_ns(const Scan *sc, int s, const Expr *all, double *found) {
+    Source src = sc->sl->src[s];
+    src.base = 0;
+    if (!all || (sc->may_stop && !sc->enough)) return INFINITY;
+    return near_search_ns(sc->ctx, &src, all, found);
 }
 
 /* What it takes to read source s first. */
 static void read_first(Own *o, Scan *sc, int s, const Expr *own) {
     const double n = o->rows[s];
     const Expr *all = all_own(sc, s, own, sc->derived, o->sets);
-    const double found = found_first(sc, s, all);
+    double found = found_first(sc, s, all);
     o->first[s] = n * (all == own ? o->pass[s] : own_passing(sc, sc->sl->src[s].t, all));
-    if (found >= 0 && found < o->first[s]) o->first[s] = found;
-    o->start[s] = found >= 0 ? 200 + found * (10 + miss(n)) : scan_ns(sc, sc->sl->src[s].t, all) + (by_copies(sc, sc->sl->src[s].t, all) ? 20 * o->first[s] : 0);
+    const bool again = found < 0 && n >= AGAIN && sc->ctx->sel && sc->ctx->sel->correlated && asks_value(all);
+    if (again) found = o->first[s];
+    const bool exact = found >= 0 && !(all->kind == EX_BINARY && all->op == OP_AND); /* (all the conditions there are: counted) */
+    if (found >= 0 && (exact || found < o->first[s])) o->first[s] = found;
+    o->again[s] = all != own && o->first[s] > 0 && n * o->pass[s] > o->first[s] ? n * o->pass[s] / o->first[s] : 1;
+    const double by_near = near_ns(sc, s, all, &o->first[s]);
+    const bool copies = copies_ns(sc, sc->sl->src[s].t, all) > 0;
+    o->start[s] = found >= 0 ? (again ? 2000 : 200) + found * (10 + miss(n) + o->test[s]) : scan_ns(sc, sc->sl->src[s].t, all) + (copies ? 20 * o->first[s] : 0);
+    if (by_near < o->start[s]) o->start[s] = by_near;
+    if (found >= 0 || by_near < INFINITY) o->before_any[s] = o->start[s]; /* (all of them are found at first) */
 }
 
 /* Does w bound a rowid or an indexed column by other tables' values? How
@@ -531,7 +613,7 @@ static bool keyword_table(Own *o, Scan *sc, const Expr *w, int from) {
     if (s < 0 || !sc->sl->src[s].t->fts || !w->fts || !w->b || !w->b->konst || sc->fills[from] || sc->fills[s]) return false;
     const double n = fts_rows_about(sc->ctx, w);
     o->first[s] = n;
-    o->start[s] = 50000 + 12 * n;
+    o->start[s] = o->before_any[s] = 50000 + 12 * n;
     o->pass[s] = n / (o->rows[s] + 1);
     o->test[s] = 2500;
     return true;
@@ -573,6 +655,8 @@ static bool measure(Own *o, Scan *sc, bool sets, bool subs) {
             continue;
         }
         if (by_range(sc, w)) return false;
+        const uint32_t reads = access_reads(sl, w);
+        if ((reads & (reads - 1)) && o->nlinks < LINKS) o->links[o->nlinks++] = reads;
         const int of = subs && !sc->fills[from] ? early_sub_source(sc, w) : -1;
         if (of >= 0 && !sc->fills[of]) { /* (what they take, and let through, is not tried) */
             o->start[of] += o->first[of] * SUB_NS;
@@ -613,19 +697,31 @@ double own_least(EvalCtx *ctx, const Select *s, const SourceList *sl, int src, d
     return ns;
 }
 
+/* … and the best order for them. Where the query runs again and again the
+ * sets count after all if few rows have many partners. */
+static bool best_order(Own *o, Scan *sc, bool sets, bool subs, int *best, double *least) {
+    int at[TABLES];
+    for (;;) {
+        if (!measure(o, sc, sets, subs)) return false;
+        *least = INFINITY;
+        try_all(o, at, 0, 0, least, best);
+        if (sets || !sc->ctx->sel || !sc->ctx->sel->correlated || *least <= SETS_NS) return true;
+        sets = true;
+    }
+}
+
 static double least_of(EvalCtx *ctx, const Select *s, const SourceList *sl, int src, double *rows, double *own) {
     Scan sc;
     Own o;
-    int at[TABLES], best[TABLES];
-    double least = INFINITY;
+    int best[TABLES];
+    double least;
     scan_init(&sc, sl, s->from, ctx);
     if (sc.failed || !access_reorders(&sc)) return INFINITY;
     access_drop_fills(&sc, s->where);
     access_terms(&sc, s->where);
     access_derive(&sc);
-    if (!plain_tables(&sc) || !measure(&o, &sc, sets_count(&sc), false)) return INFINITY;
+    if (!plain_tables(&sc) || !best_order(&o, &sc, sets_count(&sc), false, best, &least)) return INFINITY;
     *own = sl->src[src].t->fts ? o.first[src] : o.rows[src] * o.pass[src];
-    try_all(&o, at, 0, 0, &least, best);
     cost(&o, best, rows);
     return least;
 }
@@ -642,21 +738,19 @@ bool own_order(Scan *sc, int *ord) {
      * usual loops stop early or have found few rows unless a condition on
      * a table inside takes most of them away. A subquery's plan is kept for
      * all its runs: worth a closer look) */
-    const bool kept = n > 2 && sc->ctx->sel && sc->ctx->sel->correlated;
+    const bool again = sc->ctx->sel && sc->ctx->sel->correlated, kept = again && n > 2;
     bool inside = free;
     if (!free && (!sc->sorts || (!kept && sl->src[ord[0]].t->rows.len <= 4096))) return false;
     const bool sets = sets_count(sc);
-    for (int s = 0; s < n && !inside; s++) inside = s != ord[0] && !sc->fills[s] && all_own(sc, s, access_own_terms(sc, s), sc->derived, sets);
+    for (int s = 0; s < n && !inside; s++) inside = s != ord[0] && !sc->fills[s] && all_own(sc, s, access_own_terms(sc, s), sc->derived, sets || again);
     if (!inside) return false;
     const double few = found_first(sc, ord[0], all_own(sc, ord[0], sets ? access_own_terms(sc, ord[0]) : access_own_plain(sc, ord[0]), sc->derived, sets));
     if (!kept && few >= 0 && few <= (FEW < OWN_ROWS ? FEW : OWN_ROWS)) return false; /* (nothing to gain) */
     Own o;
-    if (!measure(&o, sc, sets, free && !sc->ctx->sel->correlated && bind_unrun(sc->ctx))) return false;
-    int at[TABLES], best[TABLES];
-    double least = INFINITY;
-    double rows;
+    int best[TABLES];
+    double least, rows;
+    if (!best_order(&o, sc, sets, free && !again && bind_unrun(sc->ctx), best, &least)) return false;
     double now = cost(&o, ord, &rows);
-    try_all(&o, at, 0, 0, &least, best);
     if (!free) {
         now = first_cost(&o, ord, now, rows);
         const double few = sc->sorts_most ? 2 * (double)sc->sorts_most * (sc->ctx->sel->distinct ? 4 : 1) : 2;
@@ -665,7 +759,7 @@ bool own_order(Scan *sc, int *ord) {
     }
     /* (with a LIMIT now stands on few rows passing or not, and could be
      * much more if the sample is wrong; least could not) */
-    if (!(least < now * (!free && sc->sorts_most ? 1 : 0.6))) return false;
+    if (!(least < now * (!free && sc->sorts_most ? 0.9 : again ? 0.85 : 0.6))) return false;
     if (!free) {
         int *was = arena_alloc(sc->ctx->arena, sizeof *was * (size_t)n);
         memcpy(was, ord, sizeof *was * (size_t)n);
