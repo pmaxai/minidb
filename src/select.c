@@ -261,6 +261,14 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
             collector_free(&c);
             return ok;
         }
+        struct Star *star = s->distinct || r->embeds || keep || !star_sorts(&sc, sc.sorts_by) ? NULL : star_begin(&sc, s, rcs, ncols, ref, &r->wins);
+        if (star) {
+            collector_free(&c);
+            ReadySelect one = *r;
+            one.sl = &star->sl;
+            one.rcs = star->rcs;
+            return select_buffered(star->s, &one, &star->ctx, limit, offset, sink, false);
+        }
     }
     offset -= sc.skipped;
     scan_covering(&sc, s);
@@ -598,9 +606,12 @@ static bool ready_limits(const Select *s, EvalCtx *ctx, int64_t *limit, int64_t 
     return true;
 }
 
-/* SELECT DISTINCT … of a join: on its large table alone, if it is a star. */
-static struct Star *distinct_star(Select *s, const ReadySelect *r, EvalCtx *ctx) {
-    if (!s->distinct || r->embeds || !star_likely(r->sl)) return NULL;
+/* SELECT DISTINCT … of a join: on its large table alone, if it is a star;
+ * rows of one table: with its subqueries as lookups. */
+static struct Star *rows_star(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t limit) {
+    if (r->grouped || r->wins.len || r->embeds) return NULL;
+    if (r->sl->n == 1) return limit >= 0 && !r->ref ? NULL : star_alone(s, r->sl, ctx, r->rcs, r->ncols, r->ref, &r->wins, NULL);
+    if (!r->ref || !s->distinct || !star_likely(r->sl)) return NULL;
     Scan sc;
     scan_init(&sc, r->sl, s->from, ctx);
     scan_narrow(&sc, s->where);
@@ -608,13 +619,13 @@ static struct Star *distinct_star(Select *s, const ReadySelect *r, EvalCtx *ctx)
 }
 
 static bool ready_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t offset, RowSink *sink) {
-    struct Star *star = r->grouped || r->wins.len || !r->ref ? NULL : distinct_star(s, r, ctx);
+    struct Star *star = rows_star(s, r, ctx, limit);
     if (star) {
         ReadySelect one = *r;
         one.of = star->s;
         one.sl = &star->sl;
         one.rcs = star->rcs;
-        return select_buffered(star->s, &one, &star->ctx, limit, offset, sink, false);
+        return r->ref ? select_buffered(star->s, &one, &star->ctx, limit, offset, sink, false) : select_plain(star->s, &one, &star->ctx, limit, offset, sink);
     }
     Pins pins = {0};
     if (r->pins) pin_vectors(ctx, r->sl, s, r->rcs, r->ncols, &pins);

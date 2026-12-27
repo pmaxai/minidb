@@ -1,5 +1,7 @@
 /* parse_double must give bit-for-bit what strtod gives, on random and
- * edge-case decimal strings (it has an exact 128-bit fast path). */
+ * edge-case decimal strings (it has an exact 128-bit fast path), of numbers
+ * with 0 in the place of the digits that SQLite does not read: those behind
+ * the first ones that make (2^64 - 10) / 10 or more. */
 #include "value.h"
 
 #include <math.h>
@@ -17,14 +19,29 @@ static uint64_t next(void) {
     return rng;
 }
 
+/* s with those digits as zeros. */
+static const char *as_read(const char *s, char *buf) {
+    uint64_t w = 0;
+    size_t i = 0;
+    for (; s[i] && s[i] != 'e' && s[i] != 'E'; i++) {
+        buf[i] = s[i];
+        if (s[i] < '0' || s[i] > '9') continue;
+        if (w >= 1844674407370955160ULL) buf[i] = '0';
+        else w = w * 10 + (uint64_t)(s[i] - '0');
+    }
+    strcpy(buf + i, s + i);
+    return buf;
+}
+
 static void check(const char *s) {
     size_t n = strlen(s);
-    char *end;
-    double want = strtod(s, &end);
+    char zeros[128], *end;
+    const char *read = as_read(s, zeros);
+    double want = strtod(read, &end);
     double got = 12345;
     size_t used = parse_double(s, n, &got);
-    if (used != (size_t)(end - s) || (used && memcmp(&got, &want, sizeof got) != 0)) {
-        if (failures < 20) fprintf(stderr, "parse_double(\"%s\") = %.17g (%zu chars), strtod %.17g (%zu)\n", s, got, used, want, (size_t)(end - s));
+    if (used != (size_t)(end - read) || (used && memcmp(&got, &want, sizeof got) != 0)) {
+        if (failures < 20) fprintf(stderr, "parse_double(\"%s\") = %.17g (%zu chars), strtod %.17g (%zu)\n", s, got, used, want, (size_t)(end - read));
         failures++;
     }
 }

@@ -105,27 +105,18 @@ size_t parse_double(const char *s, size_t n, double *out) {
     bool neg = false;
     if (i < n && (s[i] == '+' || s[i] == '-')) neg = s[i++] == '-';
     uint64_t w = 0;
-    int nsig = 0, e10 = 0, ndig = 0;
-    bool exact = true; /* false: a nonzero digit beyond 19 was dropped */
+    int e10 = 0, ndig = 0;
+    const uint64_t most = (UINT64_MAX - 9) / 10; /* (from there on SQLite drops the digits that follow: 19 or 20 count) */
     for (; i < n && (unsigned char)(s[i] - '0') < 10; i++, ndig++) {
-        if (nsig < 19) {
-            w = w * 10 + (uint64_t)(s[i] - '0');
-            nsig += w != 0;
-        } else {
-            e10++;
-            if (s[i] != '0') exact = false;
-        }
+        if (w < most) w = w * 10 + (uint64_t)(s[i] - '0');
+        else e10++;
     }
     if (i < n && s[i] == '.') {
         size_t j = i + 1;
         for (; j < n && (unsigned char)(s[j] - '0') < 10; j++, ndig++) {
-            if (nsig < 19) {
-                w = w * 10 + (uint64_t)(s[j] - '0');
-                nsig += w != 0;
-                e10--;
-            } else if (s[j] != '0') {
-                exact = false;
-            }
+            if (w >= most) continue;
+            w = w * 10 + (uint64_t)(s[j] - '0');
+            e10--;
         }
         if (ndig) i = j;
     }
@@ -147,13 +138,10 @@ size_t parse_double(const char *s, size_t n, double *out) {
     double r;
     if (w == 0) {
         r = 0.0;
-    } else if (!exact || !decimal_fast(w, e10, &r)) {
+    } else if (!decimal_fast(w, e10, &r)) {
         char buf[64];
-        char *tmp = i < sizeof buf ? buf : xmalloc(i + 1);
-        memcpy(tmp, s, i);
-        tmp[i] = 0;
-        r = fabs(strtod(tmp, NULL));
-        if (tmp != buf) free(tmp);
+        snprintf(buf, sizeof buf, "%llue%d", (unsigned long long)w, e10);
+        r = strtod(buf, NULL);
     }
     *out = neg ? -r : r;
     return i;

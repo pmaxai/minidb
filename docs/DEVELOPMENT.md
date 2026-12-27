@@ -49,7 +49,7 @@ tools/gate.sh && git commit …         # before a commit: all tests, checking b
 Every fixed crash or subtle behaviour gets a file in `unittests/sql/` with
 its expected output, checked against SQLite when it is SQL behaviour.
 Number text has its own unit test (`unittests/test_numparse.c`:
-`parse_double` bit-equal to strtod on 2.4M random, halfway and edge
+`parse_double` bit-equal to strtod (after the 19 or 20 digits SQLite reads) on 2.4M random, halfway and edge
 strings); a change to the lexer should be checked token for token
 against the previous lexer on mutated test text (a throwaway harness
 that links both, as done for the 2026-12-20 rewrite).

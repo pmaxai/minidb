@@ -21,6 +21,8 @@ import subprocess
 import sys
 import tempfile
 
+import two_sqlites
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -44,6 +46,17 @@ def value(r, kind, wide):
     if k < 0.24:
         return str(-r.randint(1, 5))
     return str(r.randint(0, wide))
+
+
+def first_other(want, out):
+    for i, (w, got) in enumerate(zip(want, out)):
+        g = json.loads(got)
+        if isinstance(w, str):
+            m = g.get("error", {}).get("message", "")
+            if g["ok"] or (m != w and "constraint failed" in w): return i
+        elif not g["ok"] or ("rows" in g and g["rows"] != w):
+            return i
+    return None
 
 
 def main():
@@ -103,20 +116,16 @@ def main():
             print(f"seed {seed}: exit {p.returncode}, {len(out)} answers for {len(sts)}: {sts[len(out)] if len(out) < len(sts) else ''}\n{p.stderr[:1500]}")
             bad += 1
             continue
-        for i, (st, w, got) in enumerate(zip(sts, want, out)):
-            total += 1
-            g = json.loads(got)
-            fails += isinstance(w, str)
-            if isinstance(w, str):
-                m = g.get("error", {}).get("message", "")
-                same = not g["ok"] and (m == w or "constraint failed" not in w)
-            else:
-                same = g["ok"] and ("rows" not in g or g["rows"] == w)
-            if not same:
-                bad += 1
-                before = next((s for s in reversed(sts[:i + 1]) if not s.startswith("SELECT")), "")
-                print(f"seed {seed}: {st[:600]}\n  after {before[:900]}\n  {sts[0]}\n  minidb {got[:400]}\n  sqlite {json.dumps(w)[:400]}")
-                break
+        total += len(sts)
+        fails += sum(isinstance(w, str) for w in want)
+        i = first_other(want, out)
+        if i is not None:  # (the older version's: excluded.a has the type of the value written, not of its column)
+            old = two_sqlites.older(sts)
+            if old: i = first_other([w[7:] if isinstance(w, str) else w for w in old], out)
+        if i is not None:
+            bad += 1
+            before = next((s for s in reversed(sts[:i + 1]) if not s.startswith("SELECT")), "")
+            print(f"seed {seed}: {sts[i][:600]}\n  after {before[:900]}\n  {sts[0]}\n  minidb {out[i][:400]}\n  sqlite {json.dumps(want[i])[:400]}")
     print(f"{total} statements ({fails} fail in both), {bad} differ")
     return 1 if bad else 0
 

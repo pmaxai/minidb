@@ -218,6 +218,17 @@ static SubLookup *plan(const EvalCtx *ctx, const Expr *e) {
     return l;
 }
 
+bool sub_one_row(const EvalCtx *ctx, const Expr *e, SubOneRow *q) {
+    Select *sub = e->sub;
+    if (!sub->ready || sub->ready->of != sub) return false;
+    if (!sub->lookup) sub->lookup = plan(ctx, e);
+    const SubLookup *l = sub->lookup;
+    if (!l->ok || l->ncall || l->nside || l->nby || l->nkey != 1 || (l->k && l->k->n != 1)) return false;
+    if (l->k && (l->k < l->t->keys.items || l->k >= l->t->keys.items + l->t->keys.len)) return false; /* (an index: EXISTS) */
+    *q = (SubOneRow){.src = &sub->ready->sl->src[0], .t = l->t, .by = l->k ? l->k->cols[0] : -1, .key = l->key[0], .res = l->res, .rest = l->rest, .nrest = l->nrest};
+    return true;
+}
+
 static bool find(EvalCtx *in, SubLookup *l, const uint32_t **pos, size_t *from, size_t *n);
 
 /* … those of all sides, each once. */

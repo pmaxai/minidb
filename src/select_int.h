@@ -258,6 +258,22 @@ struct Star {
 };
 bool star_likely(const SourceList *sl);
 struct Star *star_begin(Scan *sc, const Select *s, const ResultCol *rcs, int ncols, const int *ref, const ExprList *wins);
+/* Is e, what the join sc is sorted by, a value from beside the large table? */
+bool star_sorts(const Scan *sc, const Expr *e);
+/* … a query on one table whose subqueries, asked for each row, are lookups
+ * (calls: its aggregates, or NULL: rows). */
+struct Star *star_alone(const Select *s, const SourceList *sl, EvalCtx *ctx, const ResultCol *rcs, int ncols, const int *ref, const ExprList *wins, const ExprList *calls);
+/* sublookup.c: is e, which ran before, `SELECT res FROM t WHERE by = key AND
+ * rest …` that finds one row at most by a key? (res NULL: EXISTS) */
+typedef struct SubOneRow {
+    const Source *src;
+    Table *t;
+    int by;           /* -1: the rowid */
+    const Expr *key, *res;
+    Expr *const *rest;
+    int nrest;
+} SubOneRow;
+bool sub_one_row(const EvalCtx *ctx, const Expr *e, SubOneRow *q);
 bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value **vals, size_t *n);
 bool check_unrun_select(EvalCtx *ctx, Select *s);
 

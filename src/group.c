@@ -547,6 +547,11 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     int *gcoll = arena_alloc(a, sizeof(int) * (size_t)(s->ngroup + 1));
     bool any_coll = false;
     for (int i = 0; i < s->ngroup; i++) any_coll |= (gcoll[i] = expr_collation(s->group[i])) != 0;
+    struct Star *alone = near ? NULL : star_alone(s, sl, ctx, rcs, ncols, ref, wins, &calls);
+    if (alone) {
+        vec_free(&calls);
+        return select_grouped(alone->s, &alone->sl, alone->rcs, ncols, ref, &alone->ctx, &alone->wins, limit, offset, sink);
+    }
     Scan sc;
     scan_init(&sc, sl, s->from, ctx);
     sc.can_stream = sc.can_cover = !wins->len;

@@ -37,3 +37,16 @@
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 2}
 {"ok": true, "columns": ["region", "sum(s.amount)", "count(*)"], "rows": [[null, 27594.428571428573, 387], ["new", 28218.85714285714, 487]]}
+{"ok": true, "columns": ["r", "count(*)", "sum(n)"], "rows": [[null, 11612, 69672], ["new", 487, 2905]]}
+{"ok": true, "columns": ["c", "count(*)", "sum((SELECT price FROM prod WHERE id = s.prod) * n)"], "rows": [[null, 3363, 927767.0], ["cat0", 1251, 339333.0], ["cat1", 1248, 341549.0], ["cat2", 1246, 341977.5], ["cat3", 1250, 343672.5], ["cat4", 1248, 338543.5], ["cat5", 1247, 339798.0], ["cat6", 1246, 338312.5]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[903]]}
+{"ok": true, "columns": ["id", "p"], "rows": [[220, 108.5], [2664, 108.5], [3457, 108.5], [4250, 108.5]]}
+{"ok": true, "columns": ["(SELECT cat FROM prod WHERE id = s.prod)"], "rows": [[null], ["cat0"], ["cat1"], ["cat2"], ["cat3"], ["cat4"], ["cat5"], ["cat6"]]}
+{"ok": true, "columns": ["e", "count(*)"], "rows": [[0, 10812], [1, 1287]]}
+{"ok": true, "columns": ["cat", "id"], "rows": [["cat6", 173], ["cat6", 483], ["cat6", 793], ["cat6", 1103]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["(SELECT cat FROM prod WHERE id = s.prod)"], "rows": [["changed"], ["cat6"]]}
+{"ok": true, "changes": 49}
+{"ok": true, "changes": 6050}
+{"ok": true, "columns": ["maker", "count(*)", "sum(s.n)"], "rows": [[null, 644, 3865], [0, 641, 3836], [1, 642, 3875], [2, 643, 3858], [3, 645, 3856], [5, 643, 3881], [6, 606, 3623], [7, 644, 3877], [8, 604, 3628]]}
+{"ok": true, "columns": ["m", "count(*)", "sum(s.n)"], "rows": [[null, 7031, 42143], [0, 641, 3836], [1, 642, 3875], [2, 643, 3858], [3, 645, 3856], [5, 643, 3881], [6, 606, 3623], [7, 644, 3877], [8, 604, 3628]]}

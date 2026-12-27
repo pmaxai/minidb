@@ -30,38 +30,69 @@ def setup(r, rows):
            "CREATE TABLE f (k INTEGER PRIMARY KEY, name TEXT, e INT)"]
     step = r.choice([1, 1, 3])  # (rowids with gaps)
     ins = lambda name, vals: ["INSERT INTO %s VALUES %s" % (name, ", ".join(vals[i:i + 2000])) for i in range(0, len(vals), 2000)]
-    out += ins("d", ["(%d, %s, %s, %.2f, 'c%d', %s)" % (i * step, v(r.randrange(ne + 2)), t("cat%d" % r.randrange(9)), r.random() * 50, i, r.choice(["1", "2.5", "'t'", "NULL"])) for i in range(1, nd + 1)])
+    blobs = r.random() < 0.2  # (in the place of some keys)
+    code = lambda i: "CAST('c%d' AS BLOB)" % i if blobs and i % 17 == 0 else "'c%d'" % i
+    out += ins("d", ["(%d, %s, %s, %.2f, %s, %s)" % (i * step, v(r.randrange(ne + 2)), t("cat%d" % r.randrange(9)), r.random() * 50, code(i), r.choice(["1", "2.5", "'t'", "NULL"])) for i in range(1, nd + 1)])
     out += ins("e", ["(%d, '%s%d', %d)" % (i, r.choice("rR"), r.randrange(6), r.randrange(20)) for i in range(1, ne + 1)])
     out += ins("f", ["(%d, 'n%d', %d)" % (i, r.randrange(12), r.randrange(ne)) for i in range(1, nf + 1)])
-    out += ins("s", ["(%d, %s, %s, %s, %s, %.3f, 'w%d', %s)" % (i, v(r.randrange(nd * step + 5)), v(r.randrange(nf + 3)), t("c%d" % r.randrange(nd + 9)), v(r.randrange(100)), r.random() * 100 - 20, r.randrange(30),
+    out += ins("s", ["(%d, %s, %s, %s, %s, %.3f, 'w%d', %s)" % (i, v(r.randrange(nd * step + 5)), v(r.randrange(nf + 3)), "NULL" if r.random() < 0.05 else code(r.randrange(nd + 9)), v(r.randrange(100)), r.random() * 100 - 20, r.randrange(30),
                                                                r.choice(["1", "2.5", "'q'", "x'01'", "NULL"])) for i in range(1, rows + 1)])
     if r.random() < 0.3: out.append("CREATE INDEX ix ON %s" % r.choice(["s (d)", "s (n)", "d (cat)", "s (code)", "e (region)"]))
     return out
+
+
+def one(r, t):
+    """The same as a scalar subquery: a value of the row of d (e, f) that
+    belongs to s's row."""
+    if t == "d":
+        on = r.choice(["d.id = s.d", "id = s.d", "s.d = d.id", "code = s.code", "d.id = s.n + 1", "d.code = 'c' || s.n", "id = s.x"])
+        c = r.choice(["cat", "cat", "price", "m", "id", "d.code", "upper(cat)", "price * s.n", "coalesce(cat, 'x')", "e", "1", "price > 20"])
+        rest = r.choice(["", "", "", " AND price > 20", " AND cat <> 'cat2'", " AND e < s.n", " AND (m IS NULL OR price < 30)"])
+    elif t == "e":
+        on, c, rest = "id = s.n % 9", r.choice(["region", "k", "e.id", "region || k"]), r.choice(["", " AND k > 5", " AND region > 'r2'"])
+    else:
+        on, c, rest = r.choice(["k = s.f", "f.k = s.f", "k = s.z"]), r.choice(["name", "k", "e"]), r.choice(["", " AND e > 2"])
+    if r.random() < 0.12: return "EXISTS (SELECT %s FROM %s WHERE %s%s)" % (c, t, on, rest)
+    return "(SELECT %s FROM %s WHERE %s%s%s)" % (c, t, on, rest, r.choice(["", "", " LIMIT 1"]))
 
 
 def query(r):
     j = lambda: r.choice(["JOIN", "JOIN", "LEFT JOIN"])
     frm, on = "s", []
     use = []
-    if r.random() < 0.75:
+    subs = r.random() < 0.4
+    if subs: use += r.sample(["d", "d", "e", "f"], r.choice([1, 2]))
+    if subs and r.random() < 0.8: pass
+    elif not subs and r.random() < 0.75:
         frm += " %s d ON %s" % (j(), r.choice(["d.id = s.d", "s.d = d.id", "d.code = s.code", "d.id = s.n + 1", "d.code = 'c' || s.n"]))
         use.append("d")
         if r.random() < 0.5:
             frm += " %s e ON e.id = d.e" % j()
             use.append("e")
-    if not use or r.random() < 0.4:
+    if (not use or r.random() < 0.4) and "f" not in use and not (subs and r.random() < 0.8):
         frm += " %s f ON f.k = s.f" % j()
         use.append("f")
-        if "e" not in use and r.random() < 0.4:
+        if "e" not in use and not subs and r.random() < 0.4:
             frm += " %s e ON %s" % (j(), r.choice(["e.id = f.e", "e.id = f.e + 1", "f.e = e.id AND e.k > 3"]))
             use.append("e")
     cols = {"s": ["s.w", "s.n", "s.x", "s.z", "s.d"], "d": ["d.cat", "d.price", "d.m", "d.id", "d.code"], "e": ["e.region", "e.k", "e.id"], "f": ["f.name", "f.k"]}
+    if subs:
+        joined = {"f"} if " f ON" in frm else set()
+        for t in "def":
+            if t not in joined: cols[t] = [one(r, t) for _ in range(3)]
     some = lambda: r.choice(cols[r.choice(use + use + ["s"])])
-    num = lambda: r.choice(["s.n", "s.x", "s.x"] + [c for c in ("d.price", "e.k") if c[0] in use] + ["s.n * %s" % c for c in ("d.price", "e.k") if c[0] in use])
+    num = lambda: "s.x + " + some() if subs and r.random() < 0.3 else r.choice(["s.n", "s.x"]) if subs else r.choice(["s.n", "s.x", "s.x"] + [c for c in ("d.price", "e.k") if c[0] in use] + ["s.n * %s" % c for c in ("d.price", "e.k") if c[0] in use])
     conds = {"s": ["s.n < 60", "s.x > 0", "s.w <> 'w3'", "s.id % 3 > 0", "s.z IS NOT NULL"], "d": ["d.cat <> 'cat1'", "d.price > 10", "d.m IS NOT 1", "d.id IS NULL", "d.cat IN ('cat1', 'cat2', 'cat3', 'cat4', 'cat5')", "d.price < s.x + 30"],
              "e": ["e.region < 'r4'", "e.k BETWEEN 2 AND 18", "e.region IS NOT NULL"], "f": ["f.name <> 'n2'", "f.k > 3", "f.name LIKE 'n1%' OR s.n > 10"]}
+    if subs:
+        for t in "def":
+            if t not in joined: conds[t] = ["%s %s" % (one(r, t), x) for x in ("IS NOT NULL", "> 10", "= 'cat3'", "IN ('r1', 'cat2', 'n4', 7)", "< s.x")]
     where = [r.choice(conds[t]) for t in r.sample(use + ["s"], r.choice([0, 0, 1, 1, 2, 2]) if len(use) else 1)]
     w = " WHERE " + " AND ".join("(%s)" % c for c in where) if where else ""
+    if r.random() < 0.2:  # (rows, sorted by a value from beside the large table)
+        q = "SELECT s.id, %s FROM %s%s" % (", ".join(some() for _ in range(r.choice([1, 2]))), frm, w)
+        by = [r.choice(["2", some(), num(), "%s * %s" % (some(), some())]) + r.choice(["", " DESC"]) for _ in range(r.choice([1, 1, 2]))]
+        return (q, False) if r.random() < 0.2 else (q + " ORDER BY %s, s.id LIMIT %d" % (", ".join(by), r.choice([1, 5, 50, 3000])), True)
     agg = lambda: r.choice(["count(*)", "count(%s)" % some(), "sum(%s)" % num(), "avg(%s)" % num(), "min(%s)" % some(), "max(%s)" % some(), "total(%s)" % num(), "count(DISTINCT %s)" % some(), "sum(%s) FILTER (WHERE %s)" % (num(), r.choice(conds[r.choice(use + ["s"])])),
                             "max(length(%s))" % some(), "sum(%s = %s)" % (some(), some())])
     aggs = [agg() for _ in range(r.choice([1, 2, 3]))]

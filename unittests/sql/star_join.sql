@@ -38,3 +38,17 @@ DROP TABLE store;
 CREATE TABLE store (id INTEGER PRIMARY KEY, region TEXT);
 INSERT INTO store VALUES (3, 'new'), (4, NULL);
 SELECT t.region, sum(s.amount), count(*) FROM sales s JOIN store t ON t.id = s.store GROUP BY t.region;
+-- the same as subqueries for each row; keys that are blobs
+SELECT (SELECT region FROM store WHERE id = s.store) AS r, count(*), sum(n) FROM sales s GROUP BY r ORDER BY 2 DESC;
+SELECT (SELECT cat FROM prod WHERE code = s.code AND price > 20) AS c, count(*), sum((SELECT price FROM prod WHERE id = s.prod) * n) FROM sales s GROUP BY 1 ORDER BY 1;
+SELECT count(*) FROM sales s WHERE (SELECT cat FROM prod WHERE id = s.prod) = 'cat3' AND n > 5;
+SELECT id, (SELECT price + s.n FROM prod WHERE id = s.prod LIMIT 1) AS p FROM sales s ORDER BY p DESC, id LIMIT 4;
+SELECT DISTINCT (SELECT cat FROM prod WHERE id = s.prod) FROM sales s ORDER BY 1;
+SELECT EXISTS (SELECT 1 FROM prod WHERE id = s.prod AND maker IS NULL) AS e, count(*) FROM sales s GROUP BY e;
+SELECT p.cat, s.id FROM sales s JOIN prod p ON p.id = s.prod ORDER BY p.cat DESC, p.price, s.id LIMIT 4;
+UPDATE prod SET cat = 'changed' WHERE id = 3;
+SELECT DISTINCT (SELECT cat FROM prod WHERE id = s.prod) FROM sales s ORDER BY 1 DESC LIMIT 2;
+UPDATE prod SET code = CAST(code AS BLOB) WHERE id < 50;
+UPDATE sales SET code = CAST(code AS BLOB) WHERE id % 2;
+SELECT p.maker, count(*), sum(s.n) FROM sales s JOIN prod p ON p.code = s.code GROUP BY p.maker;
+SELECT (SELECT maker FROM prod WHERE code = s.code) AS m, count(*), sum(s.n) FROM sales s GROUP BY m;
