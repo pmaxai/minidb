@@ -217,12 +217,12 @@ static bool plain_value(const Expr *e) {
     return e->kind == EX_LITERAL;
 }
 
-bool added_default(const Table *t, const ColumnDef *cd, Arena *a, Value *out, DbError *err) {
+bool added_default(bool filled, const ColumnDef *cd, Arena *a, Value *out, DbError *err) {
     *out = v_null();
     if (!cd->default_sql) return true;
     Expr *e = default_text(cd, a, err);
     if (!e) return false;
-    if (!t->rows.len) return true;
+    if (!filled) return true;
     if (!plain_value(e)) {
         db_error(err, "syntax_error", cd->off, "cannot add a column with non-constant default");
         db_error_hint(err, "the rows the table has need one value; add the column without DEFAULT and UPDATE it");

@@ -70,6 +70,7 @@ bool cold_index_count(ColdIndex *c, Arena *a, const KeyPair *p, int n, uint64_t 
 /* Rows changed since the index was stored: those whose first column is in
  * one of the pairs (all, if there are none, or for values of expressions). */
 typedef struct Later {
+    const Table *t;
     int col;
     const KeyPair *p;
     int n;
@@ -86,7 +87,7 @@ static bool behind(Later *l, int64_t rowid, const uint8_t *data, uint32_t len, b
     if (l->by >= 0) {
         Dec d = {data, data + len, true};
         for (int c = 0; c < l->by && d.p < d.end; c++) dec_skip(&d);
-        v = d.p < d.end ? dec_value(&d, &l->a) : v_null();
+        v = stored_value(&d, &l->a, &l->t->cols[l->by]);
         *ok = d.ok;
     }
     const int cmp = !*ok ? 0 : value_compare(value_coll_key(&l->a, v, l->coll), *l->end);
@@ -102,7 +103,7 @@ static bool later_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len
     if (l->p && l->col >= 0) {
         Dec d = {data, data + len, true};
         for (int c = 0; c < l->col && d.p < d.end; c++) dec_skip(&d);
-        const Value v = d.p < d.end ? dec_value(&d, &l->a) : v_null();
+        const Value v = stored_value(&d, &l->a, &l->t->cols[l->col]);
         const uint64_t p = colidx_prefix(v);
         arena_reset(&l->a);
         if (!d.ok) return false;
@@ -115,6 +116,7 @@ static bool later_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len
 }
 
 static bool changed_since(const ColdIndex *c, uint64_t most, Later *l) {
+    l->t = c->t;
     l->col = c->col;
     l->p = c->p;
     l->n = c->n;
@@ -286,7 +288,7 @@ static void passing_end(Passing *p, Scan *sc, bool found, Need *need) {
 static bool passes(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
     Passing *p = ud;
     Dec d = {data, data + len, true};
-    for (int c = 0; c < p->t->ncols; c++) p->vals[c] = d.p < d.end ? dec_value(&d, &p->a) : v_null();
+    for (int c = 0; c < p->t->ncols; c++) p->vals[c] = stored_value(&d, &p->a, &p->t->cols[c]);
     if (p->t->ipk >= 0) p->vals[p->t->ipk] = v_int(rowid);
     p->ctx.row = p->vals;
     p->ctx.rowid = rowid;

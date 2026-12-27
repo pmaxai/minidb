@@ -467,7 +467,7 @@ static bool point_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len
     PointCtx *pc = ud;
     Dec d = {data, data + len, true};
     Value *vals = arena_alloc(pc->a, sizeof(Value) * ((size_t)pc->t->ncols + 1));
-    for (int i = 0; i < pc->t->ncols && d.p < d.end; i++) vals[i] = dec_value(&d, pc->a);
+    for (int i = 0; i < pc->t->ncols; i++) vals[i] = stored_value(&d, pc->a, &pc->t->cols[i]);
     if (d.ok) table_insert_rowid(pc->t, vals, rowid);
     return d.ok;
 }

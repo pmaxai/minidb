@@ -4,6 +4,7 @@
 
 #include "bigmem.h"
 #include "btree.h"
+#include "catrec.h"
 #include "codec.h"
 #include "exec_int.h"
 #include "rowmem.h"
@@ -40,10 +41,7 @@ typedef struct Loader {
 
 static bool decode_row(Loader *l, const uint8_t *data, uint32_t len) {
     Dec d = {data, data + len, true};
-    for (int c = 0; c < l->t->ncols; c++) {
-        if (d.p < d.end) l->vals[c] = dec_value(&d, &l->a);
-        else memset(&l->vals[c], 0, sizeof(Value)); /* NULL */
-    }
+    for (int c = 0; c < l->t->ncols; c++) l->vals[c] = stored_value(&d, &l->a, &l->t->cols[c]);
     return d.ok;
 }
 

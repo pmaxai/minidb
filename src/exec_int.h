@@ -347,7 +347,7 @@ bool expr_clock_ok(const Expr *e, DbError *err);
  * statement. */
 bool create_exprs_ok(Db *db, Table *t, const CreateTable *c, DbError *err);
 /* An ADD COLUMN's DEFAULT, and its value for the rows there are. */
-bool added_default(const Table *t, const ColumnDef *cd, Arena *a, Value *out, DbError *err);
+bool added_default(bool filled, const ColumnDef *cd, Arena *a, Value *out, DbError *err);
 /* The generated columns of t in an order in which each reads only ones
  * before it (order[0 … return)); *loop: a column that needs itself, else
  * -1 (then in table order from there on). */
@@ -1353,6 +1353,9 @@ bool exec_pragma(Db *db, const PragmaStmt *pr, Output *out, DbError *err);
 /* ---- alter.c ---- */
 bool exec_alter_table(Db *db, AlterTable *al, const char *text, Output *out, DbError *err);
 /* ---- alter_col.c ---- */
+/* alter.c: every row of t anew after a column was added (its value in all of
+ * them) or taken out (NULL) at place from; t has its new columns already. */
+void alter_rows(Db *db, Table *t, int from, const Value *added);
 bool alter_rename_column(Db *db, Table *t, const AlterTable *al, Output *out, DbError *err);
 /* The forms of AlterCons (alter_cons.c); src: the source al's places count in. */
 bool alter_constraint(Db *db, Table *t, const AlterTable *al, const char *src, Output *out, DbError *err);

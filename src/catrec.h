@@ -1,7 +1,7 @@
 /* The catalog records of a database file (docs/STORAGE.md "Catalog"):
  * table definitions as bytes, and the directory of row trees in front.
  *
- * Record: u32 CATREC_FORMAT, u32 tables, per table a directory entry
+ * Record: u32 CATREC_FORMAT (or _FILLS), u32 tables, per table a directory entry
  * (i64 uid, u32 root page, i64 its generation, i64 rows, i64 last rowid,
  * u32 bytes of its definition); u32 stored indexes, per index an entry
  * (i64 uid, u32 root page, i64 its generation, i64 pieces, i64 bytes, i64
@@ -25,6 +25,13 @@
 #include "strbuf.h"
 
 #define CATREC_FORMAT 4
+/* … of a branch with a Column.fill: programs from before 2026-12-27 would not
+ * know what rows that end early have there, and refuse it. */
+#define CATREC_FORMAT_FILLS 5
+
+/* The next value of a stored row, column c's; rows made before the column
+ * was added end before it. */
+static inline Value stored_value(Dec *d, Arena *a, const Column *c) { return d->p < d->end ? dec_value(d, a) : c->fill ? *c->fill : v_null(); }
 
 /* A tree of the branch: a table's rows, or (owner != 0) the data of an
  * index as bytes cut into pieces (blob.h). An index's tree is never
@@ -54,6 +61,6 @@ Table *catrec_dec_def(Dec *d, Arena *a);
 /* The directory at the start of a record: n tables, then ni indexes; NULL
  * (n = 0) if damaged. In a. */
 DirEntry *catrec_dec_dir(Dec *d, Arena *a, size_t *n, size_t *ni);
-void catrec_enc_dir(StrBuf *sb, const DirEntry *e, size_t n, size_t ni);
+void catrec_enc_dir(StrBuf *sb, const DirEntry *e, size_t n, size_t ni, bool fills); /* (fills: a definition has a Column.fill) */
 
 #endif

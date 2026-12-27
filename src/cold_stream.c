@@ -209,8 +209,9 @@ static bool stream_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t le
     Dec d = {data, data + len, true};
     for (int c = 0; c < ncols; c++) {
         Value *v = &r->vals[c];
-        if (d.p == d.end) { /* NULL */
-            memset(v, 0, sizeof *v);
+        if (d.p == d.end) { /* (the row is older than the column) */
+            if (st->t->cols[c].fill) *v = *st->t->cols[c].fill;
+            else memset(v, 0, sizeof *v); /* NULL */
             if (!st->termed[c] || passes_still(st, r, c)) continue;
             st->n--;
             return true;

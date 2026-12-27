@@ -467,13 +467,15 @@ static bool write_trees(StoreCommit *c, NewCatalog *nc, bool *changed) {
 static void enc_catalog(NewCatalog *nc, StrBuf *sb) {
     StrBuf defs;
     sb_init(&defs);
+    bool fills = false;
     for (size_t i = 0; i < nc->n; i++) {
         size_t at = defs.len;
         catrec_enc_def(&defs, nc->t[i]);
+        for (int c = 0; c < nc->t[i]->ncols && !fills; c++) fills = nc->t[i]->cols[c].fill != NULL;
         nc->e[i].def_len = (uint32_t)(defs.len - at);
         nc->hash[i] = catrec_hash(defs.buf + at, defs.len - at);
     }
-    catrec_enc_dir(sb, nc->e, nc->n, nc->ni);
+    catrec_enc_dir(sb, nc->e, nc->n, nc->ni, fills);
     if (defs.len) sb_append(sb, defs.buf, defs.len);
     vindex_encode(&nc->b->vindexes, sb);
     sb_free(&defs);

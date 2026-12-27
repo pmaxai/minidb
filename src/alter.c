@@ -1,8 +1,10 @@
 /* ALTER TABLE … ADD COLUMN and … RENAME TO. */
+#include "colindex.h"
 #include "def_text.h"
 #include "xindex.h"
 #include "fts.h"
 #include "exec_int.h"
+#include "rowmem.h"
 #include "rows.h"
 #include "store.h"
 #include "fkey.h"
@@ -18,10 +20,31 @@ static void undo_add(Table *t, int nchecks_before) {
     free(c->name);
     free(c->decl_type);
     free(c->default_sql);
+    free(c->fill);
     free(c->gen_sql);
     free(c->gen_model);
     free(c->gen_fp);
     while (t->nchecks > nchecks_before) free(t->checks[--t->nchecks].sql);
+}
+
+void alter_rows(Db *db, Table *t, int from, const Value *added) {
+    enum { AHEAD = 8 };
+    Value *vals = arena_alloc(&db->stmt_arena, sizeof *vals * (size_t)(t->ncols + 1));
+    const size_t before = sizeof *vals * (size_t)from, after = added ? 0 : sizeof *vals * (size_t)(t->ncols - from);
+    if (added) vals[from] = *added;
+    RowBulk bulk = {0};
+    rows_writable(t);
+    for (size_t r = 0; r < t->rows.len; r++) {
+        if (r + AHEAD < t->rows.len) __builtin_prefetch(t->rows.items[r + AHEAD]->vals);
+        Row *row = t->rows.items[r];
+        memcpy(vals, row->vals, before);
+        if (after) memcpy(vals + from, row->vals + from + 1, after);
+        Row *fresh = row_new_bulk(&bulk, t, vals, row->rowid); /* copies out of the old row first */
+        rows_gone(t, row);
+        rows_put(t, fresh);
+        t->rows.items[r] = fresh;
+    }
+    row_bulk_end(&bulk);
 }
 
 static bool add_column(Db *db, Table *t, const AlterTable *al, const char *text, Output *out, DbError *err) {
@@ -35,8 +58,8 @@ static bool add_column(Db *db, Table *t, const AlterTable *al, const char *text,
         return db_error(err, "syntax_error", cd->off, "cannot add a PRIMARY KEY or UNIQUE column");
     }
     Value dflt;
-    if (!added_default(t, cd, a, &dflt, err)) return false;
     const bool filled = store_count(db, t) > 0;
+    if (!added_default(filled, cd, a, &dflt, err)) return false;
     if (cd->gen_sql && cd->gen_stored && filled) {
         return db_error(err, "syntax_error", cd->gen_off, "cannot add a STORED column");
     }
@@ -78,9 +101,10 @@ static bool add_column(Db *db, Table *t, const AlterTable *al, const char *text,
         }
     }
     Value v = apply_affinity(a, dflt, col->aff);
-    size_t n = t->rows.len;
     DbError no = {0};
-    bool fits = !n || cd->gen_sql || convert_for_column(a, t, t->ncols - 1, dflt, &v, &no, 0);
+    bool fits = !filled || cd->gen_sql || convert_for_column(a, t, t->ncols - 1, dflt, &v, &no, 0);
+    const bool same = fits && !cd->gen_sql && !c->nchecks; /* (one value for all rows, and nothing to test) */
+    size_t n = same ? 0 : t->rows.len;
     Value **vals = arena_alloc(a, sizeof(Value *) * (n + 1));
     int64_t *rowids = arena_alloc(a, sizeof(int64_t) * (n + 1));
     for (size_t r = 0; r < n; r++) {
@@ -117,15 +141,19 @@ static bool add_column(Db *db, Table *t, const AlterTable *al, const char *text,
         undo_add(t, nchecks_before);
         return false;
     }
-    rows_writable(t);
+    const uint64_t v_start = t->version;
+    if (same) alter_rows(db, t, t->ncols - 1, &v);
+    else rows_writable(t);
     for (size_t r = 0; r < n; r++) {
         Row *fresh = row_new(t, vals[r], rowids[r]); /* copies out of the old row first */
         rows_gone(t, t->rows.items[r]);
         rows_put(t, fresh);
         t->rows.items[r] = fresh;
     }
-    if (v.type != VT_NULL || cd->gen_sql) table_log_all(t); /* (else: rows in the file whose last values are missing have NULL there) */
+    if (cd->gen_sql || (v.type != VT_NULL && (!t->root || v.type == VT_VECTOR))) table_log_all(t);
+    else if (filled) t->cols[t->ncols - 1].fill = column_fill(v); /* (the rows in the file stay as they are) */
     table_touch(t);
+    if (!t->xvals) colidx_carry(t, v_start); /* (the rows stay where they are) */
     table_text_added(db, t, text + al->from, al->to - al->from);
     out_changes(out, 0);
     return true;
@@ -159,7 +187,11 @@ static Table *def_only(Db *db, const AlterTable *al) {
     Table *t = catalog_find(&db->catalog, al->table);
     if (!t || !table_def_only(db, t) || schema_mismatch(t, al->schema) || al->cons || al->drop_column) return NULL;
     const CreateTable *c = al->add;
-    return al->rename || (c && !c->nkeys && !c->nchecks && !c->cols[0].gen_sql && !c->cols[0].not_null && !c->cols[0].default_sql) ? t : NULL;
+    if (al->rename) return t;
+    if (!c || c->nkeys || c->nchecks || c->cols[0].gen_sql) return NULL;
+    if (!c->cols[0].default_sql) return c->cols[0].not_null ? NULL : t;
+    const char *type = c->cols[0].type ? c->cols[0].type : "";
+    return t->strict || (strlen(type) >= 6 && ascii_casecmp_n(type, 6, "VECTOR", 6) == 0) ? NULL : t;
 }
 
 static bool alter_table(Db *db, AlterTable *al, const char *text, Output *out, DbError *err) {

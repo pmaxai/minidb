@@ -1,6 +1,7 @@
 #include "cold_cover.h"
 
 #include "bigmem.h"
+#include "catrec.h"
 #include "codec.h"
 #include "cold_int.h"
 #include "colindex.h"
@@ -15,6 +16,7 @@ typedef struct Entries {
 } Entries;
 
 struct ColdCover {
+    const Table *t;
     int col[2], aff[2]; /* -1: none */
     bool sorted;        /* the entries are in the index's order (else it is followed by the rows changed since) */
     char name[64];
@@ -78,9 +80,9 @@ static bool changed(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) 
     Dec d = {data, data + len, true};
     Value v[2] = {v_null(), v_null()};
     const int last = c->col[0] > c->col[1] ? c->col[0] : c->col[1];
-    for (int i = 0; i <= last && d.p < d.end; i++) {
-        if (i == c->col[0] || i == c->col[1]) v[i == c->col[1]] = dec_value(&d, &m->a);
-        else dec_skip(&d);
+    for (int i = 0; i <= last; i++) {
+        if (i == c->col[0] || i == c->col[1]) v[i == c->col[1]] = stored_value(&d, &m->a, &c->t->cols[i]);
+        else if (d.p < d.end) dec_skip(&d);
     }
     m->ok = d.ok && c->e.n < m->most;
     for (int k = 0; k < 2 && m->ok; k++) {
@@ -197,6 +199,7 @@ ColdCover *cold_cover_open(Db *db, const Table *t, const uint8_t *use) {
             ColdIndex ci;
             if (!cold_index_open(db, t, &(Index){.k = k, .n = k->n}, &ci) || ci.f.n > UINT32_MAX || ((second || n == 2) && !(ci.f.flags & CF_TWO))) continue;
             ColdCover *c = xcalloc(1, sizeof *c);
+            c->t = t;
             for (int j = 0; j < 2; j++) {
                 c->col[j] = j < n ? k->cols[j + second] : -1;
                 c->aff[j] = j < n ? (int)t->cols[k->cols[j + second]].aff : -1;

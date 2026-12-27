@@ -110,7 +110,7 @@ def same(x, y):
 for seed in range(a.seed, a.seed + a.rounds):
     r = random.Random(seed)
     st, kinds = table(r)
-    large = sum(s.count("), (") + 1 for s in st if s.startswith("INSERT")) > 4096
+    large = sum(s.count("), (") + 1 for s in st if s.startswith("INSERT")) >= 4096
     db = sqlite3.connect(":memory:")
     for s in st: db.execute(s)
     qs, want = [], []

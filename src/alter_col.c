@@ -179,25 +179,16 @@ bool alter_drop_column(Db *db, Table *t, const AlterTable *al, Output *out, DbEr
     }
     t->nchecks = keep;
     int old_n = t->ncols;
-    Value *vals = arena_alloc(&db->stmt_arena, sizeof(Value) * (size_t)old_n);
     Column gone = t->cols[col];
     memmove(&t->cols[col], &t->cols[col + 1], sizeof(Column) * (size_t)(old_n - col - 1));
     t->ncols = old_n - 1;
-    rows_writable(t);
-    for (size_t r = 0; r < t->rows.len; r++) {
-        const Row *row = t->rows.items[r];
-        memcpy(vals, row->vals, sizeof(Value) * (size_t)col);
-        memcpy(vals + col, row->vals + col + 1, sizeof(Value) * (size_t)(old_n - col - 1));
-        Row *fresh = row_new(t, vals, row->rowid); /* copies out of the old row first */
-        rows_gone(t, t->rows.items[r]);
-        rows_put(t, fresh);
-        t->rows.items[r] = fresh;
-    }
+    alter_rows(db, t, col, NULL);
     table_log_all(t);
     table_touch(t);
     free(gone.name);
     free(gone.decl_type);
     free(gone.default_sql);
+    free(gone.fill);
     free(gone.gen_sql);
     free(gone.gen_model);
     free(gone.gen_fp);

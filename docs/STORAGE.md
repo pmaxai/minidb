@@ -195,10 +195,13 @@ one by one reads the table first.
 Where no index knows WHERE's rows, a scan of the file finds their rowids
 first, without keeping a row; if they are many, the table is read.
 
-`RENAME`, `DROP INDEX`, `CREATE TRIGGER` and `ADD COLUMN` with nothing but
-NULL in it change the definition alone: a table that was not read stays so
-(`table_for_def`), and its rows stay as they are in the file, where values
-that are missing at a row's end are NULL.
+`RENAME`, `DROP INDEX`, `CREATE TRIGGER` and `ADD COLUMN` (but generated or
+with a CHECK) change the definition alone: a table that was not read stays so
+(`table_for_def`), and its rows stay as they are in the file. A value that is
+missing at a row's end is NULL, or what the column's DEFAULT gave when it was
+added (`Column.fill`, in the definition; every reader of stored rows takes it
+from `stored_value`, `catrec.h`). The catalog record of a branch with such a
+column has format 5 instead of 4: programs from before 2026-12-27 refuse it.
 
 ### Indexes in the file
 

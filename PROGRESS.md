@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-27 08:40 UTC
+Updated: 2026-12-27 09:33 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (08:40 UTC 27 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (09:33 UTC 27 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,7 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 09:33 UTC (27 Dec) `ALTER TABLE … ADD COLUMN … DEFAULT` leaves the rows in the file as they are (the column keeps the value of rows that end before it: `Column.fill`, docs/STORAGE.md; catalog format 5, which older programs refuse): a process of its own 0.8 s -> 2 ms at 500,000 rows, in a session that read the table 249 -> 33 ms; ADD COLUMN and DROP COLUMN make rows anew in chunks, column indexes stay (147 -> 33 ms); tools/probe_added_columns.py in the gate
 - 08:40 UTC (27 Dec) the partners of star joins and of subqueries as lookups need no declared key any more: a column whose values are found all different will do (keyidx.c `key_found`, kept per version of the table), as in tables loaded from files (reports over 400,000 rows without any key: 73 -> 11, 133 -> 10, 55 -> 4 ms, sqlite3 160-600)
 - 08:11 UTC (27 Dec) scalar subqueries that find one row by its key, `(SELECT region FROM store WHERE id = s.store_id)`, are columns as good as the table's own in grouped queries, filters and ORDER BY (starjoin.c `mapped_sub`; 300,000 rows: groups by one 24 -> 1.7 ms, sqlite3 115; filters 18 -> 0.1-1.7; the first query mostly 5-10 times faster, too), joins sorted by a column from beside the large table 20 -> 5-9 ms; fix: grouped joins by a UNIQUE text key missed rows whose key is a BLOB (since 01:00 today; found by the extended probe_star_join.py); fix: digits of a number behind the 19th or 20th are not read, as in SQLite (one unit in the last place, 1 of 2,000 such numbers); probe_upsert.py asks SQLite 3.45 where 3.55 answers otherwise
 - 07:18 UTC (27 Dec) the nearest row of another table for each row written as `SELECT a.id, b.id, min(vec_distance(a.v, b.v)) … GROUP BY a.id` is a search per row (1,020 -> 59 ms; nearest_of_each in group.c); conditions compute only what decides them, as in SQLite (evaltest.c: behind a NULL side of AND and BETWEEN, before `OR 1`): a part that would fail there is no error any more; fix: vertical tab and form feed before a number in CAST AS INTEGER and the bit operators
@@ -31,7 +32,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
 - 03:46 UTC (27 Dec) joins with a second condition beside the equality that finds the rows, as in "each day with the day before" or "the week before", were 1.5-6 times slower than sqlite3's: now a level's other comparisons are tested on the column's copy for all rows found (joinbounds.c), several equalities, also with expressions, share one hash table (hashjoin.c), scalar subqueries by several keys are answered for all rows at once, and rows of one key that lie side by side no longer fool the estimates (300,000 rows, 60 per key: 890-2450 -> 105-320 ms, sqlite3 500-1300); window functions sort and compare by numbers that stand for the keys (winkeys.c: 95-125 -> 40-55 ms), rows of FROM subqueries and WITH tables lie in chunks (35 -> 22 ms); probe_join_bounds.py, probe_window_keys.py in the gate
 - 02:02 UTC (27 Dec) reports over star joins further: DISTINCT (65 -> 7 ms), window functions over the groups (`rank() OVER (ORDER BY sum(x))`, totals), uncorrelated subqueries, and all of them in the server while others read; fix: rows missing where the sides of an OR read a table that comes later in the join, `(p.a = 3 AND r.a = q.a) OR (p.a = 4 AND r.b = 5)` with an index on p.a (old; the new row estimates uncovered it); probe_join_or.py with such ORs and CROSS JOINs; tools/all_probes.sh runs every probe with a new seed (7 min)
 - 01:00 UTC (27 Dec) reports over a large table joined with others by their keys (sum of REALs by region, by category …) run on the large table alone, with lookups whose values are kept (starjoin.c: 500,000 rows 60-150 -> 2-26 ms; the first such query as long as before); fix: `expression IN (SELECT a NOCASE column)` compared as BINARY (since 00:14); tools/probe_star_join.py in the gate, with changes and rollbacks between the queries
-- 00:14 UTC (27 Dec) joins of a large table with small ones that have conditions of their own: the keys that pass filter the large table's scan first (keyfilter.c: 500,000 rows with 125 of 5,000 80 -> 2.4 ms, by an expression 226 -> 12), long text lists tested by a bit first (9 -> 3.3 ms), rows per key from a sample that generated data cannot fool (a join by the wrong table 103 -> 3 ms); fix: groups of a FULL JOIN that WHERE makes an inner one had rows of NULLs (joingroups.c, old); tools/probe_key_filter.py in the gate
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

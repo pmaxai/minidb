@@ -39,6 +39,8 @@ done << 'LIST'
 ./minidb probe_bulk_keys.py --rounds 60
 ./minidb-check probe_bulk_keys.py --rounds 12 --seed 50
 ./minidb probe_bulk_keys.py --file --rounds 15
+./minidb probe_added_columns.py --rounds 12
+./minidb-check probe_added_columns.py --rounds 3 --steps 30
 ./minidb probe_join_bounds.py --rounds 15
 ./minidb-check probe_join_bounds.py --rounds 4 --seed 50
 ./minidb probe_window_keys.py --rounds 40

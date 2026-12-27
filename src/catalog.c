@@ -70,6 +70,7 @@ void table_free(Table *t) {
         free(t->cols[i].name);
         free(t->cols[i].decl_type);
         free(t->cols[i].default_sql);
+        free(t->cols[i].fill);
         free(t->cols[i].gen_sql);
         free(t->cols[i].gen_model);
         free(t->cols[i].gen_fp);
@@ -237,6 +238,7 @@ static Table *copy_def(Table *t) {
         c->cols[i].name = dup_or_null(t->cols[i].name);
         c->cols[i].decl_type = dup_or_null(t->cols[i].decl_type);
         c->cols[i].default_sql = dup_or_null(t->cols[i].default_sql);
+        c->cols[i].fill = t->cols[i].fill ? column_fill(*t->cols[i].fill) : NULL;
         c->cols[i].gen_sql = dup_or_null(t->cols[i].gen_sql);
         c->cols[i].gen_model = dup_or_null(t->cols[i].gen_model);
         c->cols[i].gen_fp = dup_or_null(t->cols[i].gen_fp);
@@ -323,6 +325,24 @@ int table_find_column(const Table *t, const char *name) {
     return -1;
 }
 
+static size_t payload_size(Value v) {
+    if (v.type == VT_TEXT || v.type == VT_BLOB) return v.n;
+    if (v.type == VT_VECTOR) return (size_t)v.n * sizeof(float);
+    return 0;
+}
+
+Value *column_fill(Value v) {
+    if (v.type == VT_NULL) return NULL;
+    const size_t n = payload_size(v);
+    Value *f = xmalloc(sizeof *f + n + 1);
+    *f = v;
+    if (v.type == VT_TEXT || v.type == VT_BLOB) {
+        if (n) memcpy(f + 1, v.u.s, n);
+        f->u.s = (const char *)(f + 1);
+    }
+    return f;
+}
+
 void table_add_column(Table *t, const char *name, const char *decl_type) {
     t->cols = xrealloc(t->cols, sizeof(Column) * (size_t)(t->ncols + 1));
     Column *c = &t->cols[t->ncols++];
@@ -338,6 +358,7 @@ void table_add_column(Table *t, const char *name, const char *decl_type) {
     c->vec_dims = 0;
     c->not_null = false;
     c->default_sql = NULL;
+    c->fill = NULL;
     c->gen_sql = NULL;
     c->gen_stored = false;
     c->gen_model = NULL;
@@ -347,12 +368,6 @@ void table_add_column(Table *t, const char *name, const char *decl_type) {
         c->vec_dims = p ? atoi(p + 1) : 0;
         c->aff = AFF_NONE;
     }
-}
-
-static size_t payload_size(Value v) {
-    if (v.type == VT_TEXT || v.type == VT_BLOB) return v.n;
-    if (v.type == VT_VECTOR) return (size_t)v.n * sizeof(float);
-    return 0;
 }
 
 Row *row_new_bulk(RowBulk *b, const Table *t, const Value *vals, int64_t rowid) {

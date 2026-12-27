@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "btree.h"
+#include "catrec.h"
 #include "codec.h"
 
 /* A few rows more are read rather than searched for. */
@@ -55,9 +56,9 @@ static bool compare(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) 
     const Table *t = l->c->t;
     Dec d = {data, data + len, true};
     for (int c = 0; c < l->upto; c++) {
-        if (d.p >= d.end) l->vals[c] = v_null();
-        else if (l->reads[c]) l->vals[c] = dec_value(&d, &l->a);
-        else dec_skip(&d);
+        if (l->reads[c]) l->vals[c] = stored_value(&d, &l->a, &t->cols[c]);
+        else if (d.p < d.end) dec_skip(&d);
+        else l->vals[c] = v_null();
     }
     if (!d.ok) return false;
     if (t->ipk >= 0) l->vals[t->ipk] = v_int(rowid);

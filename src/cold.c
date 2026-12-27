@@ -98,10 +98,7 @@ void cold_fill_end(Fill *f) {
 bool cold_fill_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
     Fill *f = ud;
     Dec d = {data, data + len, true};
-    for (int c = 0; c < f->to->ncols; c++) {
-        if (d.p < d.end) f->vals[c] = dec_value(&d, &f->a);
-        else memset(&f->vals[c], 0, sizeof(Value)); /* NULL */
-    }
+    for (int c = 0; c < f->to->ncols; c++) f->vals[c] = stored_value(&d, &f->a, &f->to->cols[c]);
     if (d.ok) rows_push(f->to, row_new_bulk(&f->bulk, f->to, f->vals, rowid));
     arena_reset(&f->a);
     return d.ok;

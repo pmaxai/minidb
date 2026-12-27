@@ -72,12 +72,13 @@ void catrec_enc_def(StrBuf *sb, const Table *t) {
         const Column *c = &t->cols[i];
         enc_str(sb, c->name);
         enc_str(sb, c->decl_type);
-        enc_u8(sb, (uint8_t)(c->not_null | c->gen_stored << 1)); /* (bit 2 later: older records have 0/1) */
+        enc_u8(sb, (uint8_t)(c->not_null | c->gen_stored << 1 | (c->fill != NULL) << 2)); /* (bits 2 and 4 later; 4: Column.fill at the end) */
         enc_u8(sb, (uint8_t)c->coll);
         enc_str(sb, c->default_sql);
         enc_str(sb, c->gen_sql);
         enc_str(sb, c->gen_model);
         enc_str(sb, c->gen_fp);
+        if (c->fill) enc_value(sb, *c->fill);
     }
     enc_i64(sb, t->ipk);
     enc_keys(sb, t->keys.items, t->keys.len);
@@ -181,6 +182,7 @@ static bool dec_columns(Dec *d, Arena *a, Table *t) {
         c->gen_sql = dup_opt(gen);
         c->gen_model = dup_opt(gen_model);
         c->gen_fp = dup_opt(gen_fp);
+        if (nnb & 4) c->fill = column_fill(dec_value(d, a));
     }
     return d->ok;
 }
@@ -329,7 +331,7 @@ Table *catrec_dec_def(Dec *d, Arena *a) {
 DirEntry *catrec_dec_dir(Dec *d, Arena *a, size_t *n, size_t *ni) {
     *n = *ni = 0;
     uint32_t format = dec_u32(d), k = dec_u32(d);
-    if (!d->ok || (format != CATREC_FORMAT && format != 3) || k > (size_t)(d->end - d->p) / 40) {
+    if (!d->ok || (format != CATREC_FORMAT && format != 3 && format != CATREC_FORMAT_FILLS) || k > (size_t)(d->end - d->p) / 40) {
         d->ok = false;
         return NULL;
     }
@@ -366,8 +368,8 @@ DirEntry *catrec_dec_dir(Dec *d, Arena *a, size_t *n, size_t *ni) {
     return e;
 }
 
-void catrec_enc_dir(StrBuf *sb, const DirEntry *e, size_t n, size_t ni) {
-    enc_u32(sb, CATREC_FORMAT);
+void catrec_enc_dir(StrBuf *sb, const DirEntry *e, size_t n, size_t ni, bool fills) {
+    enc_u32(sb, fills ? CATREC_FORMAT_FILLS : CATREC_FORMAT);
     enc_u32(sb, (uint32_t)n);
     for (size_t i = 0; i < n; i++) {
         enc_i64(sb, (int64_t)e[i].uid);

@@ -55,6 +55,7 @@ Status is one of: default, kept, dropped, in progress.
 | join | a level's other comparisons with earlier levels, `b.day BETWEEN a.day - 7 AND a.day` beside `b.cust = a.cust`, tested on the column's copy for all rows found, their other side worked out once per round; what the copy decides is not tested again and can be counted (joinbounds.c, 2026-12-27) | default | 300,000 rows with themselves, 60 per key: a week back 1490 → 155 ms (sqlite3 1000), `b.day < a.day` counted 990 → 114, 500 price ranges by region 2360 → 187 | main |
 | join | hash tables of several equalities, also with expressions on their own side (`a.day = b.day + 1`), where the index of one of them finds 16 rows or more each time (hashjoin.c, `hash_several`, 2026-12-27); scalar subqueries by several keys for all rows at once (subranges.c) | default | each day with the day before, 300,000 rows: 890 → 105 ms (sqlite3 500-970), as a scalar subquery 2450 → 320 | main |
 | join | rows per key estimated from pairs of any two rows, not of one row per stretch: rows of one key that lie side by side were hardly ever paired, and 60 per key taken for 3 (joinown.c, 2026-12-27) | default | (needed for the two above) | main |
+| storage | `ADD COLUMN … DEFAULT` leaves the rows in the file as they are (Column.fill: the value of rows that end before the column, 2026-12-27), and makes those in memory anew in chunks, without testing what cannot fail; `DROP COLUMN` the same way | default | 400,000 rows in a file: with a DEFAULT 249 → 33 ms in a session that had read the table, 0.8 s → a few ms in a process of its own; without one 147 → 33 (sqlite3 0.4) | main |
 | window | rows sorted by numbers that stand for the keys' values (integers and reals less the least one, others by their place), several keys in a word, radix sort; partitions and equal rows told by those numbers, arguments gathered from the rows once (winkeys.c, 2026-12-27) | default | 300,000 rows: ranks and running sums 95-125 → 40-55 ms, a sum over them 170 → 65-90 (sqlite3 140-600) | main |
 | executor | rows of temporary tables (FROM subqueries, WITH, views) in chunks of 2 MB as those of a load, instead of a block each (scan.c `table_sink_row`, 2026-12-27) | default | 300,000 rows stored and summed 35 → 20-25 ms | main |
 | join | grouped joins whose other tables have one row at most per row of the large one (by rowid or a UNIQUE text) run on the large table alone, their columns as lookups whose values computed.c keeps, per version of both tables (starjoin.c, 2026-12-27) | default | 500,000 rows: sum of REALs by region 77 → 6 ms, by category and region 121 → 12, `sum(s.qty * p.price)` 81 → 7, rows without a partner 36 → 2, DISTINCT 65 → 7, ranks over the sums 88 → 8; the first such query as long as before | main |
@@ -383,8 +384,8 @@ memmove, positions instead of slots because scans read it in order.
   search as a filter.
 - vectors: **clusters by the L2 distance**: nearest pairs and searches per row by
   vec_distance_l2 go by the int8 copy alone (10,000 × 10,000: 1,230 ms, cosine 74).
-- storage: **ALTER TABLE ADD COLUMN without touching the rows** (2026-12-27): 200,000
-  rows 38 ms, sqlite3 0.2: every row is made anew with room for one more value.
+- storage: **ALTER TABLE ADD COLUMN without touching the rows in memory** (2026-12-27):
+  400,000 rows 33 ms, sqlite3 0.4: every row is made anew with room for one more value.
   Rows with fewer values than the table has columns would need every reader of
   `vals[c]` to know; or the new column's values come with the first change.
 - compounds: **EXCEPT and INTERSECT with ORDER BY … LIMIT** (2026-12-27): 64 ms for
@@ -397,10 +398,6 @@ memmove, positions instead of slots because scans read it in order.
   costs when an index names it in a table still in the file; sqlite3 ~0.3 us).
   Their offsets could stand in the bytes a full leaf leaves free, with a flag
   that older pages do not have: old files stay readable, old programs ignore them.
-- storage: **ADD COLUMN … DEFAULT without writing rows** (2026-12-24): 200 ms at
-  200,000 rows (sqlite3 1.3). The catalog record would keep the value for rows
-  that end before the column, and every reader of stored rows (9 places) use it;
-  older programs must refuse such a file (the directory's format number).
 - search: **what a search reads every time** (from exp/statements-batched,
   2026-12-23): in a bench block a search takes 160-200 us against 95-137 in
   the engine alone, as the client shares the caches; the largest part that

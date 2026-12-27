@@ -33,6 +33,7 @@ typedef struct Column {
     bool not_null;
     unsigned char nn_conflict; /* NOT NULL ON CONFLICT … (OnConflict; OC_NONE: none) */
     char *default_sql; /* DEFAULT expression text (re-parsed per statement), NULL = none */
+    Value *fill;       /* ADD COLUMN … DEFAULT: what rows have in it that were stored before and end before it (docs/STORAGE.md; NULL: NULL) */
     char *gen_sql;     /* generated column: expression text, NULL = an ordinary column */
     bool gen_stored;   /* … written STORED (table_xinfo: hidden 3, else 2; both are stored here) */
     char *gen_model;   /* generated column calling embed(): the model's name and */
@@ -323,6 +324,8 @@ int *key_colls_dup(const int *colls, int n);
 bool *key_desc_dup(const bool *desc, int n);
 void table_key_free(TableKey *k);
 int table_find_column(const Table *t, const char *name);
+/* A Column.fill (NULL for one that needs none), one block to free. */
+Value *column_fill(Value v);
 void table_add_column(Table *t, const char *name, const char *decl_type);
 /* A new row block holding copies of vals, refs = 1 (release: row_unref). */
 Row *row_new(const Table *t, const Value *vals, int64_t rowid);

@@ -6,6 +6,7 @@
  * else reads it gets all others first (store_ready). After COMMIT it is a
  * cold table again, at its new place in the file. */
 #include "btree.h"
+#include "catrec.h"
 #include "codec.h"
 #include "cold_int.h"
 #include "cold_write.h"
@@ -83,7 +84,7 @@ static bool key_at(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
     if (!k->row) return true;
     arena_reset(&k->a);
     Dec d = {data, data + len, true};
-    for (int c = 0; c < k->upto; c++) k->vals[c] = d.p < d.end ? dec_value(&d, &k->a) : v_null();
+    for (int c = 0; c < k->upto; c++) k->vals[c] = stored_value(&d, &k->a, &k->t->cols[c]);
     k->cmp = labels_compare(k->t, k->k, k->vals, k->row);
     return d.ok;
 }

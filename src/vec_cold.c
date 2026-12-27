@@ -90,10 +90,7 @@ static bool on_distance(void *ud, int64_t rowid, const uint8_t *data, uint32_t l
 static bool on_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
     Search *s = ud;
     Dec dec = {data, data + len, true};
-    for (int c = 0; c < s->to->ncols; c++) {
-        if (dec.p < dec.end) s->vals[c] = dec_value(&dec, s->ctx->arena);
-        else memset(&s->vals[c], 0, sizeof(Value)); /* NULL */
-    }
+    for (int c = 0; c < s->to->ncols; c++) s->vals[c] = stored_value(&dec, s->ctx->arena, &s->to->cols[c]);
     if (dec.ok) s->row = row_new_bulk(&s->bulk, s->to, s->vals, rowid);
     return dec.ok;
 }

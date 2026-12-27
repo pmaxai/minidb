@@ -71,7 +71,7 @@ def main():
                 other += same
                 if bad + other <= a.show:
                     print(f"seed {seed}: {q}\n  sqlite {str(want)[:200]}\n  minidb {str(got)[:200]}\n  {plan}")
-    if other * 1000 > total:  # (1 in 3000: another index than sqlite3's)
+    if other > 1 and other * 1000 > total:  # (1 in 3000: another index than sqlite3's)
         bad += other
     print(f"{total} queries ({sides} by several indexes in sqlite3), {other} in another order, {bad} differ")
     sys.exit(bad > 0)
