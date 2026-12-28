@@ -420,6 +420,7 @@ static bool all_there(const Table *t, int col, bool cosine) {
 
 void scan_near_pairs(Scan *sc, const Expr *e, const OrderTerm *by, const Collector *c) {
     Score s;
+    if (sc->ctx->sel && sc->ctx->sel->capped) return;
     if (!c->k || !score_of(sc->ctx, e, &s) || s.agg || s.down != by->desc || s.in->kind != EX_FUNC || s.in->nargs != 2) return;
     int of[2], cols[2];
     for (int i = 0; i < 2; i++) {

@@ -364,6 +364,7 @@ typedef struct Select {
     struct OrderTerm *lead;
     int lead_col;          /* … this one, from 1 */
     bool *rn_cut;          /* set: there were others */
+    bool capped;           /* it runs under a guessed cap on the distance it sorts by (nearcap.h) */
     struct Select *guess;  /* the subquery in FROM (item guess_item) that gives fewer rows than this query may need (guess.h); */
     int guess_item;
     bool guessed;          /* … did so, and it was too few */

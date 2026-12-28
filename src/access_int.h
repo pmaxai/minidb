@@ -32,6 +32,7 @@ struct LevelPath {
     struct MatchLevel *match; /* LP_MATCH: rows that match a text (exec_int.h; term: exactly those) */
     uint32_t mask;            /* LP_SCAN, LP_NEAR, LP_RANGE by rowids: terms on this table alone (early_own), tested on all its rows when it starts again */
     int starts;
+    size_t work;              /* LP_NEAR: rows looked at so far, about */
     const uint32_t *own;      /* … the rows that pass, nown of them */
     size_t nown;
     struct LevelBounds *bounds; /* other conditions, tested on the rows it finds (joinbounds.h; NULL: none); */

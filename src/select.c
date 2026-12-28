@@ -1,6 +1,7 @@
 /* SELECT pipeline: see exec_int.h. */
 #include <stdlib.h>
 #include "guess.h"
+#include "nearcap.h"
 #include "select_int.h"
 #include "unread.h"
 #include "cold.h"
@@ -619,7 +620,7 @@ static struct Star *rows_star(Select *s, const ReadySelect *r, EvalCtx *ctx, int
     return star_begin(&sc, s, r->rcs, r->ncols, r->ref, &r->wins);
 }
 
-static bool ready_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t offset, RowSink *sink) {
+bool ready_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t offset, RowSink *sink) {
     struct Star *star = rows_star(s, r, ctx, limit);
     if (star) {
         ReadySelect one = *r;
@@ -773,7 +774,9 @@ bool select_on(Db *db, Select *s, SourceList *sl, RowSink *sink, EvalCtx *ctxp) 
     if (s->no_values && !ready_no_values(s, &ctx, &r)) return false;
     if (s->unread && !unread_drop(s, &ctx, &r)) return false;
     if (!access_in_line(&ctx, s, sl)) return false;
-    const bool ok = ready_rows(s, &r, &ctx, limit, offset, sink);
+    bool done;
+    bool ok = near_capped_rows(s, &r, &ctx, limit, offset, sink, &done);
+    if (ok && !done) ok = ready_rows(s, &r, &ctx, limit, offset, sink);
     if (ok && sink->typed && !s->expected) s->expected = access_expected(ctxp, sl, s, r.grouped);
     /* (also when the sink stopped early: false without an error) */
     const bool bound = (ok || !ctxp->err->set) && check_unrun_select(ctxp, s);

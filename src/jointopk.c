@@ -67,7 +67,7 @@ bool join_topk_plan(JoinTopk *j, Scan *sc, const Expr *e, const OrderTerm *by, i
     j->src = ranked_source(sc, in.in, &j->e);
     if (j->src < 0) return false;
     const Table *t = sl->src[j->src].t;
-    j->rows = t->origin ? (size_t)t->origin->root_rows : t->rows.len;
+    j->rows = table_rows(t);
     if (t->gen || j->rows < 256 || (uint64_t)most > j->rows / 32) return false;
     j->order = j->by = *by;
     j->order.e = (Expr *)j->e;

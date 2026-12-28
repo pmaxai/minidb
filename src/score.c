@@ -41,9 +41,7 @@ static bool walk(EvalCtx *ctx, const Expr *e, int depth, Score *s, double *lo, d
         s->in = e;
         return true;
     }
-    if (e->kind == EX_FUNC && e->agg && !e->agg_out && !e->win && e->nargs == 1 && !s->agg) {
-        const AggKind kind = aggregate_kind(e);
-        if (kind != AGG_MIN && kind != AGG_MAX) return false;
+    if (e->kind == EX_FUNC && !e->agg_out && !e->win && e->nargs == 1 && !s->agg && (aggregate_kind(e) == AGG_MIN || aggregate_kind(e) == AGG_MAX)) {
         s->agg = e;
         return walk(ctx, e->args[0], depth, s, lo, hi);
     }

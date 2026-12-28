@@ -314,6 +314,8 @@ void catalog_put(Catalog *c, Table *t);
 uint64_t catalog_next_seq(void);
 /* Later numbers will be larger than seq (read from a file). */
 void catalog_seen_seq(uint64_t seq);
+/* How many rows it has; a stand-in's (cold.h): those of its table. */
+static inline size_t table_rows(const Table *t) { return t->origin ? (size_t)t->origin->root_rows : t->rows.len; }
 Table *table_new(const char *name);
 /* Lets go of a reference; the last one frees the table. */
 void table_free(Table *t);

@@ -327,8 +327,7 @@ static bool lead_rows(Select *s, const SourceList *sl, EvalCtx *ctx, const WinNe
     *got = false;
     if (!window_leads(s, ctx, need)) return true;
     for (int k = 0; k < sl->n; k++) {
-        const Table *t = sl->src[k].t;
-        const size_t len = t->origin ? (size_t)t->origin->root_rows : t->rows.len; /* (it may still be in the file) */
+        const size_t len = table_rows(sl->src[k].t);
         all = len > all ? len : all;
     }
     WinRows rows = {0};

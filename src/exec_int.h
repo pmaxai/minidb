@@ -1177,6 +1177,10 @@ Scan *access_alone(Scan *sc, int k);
 /* coldsets.c: own, the conditions on source k alone, whose table is still in
  * the file, with what those on its partners say of it: key IN (SELECT …). */
 const Expr *cold_partner_sets(Scan *sc, int k, const Expr *own);
+/* All conditions on source k alone, for a query of its table alone (NULL:
+ * none, or with subqueries), and that query, whose results are to be set. */
+Expr *select_alone_terms(Scan *sc, int k);
+struct Select *select_alone(Arena *a, const FromItem *item, Expr *own);
 /* Whether join level k has no lookup path (it scans its table). */
 bool access_level_scans(const Scan *sc, int k);
 /* One table, not narrowed: visit the rows in the order of the index on

@@ -594,7 +594,7 @@ struct Star *star_of(Scan *sc, int k, double near_ns, const Select *s, const Res
     if (sl->n < 2 || sl->n > SOURCES || sc->rj || sc->first || sc->failed || sc->done || !sc->terms || !colcache_on() || s->outer_aggs ||
         !db || db->plan || db->dry || sc->keyed || (sc->outer && sc->outer->narrowed && !sc->outer->sl->src[0].t->fts)) return NULL;
     const Table *large = sl->src[k].t;
-    if (large->rows.len < MIN_STAR || sc->fills[k]) return NULL;
+    if (large->rows.len < MIN_STAR || large->fts || sc->fills[k]) return NULL;
     bool search = false;
     for (int i = 0; i < sl->n; i++) {
         const bool fts = searched(&sl->src[i]) && !sc->fills[i];

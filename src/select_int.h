@@ -60,6 +60,8 @@ bool rows_differ(const Select *s, const ReadySelect *r);
 /* Select.no_values: the results become constants (in SQLite, too, nobody works
  * them out: an error in them is none), and the rows need no order. */
 /* s, whose FROM is open: its rows to sink (select.c). */
+/* … bound (r); s and r stay as they are, so it may be done again. */
+bool ready_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t offset, RowSink *sink);
 bool select_on(Db *db, Select *s, SourceList *sl, RowSink *sink, EvalCtx *ctxp);
 bool ready_no_values(const Select *s, EvalCtx *ctx, ReadySelect *r);
 /* Only embeds and pins. */

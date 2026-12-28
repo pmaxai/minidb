@@ -1,0 +1,8 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 300}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 12000}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 12000}
+{"ok": true, "columns": ["name", "a"], "rows": [["n0", -0.3870214468734273], ["n1", -0.3870214468734273], ["n2", -0.3870214468734273], ["n3", -0.3870214468734273], ["n4", -0.3870214468734273]]}
+{"ok": true, "columns": ["name", "a"], "rows": [["n0", -1.0e-06], ["n1", -1.0e-06], ["n2", -1.0e-06]]}

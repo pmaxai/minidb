@@ -39,16 +39,15 @@ static void by_number(Expr *e) {
     for (int i = 0; i < e->nargs; i++) by_number(e->args[i]);
 }
 
-static bool whole_number(const Table *t, const Expr *e, int c) { return e->kind == EX_COLUMN && !e->depth && (c == t->ncols || t->cols[c].aff == AFF_INTEGER) && !e->coll; }
+Expr *select_alone_terms(Scan *sc, int k) {
+    Expr *own = (Expr *)access_own_terms(sc, k); /* (a copy) */
+    if (!own || !alone(own)) return NULL;
+    by_number(own);
+    return own;
+}
 
-/* key IN (SELECT of FROM d WHERE own); o: of's column there */
-static Expr *in_partner(Arena *a, const FromItem *item, Expr *own, const Expr *of, int o, const Expr *key, const Source *src) {
+Select *select_alone(Arena *a, const FromItem *item, Expr *own) {
     Select *q = arena_alloc(a, sizeof *q);
-    q->cols = arena_alloc(a, sizeof *q->cols);
-    Expr *k = arena_alloc(a, sizeof *k);
-    *k = (Expr){.kind = EX_COLUMN, .name = of->name, .star = o < 0 ? -1 : o + 1, .off = of->off, .end = of->end};
-    q->cols[0] = (ResultCol){k, NULL, "k"};
-    q->ncols = 1;
     q->from = arena_alloc(a, sizeof *q->from);
     *q->from = *item;
     q->from->join = JOIN_INNER;
@@ -60,6 +59,19 @@ static Expr *in_partner(Arena *a, const FromItem *item, Expr *own, const Expr *o
     q->from->real = true;
     q->nfrom = 1;
     q->where = own;
+    return q;
+}
+
+static bool whole_number(const Table *t, const Expr *e, int c) { return e->kind == EX_COLUMN && !e->depth && (c == t->ncols || t->cols[c].aff == AFF_INTEGER) && !e->coll; }
+
+/* key IN (SELECT of FROM d WHERE own); o: of's column there */
+static Expr *in_partner(Arena *a, const FromItem *item, Expr *own, const Expr *of, int o, const Expr *key, const Source *src) {
+    Select *q = select_alone(a, item, own);
+    q->cols = arena_alloc(a, sizeof *q->cols);
+    Expr *k = arena_alloc(a, sizeof *k);
+    *k = (Expr){.kind = EX_COLUMN, .name = of->name, .star = o < 0 ? -1 : o + 1, .off = of->off, .end = of->end};
+    q->cols[0] = (ResultCol){k, NULL, "k"};
+    q->ncols = 1;
     q->off = of->off;
     Expr *in = arena_alloc(a, sizeof *in);
     *in = (Expr){.kind = EX_IN, .a = access_rebased(a, key, src), .sub = q, .off = of->off, .end = of->end, .bound = true};
@@ -78,16 +90,14 @@ const Expr *cold_partner_sets(Scan *sc, int k, const Expr *own) {
         const Source *s = &sl->src[d];
         const FromItem *item = &sc->items[d];
         if (d == k || sc->fills[d] || s->lateral || s->t->gen || s->t->stream || s->t->auto_index || !item->name || item->sub || item->is_func || item->names) continue;
-        const size_t rows = s->t->origin ? (size_t)s->t->origin->root_rows : s->t->rows.len;
-        Expr *its = (Expr *)access_own_terms(sc, d); /* (a copy) */
-        if (!its || !alone(its) || rows > (size_t)t->origin->root_rows) continue;
+        Expr *its = select_alone_terms(sc, d);
+        if (!its || table_rows(s->t) > (size_t)t->origin->root_rows) continue;
         for (int i = 0; access_term(sc, i, &w, &from); i++) {
             if (w->kind != EX_BINARY || w->op != OP_EQ || w->coll || w->rown || sc->fills[from]) continue;
             const bool left = access_level_col(sl, k, w->a) >= 0;
             const Expr *key = left ? w->a : w->b, *of = left ? w->b : w->a;
             const int c = access_level_col(sl, k, key), o = access_level_col(sl, d, of);
             if (c < 0 || o < 0 || !whole_number(t, key, c) || !whole_number(s->t, of, o) || !of->name) continue;
-            by_number(its);
             Expr *in = in_partner(a, item, its, of, o == s->t->ncols ? -1 : o, key, &sl->src[k]);
             if (own) {
                 Expr *both = arena_alloc(a, sizeof *both);

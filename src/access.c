@@ -568,9 +568,11 @@ void level_path_rows(Scan *sc, int k, LevelPath *p) {
     }
     if (p->kind == LP_NEAR) {
         const size_t few = t->rows.len / 8;
-        if (p->mask && ++p->starts == 2) own_few(sc, k, p, few);
+        const bool asked = p->starts > 0; /* (the terms cost more to test than a few scans of the vectors) */
+        if (p->mask && !asked && p->work > few) p->starts = 1, own_few(sc, k, p, few);
         if (near_level_rows(sc, k, p->near, p->own, p->nown, &p->list, &p->n)) p->mode = LM_LIST;
-        if (p->starts == 1 && (p->mode == LM_ALL || p->n > few)) own_few(sc, k, p, few), p->starts = 2;
+        p->work += t->rows.len / 128 + p->n;
+        if (p->mask && !p->starts && (p->mode == LM_ALL || p->n > few)) p->starts = 1, own_few(sc, k, p, few);
         if (p->own && (p->mode == LM_ALL || p->n > p->nown)) p->mode = LM_LIST, p->list = p->own, p->n = p->nown;
         return;
     }
