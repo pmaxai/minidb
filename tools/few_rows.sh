@@ -58,6 +58,7 @@ probe_affinity_lookup.py --rounds 60
 probe_errors.py --rounds 8 --rows 200
 probe_vec_groups.py --rounds 5
 probe_keyword_star.py --rounds 8 --rows 300
+probe_cold_search.py --rounds 8 --rows 700
 LIST
     [ $bad = 0 ] && echo "few_rows: ok"
     exit $bad

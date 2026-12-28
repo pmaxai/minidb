@@ -247,7 +247,7 @@ typedef struct Table {
                            needs (cold.h); */
     bool matched;       /* … with a MATCH on it, */
     bool replaced;      /* … that uses origin itself after all */
-    uint64_t cold_work; /* rows read from the tree for single statements since (cold_charge) */
+    uint64_t cold_work; /* rows read from the tree for single statements since (cold_charge); of a stand-in: it is filled */
     uint64_t descent;   /* (atomic) its root << 32 | bt_descent there (cold_descent) */
     uint64_t def_hash;  /* of its definition's bytes in the catalog record */
     /* The changes since the file's tree: rowids inserted, replaced or

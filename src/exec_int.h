@@ -449,6 +449,7 @@ typedef struct Source {
     Table *t;
     const char *name; /* alias, else table name (for t.col) */
     int base;
+    int join_base;    /* a table scanned by itself for a join (jointopk.c): 1 + its base there */
     bool *hidden;     /* per column: the right side of USING (not in *,
                          not for unqualified names); NULL = none */
     bool *merged;     /* … a bracketed join's further columns of that name: * shows them, but the name alone does not reach them */
@@ -1153,6 +1154,9 @@ void access_plan_outer(Scan *sc);
  * pass their own conditions, where they are few. NULL: none. */
 Expr *key_filters(Scan *sc, int s, const Expr *own);
 Scan *access_alone(Scan *sc, int k);
+/* coldsets.c: own, the conditions on source k alone, whose table is still in
+ * the file, with what those on its partners say of it: key IN (SELECT …). */
+const Expr *cold_partner_sets(Scan *sc, int k, const Expr *own);
 /* Whether join level k has no lookup path (it scans its table). */
 bool access_level_scans(const Scan *sc, int k);
 /* One table, not narrowed: visit the rows in the order of the index on

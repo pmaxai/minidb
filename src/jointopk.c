@@ -204,7 +204,7 @@ bool join_topk_mates(const JoinTopk *j, const Scan *sc, const Select *s, uint32_
     const int c = group_column(j, sc, s);
     uint32_t *out = arena_alloc_raw(ctx->arena, sizeof *out * MATES);
     int nones = 0;
-    bool ok = c >= 0 && c < t->ncols;
+    bool ok = c >= 0 && c < t->ncols && !t->origin; /* (a stand-in has other rows in the next round) */
     *n = 0;
     for (size_t i = 0; ok && i < o->ix_n; i++) {
         const Row *r = t->rows.items[o->ix[i]];
@@ -263,6 +263,7 @@ bool join_topk_best(JoinTopk *j, Scan *o, const Expr *own, bool *all) {
     *all = best ? there < j->take : there <= j->take || (there <= FEW && o->ix_n == there);
     if (!*all && !best && o->ix_n == there && there > j->take * 2) return false; /* (nothing was left out) */
     if (!*all && !rank && !j->order.desc) *all = scan_past_cap(o, own, j->e);
+    if (t->origin && o->rows_read) *all = t->rows.len < j->take; /* (the stand-in has no more than the best ones) */
     return true;
 }
 
@@ -280,20 +281,24 @@ static bool best_joined(JoinTopk *j, Scan *sc, const Select *s, bool *all) {
     }
     sc->first = k + 1;
     Source *src = &sc->sl->src[k];
-    const bool cold = src->t->origin && !src->t->fts; /* (its rows first: those of the others go by them) */
-    if (cold) access_terms(sc, s->where);
-    else scan_narrow(sc, s->where);
+    const Table *stand_in = src->t->origin ? src->t : NULL;
+    if (stand_in) access_terms(sc, s->where);
+    const Expr *own = stand_in ? access_own_terms(sc, k) : NULL;
+    const bool cold = stand_in && (!src->t->fts || (own && own->kind == EX_MATCH && !src->t->cold_work)); /* (its rows first: those of the others go by them) */
+    if (cold && !src->t->fts) own = cold_partner_sets(sc, k, own);
+    if (!cold) scan_narrow(sc, s->where);
     if (!cold && (sc->failed || (sc->ord ? sc->ord[0] : 0) != k || sc->fills[k] || src->t->stream || src->t->rows.len < ROWS_FROM(256))) return false;
     Source *one = arena_alloc(a, sizeof *one);
     *one = *src;
     one->base = 0;
+    one->join_base = src->base + 1;
     SourceList *list = arena_alloc(a, sizeof *list);
     *list = (SourceList){.src = one, .n = 1, .width = src->t->ncols + 1};
     EvalCtx *oc = arena_alloc(a, sizeof *oc);
     *oc = *ctx;
     Scan *o = arena_alloc(a, sizeof *o);
     scan_init(o, list, &sc->items[k], oc);
-    const bool got = join_topk_best(j, o, access_own_terms(sc, k), all);
+    const bool got = join_topk_best(j, o, cold ? own : access_own_terms(sc, k), all);
     src->t = one->t; /* (read as a whole after all) */
     sc->failed = o->failed;
     if (!got) return false;

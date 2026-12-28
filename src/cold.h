@@ -36,6 +36,7 @@
 Table *cold_source(Db *db, Table *t);
 /* Fills the stand-ins among sc's sources, or replaces them by their
  * tables; false with ctx->err set when the file cannot be read. */
+enum { COLD_BEST = 2 }; /* Table.cold_work of an fts5 table's stand-in that has only the best rows of a MATCH */
 bool cold_fill(Scan *sc, const Expr *where);
 /* How many rows of its one table in the file pass WHERE, if an index there
  * tells it without a look at them (before scan_narrow); -1: not so. */

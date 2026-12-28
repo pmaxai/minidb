@@ -461,25 +461,27 @@ static int by_id(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
-/* Does e read the values of the one source's rows? (Not their rowids, nor
- * what MATCH and bm25 say about them.) */
-static bool reads_values(const Expr *e, int ncols) {
+/* Does e read the values of the rows of the source whose columns begin at
+ * base? (Not their rowids, nor what MATCH and bm25 say about them.) */
+static bool reads_values(const Expr *e, int base, int ncols) {
     if (!e || e->konst) return false;
-    if (e->kind == EX_COLUMN) return e->depth == 0 && e->col >= 0 && e->col < ncols;
+    if (e->kind == EX_COLUMN) return e->depth == 0 && e->col >= base && e->col < base + ncols;
     if (e->sub || e->win || e->kind == EX_STAR) return true;
-    if (e->kind == EX_MATCH) return reads_values(e->b, ncols);
+    if (e->kind == EX_MATCH) return reads_values(e->b, base, ncols);
     if (e->kind == EX_FTS_AUX && e->fts_fn >= FTS_FN_HIGHLIGHT) return true; /* (snippet too) */
-    bool r = reads_values(e->a, ncols) || reads_values(e->b, ncols) || reads_values(e->c, ncols);
-    for (int i = e->kind == EX_FTS_AUX; i < e->nargs; i++) r = r || reads_values(e->args[i], ncols);
-    for (int i = 0; i < e->nagg_order; i++) r = r || reads_values(e->agg_order[i].e, ncols);
+    bool r = reads_values(e->a, base, ncols) || reads_values(e->b, base, ncols) || reads_values(e->c, base, ncols);
+    for (int i = e->kind == EX_FTS_AUX; i < e->nargs; i++) r = r || reads_values(e->args[i], base, ncols);
+    for (int i = 0; i < e->nagg_order; i++) r = r || reads_values(e->agg_order[i].e, base, ncols);
     return r;
 }
 
-static bool select_reads_values(const Select *s, int ncols) {
-    bool r = reads_values(s->where, ncols) || reads_values(s->having, ncols);
-    for (int i = 0; i < s->ncols; i++) r = r || reads_values(s->cols[i].e, ncols);
-    for (int i = 0; i < s->norder; i++) r = r || reads_values(s->order[i].e, ncols);
-    for (int i = 0; i < s->ngroup; i++) r = r || reads_values(s->group[i], ncols);
+static bool select_reads_values(const Select *s, const Source *src) {
+    const int base = src->join_base ? src->join_base - 1 : src->base, ncols = src->t->ncols;
+    bool r = reads_values(s->where, base, ncols) || reads_values(s->having, base, ncols);
+    for (int i = 0; i < s->ncols; i++) r = r || reads_values(s->cols[i].e, base, ncols);
+    for (int i = 0; i < s->norder; i++) r = r || reads_values(s->order[i].e, base, ncols);
+    for (int i = 0; i < s->ngroup; i++) r = r || reads_values(s->group[i], base, ncols);
+    for (int i = 0; i < s->nfrom; i++) r = r || s->from[i].nusing || s->from[i].natural || s->from[i].nargs || reads_values(s->from[i].on, base, ncols);
     return r;
 }
 
@@ -541,7 +543,7 @@ bool fts_cold_fill(Scan *sc, int k, Table *t, Table *to, const Expr *where, bool
     size_t n = 0;
     bool exact = false, found = find_slots(sc, ix, m, rank, &slots, &n, &exact);
     sc->ctx->err = saved;
-    const bool values = sc->sl->n > 1 || select_reads_values(sc->ctx->sel, to->ncols);
+    const bool values = !sc->ctx->sel || select_reads_values(sc->ctx->sel, &sc->sl->src[k]);
     uint64_t work = fts_cold_nslots(ix) / 64;
     for (size_t i = 0; i < ix->byid.len; i++) work += ix->byid.items[i]->n / 32;
     found = found && (!values || n <= t->root_rows / 4) && cold_charge(t, work + (values ? n * cold_descent(db, t) : n / 4));
@@ -551,7 +553,7 @@ bool fts_cold_fill(Scan *sc, int k, Table *t, Table *to, const Expr *where, bool
         return false;
     }
     if (sc->sl->n == 1 && m == where && exact) sc->exact = true;
-    if (rank) sc->rows_read = n; /* (the best of them) */
+    if (rank) sc->rows_read = n, to->cold_work = COLD_BEST;
     plan_note(db, "SEARCH %s USING FTS5 POSTINGS (MATCH)", sc->sl->src[k].name);
     if (rank) {
         plan_note(db, "TOP %lld BY %s FROM THE POSTINGS", (long long)sc->topk_k, e->fts_fn == FTS_FN_RANK ? "rank" : "bm25()");

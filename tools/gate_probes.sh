@@ -63,6 +63,7 @@ done << 'LIST'
 ./minidb probe_vec_groups.py --rounds 5
 ./minidb probe_errors.py --rounds 6
 ./minidb probe_keyword_star.py --rounds 5
+./minidb probe_cold_search.py --rounds 4
 ./minidb probe_tie_rows.py --rounds 40
 ./minidb probe_vec_ranges.py --rounds 3 --rows 30000 --seed 700
 ./minidb probe_join_keys.py --rounds 60
