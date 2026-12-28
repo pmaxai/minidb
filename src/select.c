@@ -1,6 +1,7 @@
 /* SELECT pipeline: see exec_int.h. */
 #include <stdlib.h>
 #include "guess.h"
+#include "antijoin.h"
 #include "groupbest.h"
 #include "nearcap.h"
 #include "select_int.h"
@@ -767,6 +768,8 @@ void ready_put_away(const Select *s) {
 }
 
 bool select_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t offset, RowSink *sink) {
+    AntiJoin x;
+    if (anti_join(s, r, ctx, &x)) return ready_rows(x.s, &x.r, &x.ctx, limit, offset, sink);
     bool done;
     bool ok = best_groups(s, r, ctx, limit, offset, sink, &done);
     if (ok && !done) ok = near_capped_rows(s, r, ctx, limit, offset, sink, &done);

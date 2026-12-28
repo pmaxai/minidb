@@ -4,6 +4,7 @@
 #include "functions.h"
 #include "keymap.h"
 #include "select_int.h"
+#include "vecscan.h"
 
 #include <string.h>
 
@@ -17,6 +18,9 @@ typedef struct SubGroups {
     int64_t worth;       /* so many nanoseconds of runs one by one cost as much */
     bool tried;
     SubHeap at;
+    int64_t least;       /* the least key; */
+    uint32_t *place;     /* 1 + the place of the result of each number from there on, */
+    size_t span;         /* so many (0: the keys lie too far apart, or are no integers) */
     const Value *none;   /* the result for a key without rows, once one was asked for */
 } SubGroups;
 
@@ -58,6 +62,33 @@ static bool same_kind(const Expr *a, const Expr *b) {
     return (a->aff >= AFF_NUMERIC && b->aff >= AFF_NUMERIC) || (a->aff == AFF_TEXT && b->aff == AFF_TEXT);
 }
 
+static bool holds(const Expr *e, const Select *sub) {
+    if (!e || e->sub == sub) return e != NULL;
+    if (holds(e->a, sub) || holds(e->b, sub) || holds(e->c, sub)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (holds(e->args[i], sub)) return true;
+    }
+    return false;
+}
+
+/* So many rows of the query around ask for it, for sure: it is all of WHERE,
+ * or there is none and ORDER BY or the query's groups go by it (0: not known). */
+static size_t asked(const EvalCtx *ctx, const Select *sub) {
+    const Select *s = ctx->sel;
+    const SourceList *sl = ctx->scope;
+    if (!s || s->nfrom != 1 || !sl || sl->n != 1 || sl->src[0].t->gen) return 0;
+    const Expr *w = s->where;
+    bool all = w && !s->limit && !(w->kind == EX_BINARY && w->op == OP_AND) && holds(w, sub);
+    if (!w && s->norder) {
+        const int ref = s->order_ref && s->ref_order == s->order ? s->order_ref[0] : -1;
+        all = holds(ref >= 0 ? s->res[ref] : s->order[0].e, sub);
+    }
+    bool groups = s->ngroup > 0;
+    for (int i = 0; i < s->nres && !groups && !w && !all; i++) groups = has_aggregate(s->res[i]);
+    for (int i = 0; i < s->nres && groups && !w && !all; i++) all = holds(s->res[i], sub);
+    return all ? table_rows(sl->src[0].t) : 0;
+}
+
 static SubGroups *plan(const EvalCtx *ctx, const Select *sub) {
     SubGroups *g = arena_alloc(ctx->arena, sizeof *g);
     const Expr *e = sub->ncols == 1 ? sub->cols[0].e : NULL;
@@ -71,7 +102,10 @@ static SubGroups *plan(const EvalCtx *ctx, const Select *sub) {
         cold = cold || t->cold;
     }
     if (rows < SUB_GROUPS_ROWS) return g;
-    g->worth = rows < 1024 ? 0 : (int64_t)rows * (cold ? 150 : distances(e) ? 25 : 60);
+    enum { RUN_NS = 400, COLD_NS = 3000 };
+    const bool capped = sub->nfrom == 1 && !cold && g->k.rest && near_capped((EvalCtx *)ctx, &(Source){.t = sub_table(ctx, sub, 0)}, g->k.rest);
+    g->worth = rows < 1024 ? 0 : (int64_t)rows * (cold ? 150 : capped ? 10 : distances(e) || g->k.in->aff >= AFF_NUMERIC ? 20 : 60);
+    if ((int64_t)asked(ctx, sub) * (cold ? COLD_NS : RUN_NS) > g->worth * 3 / 2) g->worth = 0;
     g->state = WAITING;
     return g;
 }
@@ -88,7 +122,25 @@ static bool add_row(RowSink *k, const Value *v) {
     bool fresh;
     keymap_add(&g->at.keys, v, 1, &fresh);
     vec_push(&g->at.results, v[1]);
+    if (v[0].type == VT_INT) vec_push(&g->at.numbers, v[0].u.i);
     return true;
+}
+
+/* The places by the keys themselves, where these lie close together. */
+static void by_number(SubGroups *g, Arena *a) {
+    const size_t n = g->at.results.len;
+    const int64_t *k = g->at.numbers.items;
+    int64_t least = INT64_MAX, most = INT64_MIN;
+    if (!n || g->at.numbers.len != n) return;
+    for (size_t i = 0; i < n; i++) {
+        least = k[i] < least ? k[i] : least;
+        most = k[i] > most ? k[i] : most;
+    }
+    if ((uint64_t)most - (uint64_t)least >= n * 16 + 1024) return;
+    g->least = least;
+    g->span = (size_t)((uint64_t)most - (uint64_t)least) + 1;
+    g->place = arena_alloc(a, sizeof *g->place * g->span);
+    for (size_t i = 0; i < n; i++) g->place[(uint64_t)k[i] - (uint64_t)least] = (uint32_t)i + 1;
 }
 
 /* The results of all keys: SELECT in, … GROUP BY in. */
@@ -108,17 +160,19 @@ static void run_all(EvalCtx *ctx, const Select *sub, SubGroups *g) {
     d->group = arena_alloc(a, sizeof *d->group);
     d->group[0] = k;
     d->ngroup = 1;
+    d->any_order = true;
     if (!g->tried) vec_push(&db->sub_groups, &g->at);
     g->tried = true;
     keymap_free(&g->at.keys);
     keymap_init(&g->at.keys);
-    g->at.results.len = 0;
+    g->at.results.len = g->at.numbers.len = 0;
     DbError scratch = {0};
     RowSink sink = {.begin = begin, .row = add_row, .ud = g, .err = &scratch};
     const uint64_t colds = db->cold_uses;
     int64_t again;
     const bool ok = sub_run_all(ctx, d, &sink, sub->xspent, &again);
     if (ok) sub_release(ctx, colds, g->at.results.items, g->at.results.len);
+    if (ok) by_number(g, eval_kept(ctx));
     if (again) g->worth = again;
     g->state = ok ? DONE : again ? WAITING : NEVER;
 }
@@ -141,7 +195,13 @@ bool sub_groups_find(EvalCtx *ctx, const Expr *e, const Value **vals, size_t *n)
     o.depth = 0;
     Value v;
     if (!eval_quiet(ctx, &o, &v)) return false;
-    const size_t at = v.type == VT_NULL ? SIZE_MAX : keymap_find(&g->at.keys, &v, 1);
+    size_t at = SIZE_MAX;
+    if (v.type == VT_INT && g->span) {
+        const uint64_t i = (uint64_t)v.u.i - (uint64_t)g->least;
+        if (i < g->span && g->place[i]) at = g->place[i] - 1;
+    } else if (v.type != VT_NULL) {
+        at = keymap_find(&g->at.keys, &v, 1);
+    }
     if (at == SIZE_MAX && !g->none) return false; /* (it runs, and tells: sub_groups_none) */
     *vals = at == SIZE_MAX ? g->none : &g->at.results.items[at];
     *n = 1;
@@ -158,6 +218,7 @@ void sub_groups_free(Db *db) {
         SubHeap *h = db->sub_groups.items[i];
         keymap_free(&h->keys);
         vec_free(&h->results);
+        vec_free(&h->numbers);
     }
     vec_free(&db->sub_groups);
 }

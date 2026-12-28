@@ -25,9 +25,7 @@ static bool asks_distance(const Select *s, const ReadySelect *r) {
     return any;
 }
 
-/* call is the min() of a distance to a large table's rows, or as much:
- * it takes each group's nearest row. */
-static bool takes_nearest(EvalCtx *ctx, const SourceList *sl, const Expr *call) {
+bool best_takes_nearest(EvalCtx *ctx, const SourceList *sl, const Expr *call) {
     Score x;
     const AggKind kind = aggregate_kind(call);
     if ((kind != AGG_MIN && kind != AGG_MAX) || call->nargs != 1 || call->agg_filter || call->distinct || call->nagg_order || call->agg_out) return false;
@@ -40,7 +38,7 @@ static bool takes_nearest(EvalCtx *ctx, const SourceList *sl, const Expr *call) 
     return false;
 }
 
-static Expr *also(Arena *a, Expr *x, Expr *y) {
+Expr *best_also(Arena *a, Expr *x, Expr *y) {
     if (!x || !y) return x ? x : y;
     Expr *e = arena_alloc(a, sizeof *e);
     *e = (Expr){.kind = EX_BINARY, .op = OP_AND, .off = x->off, .end = x->end, .a = x, .b = y, .bound = true};
@@ -53,7 +51,7 @@ static Expr *caps_of(EvalCtx *ctx, Expr *w, const Expr *best, Expr **rest) {
     Arena *a = eval_kept(ctx);
     if (w->kind == EX_BINARY && w->op == OP_AND) {
         Expr *l = caps_of(ctx, w->a, best, rest);
-        return also(a, l, caps_of(ctx, w->b, best, rest));
+        return best_also(a, l, caps_of(ctx, w->b, best, rest));
     }
     if (w->kind == EX_BINARY && w->op >= OP_LT && w->op <= OP_GE && !w->rown && w->a->konst != w->b->konst) {
         const bool turned = w->a->konst;
@@ -70,7 +68,7 @@ static Expr *caps_of(EvalCtx *ctx, Expr *w, const Expr *best, Expr **rest) {
             return row;
         }
     }
-    *rest = also(a, *rest, w);
+    *rest = best_also(a, *rest, w);
     return NULL;
 }
 
@@ -82,7 +80,7 @@ static Expr *key_column(const Select *s) {
     return NULL;
 }
 
-static Expr *key_in(Arena *a, Expr *key, const RowHold *h, size_t n) {
+Expr *best_key_in(Arena *a, Expr *key, const RowHold *h, size_t n) {
     Expr *in = arena_alloc(a, sizeof *in), *lit = arena_alloc(a, sizeof *lit * (n + 1));
     *in = (Expr){.kind = EX_IN, .a = key, .args = arena_alloc(a, sizeof *in->args * (n + 1)), .off = key->off, .end = key->end, .bound = true};
     for (size_t i = 0; i < n; i++) {
@@ -93,13 +91,13 @@ static Expr *key_in(Arena *a, Expr *key, const RowHold *h, size_t n) {
     return in;
 }
 
-/* s for another run beside its own. */
-static Select *copy_of(Arena *a, const Select *s, Expr *where) {
+Select *best_copy(Arena *a, const Select *s, Expr *where) {
     Select *q = arena_alloc(a, sizeof *q);
     *q = *s;
     q->where = where;
     q->ready = NULL;
     q->plan = NULL;
+    q->colset = NULL;
     q->next = NULL;
     q->by_row = false;
     return q;
@@ -119,7 +117,7 @@ typedef struct Best {
  * no search for them. */
 static bool first_keys(const Best *b, int64_t most, RowHold *h, bool *ok) {
     Arena *a = b->ctx->arena;
-    Select *q = copy_of(a, b->s, also(a, b->s->where, b->cap));
+    Select *q = best_copy(a, b->s, best_also(a, b->s->where, b->cap));
     ResultCol *rcs = arena_alloc(a, sizeof *rcs * 2);
     int *ref = arena_alloc(a, sizeof *ref);
     rcs[0] = (ResultCol){b->key, NULL, "key"};
@@ -149,10 +147,26 @@ static bool first_keys(const Best *b, int64_t most, RowHold *h, bool *ok) {
     return *ok && done;
 }
 
+/* Does the group come before all that were left out, whose best is `last` or
+ * comes after it? */
+static Expr *before(const Best *b, Value last) {
+    Arena *a = b->ctx->arena;
+    const OrderTerm *o = &b->s->order[0];
+    Expr *k = arena_alloc(a, sizeof *k), *w = arena_alloc(a, sizeof *w);
+    *k = (Expr){.kind = EX_LITERAL, .lit = last, .konst = true, .bound = true, .off = b->by->off, .end = b->by->end};
+    *w = (Expr){.kind = EX_BINARY, .op = o->desc ? OP_GT : OP_LT, .a = b->by, .b = k, .bound = true, .off = b->by->off, .end = b->by->end};
+    if (o->nulls ? o->nulls != 1 : o->desc) return w;
+    Expr *null = arena_alloc(a, sizeof *null), *is = arena_alloc(a, sizeof *is), *either = arena_alloc(a, sizeof *either);
+    *null = (Expr){.kind = EX_LITERAL, .lit = v_null(), .konst = true, .bound = true, .off = b->by->off, .end = b->by->end};
+    *is = (Expr){.kind = EX_BINARY, .op = OP_IS, .a = b->by, .b = null, .bound = true, .off = b->by->off, .end = b->by->end};
+    *either = (Expr){.kind = EX_BINARY, .op = OP_OR, .a = w, .b = is, .bound = true, .off = b->by->off, .end = b->by->end};
+    return either;
+}
+
 /* The groups of the best keys; *done unless they are too few: *got. */
 static bool of_keys(const Best *b, const RowHold *keys, size_t n, bool all, RowSink *sink, bool *done, size_t *got) {
     Arena *a = b->ctx->arena;
-    Select *q = copy_of(a, b->s, also(a, key_in(a, b->key, keys, n), b->s->where));
+    Select *q = best_copy(a, b->s, best_also(a, best_key_in(a, b->key, keys, n), b->s->where));
     ReadySelect r = *b->r;
     r.of = q;
     EvalCtx ctx = *b->ctx;
@@ -163,6 +177,7 @@ static bool of_keys(const Best *b, const RowHold *keys, size_t n, bool all, RowS
     }
     RowHold h;
     row_hold(&h, sink, a, r.ncols);
+    q->having = best_also(a, before(b, keys->rows.items[keys->rows.len - 1][1]), q->having); /* (a key has other groups, too, and HAVING drops some) */
     const bool ok = ready_rows(q, &r, &ctx, b->limit, b->offset, &h.sink);
     if (ok && (int64_t)h.rows.len == b->limit) return *done = true, row_hold_give(&h);
     *got = h.rows.len;
@@ -210,10 +225,10 @@ bool best_groups(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t
     if (!group_bind(s, r->sl, r->rcs, r->ncols, r->ref, ctx, &calls)) return *done = true, false;
     const Expr *by = !s->norder ? NULL : r->ref[0] >= 0 ? r->rcs[r->ref[0]].e : s->order[0].e, *best = NULL;
     Score x;
-    const bool sorted = by && score_of(ctx, by, &x) && x.agg && x.down == s->order[0].desc && takes_nearest(ctx, r->sl, x.agg);
+    const bool sorted = by && score_of(ctx, by, &x) && x.agg && x.down == s->order[0].desc && best_takes_nearest(ctx, r->sl, x.agg);
     if (sorted) best = x.agg;
     for (size_t i = 0; i < calls.len && !best; i++) {
-        if (takes_nearest(ctx, r->sl, calls.items[i])) best = calls.items[i];
+        if (best_takes_nearest(ctx, r->sl, calls.items[i])) best = calls.items[i];
     }
     bool alone = best != NULL;
     for (size_t i = 0; i < calls.len && alone; i++) alone = expr_same(calls.items[i], best);
@@ -222,7 +237,7 @@ bool best_groups(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t
     Expr *rest = NULL, *cap = s->having ? caps_of(ctx, s->having, best, &rest) : NULL;
     if (alone) {
         if (!cap) return true;
-        s->where = also(eval_kept(ctx), s->where, cap);
+        s->where = best_also(eval_kept(ctx), s->where, cap);
         s->having = rest;
         s->by_row = false; /* (cap is not known) */
         return true;

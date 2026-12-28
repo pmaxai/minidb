@@ -1,5 +1,6 @@
 /* Column copies made, kept up to date and handed out: see colcache.h. */
 #include "colcache_int.h"
+#include "colset.h"
 #include "bigmem.h"
 #include "rowslots.h"
 #include "threads.h"
@@ -504,6 +505,7 @@ void colcache_free_all(struct ColCache *first) {
         mem_free(c->bmed);
         for (int k = 0; c->memo && k < MEMOS; k++) free(c->memo[k].out), free(c->memo[k].key);
         free(c->memo);
+        colset_free(c->set);
         ordcopy_free(c);
         computed_free(c->of);
         free(c);

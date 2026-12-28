@@ -12,6 +12,7 @@
 #include "colindex.h"
 #include "exec_int.h"
 #include "select_int.h"
+#include "vecscan.h"
 
 #include <math.h>
 
@@ -85,10 +86,19 @@ static bool pays(EvalCtx *ctx, const Select *s, const SourceList *sl, const Sele
     /* (of a join another table may let few rows through) */
     const double rows = (double)t->rows.len, most = out.n == 1 ? rows / 2 : rows / 64 > SOME ? rows / 64 : SOME;
     if ((in.n == 1 && (double)in.t[0]->rows.len <= most) || found_by(ctx, &in, k->rest, -1, false) <= most) return true;
+    if (in.n == 1 && out.n == 1 && near_capped(ctx, &(Source){.t = (Table *)in.t[0]}, k->rest)) return true; /* (the vectors' copies test all rows in the time of some hundred lookups) */
     if (in.n > 1 || (double)in.t[0]->rows.len > rows / 2 || found_by(ctx, &out, s->where, -1, true) <= FEW) return false;
     const Scan sc = {.ctx = ctx}; /* (a scan of the subquery's table that finds few) */
     const Source src = {.t = (Table *)in.t[0], .base = 0};
     return own_passing(&sc, in.t[0], access_rebased(ctx->arena, k->rest, &src)) * (double)in.t[0]->rows.len <= most;
+}
+
+/* Is no condition an error for some rows? (The distance to a vector of the
+ * right length is none.) */
+static bool never_fails(EvalCtx *ctx, const Select *sub, const Expr *rest) {
+    if (!early_may_fail(rest, NULL)) return true;
+    Table *t = sub->nfrom == 1 ? sub_table(ctx, sub, 0) : NULL;
+    return t && !early_may_fail(rest, t) && near_capped(ctx, &(Source){.t = t}, rest);
 }
 
 /* e as IN, in place. */
@@ -96,7 +106,7 @@ static bool turn(EvalCtx *ctx, const Select *s, const SourceList *sl, Expr *e) {
     Select *sub = e->sub;
     SubKey k;
     if (!sub->correlated || sub->no_memo || sub->nouter != 1 || !sub_key(ctx, sub, &k) || k.coll || expr_collation(k.in) || expr_collation(k.out) || !k.rest) return false;
-    if (!early_plain(k.rest) || early_may_fail(k.rest, NULL) || !pays(ctx, s, sl, sub, &k)) return false;
+    if (!early_plain(k.rest) || !never_fails(ctx, sub, k.rest) || !pays(ctx, s, sl, sub, &k)) return false;
     for (int i = 0; i < sub->ncols; i++) {
         if (!sub->cols[i].e || has_aggregate(sub->cols[i].e)) return false; /* (one row whatever WHERE says) */
     }

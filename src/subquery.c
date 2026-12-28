@@ -1,5 +1,6 @@
 /* Subqueries in expressions: running them for the evaluator, EXISTS by a
  * set of the values it looks for, and binding those that never ran. */
+#include "colset.h"
 #include "byrow.h"
 #include "cold.h"
 #include "cold_cover.h"
@@ -180,6 +181,7 @@ Select *sub_without_key(const EvalCtx *ctx, const Select *sub, const SubKey *k) 
     d->ncache = 0;
     d->xstate = -1;
     d->per_key = NULL;
+    d->colset = NULL;
     d->lookup = NULL;
     d->ranges = NULL;
     return d;
@@ -385,12 +387,20 @@ static void run_end(EvalCtx *ctx, SubRun *r, Value *v, size_t n) {
     arena_release(r->a, r->m);
 }
 
+/* EXISTS (SELECT … LIMIT 1) asks for no less than without the LIMIT. */
+static void limit_of_none(const Expr *e) {
+    Select *sub = e->sub;
+    const Expr *n = sub->limit;
+    if (e->kind == EX_EXISTS && n && n->kind == EX_LITERAL && n->lit.type == VT_INT && n->lit.u.i > 0 && !sub->offset && !sub->compound) sub->limit = NULL;
+}
+
 /* e->sub is bound without being run: no rows, nothing cached (Db.dry). */
 static bool bind_dry(EvalCtx *ctx, const Expr *e) {
     Db *db = ctx->db;
     const int want = e->kind == EX_EXISTS ? 0 : e->rown;
     ListSink ls = {.max = 1, .one_col = e->kind != EX_EXISTS && want == 0, .want = want, .setrow = e->setrow, .off = e->off};
     RowSink sink = {.begin = list_begin, .row = list_row, .ud = &ls, .err = ctx->err};
+    limit_of_none(e);
     db->dry++;
     const bool ok = run_select(db, e->sub, &sink, ctx->err, ctx);
     db->dry--;
@@ -442,6 +452,14 @@ static bool subquery_values(EvalCtx *ctx, const Expr *e, size_t max, const Value
         if (done) return done > 0;
     }
     if (sub->ran && memo_find(ctx, sub, vals, n)) return true;
+    Value *set = e->kind == EX_IN && !max && !((Db *)ctx->db)->dry ? colset_values(ctx, e, n) : NULL;
+    if (set) {
+        *vals = sub->cache = set;
+        sub->ncache = *n;
+        sub->cached = true;
+        if (sub->once) once_keep(sub->once, set, *n, 1);
+        return true;
+    }
     /* row values: a row subquery's or `(a, b) IN (SELECT …)`'s columns, rows one after another */
     const int want = e->kind == EX_EXISTS ? 0 : e->rown;
     ListSink ls = {.max = max, .one_col = e->kind != EX_EXISTS && want == 0, .want = want, .setrow = e->setrow, .off = e->off};
@@ -451,6 +469,7 @@ static bool subquery_values(EvalCtx *ctx, const Expr *e, size_t max, const Value
     const uint64_t colds = ((Db *)ctx->db)->cold_uses;
     sub->any_order = e->kind == EX_IN || e->kind == EX_EXISTS;
     sub->no_values = e->kind == EX_EXISTS;
+    if (!sub->ran) limit_of_none(e);
     SubRun r = run_begin(ctx->db, sub);
     bool ok = run_select(ctx->db, sub, &sink, ctx->err, ctx);
     if (timed) {

@@ -3,6 +3,8 @@
 #include "eval.h"
 #include "functions.h"
 #include "narrow_int.h"
+#include "colset.h"
+#include "select_int.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -169,6 +171,26 @@ static const TreeNode *list_term(Build *b, const Expr *w) {
     return x;
 }
 
+/* The column x IN the values of t's column `in` where rest holds, by the bits
+ * of these. */
+static TreeNode *set_term(Build *b, const Expr *x, Select *sub, Table *t, const Expr *in, const Expr *rest) {
+    const int col = in->col < 0 ? t->ipk : in->col;
+    if (in->kind != EX_COLUMN || in->depth || col < 0 || col >= t->ncols || column_cmp_aff(b->t, x) < AFF_NUMERIC || in->aff < AFF_NUMERIC) return NULL;
+    TreeList l;
+    if (!colset_list(b->ctx, sub, t, col, rest, b->t->rows.len, &l)) return NULL;
+    const int slot = slot_of(b, x->col);
+    TreeNode *n = slot < 0 ? NULL : node_new(b, TN_LIST);
+    if (n) n->slot = slot, n->list = l;
+    return n;
+}
+
+/* column IN (SELECT a column FROM one table WHERE …). */
+static const TreeNode *in_column(Build *b, const Expr *w) {
+    Table *t;
+    const Expr *in = own_column(b, w->a) ? colset_in(b->ctx, w, &t) : NULL;
+    return in ? set_term(b, w->a, w->sub, t, in, w->sub->where) : NULL;
+}
+
 static const TreeNode *pair(Build *b, int kind, const TreeNode *l, const TreeNode *r) {
     TreeNode *n = l && r ? node_new(b, kind) : NULL;
     if (n) n->a = l, n->b = r;
@@ -176,6 +198,60 @@ static const TreeNode *pair(Build *b, int kind, const TreeNode *l, const TreeNod
 }
 
 static const TreeNode *null_term(Build *b, int col, bool is) { return leaf(b, (NumTerm){.col = col, .op = is ? OP_EQ : OP_NE, .k = v_null()}, 0); }
+
+/* e counts all rows: none of its values is NULL. */
+static bool counts_all(const Expr *e, const Table *t, const Expr *key) {
+    const AggKind kind = e ? aggregate_kind(e) : AGG_NONE;
+    if (kind == AGG_COUNT_STAR && !e->agg_filter) return true;
+    if (kind != AGG_COUNT || e->agg_filter || e->nargs != 1) return false;
+    const Expr *x = e->args[0];
+    if (x->kind == EX_LITERAL) return x->lit.type != VT_NULL;
+    return x->kind == EX_COLUMN && !x->depth && (x->col < 0 || x->col == t->ipk || x->col == key->col || (x->col < t->ncols && t->cols[x->col].not_null));
+}
+
+/* There is a row in the one table of w's subquery whose column is equal to one
+ * of ours (AND …): never NULL. counted: the subquery counts them (its result
+ * for each row of ours). */
+static const TreeNode *exists_term(Build *b, const Expr *w, bool counted) {
+    EvalCtx *ctx = b->ctx;
+    const SourceList *sl = ctx->scope;
+    Select *sub = w->sub;
+    SubKey k;
+    if (!sl || sl->n != 1 || sl->src[0].t != b->t || sl->src[0].base || !ctx->sel || ctx->sel->of_star || (!sub->ran && !check_unrun(ctx, (Expr *)w))) return NULL;
+    if (!sub->correlated || sub->no_memo || sub->nouter != 1 || sub->nfrom != 1 || !sub_key(ctx, sub, &k) || k.coll) return NULL;
+    Table *t = sub_table(ctx, sub, 0);
+    if (!colset_may(ctx, sub, t)) return NULL;
+    for (int i = 0; i < sub->ncols; i++) {
+        const Expr *e = sub->cols[i].e;
+        if (counted ? !counts_all(e, t, k.in) : !e || has_aggregate(e)) return NULL; /* (EXISTS of an aggregate: one row whatever WHERE says) */
+    }
+    Expr x = *k.out;
+    x.depth = 0;
+    if (x.col < 0) x.col = b->t->ipk;
+    TreeNode *list = own_column(b, &x) ? set_term(b, &x, sub, t, k.in, k.rest) : NULL;
+    if (!list) return NULL;
+    list->list.null = false;
+    return pair(b, TN_AND, null_term(b, x.col, false), list);
+}
+
+/* (SELECT count(*) …) = 0, > 0, >= 1 and the like: all that is asked is
+ * whether there are any. */
+static const TreeNode *count_term(Build *b, const Expr *w) {
+    if (w->kind != EX_BINARY || w->rown || w->a->konst == w->b->konst || (w->op != OP_EQ && w->op != OP_NE && !(w->op >= OP_LT && w->op <= OP_GE))) return NULL;
+    const bool turned = w->a->konst;
+    const Expr *of = turned ? w->b : w->a;
+    Value c;
+    if (of->kind != EX_SUBQUERY || of->rown || of->subcol || of->sub->ncols != 1 || !eval_quiet(b->ctx, turned ? w->a : w->b, &c) || (c.type != VT_INT && c.type != VT_REAL)) return NULL;
+    bool holds[3]; /* for none, one, and any number more */
+    for (int i = 0; i < 3; i++) {
+        const Value n = i < 2 ? v_int(i) : v_real(INFINITY);
+        holds[i] = turned ? op_holds(w->op, value_compare(c, n)) : op_holds(w->op, value_compare(n, c));
+    }
+    const double at = c.type == VT_INT ? (double)c.u.i : c.u.r;
+    if (holds[0] == holds[1] || holds[1] != holds[2] || ((w->op == OP_EQ || w->op == OP_NE) && at >= 1)) return NULL;
+    const TreeNode *n = exists_term(b, of, true);
+    return n && holds[0] ? not_of(b, n) : n;
+}
 
 /* `column IS [NOT] constant` (never NULL): the = that is false for NULL. */
 static const TreeNode *is_term(Build *b, const Expr *w) {
@@ -272,7 +348,10 @@ static const TreeNode *node_of(Build *b, const Expr *w) {
         const TreeNode *n = e ? node_of(b, e) : NULL;
         return n && w->negated ? not_of(b, n) : n;
     }
+    if (w->kind == EX_EXISTS) return exists_term(b, w, false);
     if (w->kind == EX_IN) {
+        const TreeNode *set = in_column(b, w);
+        if (set) return w->negated ? not_of(b, set) : set;
         if (w->sub && in_wants_index(b->ctx, w, b->t->rows.len)) return NULL;
         const TreeNode *n = list_term(b, w);
         return n && w->negated ? not_of(b, n) : n;
@@ -285,6 +364,7 @@ static const TreeNode *node_of(Build *b, const Expr *w) {
     if (colcache_term(b->ctx, w, b->t, &t)) return leaf(b, t, 0);
     const TreeNode *n = mod_term(b, w);
     if (!n) n = is_term(b, w);
+    if (!n) n = count_term(b, w);
     return n ? n : coalesce_term(b, w);
 }
 
@@ -301,6 +381,7 @@ static bool node_key(const ColTree *x, const TreeNode *n, TermKey *k) {
     if (n->kind == TN_TERM) return term_key(&n->t, k);
     if (n->kind != TN_LIST) return node_key(x, n->a, k) && (!n->b || node_key(x, n->b, k));
     const TreeList *l = &n->list;
+    if (l->set) return false;
     const int64_t head[6] = {x->cols[n->slot], l->nint, l->nreal, l->ntext, l->null, l->none};
     for (int i = 0; i < l->ntext; i++) {
         if (!l->texts[i].whole) return false;

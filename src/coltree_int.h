@@ -22,6 +22,7 @@ typedef struct TreeList {
     int hash_bits;
     bool null;              /* a NULL is among them: no other value is known to be none of them */
     bool none;              /* there are no values at all */
+    bool set;               /* the bits are all that is known: ints has the least and the greatest (colset.h) */
 } TreeList;
 
 typedef struct TreeNode {

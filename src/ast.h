@@ -352,6 +352,7 @@ typedef struct Select {
     int nouter;
     bool no_memo;          /* its result depends on more: random(), a WITH table that is correlated, too many columns */
     struct Memo *memo;
+    struct ColSet *colset; /* the values of its one column, as bits (colset.h): the same for all of the statement */
     bool agg_barred;       /* where its subqueries bind now (WHERE, ON), no aggregate of this query may stand */
     bool outer_aggs;       /* its subqueries hold aggregates of this query (aggouter.c) … */
     signed char sub_aggs;  /* … or may: 1 (0: not looked yet, -1: no) */

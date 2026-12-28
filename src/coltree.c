@@ -22,17 +22,6 @@
 
 enum { ROW_NULL = 2 }; /* (beside 1, 0 and -1, undecided) */
 
-static bool op_holds(OpKind op, int c) {
-    switch (op) {
-    case OP_EQ: return c == 0;
-    case OP_NE: return c != 0;
-    case OP_LT: return c < 0;
-    case OP_LE: return c <= 0;
-    case OP_GT: return c > 0;
-    default: return c >= 0;
-    }
-}
-
 static Value number_at(uint8_t kind, int64_t iv) {
     if (kind == 1) return v_int(iv);
     double d;
@@ -343,7 +332,7 @@ INLINE void list_block(const TreeNode *n, const ColCache *c, size_t lo, size_t r
     size_t first = 0;
     while (first < rows && kind[first] == 0) first++;
     uint8_t main = first < rows ? kind[first] : 1; /* the kind of most values: all rows at once, others one by one */
-    if (main == 2 && l->nint + l->nreal <= LIST_FEW) {
+    if (main == 2 && !l->set && l->nint + l->nreal <= LIST_FEW) {
         for (int j = 0; j < l->nreal; j++) reals[nreal++] = l->reals[j];
         for (int j = 0; j < l->nint && main; j++) main = as_real(v_int(l->ints[j]), &reals[nreal++]) ? 2 : 0;
     } else if (main == 2 || (main == 4 && l->ntext > LIST_FEW) || main == 3 || main == CC_UNKNOWN) {

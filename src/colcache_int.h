@@ -49,6 +49,7 @@ typedef struct ColCache {
     int nord;
     struct Memo *memo;   /* answers of colcache_filter whose first term is on this column */
     uint64_t memo_uses;
+    struct ColSet *set;  /* its integers (colset.h) */
 } ColCache;
 
 /* The last answers of colcache_filter: a search that filters the same way
@@ -118,6 +119,18 @@ static inline int text_against(const ColCache *c, size_t i, const TextKey *k) {
 static inline int text_equals(const ColCache *c, size_t i, const TextKey *k) {
     if ((uint64_t)c->iv[i] != k->a || (c->i2 && ((uint64_t)c->i2[i] != k->b || c->th[i] != k->h))) return 0;
     return (c->i2 ? k->whole : texts_exact(c, k)) ? 1 : -1;
+}
+
+/* A comparison whose sides compare as c (value_compare). */
+static inline bool op_holds(OpKind op, int c) {
+    switch (op) {
+    case OP_EQ: return c == 0;
+    case OP_NE: return c != 0;
+    case OP_LT: return c < 0;
+    case OP_LE: return c <= 0;
+    case OP_GT: return c > 0;
+    default: return c >= 0;
+    }
 }
 
 #endif

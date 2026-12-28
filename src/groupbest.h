@@ -12,6 +12,7 @@
 #ifndef MINIDB_GROUPBEST_H
 #define MINIDB_GROUPBEST_H
 
+#include "rowhold.h"
 #include "select_int.h"
 
 /* s, bound (r), with those terms in its WHERE; and its rows to sink if they
@@ -22,5 +23,16 @@ bool best_groups(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t
 /* The rows of s, whose LIMIT is a guess (Select.no_ties): *s->rn_cut if there
  * are others, and then only rows that come before all of those. */
 bool best_no_ties(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, RowSink *sink);
+
+/* For both of these and subbest.c: */
+/* call is the min() of a distance to a large table's rows (sl: what its columns
+ * are of), or as much: it takes each group's nearest row. */
+bool best_takes_nearest(EvalCtx *ctx, const SourceList *sl, const Expr *call);
+/* x AND y (NULL: nothing). */
+Expr *best_also(Arena *a, Expr *x, Expr *y);
+/* key IN (the first values of h's first n rows). */
+Expr *best_key_in(Arena *a, Expr *key, const RowHold *h, size_t n);
+/* s for another run beside its own. */
+Select *best_copy(Arena *a, const Select *s, Expr *where);
 
 #endif

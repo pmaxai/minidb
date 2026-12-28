@@ -11,6 +11,7 @@
  * their chance. */
 #include "ixpick_int.h"
 #include "keysort.h"
+#include "vecscan.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -256,7 +257,7 @@ bool scan_pick(Scan *sc, Table *t, const Expr *where) {
         if (sc->in_order && p[at].ix.k) colidx_make(t, p[at].ix.k);
         if (best < 0 && asks_subquery(&ts, &p[at])) {
             const Value *v;
-            if (scan_vec_first(sc, where, narrow_set(sc->ctx, ts.t[p[at].at[p[at].in]].in, &v))) return true;
+            if (near_indexed(sc->ctx, &sc->sl->src[0], where) && scan_vec_first(sc, where, narrow_set(sc->ctx, ts.t[p[at].at[p[at].in]].in, &v))) return true;
             if (too_long(sc, t, where, &ts, &p[at])) return false;
         }
         if (!ix_find(sc, t, &ts, &p[at], &g)) continue;

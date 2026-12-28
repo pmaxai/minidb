@@ -325,7 +325,7 @@ static bool lead_rows(Select *s, const SourceList *sl, EvalCtx *ctx, const WinNe
     const OrderTerm *in = need->by + need->npart;
     size_t all = 1;
     *got = false;
-    if (!window_leads(s, ctx, need)) return true;
+    if (!window_leads(s, ctx, need) || !reads_large(sl)) return true; /* (of a small table it shows which of equal rows came first) */
     for (int k = 0; k < sl->n; k++) {
         const size_t len = table_rows(sl->src[k].t);
         all = len > all ? len : all;

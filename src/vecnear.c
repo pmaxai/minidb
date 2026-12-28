@@ -96,7 +96,7 @@ static bool find_cap(EvalCtx *ctx, const Source *src, const Expr *w, DistanceCap
 
 bool near_capped(EvalCtx *ctx, const Source *src, const Expr *w) {
     DistanceCap c;
-    return w && find_cap(ctx, src, w, &c);
+    return w && find_cap(ctx, src, w, &c) && (int)c.q.n == src->t->cols[c.col].vec_dims;
 }
 
 bool near_indexed(EvalCtx *ctx, const Source *src, const Expr *w) {
@@ -190,7 +190,8 @@ static bool rows_below(Db *db, Arena *a, Table *t, const DistanceCap *c, const V
     uint32_t *pos = arena_alloc_raw(a, sizeof *pos * (m + 1));
     if (some) memcpy(pos, some, sizeof *pos * m);
     else for (size_t i = 0; i < m; i++) pos[i] = (uint32_t)i;
-    VCache *vc = !vector_scan_codes() ? NULL : vec_copy_pays(t, c->col, m) ? vcache_get(t, c->col, c->metric == 1) : vcache_peek(t, c->col, c->metric == 1);
+    enum { AT_ONCE = 64 /* rows whose distances take less than the query's own codes */ };
+    VCache *vc = !vector_scan_codes() || (m < AT_ONCE && !ready) ? NULL : vec_copy_pays(t, c->col, m) ? vcache_get(t, c->col, c->metric == 1) : vcache_peek(t, c->col, c->metric == 1);
     size_t o = 0;
     if (vc) {
         *how = "int8 bounds";

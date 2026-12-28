@@ -628,7 +628,7 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     if (s->ngroup && !first_groups) plan_note(ctx->db, "USE HASH TABLE FOR GROUP BY, GROUPS SORTED BY KEY");
     const bool best = s->norder && limit >= 0 && most < INT64_MAX && !s->distinct && !wins->len;
     if (ok && s->ngroup && groups_cut(&gs, on_keys, on_all, !best ? NULL : ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e, s->order, most)) on_keys = on_all = NULL;
-    if (ok && s->ngroup && gs.groups.len > 1) {
+    if (ok && s->ngroup && gs.groups.len > 1 && !(s->any_order && !s->limit && !s->norder && !wins->len)) {
         sort_groups(&gs, order, first_win);
     }
     if (ok && s->ngroup == 0 && gs.groups.len == 0 && !((Db *)ctx->db)->dry) {

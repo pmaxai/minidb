@@ -458,6 +458,7 @@ static struct Star *made(Map *m, const Select *s, const FromItem *item, const Re
     t->nfrom = 1;
     t->next = NULL;
     t->plan = NULL;
+    t->colset = NULL;
     t->by_row = false;
     t->order_ref = NULL;
     t->of_star = true;

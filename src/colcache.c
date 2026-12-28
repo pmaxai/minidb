@@ -36,17 +36,6 @@ static void cols_block(const TermCols *o, const Table *t, size_t b) {
     for (int i = 0; i < o->n; i++) cc_block(o->c[i], t, b);
 }
 
-static bool op_holds(OpKind op, int c) {
-    switch (op) {
-    case OP_EQ: return c == 0;
-    case OP_NE: return c != 0;
-    case OP_LT: return c < 0;
-    case OP_LE: return c <= 0;
-    case OP_GT: return c > 0;
-    default: return c >= 0;
-    }
-}
-
 /* 1 passes, 0 fails, -1 undecided (as vecscan's num_test; NULL is
  * undecided with nu). */
 static inline int test_one(const ColCache *c, size_t i, const NumTerm *t, bool nu);
