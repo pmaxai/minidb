@@ -49,7 +49,10 @@ def query(r):
                   "SELECT t.name, r.n FROM r JOIN t%d t ON r.b = t.v" % k, "SELECT a = '1', a < 'b', b >= 2, a IN ('1', 2), b BETWEEN 1 AND '3' FROM r", "SELECT DISTINCT b FROM r ORDER BY b",
                   "SELECT max(a), min(b) FROM r", "SELECT a, count(*) FROM r GROUP BY a", "SELECT x.a, y.b FROM r x JOIN r y ON x.a = y.b", "SELECT a FROM r UNION SELECT id FROM t%d" % k,
                   "SELECT * FROM r WHERE a IN (SELECT id FROM t%d)" % k, "SELECT * FROM r WHERE a = (SELECT max(id) FROM t%d)" % k, "SELECT a / 2, b || '' FROM r", "SELECT sum(a), group_concat(b) FROM r",
-                  "SELECT a FROM r WHERE a > 1 ORDER BY a LIMIT 3", "SELECT id IN (SELECT a FROM r) FROM t%d" % k])
+                  "SELECT a FROM r WHERE a > 1 ORDER BY a LIMIT 3", "SELECT id IN (SELECT a FROM r) FROM t%d" % k,
+                  "SELECT * FROM (SELECT n, b >= 2 AS c FROM r) WHERE c", "SELECT x.n, x.c FROM (SELECT n, a > 1 AS c, b FROM r) x JOIN t%d t ON t.id = x.b AND x.c" % k, "SELECT * FROM r WHERE a > 1 OR b = '2'",
+                  "SELECT * FROM (SELECT b AS z, n FROM r) WHERE z >= 2 OR z = '1'", "SELECT * FROM r WHERE NOT (a < 2 OR b > '1')", "SELECT * FROM r WHERE coalesce(a, b) = 2", "SELECT * FROM r WHERE a = b",
+                  "SELECT * FROM (SELECT a AS b, b AS a FROM r) WHERE a LIKE '2' OR b IS NULL"])
     p = r.random()
     first = select(r, k, p < 0.6)
     if r.random() < 0.15:

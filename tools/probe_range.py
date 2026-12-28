@@ -3,10 +3,14 @@
 columns, and ORDER BY … LIMIT/OFFSET (key sequences must equal SQLite's).
 Each query runs twice so column indexes get built (they are built when
 wanted twice). Prints the differing statements and a summary line.
-    python3 tools/probe_range.py [BIN]   (default ./minidb)
+    python3 tools/probe_range.py [--bin B] [--seed S]   (default ./minidb)
 """
 import sqlite3, subprocess, json, sys, random
-r = random.Random(7)
+
+from probe_options import options
+
+OPT = options(seed=7)
+r = random.Random(OPT.seed)
 def val(): return r.choice(["NULL", str(r.randint(-5, 40)), f"'{r.randint(0,40)}'", f"{r.randint(0,40)}.5", f"'w{r.randint(0,9)}'", "x'01'"])
 setup = ["CREATE TABLE t (id INTEGER PRIMARY KEY, g INTEGER, v REAL, s TEXT, b, n NUMERIC);",
          "CREATE INDEX t_g ON t(g);", "CREATE INDEX t_v ON t(v, s);", "CREATE INDEX t_gv ON t(g, v);", "CREATE INDEX t_s ON t(s);", "CREATE INDEX t_b ON t(b);", "CREATE INDEX t_n ON t(n);"]
@@ -43,7 +47,7 @@ exp = []
 for s in script:
     try: exp.append([list(x) for x in db.execute(s.rstrip(";")).fetchall()])
     except Exception as e: exp.append("ERR " + str(e))
-out = subprocess.run([(sys.argv[1] if len(sys.argv) > 1 else './minidb'), "--json"], input="\n".join(script), capture_output=True, text=True).stdout.splitlines()
+out = subprocess.run([OPT.bin, "--json"], input="\n".join(script), capture_output=True, text=True).stdout.splitlines()
 def nv(x):
     if isinstance(x, (bytes, bytearray)): return {"blob": x.hex()}
     if isinstance(x, bool): return x
@@ -77,3 +81,4 @@ for s, e, o in zip(script, exp, out):
         if g != e:
             bad += 1; print("DIFF", s, len(g), len(e), g[:4], e[:4])
 print("statements", len(script), "outputs", len(out), "nonempty", nonempty, "bad", bad)
+sys.exit(1 if bad else 0)

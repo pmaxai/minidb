@@ -3,9 +3,13 @@
 text) through + - * / % << >> & |, CAST, unary minus, comparisons and
 abs(), in minidb and in sqlite3; prints the differing expressions.
 
-usage: python3 tools/probe_numbers.py [BIN]"""
+usage: python3 tools/probe_numbers.py [--bin B] [--seed S]"""
 import random, sqlite3, subprocess, json, sys, math
-r = random.Random(5)
+
+from probe_options import options
+
+OPT = options(seed=5)
+r = random.Random(OPT.seed)
 lits = ["0", "-0", "1", "-1", "9223372036854775807", "-9223372036854775808", "9223372036854775808", "-9223372036854775809",
         "18446744073709551615", "0x7FFFFFFFFFFFFFFF", "0xFFFFFFFFFFFFFFFF", "0x8000000000000000", "1e308", "1e309", "-1e309", "1.7976931348623157e308",
         "4.9e-324", "1e-400", ".5", "5.", "1.5e3", "2.5", "-2.5", "0.1", "3", "7", "-7", "4611686018427387904", "3037000500", "-3037000500",
@@ -20,7 +24,7 @@ for _ in range(4000):
     elif k < 0.8: exprs.append(f"-({a})" if a.startswith("-") else f"-{a}")
     elif k < 0.9: exprs.append(f"{a} {r.choice(['<','=','>','<=','!='])} {b}")
     else: exprs.append(f"abs({a})")
-binp = sys.argv[1] if len(sys.argv) > 1 else "./minidb"
+binp = OPT.bin
 out = subprocess.run([binp, "--json"], input="".join(f"SELECT {e}, typeof({e});\n" for e in exprs), capture_output=True, text=True).stdout.splitlines()
 c = sqlite3.connect(":memory:")
 bad = 0
@@ -39,3 +43,4 @@ for e, line in zip(exprs, out):
         bad += 1
         if bad < 15: print(e, "| ref", ref, "| got", got)
 print(len(exprs), "exprs", bad, "bad")
+sys.exit(1 if bad else 0)

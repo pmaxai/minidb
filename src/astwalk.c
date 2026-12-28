@@ -67,3 +67,26 @@ bool expr_has_subquery(const Expr *e) {
     }
     return false;
 }
+
+bool expr_has_kind(const Expr *e, ExprKind kind) {
+    if (!e) return false;
+    if (e->kind == kind || expr_has_kind(e->a, kind) || expr_has_kind(e->b, kind) || expr_has_kind(e->c, kind)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (expr_has_kind(e->args[i], kind)) return true;
+    }
+    return false;
+}
+
+static bool side(const Expr *e) { return !e || e->kind == EX_COLUMN || !expr_has_kind(e, EX_COLUMN); }
+
+bool expr_compares(const Expr *t) {
+    if (side(t)) return true;
+    if (t->kind == EX_BINARY && (t->op == OP_AND || t->op == OP_OR)) return expr_compares(t->a) && expr_compares(t->b);
+    if (t->kind == EX_UNARY && t->op == OP_NOT) return expr_compares(t->a);
+    if (t->kind == EX_BINARY ? t->op < OP_EQ || t->op > OP_GE : t->kind != EX_IN && t->kind != EX_BETWEEN) return false;
+    if (t->sub || t->rown || !side(t->a) || !side(t->b) || !side(t->c)) return false;
+    for (int i = 0; i < t->nargs; i++) {
+        if (!side(t->args[i])) return false;
+    }
+    return true;
+}

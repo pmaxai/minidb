@@ -142,17 +142,18 @@ static bool equal_cols(const SourceList *sl, const Expr *w) {
     return access_src_of_col(sl, w->a->col) != access_src_of_col(sl, w->b->col);
 }
 
-/* The column a term compares with constants (=, <, <=, >, >=, BETWEEN, IN)
- * or, by =, with an enclosing query's column: where it stands in w. */
+/* The column a term compares (=, <, <=, >, >=, BETWEEN, IN) with values that
+ * are the same for all rows, constants or an enclosing query's: where it
+ * stands in w. */
 static Expr *const *const_term(const Expr *w) {
     if (w->coll || w->negated || w->rown) return NULL;
-    if (w->kind == EX_BETWEEN) return plain_col(w->a) && w->b->konst && w->c->konst ? &w->a : NULL;
+    if (w->kind == EX_BETWEEN) return plain_col(w->a) && expr_fixed(w->b) && expr_fixed(w->c) ? &w->a : NULL;
     if (w->kind == EX_IN) {
         if (!plain_col(w->a)) return NULL;
         if (w->sub) return narrow_sub_fixed(w->sub) ? &w->a : NULL; /* (one set for all rows) */
         if (w->nargs < 1) return NULL;
         for (int i = 0; i < w->nargs; i++) {
-            if (!w->args[i]->konst) return NULL;
+            if (!expr_fixed(w->args[i])) return NULL;
         }
         return &w->a;
     }
@@ -160,7 +161,7 @@ static Expr *const *const_term(const Expr *w) {
     for (int side = 0; side < 2; side++) {
         const Expr *k = side ? w->a : w->b;
         if (!plain_col(side ? w->b : w->a)) continue;
-        if (k->konst || (w->op == OP_EQ && k->kind == EX_COLUMN && k->depth > 0)) return side ? &w->b : &w->a;
+        if (expr_fixed(k)) return side ? &w->b : &w->a;
     }
     return NULL;
 }

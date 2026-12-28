@@ -3,9 +3,13 @@
 mixed types, NULLs) before and after UPDATE/DELETE/INSERT/OR REPLACE/ADD COLUMN.
 Each query runs twice so column indexes get built (they are built when
 wanted twice). Prints the differing statements and a summary line.
-    python3 tools/probe_index.py [BIN]   (default ./minidb)
+    python3 tools/probe_index.py [--bin B] [--seed S]   (default ./minidb)
 """
 import sqlite3, subprocess, json, sys
+
+from probe_options import options
+
+OPT = options()
 setup = ["CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, val REAL, n INTEGER, b, u TEXT UNIQUE);"]
 rows = []
 for i in range(1, 301):
@@ -43,7 +47,7 @@ for s in script:
         exp.append(sorted([list(r) for r in cur.fetchall()], key=repr))
     except Exception as e:
         exp.append("ERR " + str(e))
-out = subprocess.run([(sys.argv[1] if len(sys.argv) > 1 else './minidb'), "--json"], input="\n".join(script), capture_output=True, text=True).stdout.splitlines()
+out = subprocess.run([OPT.bin, "--json"], input="\n".join(script), capture_output=True, text=True).stdout.splitlines()
 bad = 0
 for s, e, o in zip(script, exp, out):
     j = json.loads(o)
@@ -57,3 +61,4 @@ for s, e, o in zip(script, exp, out):
     if norm(g) != norm(e) and "ORDER BY" not in s:
         bad += 1; print("DIFF", s, g[:8], e[:8])
 print("statements", len(script), "outputs", len(out), "bad", bad)
+sys.exit(1 if bad else 0)

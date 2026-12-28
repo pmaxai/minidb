@@ -24,16 +24,11 @@ static Value numeric_arg(Value v) {
     return whole ? n : v_null();
 }
 
-/* sqlite3_result_double: NaN is NULL. */
-static Value real_result(double r) {
-    return isnan(r) ? v_null() : v_real(r);
-}
-
 typedef double (*Math1)(double);
 
 static bool math1(Value a, Value *out, Math1 f) {
     Value v = numeric_arg(a);
-    *out = v.type == VT_NULL ? v_null() : real_result(f(v.type == VT_INT ? (double)v.u.i : v.u.r));
+    *out = v.type == VT_NULL ? v_null() : v_result(f(v.type == VT_INT ? (double)v.u.i : v.u.r));
     return true;
 }
 
@@ -69,7 +64,7 @@ static bool math2(Value a, Value b, Value *out, Math2 f) {
         *out = v_null();
         return true;
     }
-    *out = real_result(f(x.type == VT_INT ? (double)x.u.i : x.u.r, y.type == VT_INT ? (double)y.u.i : y.u.r));
+    *out = v_result(f(x.type == VT_INT ? (double)x.u.i : x.u.r, y.type == VT_INT ? (double)y.u.i : y.u.r));
     return true;
 }
 
@@ -99,7 +94,7 @@ static bool fn_pi(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *
 static bool round_fn(Value a, Value *out, Math1 f) {
     Value v = numeric_arg(a);
     if (v.type == VT_INT) *out = v;
-    else if (v.type == VT_REAL) *out = real_result(f(v.u.r));
+    else if (v.type == VT_REAL) *out = v_result(f(v.u.r));
     else *out = v_null();
     return true;
 }
@@ -137,7 +132,7 @@ static bool log_fn(int argc, Value *argv, Value *out, int kind) {
     } else {
         ans = kind == 10 ? log10(x) : kind == 2 ? log2(x) : log(x);
     }
-    *out = real_result(ans);
+    *out = v_result(ans);
     return true;
 }
 

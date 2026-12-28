@@ -3,9 +3,13 @@
 prefixes, NUL bytes, UTF-8): =, <, >, <=, >= and ORDER BY ... LIMIT with an
 index, against sqlite3; prints the differing queries.
 
-usage: python3 tools/probe_text_index.py [BIN]"""
+usage: python3 tools/probe_text_index.py [--bin B] [--seed S]"""
 import random, sqlite3, subprocess, json, sys
-r = random.Random(3)
+
+from probe_options import options
+
+OPT = options(seed=3)
+r = random.Random(OPT.seed)
 alpha = ['a', 'b', '\x00', 'é']
 vals = set()
 for _ in range(400):
@@ -29,7 +33,7 @@ for _ in range(300):
     op = r.choice(['=', '<', '>', '<=', '>='])
     qs.append(f"SELECT count(*), sum(id) FROM t WHERE v {op} {lit(s, b)};")
     qs.append(f"SELECT id FROM t WHERE v = {lit(s, b)} ORDER BY v, id LIMIT 3;")
-binp = sys.argv[1] if len(sys.argv) > 1 else "./minidb"
+binp = OPT.bin
 out = subprocess.run([binp, "--json"], input="\n".join(stmts + qs) + "\n", capture_output=True, text=True).stdout.splitlines()[len(stmts):]
 c = sqlite3.connect(":memory:")
 for st in stmts: c.execute(st.rstrip(';'))
@@ -41,3 +45,4 @@ for q, line in zip(qs, out):
         bad += 1
         if bad < 5: print(q[:120], exp, got)
 print(len(qs), "queries", bad, "bad")
+sys.exit(1 if bad else 0)

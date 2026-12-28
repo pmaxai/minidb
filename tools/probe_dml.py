@@ -3,12 +3,16 @@
 (SPEC hard rule 2): a 300-row table with indexes, 150 random statements whose
 WHERE terms use the rowid, indexed columns and ranges (the access paths of
 match_rows), then the whole table. Prints differences and a summary line.
-Usage: tools/probe_dml.py [SEED] [BIN]
+Usage: tools/probe_dml.py [--bin B] [--seed S]
 Known difference: UPDATE ... SET id = id + 1000 WHERE <index range> can hit
 a UNIQUE error midway in SQLite (it updates in index order); minidb succeeds.
 """
 import random, sqlite3, subprocess, json, sys
-random.seed(int(sys.argv[1]) if len(sys.argv) > 1 else 1)
+
+from probe_options import options
+
+OPT = options()
+random.seed(OPT.seed)
 stmts = ["CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER, b TEXT, c REAL);",
          "CREATE INDEX t_a ON t(a);", "CREATE INDEX t_bc ON t(b, c);"]
 vals = []
@@ -33,7 +37,7 @@ for _ in range(150):
     elif k < 0.8: stmts.append(f"UPDATE t SET id = id + 1000 WHERE {cond()};")
     else: stmts.append(f"SELECT count(*), sum(a), group_concat(id) FROM (SELECT id, a FROM t WHERE {cond()} ORDER BY id);")
 stmts.append("SELECT * FROM t ORDER BY id;")
-out = subprocess.run([sys.argv[2] if len(sys.argv) > 2 else "./minidb", "--json"], input="\n".join(stmts), capture_output=True, text=True).stdout.strip().split("\n")
+out = subprocess.run([OPT.bin, "--json"], input="\n".join(stmts), capture_output=True, text=True).stdout.strip().split("\n")
 db = sqlite3.connect(":memory:")
 bad = 0
 for st, line in zip(stmts, out):
@@ -48,3 +52,4 @@ for st, line in zip(stmts, out):
     except sqlite3.Error as e:
         if m.get("ok"): bad += 1; print("SQLITE ERR", st, e, m)
 print("statements", len(stmts), "outputs", len(out), "bad", bad)
+sys.exit(1 if bad else 0)

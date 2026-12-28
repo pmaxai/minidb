@@ -1,0 +1,22 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["EXISTS (SELECT json('x'))", "EXISTS (SELECT json(w) FROM r)", "EXISTS (SELECT json(w) FROM r LIMIT 1 OFFSET 2)", "EXISTS (SELECT json(w) FROM r LIMIT 1 OFFSET 4)"], "rows": [[1, 1, 1, 0]]}
+{"ok": true, "columns": ["id", "EXISTS (SELECT json(r.w || 'x') FROM r q WHERE q.v = r.v AND q.id <> r.id)"], "rows": [[1, 0], [2, 1], [3, 0], [4, 1]]}
+{"ok": true, "columns": ["id", "EXISTS (SELECT json(q.w || 'x') FROM r q WHERE q.v > r.v)"], "rows": [[1, 1], [2, 1], [3, 0], [4, 1]]}
+{"ok": true, "columns": ["id", "EXISTS (SELECT json(q.w || 'x') AS j FROM r q WHERE q.v > r.v ORDER BY j)"], "rows": [[1, 1], [2, 1], [3, 0], [4, 1]]}
+{"ok": true, "columns": ["id", "EXISTS (SELECT count(*) FROM r q WHERE q.v > r.v)"], "rows": [[1, 1], [2, 1], [3, 1], [4, 1]]}
+{"ok": true, "columns": ["id", "EXISTS (SELECT count(*) AS n FROM r q WHERE q.v >= r.v GROUP BY q.v HAVING n > 1)"], "rows": [[1, 1], [2, 1], [3, 0], [4, 1]]}
+{"ok": true, "columns": ["id", "EXISTS (SELECT q.v AS n FROM r q WHERE q.v >= r.v GROUP BY n HAVING count(*) > 1)"], "rows": [[1, 1], [2, 1], [3, 0], [4, 1]]}
+{"ok": true, "columns": ["id", "EXISTS (SELECT DISTINCT q.v FROM r q WHERE q.v >= r.v LIMIT 1 OFFSET 1)"], "rows": [[1, 1], [2, 1], [3, 0], [4, 1]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[3]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 14, "column": 23, "hint": "columns of r: id, v, w"}}
+{"ok": false, "error": {"code": "wrong_argument_count", "message": "wrong number of arguments to function abs()", "line": 15, "column": 23, "hint": "abs() takes 1 argument"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 16, "column": 31, "hint": "check the column name and the tables in FROM"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 9000}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 699}
+{"ok": true, "columns": ["EXISTS (SELECT id FROM lt WHERE EXISTS (SELECT 1 FROM lu WHERE lu.id = lt.a AND lu.a > 98) ORDER BY id)"], "rows": [[1]]}
+{"ok": true, "columns": ["EXISTS (SELECT id FROM lt WHERE (SELECT lu.a FROM lu WHERE lu.id = lt.a) > 99 ORDER BY id)"], "rows": [[0]]}
+{"ok": true, "columns": ["1"], "rows": [[1]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 25, "column": 31, "hint": "columns of lt: id, a"}}

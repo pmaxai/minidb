@@ -5,15 +5,19 @@ so ties come last rowid first; minidb's backward scans (Scan.reverse) must
 give the same rows, with and without LIMIT/OFFSET and WHERE terms that
 use an index, a range or the rowid. Queries whose order SQLite leaves to
 its sorter (no usable index) are compared too.
-Usage: tools/probe_desc.py [SEED] [BIN]"""
+Usage: tools/probe_desc.py [--bin B] [--seed S]"""
 import json
 import random
 import sqlite3
 import subprocess
 import sys
 
-random.seed(int(sys.argv[1]) if len(sys.argv) > 1 else 1)
-binary = sys.argv[2] if len(sys.argv) > 2 else "./minidb"
+from probe_options import options
+
+OPT = options()
+
+random.seed(OPT.seed)
+binary = OPT.bin
 stmts = ["CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER, b TEXT, c REAL);",
          "CREATE TABLE u (a INTEGER, b TEXT);"]
 vals = []
@@ -57,3 +61,4 @@ for st, line in zip(stmts, out):
             bad += 1
             print("SQLITE ERR", st, e, m)
 print("queries", len(stmts), "outputs", len(out), "bad", bad)
+sys.exit(1 if bad else 0)

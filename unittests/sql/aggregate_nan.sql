@@ -1,0 +1,14 @@
+CREATE TABLE t (id INTEGER PRIMARY KEY, x REAL, g INT);
+INSERT INTO t VALUES (1, 9e999, 1), (2, -9e999, 1), (3, 5, 2), (4, 1e300, 3), (5, 1e308, 3), (6, 1e308, 3), (7, 9e999, 4), (8, 1, 4);
+SELECT typeof(avg(x)), typeof(sum(x)), typeof(total(x)), avg(x) IS NULL, sum(x) IS NULL FROM t;
+SELECT g, typeof(avg(x)), typeof(sum(x)), typeof(total(x)), coalesce(avg(x), 'n'), coalesce(sum(x), 'n'), coalesce(total(x), 'n') FROM t GROUP BY g;
+SELECT id, typeof(avg(x) OVER w), typeof(sum(x) OVER w), typeof(total(x) OVER w), avg(x) OVER w IS NULL FROM t WINDOW w AS (ORDER BY id);
+SELECT id, typeof(avg(x) OVER w), typeof(sum(x) OVER w), typeof(total(x) OVER w), avg(x) OVER w IS NULL FROM t WINDOW w AS (ORDER BY id ROWS 1 PRECEDING);
+SELECT id, typeof(avg(x) OVER w), typeof(sum(x) OVER w) FROM t WINDOW w AS (PARTITION BY g ORDER BY id ROWS 1 PRECEDING);
+SELECT typeof(avg(x * 0)), typeof(sum(x - x)), typeof(avg(x * x - x * x)) FROM t;
+SELECT typeof(9e999 - 9e999), typeof(9e999 * 0), typeof(sqrt(-1)), typeof(ln(-1)), typeof(acos(2)), typeof(pow(-1, 0.5)), typeof(mod(1, 0.0)), typeof(9e999 % 2), typeof(9e999 / 9e999), typeof(log(-1, 2)), typeof(log(0)), typeof(atanh(1)), typeof(acosh(0)), typeof(exp(1000)), typeof(round(9e999, 2)), typeof(abs(-9e999)), typeof(CAST('nan' AS REAL)), typeof(CAST('inf' AS REAL));
+SELECT typeof(max(x - x)), typeof(min(x * 0)), count(x - x), group_concat(coalesce(x - x, 'n')) FROM t;
+SELECT count(DISTINCT avgx) FROM (SELECT avg(x) AS avgx FROM t GROUP BY g);
+SELECT (SELECT typeof(avg(y.x)) FROM t y WHERE y.g = t.g) FROM t;
+CREATE TABLE u AS SELECT g, avg(x) AS a, sum(x) AS s FROM t GROUP BY g;
+SELECT g, typeof(a), typeof(s) FROM u;

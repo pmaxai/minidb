@@ -46,6 +46,8 @@ typedef struct Value {
 static inline Value v_null(void) { Value v = {0}; return v; }
 static inline Value v_int(int64_t i) { Value v = {.type = VT_INT}; v.u.i = i; return v; }
 static inline Value v_real(double r) { Value v = {.type = VT_REAL}; v.u.r = r; return v; }
+/* A number that was worked out: NaN is NULL (sqlite3_result_double). */
+static inline Value v_result(double r) { return r != r ? (Value){.type = VT_NULL} : v_real(r); }
 static inline Value v_text(const char *s, uint32_t n) {
     Value v = {.type = VT_TEXT, .n = n}; v.u.s = s; return v;
 }

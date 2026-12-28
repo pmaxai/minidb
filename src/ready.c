@@ -1,6 +1,9 @@
 /* From a parsed query to one that can run (ReadySelect): * written out,
  * names bound, the kind of query it is. Its first run does this; those
  * after it find it done (select.c run_again). */
+#include "fold_int.h"
+#include "functions.h"
+#include "astwalk.h"
 #include "select_int.h"
 
 #include <string.h>
@@ -24,10 +27,31 @@ bool term_number(const Expr *e, int64_t *n) {
     return true;
 }
 
+/* May it be worked out twice in a row? */
+static bool once_more(const Expr *e) {
+    if (!e) return true;
+    if (e->kind == EX_FUNC && (!e->fdef || e->fdef->nondet || strcmp(e->fdef->name, "embed") == 0)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!once_more(e->args[i])) return false;
+    }
+    return once_more(e->a) && once_more(e->b) && once_more(e->c);
+}
+
+/* ORDER BY 2 COLLATE NOCASE, or name COLLATE NOCASE: *core, the number or the
+ * name, becomes result x itself (which way to the rows' order there is depends
+ * on the collation; ready_kind's callers look at a result as it is). */
+static bool under_collation(Expr *core, const Expr *x, const EvalCtx *ctx) {
+    Expr *own = once_more(x) ? bind_result_again(x, ctx) : NULL;
+    if (!own) return false;
+    *core = *own;
+    fold_no_number(core);
+    return true;
+}
+
 /* ORDER BY terms that are a column number or a result alias refer to a
  * result column (index >= 0); others are evaluated on the source row. */
 static bool resolve_order(const Select *s, const BindScope *base, const ResultCol *rcs, int ncols,
-                          int *ref, DbError *err) {
+                          int *ref, const EvalCtx *rows, DbError *err) {
     for (int i = 0; i < s->norder; i++) {
         Expr *e = s->order[i].e;
         Expr *core = e; /* a column number or alias may carry a COLLATE (SQLite skips it to find them) */
@@ -40,7 +64,7 @@ static bool resolve_order(const Select *s, const BindScope *base, const ResultCo
                                 "%d%s ORDER BY term out of range - should be between 1 and %d", i + 1, nth(i), ncols);
             }
             ref[i] = (int)num - 1;
-        } else if (core->kind == EX_COLUMN && !core->table) {
+        } else if (core->kind == EX_COLUMN && !core->table && !core->star) {
             for (int c = 0; c < ncols; c++) {
                 const char *al = rcs[c].alias;
                 if (al && ascii_casecmp_n(al, strlen(al), core->name, strlen(core->name)) == 0) {
@@ -49,6 +73,7 @@ static bool resolve_order(const Select *s, const BindScope *base, const ResultCo
                 }
             }
         }
+        if (ref[i] >= 0 && e != core && rows && e->coll != expr_collation(rcs[ref[i]].e) && under_collation(core, rcs[ref[i]].e, rows)) ref[i] = -1;
         if (ref[i] >= 0) { /* sorted under the COLLATE, else the result expression's collation */
             if (e == core) e->coll = expr_collation(rcs[ref[i]].e);
             continue;
@@ -273,6 +298,8 @@ bool ready_bind(Select *s, EvalCtx *ctx, ReadySelect *r) {
     for (int i = 0; i < r->ncols; i++) {
         if (!bind_scoped(r->rcs[i].e, &base, err)) return false;
     }
+    s->shown = r->rcs;
+    s->nshown = r->ncols;
     const BindScope where_scope = {sl, r->rcs, r->ncols, ctx->parent, s};
     const bool again = s->costly_last;
     if (!again) s->where = costly_last(a, s->where);
@@ -324,6 +351,19 @@ static void drop_fixed(Select *s, const ReadySelect *r) {
     s->norder = n;
 }
 
+bool ready_no_values(const Select *s, EvalCtx *ctx, ReadySelect *r) {
+    if (s->distinct || r->wins.len || r->grouped) return true; /* (GROUP BY and HAVING may name a result) */
+    Expr *one = arena_alloc(ctx->arena, sizeof *one);
+    *one = (Expr){.kind = EX_LITERAL, .lit = v_int(1), .konst = true};
+    for (int i = 0; i < r->ncols; i++) {
+        if (expr_has_subquery(r->rcs[i].e) && !check_unrun(ctx, r->rcs[i].e)) return false; /* (is there what it names?) */
+        r->rcs[i].e = one;
+    }
+    r->ref = NULL;
+    r->embeds = false;
+    return true;
+}
+
 /* Is it an aggregate query, which window functions has it, and which
  * result columns do its ORDER BY terms name? */
 bool ready_kind(Select *s, EvalCtx *ctx, ReadySelect *r) {
@@ -356,7 +396,7 @@ bool ready_kind(Select *s, EvalCtx *ctx, ReadySelect *r) {
     if (!r->wins.len && !r->grouped && !s->norder && !s->distinct) return true;
     r->ref = arena_alloc(ctx->arena, sizeof(int) * (size_t)(s->norder + 1));
     const BindScope base = {r->sl, NULL, 0, ctx->parent, s};
-    const bool ok = resolve_order(s, &base, r->rcs, r->ncols, r->ref, ctx->err);
+    const bool ok = resolve_order(s, &base, r->rcs, r->ncols, r->ref, r->grouped || r->wins.len || s->distinct ? NULL : ctx, ctx->err);
     if (ok) {
         r->pins = may_pin(s, r->sl, r->rcs, r->ncols); /* (the functions in ORDER BY are known now) */
         drop_repeated(s, r);

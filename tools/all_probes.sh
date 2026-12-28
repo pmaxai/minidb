@@ -14,9 +14,9 @@ mkdir -p "$out"
 one() {
     n=$(basename "$1" .py)
     case $n in probe_crash*|probe_disk_full|probe_vec_huge|probe_procs|probe_server*|probe_txn_big|probe_commit_groups|probe_embed*|probe_slow|probe_cold_kept|probe_first_use) exit 0;; esac
-    grep -q -- "--seed" "$1" || exit 0
+    grep -qE -- "--seed|probe_options" "$1" || exit 0
     args=(--seed "$2")
-    grep -q -- "--bin" "$1" && args+=(--bin "$3")
+    grep -qE -- "--bin|probe_options" "$1" && args+=(--bin "$3")
     if timeout 600 python3 "$1" "${args[@]}" > "$4/$n" 2>&1; then
         echo "ok   $n: $(tail -n 1 "$4/$n" | cut -c1-120)" > "$4/$n.ok"
     else

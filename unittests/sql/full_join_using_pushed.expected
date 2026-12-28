@@ -1,0 +1,13 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["id", "x", "q", "x:1", "p"], "rows": [[2, null, null, 3, "a1"]]}
+{"ok": true, "columns": ["id", "x", "q", "x:1", "p"], "rows": [[2, null, null, 3, "a1"]]}
+{"ok": true, "columns": ["id", "x", "q", "x:1", "p"], "rows": [[4, 4, "b2", null, null]]}
+{"ok": true, "columns": ["id", "x", "q", "x:1", "p"], "rows": [[3, 3, "b1", 4, "a2"]]}
+{"ok": true, "columns": ["id", "x", "q", "x:1", "p"], "rows": [[2, null, null, 3, "a1"]]}
+{"ok": true, "columns": ["id", "p", "q"], "rows": [[2, "a1", null]]}
+{"ok": true, "columns": ["id", "x", "q", "p"], "rows": [[3, 3, "b1", null], [2, 3, null, "a1"]]}
+{"ok": true, "columns": ["id", "x", "q", "p"], "rows": [[null, null, null, "a1"]]}
+{"ok": true, "columns": ["i", "x", "q", "y", "p"], "rows": [[2, null, null, 3, "a1"]]}

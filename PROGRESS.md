@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-28 06:33 UTC
+Updated: 2026-12-28 11:17 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (06:33 UTC 28 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (11:17 UTC 28 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,7 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions (it knows partial ones of columns).
 
 ## Done (latest 10, newest first)
+- 11:17 UTC (28 Dec) fix: `SELECT *` over a view or subquery with a join and a correlated subquery among its columns gave NULL or 0 for that column from 512 rows on (since 25 Dec); a condition below `FULL JOIN … USING`, or one with a column of the query around, got lost before a LIMIT (since 27 Dec); LIKE and `COLLATE BINARY` conditions went below GROUP BY, PARTITION BY and DISTINCT of values that are equal but differ (4 and 4.0, 'a' and 'A'); conditions on renamed or computed columns of a UNION ALL view compare as each arm's own column; collations of view columns, window results and `ORDER BY 2 COLLATE …`; NaN of sum() and avg() is NULL; a recursion in a subquery ends when its reader has enough (next business day per row). Found by the new `tools/wrap_all.sh`, which asks each query of every probe again inside others (CTEs, views, correlated subqueries, 640,000 questions). speed: conditions of any kind go down through views on views and into UNION ALL arms (one customer of a view on a window over 400,000 orders 29 → 0.03 ms, a UNION ALL view joined 125 → 0.04, `cust < 100 OR cust = 500` on such a view 43 → 0.25), results that nobody reads are not worked out (`count(*)` of a view with formatted columns and a lookup 42 → 8.6 ms; unread.c), nor those of EXISTS. Rows of joins and of tables made in subqueries come in SQLite's order (`tools/probe_sub_order.py`: 87 of 2,400 differed, now 1 of 3,000).
 - 06:33 UTC (28 Dec) reflection 54 (below); full benchmarks alternately with 27 Dec, in both orders: nothing slower; README and results.csv updated.
 - 06:16 UTC (28 Dec) fix: `ORDER BY d DESC LIMIT` over a partial index gave the rows upwards after a query that had made an index of our own on d (small tables, since 27 Dec; every probe with a new seed found it); moving sums add only rows that a frame has, and old ones go before new ones come (`1 FOLLOWING AND 1 FOLLOWING`: no overflow, integers stay integers, as SQLite 3.55). speed: a short text is one job for the threads of the text model: one `embed()` 5% sooner, 1.5 → 1.1 ms where four processes share two cores.
 - 05:08 UTC (28 Dec) speed: searches with joins in a fresh process: the best hits of a keyword search come from its postings in the file also before a join, and the nearest rows of a table are looked for with what its partners' conditions say of it (coldsets.c): 96,000 × 64, best 10 of 26,000 hits with their texts 56 → 1.4 ms, nearest 10 of one tenant's documents 95 → 2.9, nearest 10 among 13,700 hits 49 → 5.2. Fixed there, found by the new `tools/probe_cold_search.py`: too few rows (since long) and a crash (since 01:45) of `ORDER BY min(distance)` on tables still in the file.
@@ -31,7 +32,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions (it k
 - 01:45 UTC (28 Dec) speed: the best chunk of each document (`GROUP BY … ORDER BY min(distance) LIMIT`) stays a nearest-rows search although some rows have no vector (2.7 → 0.22 ms, joined 10.9 → 0.20), the first row of each partition by column copies (11 → 4.5 ms), windows over joins with parent tables (14 → 3.5), scores per document by subqueries (24 → 6). Fixed, found by new seeds: `+name` in the first core of a UNION ALL lost its collation; `ORDER BY b LIMIT 5` hid an error (malformed JSON, vectors of other sizes) in rows it never looked at. New `tools/probe_vec_groups.py`.
 - 00:39 UTC (28 Dec) cosine bounds by angles, not distances: exact and approximate searches near their rows read fewer lists (per search: top 1 26.6 → 12.7 µs, exact top 5 38 → 25); nearest rows among `x IN (SELECT …)`: a constant set is listed once per statement, a long one not looked up, no second test of rows found (per outer row 1.16 → 0.15 ms, 0.35 → 0.08; once 1.2 → 0.6)
 - 23:22 UTC (27 Dec) joins of chunks with their documents as a search or a score on the chunks alone, also per outer row (starjoin.c `star_near`: time-decay score 16 → 2.3 ms, `d.tenant IN (…)` per row 0.6 → 0.2 ms); the loops' costs ask the vector index what a distance cap reads and count all equalities (joinown.c; 600 random statements 6.9 → 4.1 s); a kept plan is made again after 16 runs; distance caps before long `IN (SELECT …)` lists (8.7 → 1.9 ms)
-- 19:27 UTC (27 Dec) an index on a filter's column no longer slows searches down: a range that keeps many rows goes by the vectors' lists, the condition tested on copies of its columns (960,000 rows, `day >= x`: 30-140 -> 0.25-0.6 ms; `count(*)` under a distance 10 -> 0.25); distances as values are worked out for whole blocks on all cores (`avg(distance)` 9 -> 2.4 ms, `ORDER BY 0.7 * d1 + 0.3 * d2` 12 -> 3.1, `(1 - d) * exp(-age)` 11.6 -> 1.7); EXISTS under a distance tries some rows first (15 -> 3 ms), as a list in joins 251 -> 1.6; MATCH tested row by row marks its rows. Fixed: a crash where statements side by side work with more than 8 expressions of a table (its copy was put out meanwhile), `WHERE CAST(x AS TEXT)`, which of equal rows come (small LIMITs, partial indexes, lookups per row: 0.8 -> 0.1% unlike SQLite). New: tools/random_search.py, probe_tie_rows, probe_vec_ranges, probe_vec_values
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's
@@ -68,7 +68,7 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions (it k
   follows real SQLite since 2026-12-19, digit for digit since 2026-12-24.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-28 07:45 UTC, reflection 54 (same run, 10 commits since the last).
+2026-12-28 06:30 UTC, reflection 54 (same run, 10 commits since the last).
 - Deep checks: full checking run 6388/6388; fuzzer 10 min (11,796 scripts, 0 problems); every method, small_limits.sh,
   arm64.sh clean; every probe with five new seeds, twice on a build with small thresholds.
 - Gains: hybrid scores and searches over joins as queries on one table (9.4 -> 1.7 ms, 16 -> 2.3), best chunk per

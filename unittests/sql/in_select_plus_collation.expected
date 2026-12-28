@@ -1,0 +1,14 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 60}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6000}
+{"ok": true, "columns": ["count(*)", "sum(x.id)"], "rows": [[2010, 6032010]]}
+{"ok": true, "columns": ["count(*)", "sum(x.id)"], "rows": [[2010, 6032010]]}
+{"ok": true, "columns": ["count(*)", "sum(x.id)"], "rows": [[1943, 5832953]]}
+{"ok": true, "columns": ["count(*)", "sum(x.id)"], "rows": [[0, null]]}
+{"ok": true, "columns": ["count(*)", "sum(x.id)"], "rows": [[1340, 4022010]]}
+{"ok": true, "columns": ["count(*)", "sum(x.id)"], "rows": [[2010, 6032010]]}
+{"ok": true, "columns": ["count(*)", "sum(x.id)"], "rows": [[2010, 6032010]]}
+{"ok": true, "columns": ["count(*)", "sum(x.id)"], "rows": [[0, null]]}
+{"ok": true, "columns": ["count(*)", "sum(x.id)"], "rows": [[3990, 11970990]]}
+{"ok": true, "columns": ["count(*)", "sum(x.id)"], "rows": [[1340, 4022010]]}

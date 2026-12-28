@@ -220,10 +220,10 @@ static bool alike(const Union *u, int at) {
     for (const Select *c = u->head; c; c = c->next) {
         const char *name;
         const Expr *x = push_core_column(u->f->db, u->f->a, c, at, &name);
-        const Column *k = push_stored_column(u->f->db, u->f->a, c, x);
+        const Column *k = push_stored_column(u->f->db, c, x);
         if (!c->nfrom || !x) return false;
         if (!k && (x->kind == EX_COLUMN || x->kind == EX_COLLATE || x->kind == EX_CAST || x->kind == EX_SUBQUERY)) return false;
-        if (!k && push_collation(u->f->db, u->f->a, c, x)) return false; /* (+name) */
+        if (!k && push_collation(u->f->db, c, x)) return false; /* (+name) */
         const int is = k ? k->no_aff ? -1 : (int)k->aff : -1, by = k ? k->coll : 0;
         if (aff != -2 && (is != aff || by != coll)) return false;
         aff = is;
@@ -238,9 +238,9 @@ static bool all_cores(const Union *u, int at, bool whole) {
     for (const Select *c = u->head; c; c = c->next) {
         const char *name;
         const Expr *x = push_core_column(u->f->db, u->f->a, c, at, &name);
-        if (!x || push_collation(u->f->db, u->f->a, c, x)) return false;
+        if (!x || push_collation(u->f->db, c, x)) return false;
         if (whole) {
-            const Column *k = push_stored_column(u->f->db, u->f->a, c, x);
+            const Column *k = push_stored_column(u->f->db, c, x);
             if (!k || k->no_aff || k->aff != AFF_INTEGER) return false;
         }
     }

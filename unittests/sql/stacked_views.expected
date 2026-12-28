@@ -1,0 +1,31 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 300}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6000}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "name", "region", "n", "total"], "rows": [[5, "c5", "r5", 20, 57.5]]}
+{"ok": true, "columns": ["id", "name", "region", "n", "total"], "rows": [[77, "c77", "r17", 20, 352.5]]}
+{"ok": true, "columns": ["id", "name", "region", "n", "total"], "rows": [[5, "c5", "r5", 20, 57.5], [6, "c6", "r6", 20, 157.5], [7, "c7", "r7", 20, 257.5]]}
+{"ok": true, "columns": ["id", "name", "region", "n", "total"], "rows": [[147, "c147", "r7", 20, 447.5], [127, "c127", "r7", 20, 417.5], [107, "c107", "r7", 20, 392.5], [87, "c87", "r7", 20, 367.5], [167, "c167", "r7", 20, 347.5]]}
+{"ok": true, "columns": ["name", "day", "x", "id", "oid"], "rows": [["c9", "2026-12-23", 21.5, 9, 1086]]}
+{"ok": true, "columns": ["name", "day", "x", "id", "oid"], "rows": [["c9", "2026-12-23", 21.5, 9, 1086]]}
+{"ok": true, "columns": ["id", "customer_id", "x", "day", "rn"], "rows": [[1086, 9, 21.5, "2026-12-23", 1]]}
+{"ok": true, "columns": ["count(*)", "max(id)", "min(day)"], "rows": [[21, 5902, "2026-01-01"]]}
+{"ok": true, "columns": ["kind", "count(*)"], "rows": [["customer", 3], ["order", 60]]}
+{"ok": true, "columns": ["name", "id", "customer_id", "day", "kind"], "rows": [["c10", 10, 10, "2026-01-01", "customer"]]}
+{"ok": true, "columns": ["id", "name", "region", "n", "total"], "rows": [[5, "c5", "r5", 20, 57.5]]}
+{"ok": true, "columns": ["count(*)", "sum(total)"], "rows": [[99, 24389.25]]}
+{"ok": true, "columns": ["id", "name", "region", "n", "total", "customer_id"], "rows": []}
+{"ok": true, "columns": ["id", "k", "m"], "rows": [[7, 7, 20]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "n"], "rows": [[5, 1]]}
+{"ok": true, "columns": ["id", "n"], "rows": [[5, 1]]}
+{"ok": true, "columns": ["id", "(SELECT y.id FROM (SELECT id, customer_id AS p, lower(day) AS q FROM orders UNION ALL SELECT id, id, name FROM customers) y WHERE +x.id = y.p ORDER BY y.id DESC LIMIT 1)"], "rows": [[1, 5940], [2, 5860], [3, 5780], [4, 5700]]}
+{"ok": true, "columns": ["id", "(SELECT oid FROM cl WHERE cl.id = customers.id)"], "rows": [[1, 4736], [9, 1086]]}

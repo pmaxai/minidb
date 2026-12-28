@@ -616,12 +616,12 @@ bool agg_final(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value
     case AGG_SUM:
         if (!st->count) *out = v_null();
         else if (st->approx && st->overflow) return db_error(ctx->err, "internal_error", ERR_AT_STATEMENT, "integer overflow");
-        else if (st->approx) *out = v_real(sum_value(st));
+        else if (st->approx) *out = v_result(sum_value(st));
         else *out = v_int(st->isum);
         return true;
-    case AGG_TOTAL: *out = v_real(sum_value(st)); return true;
+    case AGG_TOTAL: *out = v_result(sum_value(st)); return true;
     case AGG_AVG:
-        *out = st->count ? v_real(sum_value(st) / (double)st->count) : v_null();
+        *out = st->count ? v_result(sum_value(st) / (double)st->count) : v_null();
         return true;
     case AGG_MIN:
     case AGG_MAX: *out = st->count ? st->best : v_null(); return true;

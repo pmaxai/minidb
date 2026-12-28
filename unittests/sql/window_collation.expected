@@ -1,0 +1,27 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["id", "m"], "rows": [[1, "B"], [2, "B"], [3, "B"], [4, "B"]]}
+{"ok": true, "columns": ["id", "m"], "rows": [[1, "B"], [2, "B"], [3, "B"], [4, "B"]]}
+{"ok": true, "columns": ["p", "m"], "rows": [[1, "B"], [2, "b"]]}
+{"ok": true, "columns": ["p", "m"], "rows": []}
+{"ok": true, "columns": ["p", "m"], "rows": [[1, "x "]]}
+{"ok": true, "columns": ["p", "m"], "rows": [[1, "x "]]}
+{"ok": true, "columns": ["p", "m"], "rows": [[1, "B"], [2, "b"]]}
+{"ok": true, "columns": ["p", "m"], "rows": [[1, "B"], [2, "b"]]}
+{"ok": true, "columns": ["id", "m"], "rows": [[1, "a"], [2, "a"], [3, "a"], [4, "a"]]}
+{"ok": true, "columns": ["id", "m"], "rows": [[2, "a"], [4, "A"]]}
+{"ok": true, "columns": ["id", "m"], "rows": []}
+{"ok": true, "columns": ["max(s COLLATE NOCASE) OVER (PARTITION BY p)"], "rows": [["B"]]}
+{"ok": true, "columns": ["lag(s COLLATE NOCASE) OVER (ORDER BY id)"], "rows": [[null], ["a"], ["B"]]}
+{"ok": true, "columns": ["id", "(SELECT nth_value(y.id, t.p) OVER (ORDER BY y.id DESC) FROM t y LIMIT 1 OFFSET 2)"], "rows": [[1, 4], [2, 4], [3, 3], [4, 3]]}
+{"ok": true, "columns": ["id", "(SELECT group_concat(v) FROM (SELECT nth_value(y.id, t.p) OVER (ORDER BY y.id DESC) AS v FROM t y))"], "rows": [[1, "4,4,4,4"], [2, "4,4,4,4"], [3, "3,3,3"], [4, "3,3,3"]]}
+{"ok": true, "columns": ["id", "(SELECT group_concat(v) FROM (SELECT ntile(t.p) OVER (ORDER BY y.id DESC) AS v FROM t y))"], "rows": [[1, "1,1,1,1"], [2, "1,1,1,1"], [3, "1,1,2,2"], [4, "1,1,2,2"]]}
+{"ok": true, "columns": ["id", "(SELECT group_concat(v) FROM (SELECT lag(y.id, t.p, -1) OVER (ORDER BY y.id DESC) AS v FROM t y))"], "rows": [[1, "-1,4,3,2"], [2, "-1,4,3,2"], [3, "-1,-1,4,3"], [4, "-1,-1,4,3"]]}
+{"ok": true, "columns": ["nth_value(id, p) OVER (ORDER BY id)"], "rows": [[1], [1], [2], [2]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "second argument to nth_value must be a positive integer", "line": 21, "column": 8, "hint": "nth_value(x, n) reads the n-th row of the frame; n must be 1 or more"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "second argument to nth_value must be a positive integer", "line": 22, "column": 8, "hint": "nth_value(x, n) reads the n-th row of the frame; n must be 1 or more"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "second argument to nth_value must be a positive integer", "line": 23, "column": 8, "hint": "nth_value(x, n) reads the n-th row of the frame; n must be 1 or more"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "second argument to nth_value must be a positive integer", "line": 24, "column": 8, "hint": "nth_value(x, n) reads the n-th row of the frame; n must be 1 or more"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "second argument to nth_value must be a positive integer", "line": 25, "column": 8, "hint": "nth_value(x, n) reads the n-th row of the frame; n must be 1 or more"}}
+{"ok": true, "columns": ["nth_value(id, 0) OVER (ORDER BY id)"], "rows": []}
+{"ok": true, "columns": ["nth_value(id, 1) OVER (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 1 FOLLOWING)"], "rows": [[2], [3], [4], [null]]}

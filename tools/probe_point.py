@@ -5,16 +5,20 @@ one B-tree descent before any table is read) must print exactly what the
 same query prints after a full load. Random tables (INTEGER PRIMARY KEY or
 rowid, long texts in overflow pages, NULLs, vectors, an fts5 table, a
 branch), random point queries with extra WHERE terms, aliases, errors.
-Usage: tools/probe_point.py [N] [BIN] [SEED]"""
+Usage: tools/probe_point.py [--bin B] [--seed S] [--rounds N]"""
 import os
 import random
 import subprocess
 import sys
 import tempfile
 
-N = int(sys.argv[1]) if len(sys.argv) > 1 else 200
-BIN = sys.argv[2] if len(sys.argv) > 2 else "./minidb"
-random.seed(int(sys.argv[3]) if len(sys.argv) > 3 else 1)
+from probe_options import options
+
+OPT = options(200)
+
+N = OPT.rounds
+BIN = OPT.bin
+random.seed(OPT.seed)
 work = tempfile.mkdtemp(prefix="probe_point_")
 db = os.path.join(work, "p.db")
 setup = ["CREATE TABLE a (id INTEGER PRIMARY KEY, s TEXT, r REAL, v VECTOR(3));",

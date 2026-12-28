@@ -131,7 +131,8 @@ struct Expr {
     bool bound;            /* EX_LITERAL: a parameter's value (not a column number either) */
     bool json_own;         /* EX_FUNC that makes JSON: what reads its value knows that, or nothing else in the statement could tell JSON from a text (parser) */
     bool json_arg;         /* EX_COLUMN, a window function: its value goes into a function that takes a JSON text for JSON (parser) */
-    bool of_row;           /* EX_LITERAL for a trigger's NEW.column or OLD.column: it has the column's collation (coll) */
+    bool of_row;           /* EX_LITERAL for a trigger's NEW.column or OLD.column, EX_LOOKUP for a column of a join: it has the column's collation (coll) */
+    bool as_col;           /* not an EX_COLUMN: stands for a column of a view or subquery; compared, it brings a collation as columns do (EX_COLLATE's coll, else BINARY), not as COLLATE does (fold_as_column) */
     bool of_rowid;         /* … NEW.rowid: with a rowid's INTEGER affinity (the other columns have none, as in SQLite) */
     bool clock;            /* EX_FUNC: CURRENT_DATE, _TIME, _TIMESTAMP (not date() …) */
     unsigned char pure;    /* EX_FUNC in a text that must always say the same (PureUse): 'now' is an error */
@@ -305,6 +306,8 @@ typedef struct Select {
     uint32_t off;          /* a core: source offset of its SELECT or VALUES */
     ResultCol *cols;
     int ncols;
+    const ResultCol *shown; /* while it runs: these, with every * written out, bound (NULL: not yet; ready.c); a view's columns may have subqueries */
+    int nshown;
     bool distinct;
     OrderTerm *order;
     int norder;
@@ -353,6 +356,7 @@ typedef struct Select {
     bool outer_aggs;       /* its subqueries hold aggregates of this query (aggouter.c) … */
     signed char sub_aggs;  /* … or may: 1 (0: not looked yet, -1: no) */
     bool subs;             /* its expressions have subqueries in them (set when they bind) */
+    bool partner;          /* made by push.c: the values that an equality leaves for a column (the same values wherever a copy of it stands) */
     bool pushed;           /* push_into has told it what the query reading it wants: conditions, a LIMIT, and */
     const Expr *rn;        /* only rows whose result rn, a row_number() or rank(), is … */
     int64_t rn_most;       /* … at most this (0: all); */
@@ -366,6 +370,8 @@ typedef struct Select {
     unsigned char *nest_kind; /* … and NEST_* */
     const struct Expr *const *res; /* all result columns as last run (row subqueries), or NULL */
     int nres;
+    short loops_out;       /* 1 + about how often what surrounds it goes round, as SQLite counts (joincost.c; 0: not asked yet) */
+    bool in_line;          /* … it was asked whether its one table's rows are to come in another order (access_in_line) */
     struct JoinPlan *plan; /* the loops over FROM as first planned (joincost.c), or NULL */
     bool ran;              /* run (so bound) at least once in this statement, or
                               checked by a dry run (select.c check_unrun) */
@@ -385,6 +391,9 @@ typedef struct Select {
     bool no_join_groups;   /* joingroups.c: tried, and its states could not be added */
     bool no_star;          /* starjoin.c: it runs for each row of another query, and its loops find few rows soon */
     bool any_order;     /* its rows are a set to whoever runs it */
+    const bool *unread; /* … it reads none of these results, of nunread (unread.h; NULL: not known) */
+    int nunread;
+    bool no_values;     /* … and asks only whether there is one (EXISTS) */
     int64_t xspent, xlong; /* … nanoseconds spent on running it per row before that is decided, but
                               for the longest run (it may have built an index) */
     int64_t xagain;        /* … running it for all at once took too long: not again before that much is spent */

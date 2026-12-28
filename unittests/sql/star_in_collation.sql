@@ -1,0 +1,16 @@
+CREATE TABLE d(id INTEGER PRIMARY KEY, name TEXT COLLATE NOCASE, plain TEXT);
+INSERT INTO d WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<50) SELECT i, 'Na'||(i%9), 'Na'||(i%9) FROM c;
+CREATE TABLE f(id INTEGER PRIMARY KEY, d INT, x INT);
+INSERT INTO f WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<9000) SELECT i, i%53, i%7 FROM c;
+CREATE TABLE s(id INTEGER PRIMARY KEY, a TEXT, b TEXT COLLATE NOCASE);
+INSERT INTO s WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<8) SELECT i, CASE i%2 WHEN 0 THEN 'NA' ELSE 'na' END||i, CASE i%2 WHEN 0 THEN 'NA' ELSE 'na' END||i FROM c;
+SELECT d.name, count(*), sum(f.x) FROM f JOIN d ON d.id=f.d WHERE d.name IN (SELECT a FROM s) GROUP BY d.name ORDER BY 1;
+SELECT d.plain, count(*), sum(f.x) FROM f JOIN d ON d.id=f.d WHERE d.plain IN (SELECT b FROM s) GROUP BY d.plain ORDER BY 1;
+SELECT d.plain, count(*), sum(f.x) FROM f JOIN d ON d.id=f.d WHERE d.plain IN (SELECT b FROM s) GROUP BY d.plain ORDER BY 1;
+SELECT d.name, count(*) FROM f JOIN d ON d.id=f.d WHERE d.name = 'NA4' GROUP BY d.name;
+SELECT d.name, count(*) FROM f JOIN d ON d.id=f.d WHERE d.name IN ('NA4','na5') GROUP BY d.name ORDER BY 1;
+SELECT count(*), sum(f.x) FROM f JOIN d ON d.id=f.d WHERE d.name IN (SELECT a FROM s);
+SELECT count(*), sum(f.x) FROM f JOIN d ON d.id=f.d WHERE d.plain IN (SELECT b FROM s);
+SELECT DISTINCT d.name FROM f JOIN d ON d.id=f.d WHERE d.name IN (SELECT a FROM s) ORDER BY 1;
+SELECT max(f.x) FROM f JOIN d ON d.id=f.d WHERE d.name BETWEEN 'NA2' AND 'NA3x' GROUP BY f.x ORDER BY 1;
+SELECT d.name || 'x' AS k, count(*) FROM f JOIN d ON d.id=f.d GROUP BY k ORDER BY 1 LIMIT 3;

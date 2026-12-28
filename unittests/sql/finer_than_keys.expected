@@ -1,0 +1,60 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "k", "n", "i", "rn", "c"], "rows": [[2, 4, "A", 1, 2, 4], [5, "4", "B", 2, 1, 1], [6, 4, "a ", 1, 4, 4]]}
+{"ok": true, "columns": ["id", "k", "n", "i", "rn", "c"], "rows": [[1, 4.0, "a", 1, 1, 4], [3, 4.0, "A", 2, 3, 4]]}
+{"ok": true, "columns": ["id", "k", "n", "i", "rn", "c"], "rows": [[1, 4.0, "a", 1, 1, 4], [2, 4, "A", 1, 2, 4], [3, 4.0, "A", 2, 3, 4], [6, 4, "a ", 1, 4, 4]]}
+{"ok": true, "columns": ["id", "k", "n", "i", "rn", "c"], "rows": [[1, 4.0, "a", 1, 1, 4], [2, 4, "A", 1, 2, 4], [3, 4.0, "A", 2, 3, 4], [4, 5, "b", 2, 1, 1], [6, 4, "a ", 1, 4, 4]]}
+{"ok": true, "columns": ["k", "c", "m"], "rows": [["4", 1, 5]]}
+{"ok": true, "columns": ["k", "c", "m"], "rows": [[4.0, 4, 1]]}
+{"ok": true, "columns": ["k", "c"], "rows": []}
+{"ok": true, "columns": ["k", "c"], "rows": [[4.0, 5]]}
+{"ok": true, "columns": ["k"], "rows": [["4"]]}
+{"ok": true, "columns": ["k"], "rows": [[4.0]]}
+{"ok": true, "columns": ["k"], "rows": [["4"]]}
+{"ok": true, "columns": ["k"], "rows": [[4.0]]}
+{"ok": true, "columns": ["id", "k", "n", "i", "rn", "c"], "rows": [[1, 4.0, "a", 1, 1, 3], [2, 4, "A", 1, 2, 3], [3, 4.0, "A", 2, 3, 3]]}
+{"ok": true, "columns": ["id", "k", "n", "i", "rn", "c"], "rows": [[1, 4.0, "a", 1, 1, 3]]}
+{"ok": true, "columns": ["id", "k", "n", "i", "rn", "c"], "rows": [[2, 4, "A", 1, 2, 3], [3, 4.0, "A", 2, 3, 3]]}
+{"ok": true, "columns": ["id", "k", "n", "i", "rn", "c"], "rows": [[1, 4.0, "a", 1, 1, 3], [2, 4, "A", 1, 2, 3], [3, 4.0, "A", 2, 3, 3], [4, 5, "b", 2, 1, 2], [5, "4", "B", 2, 2, 2]]}
+{"ok": true, "columns": ["id", "k", "n", "i", "rn", "c"], "rows": [[2, 4, "A", 1, 2, 3], [3, 4.0, "A", 2, 3, 3]]}
+{"ok": true, "columns": ["id", "k", "n", "i", "rn", "c"], "rows": [[2, 4, "A", 1, 2, 3], [3, 4.0, "A", 2, 3, 3], [5, "4", "B", 2, 2, 2]]}
+{"ok": true, "columns": ["id", "k", "n", "i", "rn", "c"], "rows": [[1, 4.0, "a", 1, 1, 3], [6, 4, "a ", 1, 1, 1]]}
+{"ok": true, "columns": ["n", "c", "m"], "rows": []}
+{"ok": true, "columns": ["n", "c", "m"], "rows": [["a", 3, 1]]}
+{"ok": true, "columns": ["n", "c", "m"], "rows": []}
+{"ok": true, "columns": ["n"], "rows": [["a"]]}
+{"ok": true, "columns": ["n"], "rows": []}
+{"ok": true, "columns": ["n"], "rows": []}
+{"ok": true, "columns": ["id", "rn", "id"], "rows": [[2, 2, 2], [2, 2, 3], [3, 3, 2], [3, 3, 3]]}
+{"ok": true, "columns": ["id", "k", "n", "i", "rn", "c"], "rows": [[2, 4, "A", 1, 2, 4], [4, 5, "b", 2, 1, 1], [6, 4, "a ", 1, 4, 4]]}
+{"ok": true, "columns": ["id", "k", "n", "i", "rn", "c"], "rows": [[2, 4, "A", 1, 2, 4], [5, "4", "B", 2, 1, 1], [6, 4, "a ", 1, 4, 4]]}
+{"ok": true, "columns": ["id", "k", "n", "i", "rn", "c"], "rows": [[1, 4.0, "a", 1, 1, 4], [2, 4, "A", 1, 2, 4], [3, 4.0, "A", 2, 3, 4], [6, 4, "a ", 1, 4, 4]]}
+{"ok": true, "columns": ["id", "k", "n", "i", "rn", "c"], "rows": [[2, 4, "A", 1, 2, 4], [5, "4", "B", 2, 1, 1], [6, 4, "a ", 1, 4, 4]]}
+{"ok": true, "columns": ["id", "rn", "id"], "rows": [[1, 1, 2], [1, 1, 3], [2, 2, 2], [2, 2, 3], [3, 3, 2], [3, 3, 3]]}
+{"ok": true, "columns": ["id", "rn", "id"], "rows": [[1, 1, 1], [1, 1, 2], [1, 1, 3], [2, 2, 1], [2, 2, 2], [2, 2, 3], [3, 3, 1], [3, 3, 2], [3, 3, 3]]}
+{"ok": true, "columns": ["id", "rn", "id"], "rows": [[2, 2, 1], [2, 2, 2], [2, 2, 3], [3, 3, 1], [3, 3, 2], [3, 3, 3]]}
+{"ok": true, "columns": ["id", "rn", "id"], "rows": [[1, 1, 2], [1, 1, 6], [2, 2, 2], [2, 2, 6], [3, 3, 2], [3, 3, 6], [5, 1, 5], [6, 4, 2], [6, 4, 6]]}
+{"ok": true, "columns": ["id", "rn", "id"], "rows": [[1, 1, 2], [1, 1, 6], [2, 2, 2], [2, 2, 6], [3, 3, 2], [3, 3, 6], [6, 4, 2], [6, 4, 6]]}
+{"ok": true, "columns": ["id", "rn", "id"], "rows": [[null, null, 4], [2, 2, 1], [2, 2, 2], [2, 2, 3], [2, 2, 6], [5, 1, 5], [6, 4, 1], [6, 4, 2], [6, 4, 3], [6, 4, 6]]}
+{"ok": true, "columns": ["k", "count(*)"], "rows": [["4", 1]]}
+{"ok": true, "columns": ["k", "count(*)"], "rows": [[4.0, 4]]}
+{"ok": true, "columns": ["n", "count(*)"], "rows": []}
+{"ok": true, "columns": ["n", "count(*)"], "rows": [["a", 3]]}
+{"ok": true, "columns": ["n", "count(*)"], "rows": [["a", 3]]}
+{"ok": true, "columns": ["n", "count(*)"], "rows": [["a", 3], ["a ", 1]]}
+{"ok": true, "columns": ["k", "count(*)"], "rows": [[5, 1]]}
+{"ok": true, "columns": ["k", "count(*)"], "rows": [[4.0, 4]]}
+{"ok": true, "columns": ["n", "count(*)"], "rows": [["a", 3], ["b", 2]]}
+{"ok": true, "columns": ["n", "count(*)"], "rows": [["a", 3], ["a ", 1], ["b", 2]]}
+{"ok": true, "columns": ["k", "c"], "rows": [[4.0, 4], [5, 1]]}
+{"ok": true, "columns": ["k"], "rows": [[4], ["4"]]}
+{"ok": true, "columns": ["k", "i"], "rows": [["4", 2]]}
+{"ok": true, "columns": ["n"], "rows": []}

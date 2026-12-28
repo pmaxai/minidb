@@ -9,6 +9,7 @@
 #include "model.h"
 #include "pragma.h"
 #include "store.h"
+#include "unread.h"
 
 #include <string.h>
 
@@ -57,7 +58,7 @@ static bool same_text(const char *a, const char *b) { return ascii_casecmp_n(a, 
 
 static Table *cte_table(Db *db, Cte *c, const FromItem *it, EvalCtx *ctx, bool lazy) {
     if (c->working) return c->working;
-    if (c->table && c->table->gen) { /* read again: the rows the first reader has not asked for yet too */
+    if (c->table && c->table->gen && !lazy) { /* read again: the rows the first reader has not asked for yet too */
         bool ok = true;
         while (cte_gen_more(c->table, &ok)) {
         }
@@ -71,14 +72,14 @@ static Table *cte_table(Db *db, Cte *c, const FromItem *it, EvalCtx *ctx, bool l
     }
     c->busy = true;
     Table *t;
+    const bool alone = c->reads == 1 && !c->stored && !cte_is_recursive(c);
+    if (alone) push_into(ctx, it, w, c->cols, c->cols ? c->ncols : 0, c->scope);
+    if (alone) unread_note(ctx, it, w, c->cols, c->cols ? c->ncols : 0, c->scope);
     CtesHidden hidden = ctes_hide(db, c->scope);
     if (cte_is_recursive(c)) {
         t = cte_recursive(db, c, ctx, lazy && !db->dry && !db->plan);
     } else {
-        if (c->reads == 1 && !c->stored) {
-            push_into(ctx, it, w, c->cols, c->cols ? c->ncols : 0);
-            fold_idle_order(ctx->sel, w);
-        }
+        if (alone) fold_idle_order(ctx->sel, w);
         TableSink ts = {.db = db, .cte = c};
         RowSink sink = {.begin = table_sink_begin, .row = table_sink_row, .ud = &ts, .err = ctx->err, .typed = true};
         t = run_select(db, w, &sink, ctx->err, (EvalCtx *)c->outer) ? ts.t : NULL;
@@ -107,12 +108,13 @@ bool has_window(const Expr *e) {
     return false;
 }
 
-/* Whether s reads its only source it once, row by row, and may stop
- * early: one FROM item, LIMIT, no ORDER BY, GROUP BY, HAVING, DISTINCT,
- * aggregates or window functions (a recursive CTE there makes its rows
- * as the scan asks, so the outer LIMIT ends its recursion, as SQLite). */
+/* Whether s reads its only source it row by row, and may stop early: one
+ * FROM item, LIMIT (or only the first row is wanted: a scalar subquery,
+ * EXISTS), no ORDER BY, GROUP BY, HAVING, DISTINCT, aggregates or window
+ * functions (a recursive CTE there makes its rows as the scan asks, so the
+ * outer LIMIT ends its recursion, as SQLite). */
 static bool streams_alone(const Select *s, const FromItem *it) {
-    if (!s || s->nfrom != 1 || &s->from[0] != it || !s->limit || s->compound || s->values || s->distinct ||
+    if (!s || s->nfrom != 1 || &s->from[0] != it || !(s->limit || s->one_row || s->no_values) || s->compound || s->values || s->distinct ||
         s->ngroup || s->having || s->norder) {
         return false;
     }
@@ -120,6 +122,21 @@ static bool streams_alone(const Select *s, const FromItem *it) {
         if (agg_find(s->cols[i].e) || has_window(s->cols[i].e)) return false;
     }
     return true;
+}
+
+/* Notes which columns of t, the rows of s, SQLite does not leave out if
+ * nobody reads them (Column.kept): then also those of ORDER BY. */
+static void note_kept(Table *t, const Select *s) {
+    const bool all = select_needs_all(s);
+    for (int c = 0; c < t->ncols; c++) t->cols[c].kept = all;
+    for (int i = 0; i < s->norder && !all; i++) {
+        const Expr *e = s->order[i].e;
+        int c = -1;
+        if (s->order_ref) c = s->order_ref[i];
+        else if (e->kind == EX_LITERAL && e->lit.type == VT_INT) c = (int)e->lit.u.i - 1;
+        else if (e->kind == EX_COLUMN) c = table_find_column(t, e->name);
+        if (c >= 0 && c < t->ncols) t->cols[c].kept = true;
+    }
 }
 
 bool view_run(Db *db, Select *s, Table **out, DbError *err) {
@@ -131,20 +148,21 @@ bool view_run(Db *db, Select *s, Table **out, DbError *err) {
     ctes_show(db, hidden);
     if (!ok) return false;
     *out = ts.t;
-    if (ts.t) ts.t->expected = s->expected, ts.t->unsteady = s->no_memo;
+    if (ts.t) ts.t->expected = s->expected, ts.t->unsteady = s->no_memo, note_kept(ts.t, s);
     return ts.t != NULL;
 }
 
 static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
     if (it->sub) {
-        push_into(ctx, it, it->sub, it->names ? it->names->cols : NULL, it->names ? it->names->ncols : 0);
+        push_into(ctx, it, it->sub, it->names ? it->names->cols : NULL, it->names ? it->names->ncols : 0, db->ctes.len);
         fold_idle_order(ctx->sel, it->sub);
+        unread_note(ctx, it, it->sub, it->names ? it->names->cols : NULL, it->names ? it->names->ncols : 0, db->ctes.len);
         TableSink ts = {.db = db, .cte = it->names, .same_names = it->sub->nested};
         RowSink sink = {.begin = table_sink_begin, .row = table_sink_row, .ud = &ts, .err = ctx->err, .typed = true};
         /* a FROM subquery sees the enclosing queries, not its siblings */
         const bool ok = run_select(db, it->sub, &sink, ctx->err, ctx->parent);
         row_bulk_end(&ts.rows);
-        if (ts.t) ts.t->expected = it->sub->expected;
+        if (ts.t) ts.t->expected = it->sub->expected, note_kept(ts.t, it->sub);
         if (it->sub->no_memo) outer_unsteady(ctx);
         if (it->sub->correlated && ctx->sel) { /* (and so does this query, through it) */
             ctx->sel->correlated = true;
@@ -412,8 +430,8 @@ static int lateral_args(Db *db, Select *s, FromItem *it, SourceList *sl, int k, 
 /* Will item it, which was read into t, be the same when its query runs again
  * within the statement? As SQLite: views, WITH tables and subqueries that
  * depend on no row are made once (but for random() and the like). */
-static bool same_again(Db *db, const FromItem *it, const Table *t, const EvalCtx *ctx) {
-    if (db->dry || t->gen || (db->changing && item_reads_changing(db, ctx->sel, it))) return false;
+bool item_same_again(Db *db, const FromItem *it, const Table *t, const EvalCtx *ctx) {
+    if (db->dry || (db->changing && item_reads_changing(db, ctx->sel, it))) return false;
     if (it->sub) {
         if (it->sub->correlated || it->sub->no_memo) return false;
         for (size_t i = 0; i < db->ctes.len; i++) { /* (a recursion's rows of this step) */
@@ -440,7 +458,7 @@ static bool same_again(Db *db, const FromItem *it, const Table *t, const EvalCtx
 static Table *open_item(Db *db, FromItem *it, EvalCtx *ctx) {
     if (it->kept && !db->dry) return it->kept;
     Table *t = open_source(db, it, ctx);
-    if (t && same_again(db, it, t, ctx)) it->kept = t;
+    if (t && !t->gen && item_same_again(db, it, t, ctx)) it->kept = t;
     return t;
 }
 

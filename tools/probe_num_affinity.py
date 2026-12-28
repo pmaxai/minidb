@@ -3,10 +3,14 @@
 CAST to NUMERIC/INTEGER/REAL (integer literals that overflow, integral
 reals past 2^51 and at -2^63, exponent forms), against sqlite3.
 
-usage: python3 tools/probe_num_affinity.py [BIN]"""
+usage: python3 tools/probe_num_affinity.py [--bin B] [--seed S]"""
 import sqlite3, subprocess, json, sys
+
+from probe_options import options
+
+OPT = options()
 vals = ['1e15', '2251799813685247', '2251799813685248.0', '2251799813685247.0', '1e16', '4503599627370496.0', '-2251799813685248.0', '-2251799813685249.0', '1e17', '123456789012345678', '9.0e15', '-9223372036854775809', ' -9223372036854775809 ', '-9223372036854775808', '-9223372036854775808.0', '9223372036854775807', '9223372036854775808', '-9.223372036854775808e18', '0x10', '1e3', ' 12 ', '12abc', '1.5', '-0', '-0.0', '00012', '+5']
-binp = sys.argv[1] if len(sys.argv) > 1 else './minidb'
+binp = OPT.bin
 stmts = ["CREATE TABLE t (a INTEGER, b NUMERIC, c REAL, d TEXT, e);"]
 qs = []
 for v in vals:
@@ -30,3 +34,4 @@ for q, line in zip(qs, out):
         else:
             bad += 1; print(q, exp, got)
 print(bad, "bad")
+sys.exit(1 if bad else 0)

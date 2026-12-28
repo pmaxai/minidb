@@ -1,0 +1,16 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "changes": 6}
+{"ok": true, "columns": ["id", "(SELECT group_concat(name) FROM t WHERE t.k = o.x)"], "rows": [[1, "zed,amy,kim"], [2, "bob,al"], [3, "x"], [4, "zed,amy,kim"]]}
+{"ok": true, "columns": ["id", "(SELECT group_concat(name) FROM (SELECT * FROM t LIMIT 100) y WHERE y.k = o.x)"], "rows": [[1, "amy,kim,zed"], [2, "al,bob"], [3, "x"], [4, "amy,kim,zed"]]}
+{"ok": true, "columns": ["id", "(SELECT name FROM (SELECT * FROM t LIMIT 100) y WHERE y.k = o.x LIMIT 1)"], "rows": [[1, "amy"], [2, "al"], [3, "x"], [4, "amy"]]}
+{"ok": true, "columns": ["id", "(SELECT group_concat(name) FROM (SELECT * FROM t LIMIT 100) y WHERE y.k = o.x)"], "rows": [[1, "zed,amy,kim"]]}
+{"ok": true, "columns": ["id", "(SELECT group_concat(z) FROM y WHERE y.k = o.x)"], "rows": [[1, "1,5,9"], [2, "4,7"], [3, "2"], [4, "1,5,9"]]}
+{"ok": true, "columns": ["id", "(SELECT group_concat(name) FROM y WHERE y.k = 1)"], "rows": [[1, "amy,kim,zed"], [2, "amy,kim,zed"], [3, "amy,kim,zed"], [4, "amy,kim,zed"]]}
+{"ok": true, "columns": ["id", "(SELECT group_concat(z) FROM (SELECT k, name, z FROM t UNION ALL SELECT 1, 'b', 8) y WHERE y.k = o.x)"], "rows": [[1, "1,5,8,9"], [2, "4,7"], [3, "2"], [4, "1,5,8,9"]]}
+{"ok": true, "columns": ["id", "(SELECT z FROM (SELECT k, name, z FROM t UNION ALL SELECT 1, 'b', 8) y WHERE y.k = 1 LIMIT 1 OFFSET 1)"], "rows": [[1, 5], [2, 5], [3, 5], [4, 5]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "(SELECT group_concat(z) FROM v AS y WHERE y.k = o.x)"], "rows": [[1, "9,1,5"], [2, "7,4"], [3, "2"], [4, "9,1,5"]]}
+{"ok": true, "columns": ["id", "(SELECT group_concat(rn) FROM (SELECT k, row_number() OVER (ORDER BY name) AS rn, z FROM t) y WHERE y.k = o.x)"], "rows": [[1, "2,4,6"], [2, "1,3"], [3, "5"], [4, "2,4,6"]]}
+{"ok": true, "columns": ["group_concat(z)"], "rows": [["5,9,1"]]}

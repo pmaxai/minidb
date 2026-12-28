@@ -1,0 +1,78 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["count(*)"], "rows": [[3]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["id"], "rows": [[3], [2], [1]]}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 8, "column": 1, "hint": "the result does not fit in 64 bits: total(x) and x * 1.0 count in REAL numbers"}}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3], [1], [2], [3]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3], [1], [2]]}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 11, "column": 1, "hint": "the result does not fit in 64 bits: total(x) and x * 1.0 count in REAL numbers"}}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 12, "column": 1, "hint": "the result does not fit in 64 bits: total(x) and x * 1.0 count in REAL numbers"}}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 13, "column": 1, "hint": "the result does not fit in 64 bits: total(x) and x * 1.0 count in REAL numbers"}}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 14, "column": 1, "hint": "the result does not fit in 64 bits: total(x) and x * 1.0 count in REAL numbers"}}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 15, "column": 1, "hint": "the result does not fit in 64 bits: total(x) and x * 1.0 count in REAL numbers"}}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 16, "column": 1, "hint": "the result does not fit in 64 bits: total(x) and x * 1.0 count in REAL numbers"}}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[3]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[3]]}
+{"ok": true, "columns": ["id"], "rows": [[2], [3]]}
+{"ok": true, "columns": ["x"], "rows": [[1], [2]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [3]]}
+{"ok": true, "columns": ["EXISTS (SELECT 1 FROM w)"], "rows": [[1]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 50}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)"], "rows": [[100]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [8], [15]]}
+{"ok": true, "columns": ["id", "b"], "rows": [[3, "b3"], [10, "b0"], [17, "b2"], [24, "b4"], [31, "b1"], [38, "b3"], [45, "b0"]]}
+{"ok": true, "columns": ["x", "count(*)"], "rows": [[0, 3], [1, 3], [2, 2], [3, 3], [4, 3], [5, 3], [6, 3]]}
+{"ok": true, "columns": ["id", "m"], "rows": [[31, 46], [32, 47], [33, 48], [34, 49], [35, 50], [36, 46], [37, 47], [38, 48], [39, 49], [40, 50], [41, 46], [42, 47], [43, 48], [44, 49], [45, 50], [46, 46], [47, 47], [48, 48], [49, 49]]}
+{"ok": true, "columns": ["q", "id"], "rows": [[6, 46], [6, 47], [6, 48], [6, 49], [6, 50]]}
+{"ok": true, "columns": ["id", "ub"], "rows": [[31, "B1"], [36, "B1"], [41, "B1"], [46, "B1"]]}
+{"ok": true, "columns": ["id", "x", "y", "m", "ub", "z"], "rows": [[31, 3, "b1", 46, "B1", 3], [32, 4, "b2", 47, "B2", 4], [33, 5, "b3", 48, "B3", 5]]}
+{"ok": true, "columns": ["id"], "rows": [[31], [32], [33]]}
+{"ok": true, "columns": ["EXISTS (SELECT * FROM lim WHERE m > 49)", "(SELECT ub FROM lim LIMIT 1)"], "rows": [[1, "B0"]]}
+{"ok": true, "columns": ["sum(w) OVER (ORDER BY id)"], "rows": [[2], [5], [9], [14], [20]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3], [4], [5], [6], [7]]}
+{"ok": true, "columns": ["id"], "rows": [[6], [13], [20], [27], [34], [41], [48], [5], [12]]}
+{"ok": true, "columns": ["1"], "rows": [[1]]}
+{"ok": true, "columns": ["a + 1"], "rows": [[2], [3], [4]]}
+{"ok": true, "columns": ["a + 1", "id"], "rows": [[2, 1], [3, 2], [4, 3]]}
+{"ok": true, "columns": ["p"], "rows": [[2], [3], [4]]}
+{"ok": true, "columns": ["id", "p", "p:1"], "rows": [[1, 2, 3], [2, 3, 4], [3, 4, 5]]}
+{"ok": true, "columns": ["p:1"], "rows": [[3], [4], [5]]}
+{"ok": true, "columns": ["max(id) FILTER (WHERE w > 3)"], "rows": [[5]]}
+{"ok": true, "columns": ["group_concat(id, w)"], "rows": [["132435465"]]}
+{"ok": true, "columns": ["group_concat(id ORDER BY w2 DESC, id)"], "rows": [["5,4,3,2,1"]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 60, "column": 8, "hint": "columns of (subquery): id, w"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 61, "column": 32, "hint": "columns of t9: id, a, b, c"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 62, "column": 36, "hint": "columns of t9: id, a, b, c"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: u.nosuch", "line": 63, "column": 36, "hint": "columns of t9: id, a, b, c"}}
+{"ok": false, "error": {"code": "no_such_function", "message": "no such function: nofunc", "line": 64, "column": 28, "hint": "no function with a similar name exists; check the name"}}
+{"ok": true, "columns": ["id"], "rows": [[1]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 66, "column": 31, "hint": "check the column name and the tables in FROM"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 67, "column": 31, "hint": "columns of t9: id, a, b, c"}}
+{"ok": true, "columns": ["n"], "rows": [[1], [2], [3], [4], [5]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[5]]}
+{"ok": true, "columns": ["a"], "rows": [[1], [2], [3], [4]]}
+{"ok": true, "columns": ["a"], "rows": [[2], [3], [4], [5]]}
+{"ok": true, "columns": ["k"], "rows": [[2], [3], [4]]}
+{"ok": true, "columns": ["id", "a", "k2", "k3"], "rows": [[1, 1, 2, 3], [2, 2, 4, 6], [3, 3, 6, 9]]}
+{"ok": true, "columns": ["k3"], "rows": [[3], [6], [9]]}
+{"ok": true, "columns": ["k3"], "rows": [[3], [6], [9]]}
+{"ok": true, "columns": ["id", "a"], "rows": [[1, 2], [2, 3], [3, 4], [4, 5], [5, 6]]}
+{"ok": true, "columns": ["id", "a", "b", "c"], "rows": [[1001, 4, null, null], [1002, 5, null, null], [1003, 6, null, null], [1004, 7, null, null], [1005, 8, null, null]]}
+{"ok": true, "columns": ["id"], "rows": [[1001], [1002], [1003], [1004], [1005]]}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["id"], "rows": [[50], [49], [48], [47], [46]]}

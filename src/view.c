@@ -9,6 +9,7 @@
 #include "store.h"
 #include "temp.h"
 #include "trigger.h"
+#include "unread.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -105,7 +106,8 @@ Table *view_open(Db *db, const Table *view, const FromItem *it, EvalCtx *ctx) {
     }
     const char **names = arena_alloc(&db->stmt_arena, sizeof(char *) * (size_t)(view->ncols + 1));
     for (int i = 0; i < view->ncols; i++) names[i] = view->cols[i].name;
-    push_into(ctx, it, st->view->select, names, view->ncols);
+    push_into(ctx, it, st->view->select, names, view->ncols, 0);
+    unread_note(ctx, it, st->view->select, names, view->ncols, 0);
     Table *t = NULL;
     NameProbe *probe = name_probe; /* (another text) */
     name_probe = NULL;

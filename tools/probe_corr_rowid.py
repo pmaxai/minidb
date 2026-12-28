@@ -4,12 +4,16 @@ outer column of any affinity (text, real, blob, NULL values), as scalar
 subqueries, counts, EXISTS and with CAST, against sqlite3 (narrow.c
 rowid_term: such a key is fixed per run, a lookup instead of a scan).
 
-  tools/probe_corr_rowid.py [BIN]
+  tools/probe_corr_rowid.py [--bin B] [--seed S] [--rounds N]
 """
 import random, sqlite3, subprocess, json, sys
-binp=sys.argv[1] if len(sys.argv)>1 else './minidb'
+
+from probe_options import options
+
+OPT = options(30)
+binp=OPT.bin
 bad=tot=0
-for seed in range(30):
+for seed in range(OPT.seed, OPT.seed + OPT.rounds):
     r=random.Random(seed)
     def val():
         k=r.random()
@@ -44,3 +48,4 @@ for seed in range(30):
             bad+=1
             if bad<=4: print('BAD',q,[x for x,y in zip(got,ref) if x!=y][:3],[y for x,y in zip(got,ref) if x!=y][:3])
 print(tot,'queries',bad,'bad')
+sys.exit(1 if bad else 0)

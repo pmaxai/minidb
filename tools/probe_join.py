@@ -3,10 +3,14 @@
 KEY or column-index lookups, mixed affinities, NULL keys, rowid ranges.
 Each query runs twice so column indexes get built (they are built when
 wanted twice). Prints the differing statements and a summary line.
-    python3 tools/probe_join.py [BIN]   (default ./minidb)
+    python3 tools/probe_join.py [--bin B] [--seed S]   (default ./minidb)
 """
 import sqlite3, subprocess, json, sys, random
-r = random.Random(3)
+
+from probe_options import options
+
+OPT = options(seed=3)
+r = random.Random(OPT.seed)
 setup = ["CREATE TABLE a (id INTEGER PRIMARY KEY, g INTEGER, s TEXT, x);",
          "CREATE TABLE b (id INTEGER PRIMARY KEY, aid INTEGER, t TEXT, y REAL);",
          "CREATE TABLE c (k TEXT, v INTEGER, z);",
@@ -59,7 +63,7 @@ for s in script:
         exp.append(sorted([list(x) for x in db.execute(s.rstrip(";")).fetchall()], key=repr))
     except Exception as e:
         exp.append("ERR " + str(e))
-out = subprocess.run([(sys.argv[1] if len(sys.argv) > 1 else './minidb'), "--json"], input="\n".join(script), capture_output=True, text=True).stdout.splitlines()
+out = subprocess.run([OPT.bin, "--json"], input="\n".join(script), capture_output=True, text=True).stdout.splitlines()
 def norm(rs): return [[float(x) if isinstance(x,(int,float)) else x for x in row] for row in rs]
 bad = 0
 for s, e, o in zip(script, exp, out):
@@ -72,3 +76,4 @@ for s, e, o in zip(script, exp, out):
         if norm(g) != norm(e):
             bad += 1; print("DIFF", s, len(g), len(e), g[:5], e[:5])
 print("statements", len(script), "outputs", len(out), "bad", bad)
+sys.exit(1 if bad else 0)

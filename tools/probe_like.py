@@ -6,11 +6,15 @@ accents and spaces; every row's answer in order. Then WHERE with LIKE and
 NOT LIKE among other conditions on 6000 rows (scan_cc.c tests them block by
 block), columns of texts, NOCASE and of no type, with ORDER BY and LIMIT.
 
-  tools/probe_like.py BIN [SEED]
+  tools/probe_like.py [--bin B] [--seed S]
 """
 import random, sqlite3, subprocess, json, sys
-binp = sys.argv[1]
-r = random.Random(int(sys.argv[2]) if len(sys.argv) > 2 else 1)
+
+from probe_options import options
+
+OPT = options()
+binp = OPT.bin
+r = random.Random(OPT.seed)
 alpha = ['a', 'B', 'c', 'A', 'b', ' ', 'é', 'É', 'z', '1', '\u00e4']
 def rs(n): return ''.join(r.choice(alpha) for _ in range(n))
 pats, strs = [], []
@@ -54,3 +58,4 @@ for st, o in list(zip(qs, out[2:])) + list(zip(bqs, out[2 + len(qs) + len(big):]
         bad += 1
         if bad < 4: print('BAD', st, [g for g, f in zip(got, ref) if g != f][:3], [f for g, f in zip(got, ref) if g != f][:3])
 print(len(qs), 'patterns x', len(strs), 'texts:', bad, 'bad')
+sys.exit(1 if bad else 0)

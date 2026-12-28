@@ -341,10 +341,10 @@ static bool said(const Running *r, AggKind kind, Value *v) {
     }
     if (r->lost || (r->reals && !sure(r))) return false;
     const double all = r->reals ? r->hi : (double)r->sum;
-    if (kind == AGG_TOTAL) *v = v_real(all);
+    if (kind == AGG_TOTAL) *v = v_result(all);
     else if (!r->n) *v = v_null();
-    else if (kind == AGG_AVG) *v = v_real(all / (double)r->n);
-    else *v = r->reals ? v_real(all) : v_int(r->sum);
+    else if (kind == AGG_AVG) *v = v_result(all / (double)r->n);
+    else *v = r->reals ? v_result(all) : v_int(r->sum);
     return true;
 }
 

@@ -167,6 +167,7 @@ bool sub_key(const EvalCtx *ctx, const Select *sub, SubKey *k) {
 Select *sub_without_key(const EvalCtx *ctx, const Select *sub, const SubKey *k) {
     Select *d = arena_alloc(ctx->arena, sizeof *d);
     *d = *sub;
+    d->no_values = false;
     d->distinct = false;
     d->order = NULL;
     d->norder = 0;
@@ -449,6 +450,7 @@ static bool subquery_values(EvalCtx *ctx, const Expr *e, size_t max, const Value
     const int64_t start = timed ? pipeline_now() : 0;
     const uint64_t colds = ((Db *)ctx->db)->cold_uses;
     sub->any_order = e->kind == EX_IN || e->kind == EX_EXISTS;
+    sub->no_values = e->kind == EX_EXISTS;
     SubRun r = run_begin(ctx->db, sub);
     bool ok = run_select(ctx->db, sub, &sink, ctx->err, ctx);
     if (timed) {
@@ -529,8 +531,9 @@ bool check_unrun(EvalCtx *ctx, Expr *e) {
 /* check_unrun over every expression of one query (ctx: its context). */
 bool check_unrun_select(EvalCtx *ctx, Select *s) {
     if (!s->subs) return true;
-    for (int i = 0; i < s->ncols; i++) {
-        if (s->cols[i].e->kind != EX_STAR && !check_unrun(ctx, s->cols[i].e)) return false;
+    const ResultCol *cols = s->shown ? s->shown : s->cols;
+    for (int i = 0, n = s->shown ? s->nshown : s->ncols; i < n; i++) {
+        if (cols[i].e->kind != EX_STAR && !check_unrun(ctx, cols[i].e)) return false;
     }
     if (!check_unrun(ctx, s->having)) return false;
     const bool was = s->agg_barred;

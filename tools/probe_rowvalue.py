@@ -8,12 +8,16 @@ with indexes, so implied first-column ranges are used), joins ON (a, b) =
 UPDATE … SET (a, b) = (…) / (SELECT …) with a check of the table after.
 Mixed affinities, NULLs and a NOCASE column; errors compared by message.
 
-  tools/probe_rowvalue.py [BIN] [ROUNDS]
+  tools/probe_rowvalue.py [--bin B] [--seed S] [--rounds N]
 """
 import random, sqlite3, subprocess, json, sys
-binp = sys.argv[1] if len(sys.argv) > 1 else './minidb'
+
+from probe_options import options
+
+OPT = options(20)
+binp = OPT.bin
 bad = 0; total = 0
-for seed in range(int(sys.argv[2]) if len(sys.argv) > 2 else 20):
+for seed in range(OPT.seed, OPT.seed + OPT.rounds):
     r = random.Random(seed)
     def val():
         k = r.random()
@@ -100,3 +104,4 @@ for seed in range(int(sys.argv[2]) if len(sys.argv) > 2 else 20):
             bad += 1
             if bad <= 5: print('BAD', seed, q, str(got)[:160], str(ref)[:160])
 print(total, 'queries', bad, 'bad')
+sys.exit(1 if bad else 0)

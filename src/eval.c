@@ -9,9 +9,6 @@
 #include <math.h>
 #include <string.h>
 
-/* A real result that is NaN becomes NULL, as in SQLite. */
-static Value real_result(double r) { return isnan(r) ? v_null() : v_real(r); }
-
 static Value arith(OpKind op, Value a, Value b) {
     a = value_to_numeric(a);
     b = value_to_numeric(b);
@@ -20,13 +17,13 @@ static Value arith(OpKind op, Value a, Value b) {
         switch (op) {
         case OP_ADD:
             if (!__builtin_add_overflow(x, y, &r)) return v_int(r);
-            return real_result((double)x + (double)y);
+            return v_result((double)x + (double)y);
         case OP_SUB:
             if (!__builtin_sub_overflow(x, y, &r)) return v_int(r);
-            return real_result((double)x - (double)y);
+            return v_result((double)x - (double)y);
         case OP_MUL:
             if (!__builtin_mul_overflow(x, y, &r)) return v_int(r);
-            return real_result((double)x * (double)y);
+            return v_result((double)x * (double)y);
         case OP_DIV:
             if (y == 0) return v_null();
             if (x == INT64_MIN && y == -1) return v_real(-(double)INT64_MIN);
@@ -37,10 +34,10 @@ static Value arith(OpKind op, Value a, Value b) {
     }
     double x = value_as_real(a), y = value_as_real(b);
     switch (op) {
-    case OP_ADD: return real_result(x + y);
-    case OP_SUB: return real_result(x - y);
-    case OP_MUL: return real_result(x * y);
-    case OP_DIV: return y == 0.0 ? v_null() : real_result(x / y);
+    case OP_ADD: return v_result(x + y);
+    case OP_SUB: return v_result(x - y);
+    case OP_MUL: return v_result(x * y);
+    case OP_DIV: return y == 0.0 ? v_null() : v_result(x / y);
     default: break;
     }
     return v_null();

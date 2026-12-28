@@ -61,9 +61,33 @@ def agg(r, a):
                      "count(*) + min(%s.id)" % a])
 
 
+def through(r, t):
+    """The table itself, or a query, a view on it that gives its columns, some as expressions."""
+    k = r.random()
+    if k < 0.75: return t
+    if k < 0.85: return "v_" + t
+    p, q = ("+p", "q") if r.random() < 0.4 else ("p", r.choice(["q", "q COLLATE NOCASE", "q || ''", "lower(q)"])) if r.random() < 0.6 else ("q", "p")
+    return "(SELECT id, %s AS p, %s AS q, n FROM %s%s)" % (p, q, t, r.choice(["", "", " WHERE n < 7", " LIMIT 90000", " UNION ALL SELECT id, p, q, n FROM %s WHERE n = 3" % t]))
+
+
+def value(r, few):
+    """Comparisons whose collation comes from an argument."""
+    x, y, z = side(r, "x"), side(r, "x"), text(r, few)
+    return r.choice(["CASE %s WHEN %s THEN 1 WHEN %s THEN 2 ELSE 3 END" % (x, z, y), "%s BETWEEN %s AND %s" % (x, z, y), "%s BETWEEN %s AND %s" % (z, x, y), "nullif(%s, %s)" % (x, y), "min(%s, %s)" % (x, y), "max(%s, %s, %s)" % (x, z, y),
+                     "%s IS %s" % (x, y), "%s IN (%s, %s)" % (z, x, y), "(%s, x.n) = (%s, x.n)" % (x, y), "(%s, x.n) < (%s, 5)" % (x, z), "%s IS NOT DISTINCT FROM %s" % (z, x), "(%s < %s) + 0" % (x, y), "iif(%s = %s, 1, 0)" % (z, x)])
+
+
 def query(r, few):
-    a, b, c = r.sample(["t", "u", "s"], 3)
-    k = r.randrange(9)
+    a, b, c = [through(r, t) for t in r.sample(["t", "u", "s"], 3)]
+    k = r.randrange(12)
+    if k == 9:
+        return "SELECT x.id, %s, %s FROM %s x WHERE %s" % (value(r, few), value(r, few), a, own(r, "x", few))
+    if k == 10:
+        g = side(r, "x")
+        return "SELECT x.id, %s FROM %s x WHERE %s" % (r.choice(["count(*) OVER (PARTITION BY %s)" % g, "rank() OVER (ORDER BY %s)" % g, "dense_rank() OVER (PARTITION BY x.n ORDER BY %s DESC)" % g, "min(x.id) OVER (PARTITION BY %s, x.n)" % g,
+                                                                "sum(x.n) OVER (ORDER BY %s)" % g]), a, own(r, "x", few))
+    if k == 11:
+        return "SELECT count(*), sum(x.id) FROM %s x WHERE %s OR %s" % (a, value(r, few), own(r, "x", few))
     if k == 0:
         return "SELECT x.id, (SELECT %s FROM %s y WHERE %s%s) FROM %s x" % (agg(r, "y"), b, equal(r, "x", "y"), also(r, "y", few), a)
     if k == 1:
@@ -101,6 +125,7 @@ def main():
         r.shuffle(sizes)
         for name, rows in zip("tus", sizes):
             setup += table(r, name, a.rows or rows, few)
+            setup.append("CREATE VIEW v_%s AS SELECT id, %s FROM %s" % (name, r.choice(["p, q, n", "q AS p, p AS q, n", "+p AS p, q, n", "p, q COLLATE RTRIM AS q, n", "lower(p) AS p, q || '' AS q, n"]), name))
         qs = [query(r, few) for _ in range(a.queries)]
         out = subprocess.run([a.bin, "--json"], input=";\n".join(setup + qs) + ";\n", capture_output=True, text=True).stdout.splitlines()
         db = sqlite3.connect(":memory:")

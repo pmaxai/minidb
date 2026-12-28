@@ -7,10 +7,14 @@ DISTINCT, ORDER BY … LIMIT both ways, joins, and a random subset of
 indexes (plain, NOCASE on a BINARY column, two columns), with single-row
 INSERTs, DELETEs (one row, ranges) and UPDATEs between the queries.
 
-  tools/probe_collate_big.py BIN [SEED]
+  tools/probe_collate_big.py [--bin B] [--seed S]
 """
 import sqlite3, subprocess, json, random, sys
-binp = sys.argv[1]; seed = int(sys.argv[2]) if len(sys.argv) > 2 else 1
+
+from probe_options import options
+
+OPT = options()
+binp = OPT.bin; seed = OPT.seed
 rng = random.Random(seed)
 W = ["apple", "Apple", "APPLE", "apple ", "Apple  ", "b", "B", "B ", "", " ", "zeta", "Zeta", "äpfel", "ÄPFEL", "cherry", "Cherry ", "a", "A", "ab", "AB", "abc"]
 def lit(): return "'" + rng.choice(W) + "'"
@@ -58,3 +62,4 @@ for q, o in zip(qs, out[len(setup):]):
         bad += 1
         if bad < 4: print('BAD', q, str(got)[:150], str(ref)[:150])
 print(seed, setup[2:], len(qs), 'queries', bad, 'bad')
+sys.exit(1 if bad else 0)

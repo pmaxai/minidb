@@ -4,12 +4,16 @@
 Random statements (tables, rows, CREATE/USE/DROP BRANCH, transactions) run
 once in one in-memory session and once against a database file split into
 several sessions (each restarted with --branch <current branch>). Every
-answer must be the same. Usage: probe_branch_file.py [N] [BIN] [SEED]"""
+answer must be the same. Usage: probe_branch_file.py [--bin B] [--seed S] [--rounds N]"""
 import json, os, random, subprocess, sys, tempfile
 
-N = int(sys.argv[1]) if len(sys.argv) > 1 else 50
-BIN = sys.argv[2] if len(sys.argv) > 2 else "./minidb"
-SEED = int(sys.argv[3]) if len(sys.argv) > 3 else 1
+from probe_options import options
+
+OPT = options(50)
+
+N = OPT.rounds
+BIN = OPT.bin
+SEED = OPT.seed
 
 
 def run(stmts, path=None, branch=None):

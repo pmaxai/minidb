@@ -7,15 +7,19 @@ imitates that for inner joins of up to four tables (and two-table LEFT
 JOINs that WHERE reduces to inner joins); outputs compared in order (a
 difference is a different loop order or tie order, not wrong rows: the
 summary also counts queries whose sorted rows differ, which must be 0).
-Usage: tools/probe_join_order.py [SEED] [BIN]"""
+Usage: tools/probe_join_order.py [--bin B] [--seed S]"""
 import json
 import random
 import sqlite3
 import subprocess
 import sys
 
-random.seed(int(sys.argv[1]) if len(sys.argv) > 1 else 1)
-binary = sys.argv[2] if len(sys.argv) > 2 else "./minidb"
+from probe_options import options
+
+OPT = options()
+
+random.seed(OPT.seed)
+binary = OPT.bin
 stmts = []
 for case in range(40):
     a, b = f"a{case}", f"b{case}"

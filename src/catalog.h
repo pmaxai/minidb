@@ -29,6 +29,7 @@ typedef struct Column {
     Affinity aff;
     bool no_aff;       /* temp table column from an expression: no affinity in
                           comparisons (SQLite's "none", unlike a BLOB column) */
+    bool kept;         /* … of a subquery or view: SQLite has it there even if nothing reads it */
     int vec_dims;      /* > 0 for VECTOR(n) columns */
     bool not_null;
     unsigned char nn_conflict; /* NOT NULL ON CONFLICT … (OnConflict; OC_NONE: none) */

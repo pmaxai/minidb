@@ -5,15 +5,19 @@ in rowid order when nothing else orders them, so queries without ORDER BY
 it. Random explicit rowids (smaller ones too), INSERT OR REPLACE, UPDATE of
 the rowid and DELETE, partly inside transactions (some rolled back), on an
 INTEGER PRIMARY KEY table and a rowid table; outputs compared in order.
-Usage: tools/probe_scan_order.py [SEED] [BIN]"""
+Usage: tools/probe_scan_order.py [--bin B] [--seed S]"""
 import json
 import random
 import sqlite3
 import subprocess
 import sys
 
-random.seed(int(sys.argv[1]) if len(sys.argv) > 1 else 1)
-binary = sys.argv[2] if len(sys.argv) > 2 else "./minidb"
+from probe_options import options
+
+OPT = options()
+
+random.seed(OPT.seed)
+binary = OPT.bin
 stmts = ["CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER, b TEXT);",
          "CREATE TABLE u (a INTEGER, b TEXT);"]
 QUERIES = ["SELECT * FROM t;", "SELECT id, a FROM t LIMIT 3;", "SELECT group_concat(id) FROM t;",
@@ -68,3 +72,4 @@ for st, line in zip(stmts, out):
             bad += 1
             print("SQLITE ERR", st, e, m)
 print("statements", len(stmts), "outputs", len(out), "bad", bad)
+sys.exit(1 if bad else 0)

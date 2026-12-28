@@ -3,9 +3,13 @@
 last_value, nth_value; bad offsets and argument counts) over 25 random
 rows compared with SQLite; results compared in a total outer order.
 
-usage: tools/probe_window_value.py [seed]   (run from the repository root)"""
+usage: tools/probe_window_value.py [--bin B] [--seed S]   (run from the repository root)"""
 import sqlite3, json, subprocess, random, sys
-random.seed(int(sys.argv[1]) if len(sys.argv) > 1 else 1)
+
+from probe_options import options
+
+OPT = options()
+random.seed(OPT.seed)
 setup = ["CREATE TABLE t(a, b, c)"]
 rows = []
 for i in range(25):

@@ -2,11 +2,15 @@
 """Aggregates (count, sum, total, avg, min, max, group_concat, DISTINCT)
 over small tables of mixed values (integer overflow, 1 vs 1.0 vs '1',
 blobs, NULLs), grouped and not, plus DISTINCT and ORDER BY over them,
-against sqlite3. usage: python3 tools/probe_aggregates.py [BIN]"""
+against sqlite3. usage: python3 tools/probe_aggregates.py [--bin B] [--seed S]"""
 import random, sqlite3, subprocess, json, sys, math
-r = random.Random(13)
+
+from probe_options import options
+
+OPT = options(seed=13)
+r = random.Random(OPT.seed)
 vals = ["NULL", "1", "1.0", "2", "-3", "2.5", "'1'", "'a'", "'B'", "X'01'", "9223372036854775807", "-9223372036854775808", "4611686018427387904", "1e308", "-1e308", "0.1", "''", "'1.0'"]
-binp = sys.argv[1] if len(sys.argv) > 1 else "./minidb"
+binp = OPT.bin
 qs = []; setups = []
 for t in range(60):
     n = r.randint(0, 6)
@@ -37,3 +41,4 @@ for q, line in zip(qs, out):
         bad += 1
         if bad < 12: print(q, "| ref", exp, "| got", got)
 print(len(qs), "queries", bad, "bad")
+sys.exit(1 if bad else 0)

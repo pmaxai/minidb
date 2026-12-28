@@ -357,15 +357,16 @@ static Expr *operand(const Swap *s, const Expr *e) { return is_copy_column(s->t,
 
 /* The values of a, which stand for those of w->a in w, IN (SELECT …), as the
  * comparison has them: the subquery's column says TEXT or a number, and all
- * of them are that already. */
-static void as_compared(const Swap *s, const Expr *w, Expr *a) {
-    const int kind = always(w->a);
+ * of them are that already. False: they would be compared otherwise. */
+static bool as_compared(const Swap *s, const Expr *w, Expr *a) {
     DbError *saved = s->ctx->err, scratch = {0};
     s->ctx->err = &scratch;
-    const bool known = kind >= 0 && (w->sub->ran || check_unrun(s->ctx, (Expr *)w));
+    const bool bound = w->sub->ran || check_unrun(s->ctx, (Expr *)w);
     s->ctx->err = saved;
-    const int theirs = known && w->sub->res0 && in_select_coll(w) == COLL_BINARY ? expr_affinity_of(w->sub->res0) : -1; /* (a column would bring BINARY, an expression has none) */
-    if (kind == AFF_TEXT ? theirs == AFF_TEXT : theirs == AFF_INTEGER || theirs == AFF_REAL || theirs == AFF_NUMERIC) a->aff = kind;
+    if (!bound || in_select_coll(w) != a->coll) return false; /* (lower(p) IN (SELECT q …) goes by q's collation, but a column by its own) */
+    const int kind = always(w->a), theirs = w->sub->res0 && a->coll == COLL_BINARY ? expr_affinity_of(w->sub->res0) : -1; /* (a column would bring BINARY, an expression has none) */
+    if (a->aff < 0 && kind >= 0 && (kind == AFF_TEXT ? theirs == AFF_TEXT : theirs == AFF_INTEGER || theirs == AFF_REAL || theirs == AFF_NUMERIC)) a->aff = kind;
+    return true;
 }
 
 static Expr *swapped(const Swap *s, const Expr *w) {
@@ -378,7 +379,7 @@ static Expr *swapped(const Swap *s, const Expr *w) {
     const bool fixed = w->kind == EX_IN || (w->kind == EX_BETWEEN && expr_fixed(w->b) && expr_fixed(w->c)) || (compares(w) && (expr_fixed(w->a) || expr_fixed(w->b)));
     if (fixed && !w->rown && !w->coll) {
         Expr *a = operand(s, w->a);
-        if (a && a != w->a && w->kind == EX_IN && w->sub && a->aff < 0) as_compared(s, w, a);
+        if (a && a != w->a && w->kind == EX_IN && w->sub && !as_compared(s, w, a)) return NULL;
         return with(s, w, a, w->b && a && compares(w) ? operand(s, w->b) : w->b);
     }
     return column_for(s, w);

@@ -1,6 +1,7 @@
 /* SELECT pipeline: see exec_int.h. */
 #include <stdlib.h>
 #include "select_int.h"
+#include "unread.h"
 #include "cold.h"
 #include "colindex.h"
 #include "func_json.h"
@@ -409,7 +410,7 @@ bool eval_limit(EvalCtx *ctx, Expr *e, int64_t *out) {
     return true;
 }
 
-static bool select_on(Db *db, Select *s, const SourceList *sl, RowSink *sink, EvalCtx *ctxp);
+static bool select_on(Db *db, Select *s, SourceList *sl, RowSink *sink, EvalCtx *ctxp);
 static bool run_again(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer);
 
 /* VALUES (…), …: columns column1, column2, … */
@@ -608,7 +609,7 @@ static bool ready_limits(const Select *s, EvalCtx *ctx, int64_t *limit, int64_t 
 /* SELECT DISTINCT … of a join: on its large table alone, if it is a star;
  * rows of one table: with its subqueries as lookups. */
 static struct Star *rows_star(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t limit) {
-    if (r->grouped || r->wins.len || r->embeds) return NULL;
+    if (r->grouped || r->wins.len || r->embeds || (s->norder && !r->ref)) return NULL; /* (EXISTS: its order is not asked for) */
     if (r->sl->n == 1) return limit >= 0 && !r->ref ? NULL : star_alone(s, r->sl, ctx, r->rcs, r->ncols, r->ref, &r->wins, NULL);
     if (!r->ref || !s->distinct || !star_likely(r->sl)) return NULL;
     Scan sc;
@@ -762,17 +763,21 @@ void ready_put_away(const Select *s) {
     }
 }
 
-static bool select_on(Db *db, Select *s, const SourceList *sl, RowSink *sink, EvalCtx *ctxp) {
+static bool select_on(Db *db, Select *s, SourceList *sl, RowSink *sink, EvalCtx *ctxp) {
     EvalCtx ctx = *ctxp; /* subqueries run below point at this copy */
     ReadySelect r = {.of = s, .sl = sl};
     int64_t limit, offset;
     if (!ready_bind(s, &ctx, &r) || !ready_limits(s, &ctx, &limit, &offset) || !ready_columns(s, sink, &ctx, &r)) return false;
     if (!ready_begin(&r, sink) || !ready_kind(s, &ctx, &r)) return false;
+    if (s->no_values && !ready_no_values(s, &ctx, &r)) return false;
+    if (s->unread && !unread_drop(s, &ctx, &r)) return false;
+    if (!access_in_line(&ctx, s, sl)) return false;
     const bool ok = ready_rows(s, &r, &ctx, limit, offset, sink);
     if (ok && sink->typed && !s->expected) s->expected = access_expected(ctxp, sl, s, r.grouped);
-    if (!ok && ctxp->err->set) return false;
-    /* also when the sink stopped early (false without an error) */
-    if (!check_unrun_select(ctxp, s)) return false;
+    /* (also when the sink stopped early: false without an error) */
+    const bool bound = (ok || !ctxp->err->set) && check_unrun_select(ctxp, s);
+    s->shown = NULL;
+    if (!bound) return false;
     if (can_run_again(db, s, &r)) {
         SourceList *list = arena_alloc(ctx.arena, sizeof *list);
         *list = *sl;

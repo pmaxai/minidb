@@ -170,7 +170,11 @@ static Expr *lookup_in(Map *m, Table *t, int by, const Expr *key, int col, const
     return o;
 }
 
-static Expr *lookup(Map *m, int s, int col, const Expr *as) { return lookup_in(m, m->sl->src[s].t, m->by[s], m->key[s], col, as); }
+static Expr *lookup(Map *m, int s, int col, const Expr *as) {
+    Expr *o = lookup_in(m, m->sl->src[s].t, m->by[s], m->key[s], col, as);
+    if (o && as) o->of_row = true; /* (name IN (SELECT …) goes by its collation, as by the column's) */
+    return o;
+}
 
 /* e, which reads source d, an fts5 table, alone: the rank of its row in the
  * keyword search, or its value on that row (a column, snippet()). */

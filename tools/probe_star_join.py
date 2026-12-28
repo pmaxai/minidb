@@ -33,6 +33,9 @@ def setup(r, rows):
         out = [out[0]] + [s.replace("INTEGER PRIMARY KEY", some).replace(" UNIQUE", "") if r.random() < 0.8 else s for s in out[1:]]
     step = r.choice([1, 1, 3])  # (rowids with gaps)
     ins = lambda name, vals: ["INSERT INTO %s VALUES %s" % (name, ", ".join(vals[i:i + 2000])) for i in range(0, len(vals), 2000)]
+    if r.random() < 0.3: out[1] = out[1].replace("cat TEXT", "cat TEXT COLLATE NOCASE")
+    if r.random() < 0.3: out[3] = out[3].replace("name TEXT", "name TEXT COLLATE NOCASE")
+    if r.random() < 0.2: out[0] = out[0].replace("w TEXT", "w TEXT COLLATE NOCASE")
     blobs = r.random() < 0.2  # (in the place of some keys)
     code = lambda i: "CAST('c%d' AS BLOB)" % i if blobs and i % 17 == 0 else "'c%d'" % i
     out += ins("d", ["(%d, %s, %s, %.2f, %s, %s)" % (i * step, v(r.randrange(ne + 2)), t("cat%d" % r.randrange(9)), r.random() * 50, code(i), r.choice(["1", "2.5", "'t'", "NULL"])) for i in range(1, nd + 1)])
@@ -40,6 +43,7 @@ def setup(r, rows):
     out += ins("f", ["(%d, 'n%d', %d)" % (i, r.randrange(12), r.randrange(ne)) for i in range(1, nf + 1)])
     out += ins("s", ["(%d, %s, %s, %s, %s, %.3f, 'w%d', %s)" % (i, v(r.randrange(nd * step + 5)), v(r.randrange(nf + 3)), "NULL" if r.random() < 0.05 else code(r.randrange(nd + 9)), v(r.randrange(100)), r.random() * 100 - 20, r.randrange(30),
                                                                r.choice(["1", "2.5", "'q'", "x'01'", "NULL"])) for i in range(1, rows + 1)])
+    out += ["CREATE TABLE p (a TEXT, b TEXT COLLATE NOCASE)", "INSERT INTO p VALUES ('CAT1', 'CAT2'), ('cat3', 'cat3'), ('N1', 'N5'), ('n2', 'n7'), ('R1', 'R2'), ('r3', 'r3'), ('W4', 'W5'), ('w6', 'w7')%s" % r.choice(["", ", (NULL, 'x')"])]
     if r.random() < 0.3: out.append("CREATE INDEX ix ON %s" % r.choice(["s (d)", "s (n)", "d (cat)", "s (code)", "e (region)"]))
     return out
 
@@ -90,6 +94,10 @@ def query(r):
     if subs:
         for t in "def":
             if t not in joined: conds[t] = ["%s %s" % (one(r, t), x) for x in ("IS NOT NULL", "> 10", "= 'cat3'", "IN ('r1', 'cat2', 'n4', 7)", "< s.x")]
+    for t, c in (("s", "s.w"), ("d", "d.cat"), ("e", "e.region"), ("f", "f.name")):  # (which collation counts: the one of the column on the left)
+        if c in cols[t]:
+            conds[t] += [x % c for x in ("%s IN (SELECT a FROM p)", "%s IN (SELECT b FROM p)", "lower(%s) IN (SELECT b FROM p)", "%s NOT IN (SELECT a FROM p WHERE a IS NOT NULL)", "%s IN (SELECT +b FROM p)", "%s > 'CAT3'", "'N3' < %s", "%s COLLATE NOCASE IN ('CAT1', 'N1', 'W1', 'R1')")]
+            conds[t] += ["%s = %s" % ((c, x) if r.random() < 0.5 else (x, c)) for x in ("s.w", "replace(s.w, 'w', 'N')", "replace(s.w, 'w', 'CAT')")]
     where = [r.choice(conds[t]) for t in r.sample(use + ["s"], r.choice([0, 0, 1, 1, 2, 2]) if len(use) else 1)]
     w = " WHERE " + " AND ".join("(%s)" % c for c in where) if where else ""
     if r.random() < 0.2:  # (rows, sorted by a value from beside the large table)

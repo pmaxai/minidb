@@ -6,6 +6,7 @@
 #include "aggregate.h"
 #include "joincost_int.h"
 
+#include <limits.h>
 #include <string.h>
 
 short expected_rows(uint64_t n) { return (short)(ZERO + jc_l(n)); }
@@ -347,10 +348,71 @@ static void plan_init(Plan *p, const Scan *sc, const Expr *where) {
     }
 }
 
+static int rows_out(const EvalCtx *ctx, const SourceList *sl, const Select *s, bool raw, bool *by_group);
+
+/* Is the subquery q in e (grouped: … in an aggregate's arguments)? */
+static bool holds(const Expr *e, const Select *q, bool grouped) {
+    if (!e) return false;
+    if (e->sub == q) return !grouped;
+    if (e->kind == EX_FUNC && aggregate_kind(e) != AGG_NONE) grouped = false;
+    if (holds(e->a, q, grouped) || holds(e->b, q, grouped) || holds(e->c, q, grouped)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (holds(e->args[i], q, grouped)) return true;
+    }
+    return false;
+}
+
+/* Does it run while s goes through its rows? Not beside groups or totals;
+ * *late: only if the rows of a group come one after another (else they are
+ * sorted first). */
+static bool runs_inside(const Select *s, const Select *q, bool *late) {
+    *late = false;
+    bool grouped = s->ngroup || s->having;
+    for (int i = 0; i < s->ncols; i++) grouped = grouped || agg_find(s->cols[i].e);
+    if (!grouped || holds(s->where, q, false)) return true;
+    for (int i = 0; i < s->nfrom; i++) {
+        if (holds(s->from[i].on, q, false)) return true;
+    }
+    for (int i = 0; i < s->ngroup; i++) {
+        if (holds(s->group[i], q, false)) return true;
+    }
+    *late = s->ngroup;
+    for (int i = 0; i < s->ncols; i++) {
+        if (holds(s->cols[i].e, q, true)) return true;
+    }
+    return holds(s->having, q, true);
+}
+
+/* How often the query runs, as SQLite takes it (at most 28 times): the rows
+ * of the queries around it. An automatic index has to pay for itself. */
+static int runs_of(const EvalCtx *ctx) {
+    enum { MOST_RUNS = 48 };
+    Select *q = ctx->sel;
+    if (!q || !ctx->parent) return q && q->correlated ? MOST_RUNS : 0;
+    if (q->loops_out) return q->loops_out - 1;
+    int runs = 0;
+    bool known = true;
+    for (const EvalCtx *o = ctx->parent; o && runs < MOST_RUNS; q = o->sel, o = o->parent) {
+        const SourceList *sl = o->scope;
+        if (!o->sel || !sl || sl->n != o->sel->nfrom) { /* (a table read alone, ahead of its query: cold_join.c) */
+            known = false;
+            runs = MOST_RUNS;
+            break;
+        }
+        bool late, by_group = false;
+        if (!sl->n || !runs_inside(o->sel, q, &late)) continue;
+        const int rows = rows_out(o, sl, o->sel, false, &by_group);
+        if (late && !by_group) continue;
+        runs += rows == INT_MIN ? MOST_RUNS : rows > 0 ? rows : 0;
+    }
+    if (runs > MOST_RUNS) runs = MOST_RUNS;
+    if (known) ctx->sel->loops_out = (short)(1 + runs);
+    return runs;
+}
+
 /* The best order for the rows alone, then with the cost of sorting them. */
 static bool plan_best(Plan *p, Path *best) {
-    const Select *q = p->sc->ctx->sel;
-    const int again = q && q->correlated ? 48 : 0;
+    const int again = runs_of(p->sc->ctx);
     if (!search(p, -1, again, best)) return false;
     if (!p->want.n) return true;
     const int rows = best->rows < 0 ? 1 : best->rows + 1;
@@ -493,6 +555,34 @@ static void plan_order(Scan *sc, const Expr *where) {
     sc->lvl = lvl;
 }
 
+bool access_in_line(EvalCtx *ctx, Select *s, SourceList *sl) {
+    FromItem *it = s->from;
+    const Table *t = sl->n == 1 ? sl->src[0].t : NULL;
+    Db *db = ctx->db;
+    if (s->in_line || !t || !s->where || !ctx->parent || it->is_func || db->dry) return true;
+    if (!it->kept && !(t->gen && item_same_again(db, it, t, ctx))) return true;
+    s->in_line = true;
+    if (t->stream || (!t->gen && t->rows.len < 2) || t->rows.len >= LARGE_TABLE_ROWS) return true;
+    if (!bind_unrun(ctx)) return false;
+    Scan sc;
+    scan_init(&sc, sl, it, ctx);
+    sc.fills = (bool[1]){false};
+    access_terms(&sc, s->where);
+    Plan p;
+    plan_init(&p, &sc, s->where);
+    Path best = {0};
+    if (!plan_best(&p, &best) || !p.l[best.loop[0]].autos) return true;
+    const bool *keys = auto_columns(&sc, &p, 0, 0);
+    bool ok = true; /* (a recursion ends, or SQLite's index would not) */
+    while (keys && t->gen && t->rows.len < LARGE_TABLE_ROWS && cte_gen_more(sl->src[0].t, &ok)) {
+    }
+    if (!ok) return false;
+    if (t->gen && t->rows.len >= LARGE_TABLE_ROWS) return true;
+    Table *to = keys ? table_in_line(ctx, &sl->src[0], keys) : NULL;
+    if (to) it->kept = sl->src[0].t = to;
+    return true;
+}
+
 /* A subquery that runs again for each outer row keeps the first run's plan:
  * nothing it depends on changes within a statement. */
 struct JoinPlan {
@@ -543,6 +633,31 @@ RowOrder access_row_order(Scan *sc, const Expr *where) {
     return o;
 }
 
+/* About how many rows the loops of s over sl give, as SQLite's planner takes
+ * it; raw: conditions on one table that find no rows are not counted; INT_MIN:
+ * not known. *by_group: those of a group one after another. */
+static int rows_out(const EvalCtx *ctx, const SourceList *sl, const Select *s, bool raw, bool *by_group) {
+    Scan sc;
+    EvalCtx own = *ctx; /* (s may be running: its row stays) */
+    scan_init(&sc, sl, s->from, &own);
+    if (sl->n > PLANNED || sc.rj || !access_reorders(&sc)) return INT_MIN;
+    static bool none[1];
+    if (sl->n == 1) sc.fills = none;
+    else access_terms(&sc, s->where);
+    if (sl->n > 1) access_derive(&sc);
+    Plan p;
+    Path best = {0};
+    plan_init(&p, &sc, s->where);
+    if (sl->n == 1 && raw) {
+        p.nl = 0;
+        p.raw = true;
+        jc_source_loops(&p, 0);
+    }
+    if (!plan_best(&p, &best)) return INT_MIN;
+    *by_group = p.want.group && p.want.n && best.sorted == p.want.n;
+    return best.rows < MOST ? best.rows : MOST;
+}
+
 /* GROUP BY gives a hundred rows, aggregates alone one, DISTINCT an eighth
  * of what WHERE lets through; without DISTINCT conditions on one table
  * that find no rows are not counted. */
@@ -551,24 +666,9 @@ short access_expected(EvalCtx *ctx, const SourceList *sl, const Select *s, bool 
     if (s->ngroup) {
         rows = jc_l(100);
     } else if (!grouped && sl->n) {
-        rows = N_ROWS;
-        Scan sc;
-        scan_init(&sc, sl, s->from, ctx);
-        if (sl->n > PLANNED || sc.rj || !access_reorders(&sc)) return 0;
-        static bool none[1];
-        if (sl->n == 1) sc.fills = none;
-        else access_terms(&sc, s->where);
-        if (sl->n > 1) access_derive(&sc);
-        Plan p;
-        Path best = {0};
-        plan_init(&p, &sc, s->where);
-        if (sl->n == 1 && !s->distinct) {
-            p.nl = 0;
-            p.raw = true;
-            jc_source_loops(&p, 0);
-        }
-        if (!plan_best(&p, &best)) return 0;
-        rows = best.rows < MOST ? best.rows : MOST;
+        bool by_group;
+        rows = rows_out(ctx, sl, s, !s->distinct, &by_group);
+        if (rows == INT_MIN) return 0;
     }
     if (s->distinct && !(sl->n && rows <= 1)) rows -= 30;
     return expected_limit((short)(ZERO + rows), s->limit);

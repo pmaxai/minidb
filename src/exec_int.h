@@ -489,16 +489,24 @@ void fold_idle_order(const struct Select *q, struct Select *sub);
  * aggregate, a function that differs from call to call or costs much), or,
  * without `columns`, if it names a column. */
 Expr *fold_copy(Db *db, Arena *a, const Expr *e, bool columns);
+/* e, a copy, stands where a column of a subquery or view was named: it has
+ * that column's collation (Expr.as_col; it may get a node around it). NULL: NULL. */
+Expr *fold_as_column(Arena *a, Expr *e);
+/* The first COLLATE in e that counts outside of it, too, or NULL. */
+const Expr *fold_collate(const Expr *e);
 /* push.c: the subquery sub, item it of the query that ctx runs, is told
  * which of its rows that one can use, before it runs for the first time.
- * names: its columns' as a view or WITH table lists them (nnames 0: its own). */
-void push_into(EvalCtx *ctx, const FromItem *it, struct Select *sub, const char *const *names, int nnames);
-/* What it knows of a query that is not bound yet: result column number pos
+ * names: its columns' as a view or WITH table lists them (nnames 0: its own);
+ * sees: the WITH tables (Db.ctes) that it sees, while all that the query sees
+ * are there. */
+void push_into(EvalCtx *ctx, const FromItem *it, struct Select *sub, const char *const *names, int nnames, size_t sees);
+/* itemcols.c: what is known of a query that is not bound yet, if it reads
+ * stored tables: result column number pos
  * of q (*name: what q calls it; NULL: none, or not known), the stored column
  * that x, in q, is (or NULL), and the collation of x, a result of q. */
 const Expr *push_core_column(Db *db, Arena *a, const struct Select *q, int pos, const char **name);
-const Column *push_stored_column(Db *db, Arena *a, const struct Select *q, const Expr *x);
-int push_collation(Db *db, Arena *a, const struct Select *q, const Expr *x);
+const Column *push_stored_column(Db *db, const struct Select *q, const Expr *x);
+int push_collation(Db *db, const struct Select *q, const Expr *x);
 /* Written alike (compound.c; a column's table may be left out on either
  * side): in one query, the same value. */
 bool expr_alike(const Expr *x, const Expr *y);
@@ -532,9 +540,15 @@ bool source_named(const Source *s, const char *table);
 /* Resolves column references against sl (may be NULL). */
 bool bind_expr(Expr *e, const SourceList *sl, DbError *err);
 bool bind_scoped(Expr *e, const BindScope *sc, DbError *err);
+/* bindcoll.c: e, whose operands are bound, gets its collation (Expr.coll, has_coll). */
+void bind_collation(Expr *e);
 /* The column (of source k) that e names in the nearest query that has one,
  * from o on outwards, *depth 1 for o itself; false: none, or several. */
 bool bind_find_outer(const EvalCtx *o, Expr *e, int *depth, int *k, int *c);
+/* A copy of x, a bound result of the query o itself, that binds there again to
+ * the same, whatever the results are called; NULL: it
+ * has subqueries, aggregates or windows. */
+Expr *bind_result_again(const Expr *x, const EvalCtx *o);
 /* Adds "columns of t: a, b, ..." as the error hint. */
 void column_list_hint(DbError *err, const Table *t, const char *want);
 void source_list_hint(DbError *err, const Source *s, const char *want);
@@ -1000,6 +1014,12 @@ int access_level_col(const SourceList *sl, int k, const Expr *e); /* the column 
  * SQLite's planner without statistics picks it, and the tables it would
  * read through an automatic index (Scan.autos). */
 void access_plan_order(Scan *sc, const Expr *where);
+/* The one table of a subquery that SQLite makes for it (a view's rows, …)
+ * may get an automatic index there too, by which equal keys come: a small
+ * one is put in that order (once). False on an error. */
+bool access_in_line(EvalCtx *ctx, struct Select *s, SourceList *sl);
+bool item_same_again(Db *db, const FromItem *it, const Table *t, const EvalCtx *ctx); /* sources.c */
+Table *table_in_line(EvalCtx *ctx, const Source *src, const bool *keys); /* (NULL: it is) */
 /* Table.expected for the result of s, whose FROM is sl (all bound;
  * grouped: it has aggregates or GROUP BY). For compounds: of a UNION [ALL]
  * of two results; at most that many rows. */

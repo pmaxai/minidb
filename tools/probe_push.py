@@ -101,7 +101,7 @@ def term(r, col, rn):
         n = r.choice([1, 1, 2, 3, 5, 0])
         return r.choice(["%s <= {0}", "%s < {0}", "%s = {0}", "{0} >= %s", "%s BETWEEN 1 AND {0}", "%s IN (1, {0})", "%s <> {0}", "%s > {0}", "%s IS {0}"]).format(n) % col
     v = r.choice(["1", "2", "0", "'1'", "'x'", "'X'", "'yy'", "2.5", "1.0", "'2.0'", "NULL", "3 - 1", "'05'", "id"])
-    return r.choice(["%s = {0}", "%s = {0}", "%s = {0}", "{0} = %s", "%s <> {0}", "%s < {0}", "%s >= {0}", "%s IS {0}", "%s IN ({0}, 3, 'y')", "%s NOT IN ({0}, 1)", "%s BETWEEN 0 AND {0}", "%s LIKE 'y%%'",
+    return r.choice(["%s = {0}", "%s = {0}", "%s = {0}", "{0} = %s", "%s <> {0}", "%s < {0}", "%s >= {0}", "%s IS {0}", "%s IN ({0}, 3, 'y')", "%s NOT IN ({0}, 1)", "%s BETWEEN 0 AND {0}", "%s LIKE 'y%%'", "%s LIKE {0}", "%s = {0} COLLATE BINARY", "typeof(%s) = 'integer'",
                      "%s IS NOT NULL", "%s IS NULL", "coalesce(%s, 1) = 1"]).format(v if v != "id" else "2") % col
 
 
@@ -141,6 +141,13 @@ def query(r, i):
             conds.append(r.choice(["u.k = 3", "u.n = 'x'", "'2' = u.n", "u.m = 1", "u.m = '1' AND u.k > 1", "u.k = 1 AND u.n IS NOT NULL", "u.id = 5", "u.k = 2 OR u.id = 7"]))
     shown = ["x." + c for c in names] + (["u.id", "u.k"] if joined else [])
     w = " WHERE " + " AND ".join(conds) if conds else ""
+    if not joined and r.random() < 0.15:  # (once per row of u; a condition with its columns is none for the subquery, and a LIMIT then neither)
+        c = pick()
+        conds.insert(r.randrange(len(conds) + 1), r.choice(["+o.k = x.{0}", "x.{0} = +o.k", "o.k = x.{0}", "x.{0} = o.k + 0", "x.{0} > o.id - 5", "x.{0} IN (o.k, 2)", "x.{0} BETWEEN o.id - 3 AND 6", "x.{0} IS o.m", "x.{0} LIKE o.n", "x.{0} <> 2 AND o.k > 1", "+o.n = x.{0}"]).format(c))
+        w = " WHERE " + " AND ".join(conds)
+        by = r.sample(shown, len(shown)) if not set(names) & {"g", "b", "g_", "b_"} else ["typeof(%s), %s COLLATE BINARY" % (s, s) for s in shown]
+        one = "count(*)" if r.random() < 0.2 else "quote(%s)" % " || ',' || quote(".join(s + ")" for s in shown)[:-1]
+        return start, head + "SELECT o.id, (SELECT %s FROM %s%s%s) FROM u o ORDER BY o.id" % (one, frm, w, "" if one == "count(*)" else " ORDER BY %s LIMIT 1%s" % (", ".join(s + ("" if "," in s else r.choice(["", " DESC"])) for s in by), r.choice(["", " OFFSET 1", " OFFSET 3"])))
     form = r.random()
     if form < 0.12 and not conds and not joined and "rn" not in names:
         return start, head + "SELECT count(*) FROM (SELECT * FROM %s LIMIT %d)" % (frm, r.randint(1, 9))

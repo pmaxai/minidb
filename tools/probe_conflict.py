@@ -9,7 +9,7 @@ after every statement the error/no error, changes() and the whole table.
 Every third seed works on a file that is reopened half way. Exit 1 on a
 difference.
 
-usage: tools/probe_conflict.py [SEED] [BIN] [ROUNDS]"""
+usage: tools/probe_conflict.py [--bin B] [--seed S] [--rounds N]"""
 import json
 import os
 import random
@@ -17,6 +17,10 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+
+from probe_options import options
+
+OPT = options(50)
 
 ACTIONS = ["FAIL", "ROLLBACK", "ABORT", "IGNORE", "REPLACE"]
 
@@ -85,9 +89,9 @@ def answers(binary, parts):
 
 
 def main():
-    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 1
-    binary = sys.argv[2] if len(sys.argv) > 2 else "./minidb"
-    rounds = int(sys.argv[3]) if len(sys.argv) > 3 else 50
+    seed = OPT.seed
+    binary = OPT.bin
+    rounds = OPT.rounds
     bad = total = 0
     for sd in range(seed, seed + rounds):
         r = random.Random(sd)

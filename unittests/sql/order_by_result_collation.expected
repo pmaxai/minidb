@@ -1,0 +1,24 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6000}
+{"ok": true, "changes": 150}
+{"ok": true, "changes": 150}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "b"], "rows": [[5997, "e "], [5992, "e "], [5987, "e "], [5982, "e "], [5977, "e "], [5972, "e "]]}
+{"ok": true, "columns": ["id", "b"], "rows": [[3, ""], [43, ""], [83, ""], [123, ""], [163, ""], [203, ""]]}
+{"ok": true, "columns": ["id", "b"], "rows": [[3, ""], [43, ""], [83, ""], [123, ""], [163, ""], [203, ""]]}
+{"ok": true, "columns": ["id", "c"], "rows": [[6, "A"], [12, "A"], [18, "A"], [24, "A"], [30, "A"], [36, "A"]]}
+{"ok": true, "columns": ["id", "c"], "rows": [[1, "f"], [7, "f"], [13, "f"], [19, "f"], [25, "f"], [31, "f"]]}
+{"ok": true, "columns": ["id", "x"], "rows": [[3, ""], [5, " "], [43, ""], [45, " "], [83, ""], [85, " "]]}
+{"ok": true, "columns": ["id", "x"], "rows": [[3, ""], [43, ""], [83, ""], [123, ""], [163, ""], [203, ""]]}
+{"ok": true, "columns": ["x"], "rows": [[""], ["a "], ["b "]]}
+{"ok": true, "columns": ["x", "count(*)"], "rows": [["f", 1000], ["E", 1000], ["d", 1000], ["C", 1000]]}
+{"ok": true, "columns": ["k", "id"], "rows": [["", 1], ["", 1], ["", 1], ["", 1], ["", 1], ["", 1]]}
+{"ok": true, "columns": ["k", "id"], "rows": [["", 3], ["", 43], ["", 83], ["", 123], ["", 163], ["", 203]]}
+{"ok": true, "columns": ["a", "b"], "rows": [["", 3], ["", 43], ["", 83]]}
+{"ok": true, "columns": ["b", "c"], "rows": [["A", "a "], ["A", "a "], ["A", "a "], ["A", "a "], ["A", "a "]]}
+{"ok": true, "columns": ["id", "(SELECT y.c AS n FROM c y WHERE y.n = x.n ORDER BY n COLLATE NOCASE, y.id LIMIT 1)"], "rows": [[1, "C"], [2, "b"], [3, "A"], [4, "C"], [5, "b"], [6, "A"], [7, "C"], [8, "b"]]}
+{"ok": true, "columns": ["id", "(SELECT y.n || y.c AS n FROM c y WHERE y.n = x.n ORDER BY n COLLATE NOCASE DESC, y.id LIMIT 1)"], "rows": [[1, "1f"], [2, "2E"], [3, "3d"], [4, "4f"], [5, "5E"], [6, "6d"], [7, "7f"], [8, "8E"]]}
+{"ok": true, "columns": ["k"], "rows": [[""], [""], [""], [""]]}

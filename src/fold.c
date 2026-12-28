@@ -74,6 +74,28 @@ static bool gives_json(const Expr *e) {
     return false;
 }
 
+const Expr *fold_collate(const Expr *e) {
+    if (!e || e->sub || e->as_col) return NULL;
+    if (e->kind == EX_COLLATE) return e;
+    const Expr *c = fold_collate(e->a);
+    if (!c) c = fold_collate(e->b);
+    if (!c) c = fold_collate(e->c);
+    for (int i = 0; i < e->nargs && !c; i++) c = fold_collate(e->args[i]);
+    return c;
+}
+
+Expr *fold_as_column(Arena *a, Expr *e) {
+    if (!e || e->kind == EX_COLUMN) return e;
+    const Expr *by = e->kind == EX_COLLATE ? NULL : fold_collate(e);
+    if (by) {
+        Expr *c = arena_alloc(a, sizeof *c);
+        *c = (Expr){.kind = EX_COLLATE, .off = e->off, .end = e->end, .a = e, .coll = by->coll};
+        e = c;
+    }
+    e->as_col = true;
+    return e;
+}
+
 /* e, a folded subquery's column that `as` names, as it is there: a function
  * that puts JSON together sees a text, whatever made it. */
 static Expr *as_column(Arena *a, const Expr *as, Expr *e) {
@@ -140,7 +162,7 @@ static Expr *take_column(const Taking *t, const Expr *e, int height) {
     if (!hit) return outer_column(t, e);
     if (hit->sub) {
         const Taking all = {t->f, NULL, 0, true, NULL, 0};
-        return as_column(t->f->a, e, take(&all, hit->sub->cols[col], height));
+        return fold_as_column(t->f->a, as_column(t->f->a, e, take(&all, hit->sub->cols[col], height)));
     }
     Expr *c = arena_alloc(t->f->a, sizeof *c);
     c->kind = EX_COLUMN;
@@ -241,6 +263,7 @@ Expr *flat_column(const Flat *f, int c, const Expr *as, uint32_t off, uint32_t e
         }
     }
     if (as) e = as_column(f->a, as, e);
+    e = fold_as_column(f->a, e);
     e->as = f->names[c];
     fold_no_number(e);
     return e;

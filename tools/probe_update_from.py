@@ -7,14 +7,18 @@ table and changes() compared after every statement. The FROM side has
 one matching row per target row (which of several SQLite takes depends
 on its join order).
 
-  tools/probe_update_from.py [BIN] [ROUNDS]
+  tools/probe_update_from.py [--bin B] [--seed S] [--rounds N]
 """
 import json, random, sqlite3, subprocess, sys
 
-binp = sys.argv[1] if len(sys.argv) > 1 else './minidb'
-rounds = int(sys.argv[2]) if len(sys.argv) > 2 else 20
+from probe_options import options
+
+OPT = options(20)
+
+binp = OPT.bin
+rounds = OPT.rounds
 bad = total = 0
-for seed in range(rounds):
+for seed in range(OPT.seed, OPT.seed + rounds):
     r = random.Random(seed)
 
     def val():
@@ -66,3 +70,4 @@ for seed in range(rounds):
             bad += 1
             if bad <= 5: print('BAD', seed, q, '\n   minidb', str(got)[:200], '\n   sqlite', str(ref)[:200])
 print(total, 'statements', bad, 'differ')
+sys.exit(1 if bad else 0)

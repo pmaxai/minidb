@@ -8,7 +8,7 @@ are rolled back; error or not, changes() and the row a key finds after
 every statement, the whole table now and then. Every third seed works on
 a file that is opened again and again. Exit 1 on a difference.
 
-usage: tools/probe_keyidx.py [SEED] [BIN] [ROUNDS]"""
+usage: tools/probe_keyidx.py [--bin B] [--seed S] [--rounds N]"""
 import json
 import os
 import random
@@ -16,6 +16,10 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+
+from probe_options import options
+
+OPT = options(60)
 
 
 def script(r):
@@ -94,9 +98,9 @@ def split(stmts, r):
 
 
 def main():
-    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 1
-    binary = sys.argv[2] if len(sys.argv) > 2 else "./minidb"
-    rounds = int(sys.argv[3]) if len(sys.argv) > 3 else 60
+    seed = OPT.seed
+    binary = OPT.bin
+    rounds = OPT.rounds
     bad = total = 0
     for sd in range(seed, seed + rounds):
         stmts = script(random.Random(sd))

@@ -6,15 +6,19 @@ mixed types, one- and two-column keys, expressions, HAVING, LIMIT/OFFSET
 and joins, ORDER BY with ties (SQLite's groups come in descending order
 for one GROUP BY term, a sorter and one DESC ORDER BY term); outputs
 compared in order.
-Usage: tools/probe_group_order.py [SEED] [BIN]"""
+Usage: tools/probe_group_order.py [--bin B] [--seed S]"""
 import json
 import random
 import sqlite3
 import subprocess
 import sys
 
-random.seed(int(sys.argv[1]) if len(sys.argv) > 1 else 1)
-binary = sys.argv[2] if len(sys.argv) > 2 else "./minidb"
+from probe_options import options
+
+OPT = options()
+
+random.seed(OPT.seed)
+binary = OPT.bin
 
 
 def val():
@@ -82,3 +86,4 @@ for st, line in zip(stmts, out):
             bad += 1
             print("SQLITE ERR", st, e, m)
 print("queries", len(stmts), "outputs", len(out), "bad", bad)
+sys.exit(1 if bad else 0)

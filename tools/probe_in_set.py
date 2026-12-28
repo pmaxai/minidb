@@ -8,17 +8,20 @@ must give the same answers as the plain loop. Long constant lists too. Outputs c
 With --index, t has an index on every column, so `col IN (SELECT …)` and
 `rowid IN (SELECT …)` are answered by lookups (narrow.c in_list: not for
 correlated subqueries, nor when the comparison would convert the column).
-Usage: tools/probe_in_set.py [SEED] [BIN] [--index]"""
+Usage: tools/probe_in_set.py [--bin B] [--seed S] [--index]"""
 import json
 import random
 import sqlite3
 import subprocess
 import sys
 
-INDEXED = "--index" in sys.argv
-argv = [a for a in sys.argv if a != "--index"]
-random.seed(int(argv[1]) if len(argv) > 1 else 1)
-binary = argv[2] if len(argv) > 2 else "./minidb"
+from probe_options import options
+
+OPT = options()
+
+INDEXED = OPT.index
+random.seed(OPT.seed)
+binary = OPT.bin
 
 
 def val():
@@ -92,3 +95,4 @@ for st, line in zip(stmts, out):
             bad += 1
             print("SQLITE ERR", st, e, m)
 print("queries", len(stmts), "outputs", len(out), "bad", bad)
+sys.exit(1 if bad else 0)

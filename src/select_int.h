@@ -57,6 +57,9 @@ bool reads_large(const SourceList *sl);
 bool where_fixes(const Expr *w, int col);
 /* alike.c: no two rows of SELECT DISTINCT s are the same (r: kind known; only told of large tables). */
 bool rows_differ(const Select *s, const ReadySelect *r);
+/* Select.no_values: the results become constants (in SQLite, too, nobody works
+ * them out: an error in them is none), and the rows need no order. */
+bool ready_no_values(const Select *s, EvalCtx *ctx, ReadySelect *r);
 /* Only embeds and pins. */
 void ready_functions(const Select *s, ReadySelect *r);
 

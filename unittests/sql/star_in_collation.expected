@@ -1,0 +1,16 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 50}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 9000}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 8}
+{"ok": true, "columns": ["name", "count(*)", "sum(f.x)"], "rows": [["Na1", 1019, 3056], ["Na2", 1019, 3060], ["Na3", 1019, 3057], ["Na4", 1019, 3054], ["Na5", 1019, 3058], ["Na6", 850, 2549], ["Na7", 850, 2552], ["Na8", 849, 2542]]}
+{"ok": true, "columns": ["plain", "count(*)", "sum(f.x)"], "rows": []}
+{"ok": true, "columns": ["plain", "count(*)", "sum(f.x)"], "rows": []}
+{"ok": true, "columns": ["name", "count(*)"], "rows": [["Na4", 1019]]}
+{"ok": true, "columns": ["name", "count(*)"], "rows": [["Na4", 1019], ["Na5", 1019]]}
+{"ok": true, "columns": ["count(*)", "sum(f.x)"], "rows": [[7644, 22928]]}
+{"ok": true, "columns": ["count(*)", "sum(f.x)"], "rows": [[0, null]]}
+{"ok": true, "columns": ["name"], "rows": [["Na1"], ["Na2"], ["Na3"], ["Na4"], ["Na5"], ["Na6"], ["Na7"], ["Na8"]]}
+{"ok": true, "columns": ["max(f.x)"], "rows": [[0], [1], [2], [3], [4], [5], [6]]}
+{"ok": true, "columns": ["k", "count(*)"], "rows": [["Na0x", 849], ["Na1x", 1019], ["Na2x", 1019]]}

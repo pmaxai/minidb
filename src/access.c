@@ -255,6 +255,9 @@ static int by_columns(const void *a, const void *b) {
     return (i > j) - (i < j);
 }
 
+/* Is column c in the automatic index on that table? */
+static bool held(const Source *s, int c) { return s->used[c] || s->t->cols[c].kept || labels_hold(s->t, c); }
+
 static void make_order(Scan *sc, int k, LevelPath *p) {
     const Source *s = &sc->sl->src[k];
     const Table *t = s->t;
@@ -265,7 +268,7 @@ static void make_order(Scan *sc, int k, LevelPath *p) {
     int n = 0;
     for (int c = 0; c < t->ncols; c++) {
         const bool key = p->by[c];
-        if ((s->used[c] || labels_hold(t, c)) && !key) p->by[n++] = c;
+        if (held(s, c) && !key) p->by[n++] = c;
     }
     p->nby = n;
     if (!n) {
@@ -279,6 +282,40 @@ static void make_order(Scan *sc, int k, LevelPath *p) {
     by_path = p;
     qsort(p->order, rows, sizeof *p->order, by_columns);
     if (p->hash) join_hash_ordered(p->hash, p->order);
+}
+
+/* A copy of the rows of src, sorted by the columns read other than keys. */
+Table *table_in_line(EvalCtx *ctx, const Source *src, const bool *keys) {
+    Db *db = ctx->db;
+    const Table *t = src->t;
+    LevelPath p = {.by = arena_alloc(ctx->arena, sizeof *p.by * (size_t)(t->ncols + 1))};
+    for (int c = 0; c < t->ncols; c++) {
+        if (held(src, c) && !keys[c]) p.by[p.nby++] = c;
+    }
+    if (!p.nby) return NULL;
+    const size_t rows = t->rows.len;
+    uint32_t *order = arena_alloc_raw(ctx->arena, sizeof *order * rows);
+    for (size_t i = 0; i < rows; i++) order[i] = (uint32_t)i;
+    by_table = t;
+    by_path = &p;
+    qsort(order, rows, sizeof *order, by_columns);
+    size_t same = 0;
+    while (same < rows && order[same] == same) same++;
+    if (same == rows) return NULL;
+    Table *to = table_new(t->name);
+    vec_push(&db->temps, to);
+    to->auto_index = t->auto_index;
+    to->expected = t->expected;
+    for (int c = 0; c < t->ncols; c++) {
+        table_add_column(to, t->cols[c].name, "");
+        to->cols[c].aff = t->cols[c].aff;
+        to->cols[c].no_aff = t->cols[c].no_aff;
+        to->cols[c].coll = t->cols[c].coll;
+    }
+    RowBulk b = {0};
+    for (size_t i = 0; i < rows; i++) table_insert_bulk(&b, to, ((const Row *)t->rows.items[order[i]])->vals, (int64_t)i + 1);
+    row_bulk_end(&b);
+    return to;
 }
 
 bool level_path_for(Scan *sc, int k, const Expr *w, LevelPath *p) {
