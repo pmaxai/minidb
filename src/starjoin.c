@@ -24,12 +24,15 @@
  * expression is the copy's (computed.c). */
 #include "aggregate.h"
 #include "colcache.h"
+#include "ftshits.h"
 #include "functions.h"
 #include "astwalk.h"
 #include "keyidx.h"
+#include "narrow_int.h"
 #include "select_int.h"
 #include "vecscan.h"
 
+#include <math.h>
 #include <string.h>
 
 enum { SOURCES = 8, MIN_STAR = ROWS_FROM(4096), LOOKUPS = 5, KEY_COLS = 64, SCANNED = 100 };
@@ -95,16 +98,35 @@ static void ready(Table *t, int by) {
     if (i < t->rows.len && key_on(t, by)) key_find(t, key_on(t, by), t->rows.items[i]->vals, true, &used);
 }
 
+/* d->of on the row of d->t with this rowid. */
+static bool value_there(EvalCtx *ctx, const DimRef *d, Value id, Value *out) {
+    const long at = id.type == VT_INT ? rowid_position(d->t, id.u.i) : -1;
+    *out = v_null();
+    if (at < 0) return true;
+    const Value *row = ctx->row;
+    const int64_t rowid = ctx->rowid;
+    memcpy(d->room, d->t->rows.items[at]->vals, sizeof *d->room * (size_t)d->t->ncols);
+    d->room[d->t->ncols] = id; /* (as in the rows of a join: fts_match.c) */
+    ctx->row = d->room;
+    ctx->rowid = id.u.i;
+    const bool ok = eval_expr(ctx, d->of, out);
+    ctx->row = row;
+    ctx->rowid = rowid;
+    return ok;
+}
+
 bool dim_value(EvalCtx *ctx, const Expr *e, Value *out) {
     Value v;
     if (!eval_expr(ctx, e->a, &v)) return false;
     const DimRef *d = e->dim;
+    if (d->hits) return hit_score(d->hits, v, out);
+    if (d->of) return value_there(ctx, d, v, out);
     const Row *r = partner(d, v);
     *out = !r ? v_null() : d->col == d->t->ncols ? v_int(r->rowid) : r->vals[d->col];
     return true;
 }
 
-bool dim_same(const DimRef *x, const DimRef *y) { return x == y || (x && y && x->birth == y->birth && x->version == y->version && x->col == y->col && x->by == y->by); }
+bool dim_same(const DimRef *x, const DimRef *y) { return x == y || (x && y && x->birth == y->birth && x->version == y->version && x->col == y->col && x->by == y->by && x->hits == y->hits && x->of == y->of); }
 
 /* ---- the query as one on a single table ---- */
 
@@ -118,6 +140,8 @@ typedef struct Map {
     uint32_t known;            /* sources whose columns can be had */
     const Expr *key[SOURCES];  /* … by the value of this, on the large table's row */
     int by[SOURCES];           /* … in this column, -1: the rowid */
+    const Expr *match[SOURCES]; /* a keyword search (ftshits.c): the MATCH on this fts5 table, … */
+    const Hits *hits[SOURCES]; /* … and what it finds */
     const DimRef *made[LOOKUPS];
     int nmade, nsub;           /* (nsub: subqueries that became lookups) */
     bool fails;
@@ -148,6 +172,33 @@ static Expr *lookup_in(Map *m, Table *t, int by, const Expr *key, int col, const
 
 static Expr *lookup(Map *m, int s, int col, const Expr *as) { return lookup_in(m, m->sl->src[s].t, m->by[s], m->key[s], col, as); }
 
+/* e, which reads source d, an fts5 table, alone: the rank of its row in the
+ * keyword search, or its value on that row (a column, snippet()). */
+static Expr *mapped_hit(Map *m, int d, const Expr *e) {
+    const Source *s = &m->sl->src[d];
+    if (d == m->sl->n || !m->hits[d]) return m->fails = true, NULL;
+    DimRef *of = arena_alloc(m->a, sizeof *of);
+    *of = (DimRef){.t = s->t, .birth = s->t->birth, .version = s->t->version, .by = -1};
+    if (e->kind == EX_FTS_AUX && (e->fts_fn == FTS_FN_BM25 || e->fts_fn == FTS_FN_RANK)) {
+        of->hits = hits_scores(m->hits[d], e);
+        m->fails = m->fails || !of->hits;
+    } else {
+        for (int i = 1; i < e->nargs; i++) m->fails = m->fails || !e->args[i]->konst;
+        of->of = access_rebased(m->a, e, s);
+        of->room = arena_alloc(m->a, sizeof *of->room * (size_t)(s->t->ncols + 1));
+    }
+    if (m->fails) return NULL;
+    Expr *o = arena_alloc(m->a, sizeof *o);
+    *o = (Expr){.kind = EX_LOOKUP, .a = (Expr *)m->key[d], .dim = of, .aff = expr_affinity_of(e), .coll = e->coll, .has_coll = e->has_coll, .bound = true, .off = e->off, .end = e->end, .name = e->name, .table = e->table};
+    return o;
+}
+
+static int search_of(const Map *m, const Expr *aux) {
+    int d = 0;
+    while (d < m->sl->n && aux->fts_slot != &m->sl->src[d].match) d++;
+    return d;
+}
+
 static Expr *mapped_column(Map *m, const Expr *e) {
     if (e->depth) { /* (of a query around this one: the same for all rows) */
         Expr *o = arena_alloc(m->a, sizeof *o);
@@ -158,6 +209,7 @@ static Expr *mapped_column(Map *m, const Expr *e) {
     if (s < 0 || !(m->known >> s & 1)) return m->fails = true, NULL;
     const Table *t = m->sl->src[s].t;
     const int c = access_level_col(m->sl, s, e);
+    if (s != m->base && t->fts) return c == t->ncols ? (Expr *)m->key[s] : mapped_hit(m, s, e);
     if (s != m->base) return lookup(m, s, c, e);
     Expr *o = arena_alloc(m->a, sizeof *o);
     *o = *e;
@@ -188,6 +240,12 @@ static Expr *node(Map *m, Expr e, const Expr *at) {
 static bool ordinary(const Source *s) {
     const Table *t = s->t;
     return !s->lateral && !s->using_k && !t->stream && !t->gen && !t->fts && !t->origin && !t->partial && !t->auto_index && !t->unsorted;
+}
+
+/* An fts5 table, whose MATCH may stand for it (ftshits.c). */
+static bool searched(const Source *s) {
+    const Table *t = s->t;
+    return t->fts && !s->lateral && !s->using_k && !t->stream && !t->gen && !t->origin && !t->partial;
 }
 
 /* e of the subquery q, as an expression of the query around it: q's columns
@@ -273,7 +331,8 @@ static Expr *mapped(Map *m, const Expr *e) {
         m->fails = m->fails || !o;
         return o;
     }
-    if (e->kind == EX_MATCH || e->kind == EX_FTS_AUX || e->kind == EX_STAR || (e->kind == EX_FUNC && e->fdef && e->fdef->nondet)) return m->fails = true, NULL;
+    if (e->kind == EX_FTS_AUX) return mapped_hit(m, search_of(m, e), e);
+    if (e->kind == EX_MATCH || e->kind == EX_STAR || (e->kind == EX_FUNC && e->fdef && e->fdef->nondet)) return m->fails = true, NULL;
     Expr *o = arena_alloc(m->a, sizeof *o);
     *o = *e;
     if (e->cache) o->cache = &o->cache_store;
@@ -304,6 +363,14 @@ static bool finds_one(const Scan *sc, Map *m, int s, const Expr *w, int from) {
         const Expr *key = side ? w->a : w->b, *own = side ? w->b : w->a;
         const int c = access_level_col(m->sl, s, own);
         if (c < 0 || key->konst || expr_collation(key)) continue;
+        if (t->fts) { /* (the rowids of a keyword search are the large table's) */
+            const Table *base = m->sl->src[m->base].t;
+            const int id = access_level_col(m->sl, m->base, key);
+            if (c != t->ncols || key->kind != EX_COLUMN || id < 0 || (id != base->ncols && id != base->ipk)) continue;
+            m->key[s] = mapped(m, key);
+            m->known |= 1u << s;
+            return !m->fails;
+        }
         const uint32_t reads = access_reads(m->sl, key);
         if (!reads || (reads & ~m->known) || !early_plain(key) || early_may_fail(key, NULL)) continue;
         const int aff = expr_affinity_of(key);
@@ -324,8 +391,11 @@ static int large_one(const Scan *sc) {
     const SourceList *sl = sc->sl;
     int s = sc->ord ? sc->ord[0] : 0;
     const bool free = own_order_free(sc);
+    for (int i = 0; i < sl->n && sl->src[s].t->fts; i++) { /* (a keyword search is read in the order of the rowids, too) */
+        if (!sl->src[i].t->fts) s = i;
+    }
     for (int i = 0; i < sl->n && (free || sc->sorts); i++) {
-        if (!sc->fills[i] && (free || sl->src[i].t->rows.len > LARGE_TABLE_ROWS) && sl->src[i].t->rows.len > sl->src[s].t->rows.len) s = i;
+        if (!sc->fills[i] && !sl->src[i].t->fts && (free || sl->src[i].t->rows.len > LARGE_TABLE_ROWS) && sl->src[i].t->rows.len > sl->src[s].t->rows.len) s = i;
     }
     return s;
 }
@@ -342,6 +412,7 @@ static Expr *also(Arena *a, Expr *x, Expr *y) {
 bool star_likely(const SourceList *sl) {
     bool large = false;
     for (int i = 0; i < sl->n; i++) {
+        if (searched(&sl->src[i])) continue;
         if (!ordinary(&sl->src[i])) return false;
         large = large || sl->src[i].t->rows.len >= MIN_STAR;
     }
@@ -452,8 +523,10 @@ static bool loops_pay(Scan *sc, Select *s, int k, const struct Star *star) {
 struct Star *star_begin(Scan *sc, Select *s, const ResultCol *rcs, int ncols, const int *ref, const ExprList *wins) {
     const int k = large_one(sc);
     if (!star_likely(sc->sl) || sc->sl->src[k].t->rows.len < MIN_STAR || s->no_star) return NULL;
-    struct Star *star = star_of(sc, k, false, s, rcs, ncols, ref, wins);
-    return star && !loops_pay(sc, s, k, star) ? star : NULL;
+    struct Star *star = star_of(sc, k, 0, s, rcs, ncols, ref, wins);
+    bool search = false;
+    for (int i = 0; i < sc->sl->n; i++) search = search || sc->sl->src[i].t->fts;
+    return star && (search || !loops_pay(sc, s, k, star)) ? star : NULL; /* (searches: has compared them) */
 }
 
 /* Is w true for no row that has no partner in source d? */
@@ -464,16 +537,67 @@ static bool asks_partner(const SourceList *sl, const Expr *w, int d) {
     return access_level_col(sl, d, w->a) >= 0 || (cmp && access_level_col(sl, d, w->b) >= 0);
 }
 
-struct Star *star_of(Scan *sc, int k, bool near, const Select *s, const ResultCol *rcs, int ncols, const int *ref, const ExprList *wins) {
+/* The keyword searches among the sources: what each finds, as a condition on
+ * the large table's rows. False: a table has none, or it finds few rows: the
+ * loops are at them soon, or the search for the nearest rows that tests each
+ * takes less (other_ns; 0: the loops). */
+static bool searches(Scan *sc, const Select *s, Map *m, double other_ns, Expr **where) {
+    enum { HIT_NS = 200, SCAN_NS = 3, LIST_NS = 25 }; /* one that the loops join and score; a row of the large table; a hit that is listed */
+    const SourceList *sl = m->sl;
+    Table *base = sl->src[m->base].t;
+    const double all = (double)base->rows.len * SCAN_NS;
+    const Expr *w;
+    int from;
+    for (int i = 0; access_term(sc, i, &w, &from); i++) {
+        if (w->kind != EX_MATCH) continue;
+        const int d = access_src_of_col(sl, w->a->col);
+        if (d < 0 || m->match[d] || sc->fills[from]) return false;
+        m->match[d] = w;
+    }
+    double listed = 0;
+    for (int d = 0; d < sl->n; d++) {
+        if (m->match[d]) listed += fts_rows_about(sc->ctx, m->match[d]) * LIST_NS;
+    }
+    if (other_ns <= 0) {
+        other_ns = INFINITY;
+        for (int i = 0; access_term(sc, i, &w, &from); i++) { /* (id IN (SELECT …) of few: how many shows once it has run, as it will) */
+            const Value *vals;
+            if (w->kind != EX_IN || !w->sub || w->negated || w->rown || sc->fills[from] || !one_answer(m, w)) continue;
+            const int c = access_level_col(sl, m->base, w->a);
+            if (c >= 0 && (c == base->ncols || c == base->ipk)) other_ns = fmin(other_ns, (double)narrow_set(sc->ctx, w, &vals) * HIT_NS);
+        }
+        if (other_ns >= all + listed) { /* (the loops may begin elsewhere, or find few rows for other reasons) */
+            double rows, own;
+            const double ns = own_least(sc->ctx, s, sl, m->base, &rows, &own);
+            if (!isinf(ns)) other_ns = fmin(other_ns, ns + rows * HIT_NS);
+        }
+    }
+    if (other_ns < all + listed) return false;
+    for (int d = 0; d < sl->n; d++) {
+        if (!sl->src[d].t->fts) continue;
+        const Hits *h = m->hits[d] = m->match[d] ? hits_of(sc, d, base) : NULL;
+        if (!h || fmin(other_ns, (double)h->n * HIT_NS) < (double)h->n * LIST_NS + all) return false;
+        Expr *in = hits_in(h, (Expr *)m->key[d]);
+        if (!in) return false;
+        *where = also(m->a, *where, in);
+    }
+    return true;
+}
+
+struct Star *star_of(Scan *sc, int k, double near_ns, const Select *s, const ResultCol *rcs, int ncols, const int *ref, const ExprList *wins) {
     const SourceList *sl = sc->sl;
     const Db *db = sc->ctx->db;
     if (sl->n < 2 || sl->n > SOURCES || sc->rj || sc->first || sc->failed || sc->done || !sc->terms || !colcache_on() || s->outer_aggs ||
-        !db || db->plan || db->dry || sc->keyed || (sc->outer && sc->outer->narrowed)) return NULL;
+        !db || db->plan || db->dry || sc->keyed || (sc->outer && sc->outer->narrowed && !sc->outer->sl->src[0].t->fts)) return NULL;
     const Table *large = sl->src[k].t;
     if (large->rows.len < MIN_STAR || sc->fills[k]) return NULL;
+    bool search = false;
     for (int i = 0; i < sl->n; i++) {
-        if (!ordinary(&sl->src[i]) || sl->src[i].t->rows.len > large->rows.len) return NULL;
+        const bool fts = searched(&sl->src[i]) && !sc->fills[i];
+        if ((!fts && !ordinary(&sl->src[i])) || sl->src[i].t->rows.len > large->rows.len) return NULL;
+        search = search || fts;
     }
+    if (search && s->correlated) return NULL; /* (found anew in each run) */
     Arena *a = sc->ctx->arena;
     Map m = {.a = a, .ctx = sc->ctx, .wins = wins, .win = arena_alloc(a, sizeof(Expr *) * (wins->len + 1)), .sl = sl, .base = k, .known = 1u << k};
     const Expr *w, *used[SOURCES] = {0};
@@ -489,19 +613,20 @@ struct Star *star_of(Scan *sc, int k, bool near, const Select *s, const ResultCo
         }
         if (m.fails) return NULL;
     }
-    if (m.known != (1u << sl->n) - 1 || (!near && own_share(sc, k) < 0.25)) return NULL; /* (few rows: the loops do) */
+    if (m.known != (1u << sl->n) - 1 || (near_ns <= 0 && !search && own_share(sc, k) < 0.25)) return NULL; /* (few rows: the loops do) */
     Expr *where = NULL;
+    if (search && !searches(sc, s, &m, near_ns, &where)) return NULL;
     uint32_t there = 0; /* (tables whose row a condition asks for) */
     for (int i = 0; access_term(sc, i, &w, &from); i++) {
         bool done = false;
-        for (int d = 0; d < sl->n; d++) done = done || used[d] == w;
+        for (int d = 0; d < sl->n; d++) done = done || used[d] == w || m.match[d] == w;
         if (done) continue;
         if (sc->fills[from]) return NULL; /* (a partner that has to pass more than the equality) */
         where = also(a, where, mapped(&m, w));
         for (int d = 0; d < sl->n; d++) there |= asks_partner(sl, w, d) ? 1u << d : 0;
     }
     for (int d = 0; d < sl->n; d++) {
-        if (d == k || sc->fills[d] || (there >> d & 1)) continue;
+        if (d == k || sc->fills[d] || (there >> d & 1) || m.match[d]) continue;
         Expr *is = arena_alloc(a, sizeof *is), *null = arena_alloc(a, sizeof *null);
         *null = (Expr){.kind = EX_LITERAL, .lit = v_null(), .konst = true};
         *is = (Expr){.kind = EX_BINARY, .op = OP_ISNOT, .a = lookup(&m, d, sl->src[d].t->ncols, NULL), .b = null};
@@ -552,6 +677,6 @@ struct Star *star_near(const Select *s, const SourceList *sl, EvalCtx *ctx, cons
     sc.sorts = s->correlated; /* (the plan is kept for the join itself, too) */
     sc.sorts_most = sorts_most;
     access_plan_order(&sc, s->where);
-    struct Star *star = star_of(&sc, j->src, true, s, rcs, ncols, ref, wins);
+    struct Star *star = star_of(&sc, j->src, ns > 1 ? ns : 1, s, rcs, ncols, ref, wins);
     return star && near_pays(star, s, ns) ? star : NULL;
 }

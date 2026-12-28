@@ -1,0 +1,16 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["rowid", "rank < '-0.5'", "rank < '0'", "bm25(f) < '-0.5'", "typeof(rank)", "'0' > rank", "rank = '-1e-06'"], "rows": [[1, 0, 1, 1, "real", 1, 1], [2, 0, 1, 1, "real", 1, 0]]}
+{"ok": true, "columns": ["id", "f.rank < '-0.5'", "bm25(f) < '-0.5'"], "rows": [[1, 0, 1], [2, 0, 1]]}
+{"ok": true, "columns": ["id"], "rows": []}
+{"ok": true, "columns": ["id"], "rows": [[1], [2]]}
+{"ok": true, "columns": ["rowid"], "rows": []}
+{"ok": true, "columns": ["rowid"], "rows": []}
+{"ok": true, "columns": ["rowid"], "rows": []}
+{"ok": true, "columns": ["x", "x < '-0.5'", "x = '-1e-06'"], "rows": [[-1.0e-06, 0, 1], [-8.301886792452831e-07, 0, 0]]}
+{"ok": true, "columns": ["rowid", "rank IN ('-1e-06', 3)", "rank BETWEEN '-1' AND '0'", "CASE rank WHEN '-1e-06' THEN 'y' ELSE 'n' END", "rank || ''"], "rows": [[1, 1, 1, "y", "-1.0e-06"], [2, 0, 1, "n", "-8.3018867924528308e-07"]]}
+{"ok": true, "columns": ["rowid", "'1' = rank"], "rows": [[1, null], [2, null], [3, null]]}
+{"ok": true, "columns": ["rowid"], "rows": []}
+{"ok": true, "columns": ["max(rank) < '-0.5'"], "rows": [[1]]}

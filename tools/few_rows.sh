@@ -4,13 +4,17 @@
 # indexes made on the way, bulk changes, notes of changes: ROWS_FROM in
 # util.h), and runs the tests and the probes with their small tables on them.
 # Rows keep SQLite's order (tools/small_limits.sh takes that away, too).
-#   tools/few_rows.sh [--short] [SEED, default from the clock]
+#   tools/few_rows.sh [--short | --probes] [SEED, default from the clock]
 # --short (tools/gate.sh): only the fast program and a few probes, 2-3 minutes.
+# --probes: the fast program and tools/all_probes.sh on it, 7 minutes: finds
+# most of what a change to a path for large tables breaks, before the gate does.
 set -o pipefail
 bad=0
 cd "$(dirname "$0")/.." || exit 1
 short=
 [ "$1" = --short ] && short=1 && shift
+probes=
+[ "$1" = --probes ] && probes=1 && shift
 seed=${1:-$(($(date +%s) % 1000000))}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -21,6 +25,11 @@ build() { # NAME FLAGS
     gcc $2 -o "$tmp/$1" "$tmp"/o/*.o -lm -lpthread
     rm -r "$tmp/o"
 }
+if [ $probes ]; then
+    build fast "-O2 -march=native"
+    tools/all_probes.sh "$seed" "$tmp/fast"
+    exit
+fi
 if [ $short ]; then
     build fast "-O1 -march=native"
     while read -r args; do
@@ -46,6 +55,9 @@ probe_join_bounds.py --rounds 20
 probe_window_keys.py --rounds 25
 probe_computed.py --rounds 4
 probe_affinity_lookup.py --rounds 60
+probe_errors.py --rounds 8 --rows 200
+probe_vec_groups.py --rounds 5
+probe_keyword_star.py --rounds 8 --rows 300
 LIST
     [ $bad = 0 ] && echo "few_rows: ok"
     exit $bad

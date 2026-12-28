@@ -39,7 +39,7 @@ struct Computed {
  * something in it takes longer than arithmetic. */
 static bool suits(const Expr *e, const Table *t, bool *costly) {
     if (!e) return true;
-    if (e->sub || e->win || e->agg || e->agg_filter || e->nagg_order || e->clock) return false;
+    if (e->sub || e->win || e->agg || e->agg_filter || e->nagg_order || e->clock || (e->dim && (e->dim->hits || e->dim->of))) return false;
     switch (e->kind) {
     case EX_LITERAL: return e->lit.type != VT_VECTOR && ((e->lit.type != VT_TEXT && e->lit.type != VT_BLOB) || e->lit.n <= 256);
     case EX_COLUMN: return e->depth == 0 && e->col >= 0 && e->col < t->ncols && t->cols[e->col].vec_dims <= 0;

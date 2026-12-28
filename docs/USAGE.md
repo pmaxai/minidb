@@ -1517,6 +1517,19 @@ are only looked up in its columns if its rank could be among the best with all
 hits in the heaviest column. Not yet: a top-k that skips rows without looking
 at their counts at all.
 
+A score of both kinds needs no detour through ranks:
+
+```sql
+SELECT c.id, d.title, 0.7 * vec_distance_cosine(c.e, '[1, 0]') + 0.3 * bm25(chunks_fts) AS score
+FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid JOIN docs d ON d.id = c.doc_id
+WHERE chunks_fts MATCH 'copper OR orbit' ORDER BY score LIMIT 3;
+```
+
+Joined by the rowid with the table of its texts, a search that finds many rows
+is worked out as a condition and a value on that table's rows, in blocks, also
+for sums and groups per document (`sum(-bm25(chunks_fts)) … GROUP BY c.doc_id`)
+and with `snippet()` in the result: 26,000 hits in 96,000 chunks take 1.5-2 ms.
+
 ## Switchable methods
 
 Some parts have several implementations ("methods"). `MINIDB_<AREA>=name`

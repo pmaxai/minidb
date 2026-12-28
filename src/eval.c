@@ -164,6 +164,7 @@ Value op_unary(OpKind op, Value a) {
  * NO_AFFINITY. */
 static int expr_affinity(const Expr *e) {
     if (e->kind == EX_COLUMN || e->kind == EX_LOOKUP) return e->aff;
+    if (e->kind == EX_FTS_AUX && e->fts_fn == FTS_FN_RANK) return AFF_NUMERIC; /* (SQLite declares it "rank HIDDEN", which reads as a type) */
     if (e->kind == EX_LITERAL) return e->of_rowid ? AFF_INTEGER : NO_AFFINITY;
     if (e->kind == EX_CAST) return e->cast_aff;
     if (e->kind == EX_COLLATE) return expr_affinity(e->a); /* (SQLite: COLLATE keeps its operand's) */

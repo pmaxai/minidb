@@ -51,8 +51,14 @@ typedef struct TopK {
     size_t m;
 } TopK;
 
+enum { ALL = -1 }; /* TopK.k: every row is wanted */
+
 static inline void topk_add(TopK *t, double s, uint32_t r) {
     if (t->k == 0) return;
+    if (t->k == (size_t)ALL) {
+        t->all[t->m++] = (Scored){s, r};
+        return;
+    }
     if (t->nh < t->k) {
         size_t i = t->nh++;
         t->h[i] = s;
@@ -341,8 +347,10 @@ static void weighted_topk(EvalCtx *ctx, FtsMatchCache *fc, const FtsIndex *ix, c
     }
 }
 
-bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *pos, size_t n, size_t k, bool desc,
-                    bool cands_exact, const double *weights, const uint32_t **out, size_t *nout) {
+/* Of the candidates pos, those that match and may be among the k best, scored
+ * (to->all: slots of the index). */
+static bool score_all(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *pos, size_t n, size_t k, bool desc, bool cands_exact, const double *weights,
+                      TopK *to, const FtsIndex **index) {
     if (!fts_ensure_query(ctx, fc, q)) return false;
     const FtsIndex *ix = fts_index_get(fts_match_table(fc), ctx->arena);
     if (!ix || !fts_bm25_stats(ctx, fc)) return false;
@@ -351,8 +359,8 @@ bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *po
     const FtsTable *f = fts_match_table(fc)->fts;
     double *w = arena_alloc(ctx->arena, sizeof(double) * ((size_t)f->ncols + 1));
     for (int c = 0; c < f->ncols; c++) w[c] = weights ? weights[c] : 1.0;
-    size_t kk = k < n ? k : n; /* (LIMIT may be near INT64_MAX: at most n rows anyway) */
-    TopK tk = {arena_alloc_raw(ctx->arena, sizeof(double) * (kk + 1)), kk, 0,
+    size_t kk = k == (size_t)ALL ? 0 : k < n ? k : n; /* (LIMIT may be near INT64_MAX: at most n rows anyway) */
+    TopK tk = {arena_alloc_raw(ctx->arena, sizeof(double) * (kk + 1)), k == (size_t)ALL ? k : kk, 0,
                arena_alloc_raw(ctx->arena, sizeof(Scored) * (n + 1)), 0};
     /* pos are this query's candidates: for a bag of terms every one
      * matches, so only its score is needed */
@@ -452,6 +460,16 @@ bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *po
         double sc = fts_bm25_row(fc, cols, w, true);
         topk_add(&tk, desc ? -sc : sc, pos[i]);
     }
+    *to = tk;
+    *index = ix;
+    return true;
+}
+
+bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *pos, size_t n, size_t k, bool desc,
+                    bool cands_exact, const double *weights, const uint32_t **out, size_t *nout) {
+    TopK tk = {0};
+    const FtsIndex *ix;
+    if (!score_all(ctx, fc, q, pos, n, k < n ? k : n, desc, cands_exact, weights, &tk, &ix)) return false;
     uint32_t *o = arena_alloc_raw(ctx->arena, sizeof *o * (tk.m + 1));
     size_t no = 0;
     /* ties with the k-th stay: later ORDER BY terms decide them */
@@ -461,6 +479,21 @@ bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *po
     fts_index_positions(ix, o, no);
     *out = o;
     *nout = no;
+    return true;
+}
+
+bool fts_match_scores(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *pos, size_t n, const double *weights, const uint32_t **out, const double **score,
+                      size_t *nout) {
+    TopK tk = {0};
+    const FtsIndex *ix;
+    if (!score_all(ctx, fc, q, pos, n, (size_t)ALL, false, true, weights, &tk, &ix)) return false;
+    uint32_t *o = arena_alloc_raw(ctx->arena, sizeof *o * (tk.m + 1));
+    double *s = arena_alloc_raw(ctx->arena, sizeof *s * (tk.m + 1));
+    for (size_t i = 0; i < tk.m; i++) o[i] = tk.all[i].r, s[i] = tk.all[i].s;
+    fts_index_positions(ix, o, tk.m);
+    *out = o;
+    *score = s;
+    *nout = tk.m;
     return true;
 }
 

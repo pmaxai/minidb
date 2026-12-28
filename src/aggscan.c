@@ -84,7 +84,9 @@ static bool make_ready(EvalCtx *ctx, Table *t, Made *mk, size_t rows) {
     for (int k = 0; k < mk->nk; k++) {
         if (mk->kcols[k] >= 0 || mk->kmade[k]) continue;
         const ColExpr *x = colexpr_of(ctx, mk->keys[k], t, rows);
-        if (x && x->text == -1) {
+        if (x && x->text == -1 && colexpr_column(x) >= 0) {
+            mk->kcols[k] = colexpr_column(x);
+        } else if (x && x->text == -1) {
             mk->kmade[k] = x;
             mk->any = true;
         } else if ((mk->kcols[k] = computed_key(ctx, mk->keys[k], t, rows)) < 0) {
@@ -158,7 +160,7 @@ bool agg_copy_setup(Scan *sc, const Expr *where, Expr *const *calls, const AggKi
         for (int k = 0; k < nk; k++) far = far && (!kmade[k] || kmade[k]->ndist);
         const uint32_t *some = *ixp ? *ixp + *lo : NULL;
         const size_t n = *hi - *lo;
-        if (n * (far && some ? 32 : 2) < t->rows.len) return false;
+        if (n * (!some ? 2 : far ? 32 : 8) < t->rows.len) return false;
         for (int i = 0; i < nagg; i++) {
             if (made[i] && !colexpr_view(sc->ctx, made[i], t, some, n, &view[i])) return false;
         }

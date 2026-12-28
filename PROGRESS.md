@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-28 03:08 UTC
+Updated: 2026-12-28 04:16 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (03:08 UTC 28 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (04:16 UTC 28 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,7 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions (it knows partial ones of columns).
 
 ## Done (latest 10, newest first)
+- 04:16 UTC (28 Dec) speed: hybrid scores: a keyword search joined with the table of its texts (and that one's documents) is one query on that table, bm25() a value per row, put together with distances in blocks (new ftshits.c, starjoin.c): `ORDER BY 0.7 * distance + 0.02 * bm25(f) LIMIT 10` over 26,000 hits 9.4 → 1.7 ms, scores summed per document 8.3 → 1.4, with `snippet()` 10.5 → 2.2. `rank` compares like SQLite's NUMERIC column (`rank < '-0.5'` was true for all). New `tools/probe_keyword_star.py`; `tools/few_rows.sh --probes` runs every probe on a build with small thresholds (6 min).
 - 03:08 UTC (28 Dec) fix: `WHERE NOT (b <> 5) ORDER BY b DESC, id` gave the ids downwards on small tables with an index on b (since 02:37; a walk that SQLite makes backwards was taken for sorted). Found by all probes against a build with small thresholds, which now runs before a change is pushed; 110 of them ok with two new seeds.
 - 02:36 UTC (28 Dec) fix: `GROUP BY … ORDER BY min(round(distance, 1)) LIMIT` over a join lost the groups without any vector when more rows had none than the search took (since 01:45, found by `probe_search_joins` with a new seed; jointopk.c `drop_last`). Rows without ORDER BY come in SQLite's order again where a condition has fixed parts (`NOT (a >= 0)`, `5 IS NULL OR a < 5`; since 27 Dec): small tables are planned by WHERE as it was written, less what SQLite's own parser takes away (jointerms.c `jc_parsed`). New `tools/probe_errors.py` (errors in single rows, hidden or raised wrongly).
 - 01:45 UTC (28 Dec) speed: the best chunk of each document (`GROUP BY … ORDER BY min(distance) LIMIT`) stays a nearest-rows search although some rows have no vector (2.7 → 0.22 ms, joined 10.9 → 0.20), the first row of each partition by column copies (11 → 4.5 ms), windows over joins with parent tables (14 → 3.5), scores per document by subqueries (24 → 6). Fixed, found by new seeds: `+name` in the first core of a UNION ALL lost its collation; `ORDER BY b LIMIT 5` hid an error (malformed JSON, vectors of other sizes) in rows it never looked at. New `tools/probe_vec_groups.py`.
@@ -31,7 +32,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions (it k
 - 14:57 UTC (27 Dec) searches over joins ask first whether the join by its keys finds its few rows sooner than joining the nearest ones (within a document 0.9-3.4 -> 0.05 ms; `(SELECT min(distance) … WHERE f.q = q.id)` per row 3.3 ms -> 4 us); lists that depend on the row around (`c.id IN (SELECT … WHERE f.q = q.id)`) lead to the rows by key (> 10 s -> 8 ms); joins of 3-5 tables by a key they share come in SQLite's order of rows (88.4 -> 99.9% of 2,549 random joins; `a.k = c.k` derived, SQLite's cost model fitted to 10,000 of its plans), four tables 100 -> 0.06 ms; window keys of few different texts by a dictionary (118 -> 90 ms); tools/probe_row_lists.py, probe_join_keys.py in the gate
 - 12:29 UTC (27 Dec) reflection 53 (below); two races between sessions that read (counters copied with a table's definition; the list of column copies searched without its lock, since star joins of 27 Dec) fixed; tools/races.sh (`-fsanitize=thread`, 2-3 minutes) in the gate, probe_server_reads.py with subqueries as lookups, partners without keys and vectors of the same kind; README benchmarks of 12:05 UTC; all modules and tools named in the documents
 - 11:33 UTC (27 Dec) nearest rows and near pairs of the same kind (`JOIN b ON b.topic = a.topic …`): the rows that the index finds go through the int8 copy together, also in EXISTS and count(*) of a subquery, and the equality is a condition of each search for the nearest rows by min() or a window (20,000 rows of 128 dims in 10 topics: 2340 -> 253 ms, 2880 -> 251, 1150 -> 270, 1630 -> 280, 3030 -> 660); the MINIDB_ variables are read once per process
-- 10:46 UTC (27 Dec) rows added behind a table that is in the file no longer make a commit write the whole table again (196,000 rows into 400,000: 169 -> 78 ms, 60 -> 20 MB); refactor: scan.c, eval.c, dml_change.c and coltree.c split (sources.c, evalin.c, dml_delete.c, coltree_make.c; same results and speed); the gate runs tools/warnings.sh and tools/macos.sh on the sources that changed (a function called open() would not have compiled on macOS); probe_colagg, probe_colexpr, probe_or_order and probe_exprs no longer report what is left open
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

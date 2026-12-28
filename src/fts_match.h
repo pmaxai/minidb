@@ -42,6 +42,11 @@ bool fts_weights(EvalCtx *ctx, const Expr *e, const struct FtsTable *f, const do
 bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *pos, size_t n, size_t k, bool desc,
                     bool cands_exact, const double *w, const uint32_t **out, size_t *nout);
 
+/* Of the candidates pos (scan_narrow_match's of this very MATCH) all that
+ * match, with their ranks. False: as above. */
+bool fts_match_scores(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *pos, size_t n, const double *w, const uint32_t **out, const double **score,
+                      size_t *nout);
+
 /* The same for queries where one word or prefix alone makes the rank
  * (`word`, `word NOT …`) and is in many rows: finds the candidates itself.
  * False: not such a query, or no need to (then as above); no error is set. */

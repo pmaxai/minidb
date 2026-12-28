@@ -4,6 +4,7 @@
 #include "colcache_int.h"
 #include "coltree.h"
 #include "distance.h"
+#include "ftshits.h"
 #include "functions.h"
 #include "threads.h"
 #include "vecscan.h"
@@ -241,6 +242,15 @@ static const ExprNode *of_nodes(Build *b, const Expr *e) {
         const ExprNode *l = of(b, e->a), *r = l ? of(b, e->b) : NULL;
         return r ? node(b, k, l, r) : NULL;
     }
+    case EX_LOOKUP: {
+        if (!e->dim->hits || e->dim->hits->base != b->t || b->x->ndist == 4) break;
+        ExprNode *n = node(b, EN_DIST, NULL, NULL); /* (as distances that are there for all rows) */
+        if (!n) return NULL;
+        n->k = e->dim->hits->kind;
+        n->v = e->dim->hits->real;
+        n->whole = true;
+        return b->x->dist[b->x->ndist++] = n;
+    }
     case EX_CASE: return e->nargs >= 2 ? case_from(b, e, 0) : NULL;
     case EX_FUNC: {
         const ExprNode *d = distance_node(b, e);
@@ -288,6 +298,8 @@ const ColExpr *colexpr_of(EvalCtx *ctx, const Expr *e, Table *t, size_t rows) {
     x->text = texts_of(x, x->root);
     return x;
 }
+
+int colexpr_column(const ColExpr *x) { return x->root->kind == EN_COL ? x->cols[x->root->slot] : -1; }
 
 /* ---- a block of rows ---- */
 
@@ -351,6 +363,53 @@ static bool all_are(const uint8_t *k, size_t n, uint8_t kind) {
     return !other;
 }
 
+typedef double __attribute__((may_alias)) Real; /* a double in an array of ColView.iv */
+
+/* The values as doubles (of kind 0: anything). */
+static const Real *doubles_of(const uint8_t *k, const int64_t *v, size_t n, bool ints, Real *restrict room) {
+    if (!ints) return (const Real *)v; /* (kinds 0 and 2) */
+    const Real *d = (const Real *)v;
+    for (size_t i = 0; i < n; i++) room[i] = k[i] == 1 ? (double)v[i] : d[i];
+    return room;
+}
+
+/* a op b where in each row one at least is a real or NULL, as loops that the
+ * compiler makes SIMD of, over few enough rows for the first cache. False:
+ * not so. */
+static bool operation_real(NodeKind op, const uint8_t *ka, const int64_t *a, const uint8_t *kb, const int64_t *b, uint8_t *restrict k, int64_t *restrict v, size_t n) {
+    enum { PART = 512 };
+    uint8_t top = 0, ia = 0, ib = 0;
+    for (size_t i = 0; i < n; i++) {
+        const uint8_t more = ka[i] > kb[i] ? ka[i] : kb[i];
+        top = more > top ? more : top;
+        ia |= ka[i];
+        ib |= kb[i];
+    }
+    if (op == EN_MOD || top > 2 || (ia & ib & 1)) return false; /* (kind 1 has the lowest bit) */
+    for (size_t lo = 0; lo < n; lo += PART) {
+        const size_t m = n - lo < PART ? n - lo : PART;
+        Real ra[PART], rb[PART], *restrict to = (Real *)(v + lo);
+        const Real *x = doubles_of(ka + lo, a + lo, m, ia & 1, ra), *y = doubles_of(kb + lo, b + lo, m, ib & 1, rb);
+        if (op == EN_ADD) for (size_t i = 0; i < m; i++) to[i] = x[i] + y[i];
+        else if (op == EN_SUB) for (size_t i = 0; i < m; i++) to[i] = x[i] - y[i];
+        else if (op == EN_MUL) for (size_t i = 0; i < m; i++) to[i] = x[i] * y[i];
+        else for (size_t i = 0; i < m; i++) to[i] = y[i] == 0 ? NAN : x[i] / y[i];
+        uint8_t all = 2;
+        for (size_t i = 0; i < m; i++) {
+            const uint8_t both = (uint8_t)((ka[lo + i] != 0) & (kb[lo + i] != 0)) * 2;
+            k[lo + i] = both;
+            all &= both;
+        }
+        for (size_t i = 0; i < m && !all; i++) v[lo + i] &= -(int64_t)(k[lo + i] != 0); /* (without a branch: some are NULL in no order) */
+        double sum = 0;
+        for (size_t i = 0; i < m; i++) sum = to[i] != to[i] ? 1 : sum;
+        for (size_t i = 0; i < m && sum != 0; i++) {
+            if (isnan(to[i])) k[lo + i] = 0, v[lo + i] = 0;
+        }
+    }
+    return true;
+}
+
 static void operation(Run *r, NodeKind op, const uint8_t *ka, const int64_t *a, const uint8_t *kb, const int64_t *b, uint8_t *restrict k, int64_t *restrict v) {
     const size_t n = r->n;
     if ((op == EN_ADD || op == EN_SUB || op == EN_MUL) && all_are(ka, n, 1) && all_are(kb, n, 1)) {
@@ -365,6 +424,7 @@ static void operation(Run *r, NodeKind op, const uint8_t *ka, const int64_t *a, 
             return;
         }
     }
+    if (operation_real(op, ka, a, kb, b, k, v, n)) return;
     for (size_t i = 0; i < n; i++) {
         if (!ka[i] || !kb[i]) {
             k[i] = 0;
@@ -474,6 +534,7 @@ static void distances_of_all(EvalCtx *ctx, const Table *t, ExprNode *n, const ui
     n->k = arena_alloc_raw(ctx->arena, t->rows.len + 1);
     n->v = arena_alloc_raw(ctx->arena, sizeof *n->v * (t->rows.len + 1));
     if (ix) memset(n->k, 0, t->rows.len);
+    if (ix) memset(n->v, 0, sizeof *n->v * t->rows.len); /* (numbers that are none, as what was there might be, slow the loops down) */
     n->whole = true;
     (void)distance_method(); /* (before the threads read it) */
     for (size_t i = 0; i < nt; i++) job[i] = (Distances){t, n, m * i / nt, m * (i + 1) / nt, 0, ix, n->k, n->v};
@@ -532,6 +593,11 @@ static bool block(Run *r, const ExprNode *n, const uint8_t **k, const int64_t **
     int64_t *restrict out = n->v;
     switch (n->kind) {
     case EN_NEG:
+        if (all_are(ka, r->n, 2)) {
+            memset(to, 2, r->n);
+            for (size_t i = 0; i < r->n; i++) out[i] = a[i] ^ INT64_MIN;
+            return true;
+        }
         for (size_t i = 0; i < r->n; i++) {
             to[i] = ka[i];
             if (ka[i] == 1 && a[i] != INT64_MIN) out[i] = -a[i];
@@ -649,12 +715,20 @@ bool colexpr_view(EvalCtx *ctx, const ColExpr *x, Table *t, const uint32_t *ix, 
     ColView cols[COLS_MOST];
     if (!colcache_views(t, x->cols, x->ncols, cols) || !caches(t, x->root)) return false;
     const size_t n = t->rows.len;
-    for (int i = 0; i < x->ndist; i++) distances_of_all(ctx, t, x->dist[i], ix, m);
+    for (int i = 0; i < x->ndist; i++) {
+        if (x->dist[i]->q.type == VT_VECTOR) distances_of_all(ctx, t, x->dist[i], ix, m);
+    }
     uint8_t *k = arena_alloc_raw(ctx->arena, n + 1);
     int64_t *v = arena_alloc_raw(ctx->arena, sizeof *v * (n + 1));
     Run *r = arena_alloc(ctx->arena, sizeof *r);
     *r = (Run){.ctx = ctx, .t = t, .cols = cols};
+    bool *some = ix ? arena_alloc(ctx->arena, cc_nblocks(n) + 1) : NULL; /* the blocks with rows of ix */
+    for (size_t i = 0; i < m && ix; i++) some[ix[i] / CC_B] = true;
     for (size_t lo = 0; lo < n; lo += CC_B) {
+        if (some && !some[lo / CC_B]) {
+            memset(k + lo, 0, n - lo < CC_B ? n - lo : CC_B);
+            continue;
+        }
         r->lo = lo;
         r->n = n - lo < CC_B ? n - lo : CC_B;
         if (r->any_odd) memset(r->odd, 0, sizeof r->odd);

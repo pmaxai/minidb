@@ -26,6 +26,9 @@ typedef struct ColExpr {
 /* NULL: not such an expression over t's columns. rows: for how many e is
  * about to be worked out otherwise (0: not known, or few; computed.h). */
 const ColExpr *colexpr_of(EvalCtx *ctx, const Expr *e, Table *t, size_t rows);
+/* The column whose copy has x's values as they are, or that of a computed
+ * value (computed.h); -1: they are worked out. */
+int colexpr_column(const ColExpr *x);
 /* False: it cannot be had this way (nothing is reported). Of distances those
  * of the m rows ix lists are worked out (NULL: of all); what the view says of
  * the others means nothing then. */

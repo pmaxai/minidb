@@ -794,6 +794,8 @@ typedef struct DimRef {
     Table *t;
     uint64_t birth, version; /* … as it was: Table's */
     int col, by;
+    const struct HitScores *hits; /* not NULL: no column but the rank of the row with this rowid in a keyword search (ftshits.h) */
+    const Expr *of; Value *room;  /* … or an expression on that row, which is copied to room */
 } DimRef;
 bool dim_same(const DimRef *x, const DimRef *y);
 /* norows.c: does s give no rows, whatever is in its FROM, for its WHERE

@@ -258,8 +258,9 @@ struct Star {
 };
 bool star_likely(const SourceList *sl);
 struct Star *star_begin(Scan *sc, Select *s, const ResultCol *rcs, int ncols, const int *ref, const ExprList *wins);
-/* … on table k alone; near: for its rows nearest to something (few of them may pass). */
-struct Star *star_of(Scan *sc, int k, bool near, const Select *s, const ResultCol *rcs, int ncols, const int *ref, const ExprList *wins);
+/* … on table k alone; near_ns > 0: for its rows nearest to something (few of
+ * them may pass), which another way finds in about so long. */
+struct Star *star_of(Scan *sc, int k, double near_ns, const Select *s, const ResultCol *rcs, int ncols, const int *ref, const ExprList *wins);
 /* The nearest rows of the join s on the table of the vectors alone (j), where
  * the others have one row for each of its rows: their columns in WHERE have
  * copies like its own. NULL: it is none, or not worth it (yet). sorts_most:

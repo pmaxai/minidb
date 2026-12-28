@@ -1,0 +1,16 @@
+CREATE VIRTUAL TABLE f USING fts5(body);
+INSERT INTO f(rowid,body) VALUES (1,'a b'),(2,'a c d'),(3,'x');
+CREATE TABLE c(id INTEGER PRIMARY KEY, x);
+INSERT INTO c VALUES (1,1),(2,2),(3,3);
+SELECT rowid, rank < '-0.5', rank < '0', bm25(f) < '-0.5', typeof(rank), '0' > rank, rank = '-1e-06' FROM f WHERE f MATCH 'a';
+SELECT c.id, f.rank < '-0.5', bm25(f) < '-0.5' FROM c JOIN f ON f.rowid = c.id WHERE f MATCH 'a';
+SELECT c.id FROM c JOIN f ON f.rowid = c.id WHERE f MATCH 'a' AND f.rank < '-0.5';
+SELECT c.id FROM c JOIN f ON f.rowid = c.id WHERE f MATCH 'a' AND bm25(f) < '-0.5';
+SELECT rowid FROM f WHERE f MATCH 'a' AND rank < '-0.5';
+SELECT rowid FROM f WHERE f MATCH 'a' AND body < 5;
+SELECT rowid FROM f WHERE f MATCH 'a' AND rank < '-0.5' ORDER BY rank;
+SELECT x, x < '-0.5', x = '-1e-06' FROM (SELECT rank AS x FROM f WHERE f MATCH 'a' LIMIT 5);
+SELECT rowid, rank IN ('-1e-06', 3), rank BETWEEN '-1' AND '0', CASE rank WHEN '-1e-06' THEN 'y' ELSE 'n' END, rank || '' FROM f WHERE f MATCH 'a' ORDER BY rank < '-0.5', rowid;
+SELECT rowid, '1' = rank FROM f;
+SELECT rowid FROM f WHERE rank < '1';
+SELECT max(rank) < '-0.5' FROM (SELECT rank FROM f WHERE f MATCH 'a');
