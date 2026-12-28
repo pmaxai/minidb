@@ -1,4 +1,5 @@
 /* Conditions of several terms over the column copies: see coltree.h. */
+#include "textset.h"
 #include "coltree_int.h"
 #include "eval.h"
 
@@ -68,7 +69,10 @@ static int list_at(const TreeNode *n, const ColCache *c, size_t i) {
     if (l->none) return 0;
     if (k == 0) return ROW_NULL;
     if (k == 3 || k == CC_UNKNOWN) return -1;
-    if (k == 4) {
+    if (k == 4 && l->held) {
+        const int in = textset_at(l->held, c, i);
+        if (in) return in;
+    } else if (k == 4) {
         const TextKey x = {.a = (uint64_t)c->iv[i], .b = c->i2 ? (uint64_t)c->i2[i] : 0, .h = c->i2 ? c->th[i] : 0};
         int lo = 0, hi = l->ntext;
         if (l->hash_bits) {
@@ -342,7 +346,9 @@ INLINE void list_block(const TreeNode *n, const ColCache *c, size_t lo, size_t r
         rows_one_by_one(n, c, lo, rows, 0, m);
         return;
     }
-    if (main == 4) {
+    if (main == 4 && l->held) {
+        textset_block(l->held, c, lo, rows, m->t, m->u);
+    } else if (main == 4) {
         texts_listed(l, c, lo, rows, m);
     } else {
         memset(m->u, 0, rows);

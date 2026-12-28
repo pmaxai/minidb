@@ -6,7 +6,7 @@
 
 #include <string.h>
 
-enum { LARGE = 4096, MOST_GROUPS = 1000 };
+enum { LARGE = ROWS_FROM(4096), MOST_GROUPS = 1000 };
 
 bool expr_names_distance(const Expr *e) {
     if (!e) return false;

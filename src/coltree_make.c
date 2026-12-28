@@ -175,7 +175,7 @@ static const TreeNode *list_term(Build *b, const Expr *w) {
  * of these. */
 static TreeNode *set_term(Build *b, const Expr *x, Select *sub, Table *t, const Expr *in, const Expr *rest) {
     const int col = in->col < 0 ? t->ipk : in->col;
-    if (in->kind != EX_COLUMN || in->depth || col < 0 || col >= t->ncols || column_cmp_aff(b->t, x) < AFF_NUMERIC || in->aff < AFF_NUMERIC) return NULL;
+    if (in->kind != EX_COLUMN || in->depth || col < 0 || col >= t->ncols || !colset_alike(column_cmp_aff(b->t, x), in->aff)) return NULL;
     TreeList l;
     if (!colset_list(b->ctx, sub, t, col, rest, b->t->rows.len, &l)) return NULL;
     const int slot = slot_of(b, x->col);

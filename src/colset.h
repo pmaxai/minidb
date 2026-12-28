@@ -1,5 +1,5 @@
-/* The integers of a column as bits, for semi-joins and anti-joins over the
- * column copies (coltree.h):
+/* The integers of a column as bits, or its texts as a hash table (textset.h),
+ * for semi-joins and anti-joins over the column copies (coltree.h):
  *
  *   x IN (SELECT t.col FROM t WHERE …),  [NOT] EXISTS (SELECT … FROM t
  *   WHERE t.col = x AND …)
@@ -17,11 +17,12 @@ struct Table;
 
 typedef struct ColSet {
     uint64_t at;        /* Table.version + 1 it was made at (0: never) */
-    bool other;         /* not only integers and NULLs, or these lie too far apart */
+    bool other;         /* neither only integers and NULLs that lie close together, nor only texts and NULLs */
     bool null, none;    /* a NULL is among them; there are no values at all */
     int64_t ends[2];    /* the least and the greatest */
     size_t n;           /* how many different ones (whole sets) */
     uint64_t *bits;     /* from the least on */
+    struct TextSet *held; /* or the texts */
 } ColSet;
 
 /* The values of column col in the rows of t for which `rest` holds (NULL: in
@@ -34,9 +35,11 @@ bool colset_list(struct EvalCtx *ctx, struct Select *sub, struct Table *t, int c
 const struct Expr *colset_in(struct EvalCtx *ctx, const struct Expr *w, struct Table **t);
 /* May sub, which reads t alone, be answered by a set at all now? */
 bool colset_may(const struct EvalCtx *ctx, const struct Select *sub, const struct Table *t);
+/* Do values of these affinities compare as they are? */
+bool colset_alike(int a, int b);
 /* w's subquery gives more than max different values: told by a set, without a run. */
 bool colset_over(struct EvalCtx *ctx, const struct Expr *w, size_t max);
-/* The different values of w's subquery, ascending, then a NULL if there are any
+/* The different integers of w's subquery, ascending, then a NULL if there are any
  * (in ctx->arena): told by a set, without a run; NULL: they are not. */
 struct Value *colset_values(struct EvalCtx *ctx, const struct Expr *w, size_t *n);
 void colset_free(ColSet *s);

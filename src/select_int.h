@@ -167,6 +167,7 @@ typedef struct SubHeap {
     KeyMap keys;
     VEC(Value) results; /* … per key */
     VEC(int64_t) numbers; /* the keys that are integers */
+    struct TextSet *held; /* another set of the statement (colset.c) */
 } SubHeap;
 /* Does e read its own query's row alone (no outer column, no subquery, no
  * window)? */

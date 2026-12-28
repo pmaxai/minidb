@@ -4,6 +4,7 @@
 #include "functions.h"
 #include "keymap.h"
 #include "select_int.h"
+#include "textset.h"
 #include "vecscan.h"
 
 #include <string.h>
@@ -219,6 +220,7 @@ void sub_groups_free(Db *db) {
         keymap_free(&h->keys);
         vec_free(&h->results);
         vec_free(&h->numbers);
+        textset_free(h->held);
     }
     vec_free(&db->sub_groups);
 }

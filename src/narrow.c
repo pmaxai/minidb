@@ -265,7 +265,7 @@ bool narrow_in_values(EvalCtx *ctx, const Expr *w, int caff, size_t max, bool ea
     bool ok = true;
     if (w->sub) {
         Select *sub = w->sub;
-        ok = !(numeric_aff(caff) && colset_over(ctx, w, max)) && ctx->subquery && (sub->ran || check_unrun(ctx, (Expr *)w)) && (each || narrow_sub_fixed(sub)) &&
+        ok = !colset_over(ctx, w, max) && ctx->subquery && (sub->ran || check_unrun(ctx, (Expr *)w)) && (each || narrow_sub_fixed(sub)) &&
              ctx->subquery(ctx, w, 0, &src, &m) && m <= max && m < INT32_MAX;
         const Expr *r0 = ok ? sub->res0 : NULL;
         if (r0 && r0->kind == EX_SUBQUERY) ok = false; /* (its affinity is another query's) */

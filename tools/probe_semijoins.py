@@ -26,8 +26,8 @@ def value(r, kind, most):
 
 def tables(r):
     r.nulls, r.odd, r.apart, r.shift = r.choice([0, 0.01, 0.3]), r.choice([0, 0, 0, 0.01, 0.2]), r.choice([1, 1, 3, 1000]), r.choice([0, 0, 50, 10 ** 6])
-    r.word = r.choice(["k", "user name ", "mail.address.number.", ""])
-    kind = r.choice(["INT", "INT", "INTEGER", "", "TEXT", "REAL", "TEXT COLLATE NOCASE"])
+    r.word = r.choice(["k", "user name ", "mail.address.number.", "a.long.name.with.its.own.end.", ""])
+    kind = r.choice(["INT", "INT", "INTEGER", "", "TEXT", "TEXT", "REAL", "TEXT COLLATE NOCASE"])
     other = kind if r.random() < 0.8 else r.choice(["INT", "", "TEXT"])
     most = r.choice([5, 300, 3000, 20000])
     a, b = r.choice([200, 5000, 9000]), r.choice([0, 50, 5000, 12000])

@@ -7,7 +7,7 @@
 #include <math.h>
 #include <string.h>
 
-enum { FEW_VECTORS = 64, ASKED = 8, MOST_ROWS = 1000, LARGE = 4096 };
+enum { FEW_VECTORS = 64, ASKED = 8, MOST_ROWS = 1000, LARGE = ROWS_FROM(4096) };
 
 /* One side of the distance. */
 typedef struct End {

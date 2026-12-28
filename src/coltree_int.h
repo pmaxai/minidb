@@ -23,6 +23,7 @@ typedef struct TreeList {
     bool null;              /* a NULL is among them: no other value is known to be none of them */
     bool none;              /* there are no values at all */
     bool set;               /* the bits are all that is known: ints has the least and the greatest (colset.h) */
+    const struct TextSet *held; /* … or it has these texts alone (textset.h) */
 } TreeList;
 
 typedef struct TreeNode {
