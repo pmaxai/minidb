@@ -79,6 +79,8 @@ done << 'LIST'
 ./minidb-check probe_where_fix.py --rounds 3
 ./minidb probe_union_all.py --rounds 25
 ./minidb probe_stacked.py --rounds 25
+./minidb probe_one_row.py --rounds 15
+./minidb-check probe_one_row.py --rounds 2 --seed 50
 ./minidb-check probe_stacked.py --rounds 3 --seed 60
 ./minidb-check probe_union_all.py --rounds 3
 ./minidb probe_update_sub.py --statements 200

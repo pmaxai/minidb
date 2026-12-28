@@ -15,7 +15,7 @@
 
 typedef struct Fix {
     EvalCtx *ctx;
-    int in_or;   /* below an OR, a NOT …: a subquery of its own runs now (the terms of the AND at the top: narrow.c) */
+    int in_or;   /* below an OR, a NOT …, which may go */
     bool failed; /* (ctx->err says why) */
 } Fix;
 
@@ -61,15 +61,15 @@ static bool fixed_value(Fix *f, Expr *e, Value *v) {
     bool subs = false;
     const Db *db = f->ctx->db;
     if (!no_row(e, &subs)) return false;
-    if (subs) {
-        if (!f->in_or || !db || db->dry || db->plan || db->changing) return false;
-        if (!check_unrun(f->ctx, e)) {
-            f->failed = true;
-            return false;
-        }
-        if (!subs_alone(e)) return false;
-    }
     DbError *saved = f->ctx->err, scratch = {0};
+    if (subs) {
+        if (!db || db->dry || db->plan || db->changing) return false;
+        if (!f->in_or) f->ctx->err = &scratch; /* (it is still there, to say so itself) */
+        const bool ok = check_unrun(f->ctx, e);
+        f->ctx->err = saved;
+        if (!ok && f->in_or) f->failed = true;
+        if (!ok || !subs_alone(e)) return false;
+    }
     f->ctx->err = &scratch;
     const bool ok = eval_expr(f->ctx, e, v);
     f->ctx->err = saved;
@@ -132,7 +132,7 @@ static Expr *fix_not(Fix *f, Expr *e, bool lax) {
     if (f->failed) return e;
     const int t = truth(a, false);
     if (t != UNKNOWN) return literal(f, e, t < 0 && !lax ? v_null() : v_int(t == 0));
-    OpKind inv;
+    OpKind inv = OP_NONE;
     const bool turn = a->kind == EX_BINARY && inverse(a->op, &inv);
     if (!turn && a == e->a) return e;
     Expr *x = arena_alloc(f->ctx->arena, sizeof *x);
@@ -226,7 +226,11 @@ static Expr *fix(Fix *f, Expr *e, bool lax) {
 bool where_fix(EvalCtx *ctx, Expr **w) {
     if (!*w) return true;
     Fix f = {.ctx = ctx};
+    Select *s = ctx->sel;
+    const bool was = s && s->agg_barred; /* (UPDATE and DELETE: no SELECT) */
+    if (s) s->agg_barred = true; /* (there are no groups yet) */
     Expr *e = fix(&f, *w, true);
+    if (s) s->agg_barred = was;
     if (f.failed) return false;
     *w = truth(e, true) == 1 ? NULL : e;
     return true;

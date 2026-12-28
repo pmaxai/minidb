@@ -72,6 +72,11 @@ bool fold_same_names(const Db *db, const Select *q, size_t scope);
 /* What was found as n, now with the query sub instead, as a FROM item. */
 FromItem *fold_read_as(Fold *f, const FromItem *it, const Named *n, Select *sub);
 
+/* ---- onerow.c ---- */
+/* Items of s that have one row for certain, beside a large table: subqueries
+ * in the places of their columns instead. */
+bool fold_one_rows(Fold *f, Select *s);
+
 /* ---- fold_union.c ---- */
 /* s asks for totals of a UNION ALL alone: it reads those of its cores now. */
 bool fold_totals(Fold *f, Select *s);

@@ -22,8 +22,10 @@ const char *item_called(const FromItem *it) { return it->flat ? it->flat->name :
 static bool named(const Look *l, const Select *q, const FromItem *it, size_t sees, Named *n) {
     Fold f = {.db = l->db, .a = l->a};
     if (it->flat || it->part || it->is_func || l->level > DEEP) return false;
-    for (int i = 0; i < q->nctes && !it->sub && !it->real; i++) {
-        if (same(q->ctes[i].name, it->name)) return false;
+    for (int i = 0; i < q->nctes && !it->sub && !it->real; i++) { /* (its own WITH tables, unless it runs already) */
+        bool there = false;
+        for (size_t j = 0; j < sees && !there; j++) there = l->db->ctes.items[j] == &q->ctes[i];
+        if (!there && same(q->ctes[i].name, it->name)) return false;
     }
     return fold_named(&f, it, sees, n);
 }

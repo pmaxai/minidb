@@ -74,6 +74,11 @@ def query(r, tops):
         best = r.choice(["min(%s)", "min(%s)", "min(%s)", "avg(%s)", "max(%s)", "max(1 - %s)", "1 - min(%s)", "min(round(%s, 1))"]) % d
         sub = "(SELECT %s FROM chunks c WHERE c.doc = %s%s)" % (best, r.choice(["d.id", "d.id", "d.ref"]), r.choice(["", "", " AND c.pos < 3", " AND c.v IS NOT NULL", " AND c.pos = 2", " AND c.doc % 3 = 1"]))
         way = r.choice(["", "", "", " NULLS LAST", " DESC", " DESC", " DESC NULLS FIRST"]) if "1 - " not in best else r.choice([" DESC", " DESC", " DESC NULLS FIRST", ""])
+        if r.random() < 0.3:  # the first by the distance itself: NULL where one of them has none
+            up = r.random() < 0.7
+            way = r.choice(["", "", " NULLS LAST"]) if up else " DESC"
+            sub = "(SELECT %s FROM chunks c WHERE c.doc = d.id%s ORDER BY 1%s LIMIT 1)" % (
+                d if up else "1 - " + d, r.choice(["", " AND c.v IS NOT NULL", " AND c.v IS NOT NULL", " AND c.pos < 3"]), r.choice(["", "", " NULLS LAST"]) if up else " DESC")
         where = r.choice(["", "", " WHERE d.cat = 2", " WHERE d.id > 200", " WHERE d.ref IS NOT NULL"])
         if r.random() < 0.3: return "SELECT d.id, d.cat, %s AS s FROM docs d%s ORDER BY s%s, d.cat, d.id LIMIT %d OFFSET %d" % (sub, where, way, n, r.choice([0, 3, 20]))
         return "SELECT d.id, round(%s, 5) FROM docs d%s ORDER BY %s%s, d.id LIMIT %d" % (sub, where, sub, way, n)

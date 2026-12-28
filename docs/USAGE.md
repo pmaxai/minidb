@@ -538,6 +538,9 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   once for all of them, but a place that asks for `customer = 5` or `customer
   IN (5, 7)` gets those rows alone. `UNION ALL` views and subqueries pass
   conditions, totals, `ORDER BY` and `LIMIT` on to their parts.
+- Parameters and totals may stand in `FROM`: in `WITH p AS (SELECT avg(amount)
+  AS a FROM orders) SELECT … FROM orders, p WHERE amount > p.a` the one row of
+  `p` is worked out first, and the query runs as with numbers in its place.
 - Window functions that look at no later row (`row_number`, `rank`,
   `dense_rank`, `lag`, running totals over a unique order) and share one
   window read only the rows needed: `row_number() OVER (ORDER BY amount

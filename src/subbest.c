@@ -15,6 +15,7 @@ typedef struct ByBest {
     SubKey k;
     Expr *key; /* k.out, as s has it */
     bool first; /* rows whose best is NULL come first */
+    bool whole; /* … where one of the subquery's rows has no distance (ORDER BY distance LIMIT 1, not min()) */
 } ByBest;
 
 static Expr *number(Arena *a, int64_t n) {
@@ -94,6 +95,30 @@ static bool groups(const ByBest *b, int64_t most, RowHold *h) {
     return ok;
 }
 
+/* Has none of the subquery's rows, whatever their key, a distance that is NULL? */
+static bool all_known(const ByBest *b, RowSink *sink, bool *known) {
+    Arena *a = b->ctx->arena;
+    Db *db = b->ctx->db;
+    Select *q = sub_without_key(b->ctx, b->sub, &b->k);
+    q->cols = arena_alloc(a, sizeof *q->cols);
+    q->cols[0] = (ResultCol){b->sub->cols[0].e->args[0], NULL, "best"};
+    q->ncols = 1;
+    q->order = arena_alloc(a, sizeof *q->order);
+    q->order[0] = (OrderTerm){.e = number(a, 1), .desc = b->s->order[0].desc, .nulls = 1};
+    q->order[0].e->konst = q->order[0].e->bound = false;
+    q->norder = 1;
+    q->limit = number(a, 1);
+    RowHold h;
+    row_hold(&h, sink, a, 1);
+    h.sink.begin = nothing;
+    const uint64_t colds = db->cold_uses;
+    const bool ok = run_select(db, q, &h.sink, b->ctx->err, b->ctx);
+    *known = ok && h.rows.len && h.rows.items[0][0].type != VT_NULL;
+    cold_release(db, colds);
+    row_hold_free(&h);
+    return ok;
+}
+
 /* The rows of s with one of the keys: *done if they are enough. */
 static bool rows_of(const ByBest *b, Expr *keys, bool all, RowSink *sink, bool *done) {
     Arena *a = b->ctx->arena;
@@ -114,6 +139,11 @@ static bool rows_of(const ByBest *b, Expr *keys, bool all, RowSink *sink, bool *
 static bool by_best(const ByBest *b, RowSink *sink, bool *done) {
     const int64_t wanted = b->limit + b->offset;
     Arena *a = b->ctx->arena;
+    if (b->whole) {
+        bool known;
+        if (!all_known(b, sink, &known)) return *done = true, false;
+        if (!known) return true;
+    }
     RowHold none;
     row_hold(&none, sink, a, 1);
     bool ok = !b->first || without(b, &none), on = ok && none.rows.len <= MOST;
@@ -137,6 +167,25 @@ static bool by_best(const ByBest *b, RowSink *sink, bool *done) {
     return ok;
 }
 
+/* sub, SELECT x … ORDER BY x LIMIT 1, as SELECT min(x) …; NULL: it is something else. */
+static Select *as_least(Arena *a, const Select *sub, bool *whole) {
+    if (sub->norder != 1 || !sub->limit || sub->limit->kind != EX_LITERAL || sub->limit->lit.type != VT_INT || sub->limit->lit.u.i != 1) return NULL;
+    if (sub->offset || sub->distinct || sub->ngroup || sub->having || sub->nwin || sub->compound || !sub->order_ref || sub->order_ref[0] != 0) return NULL;
+    Expr *x = sub->cols[0].e, *best = arena_alloc(a, sizeof *best);
+    const OrderTerm *o = &sub->order[0];
+    if (agg_find(x) || has_window(x) || expr_collation(x)) return NULL;
+    *best = (Expr){.kind = EX_FUNC, .name = o->desc ? "max" : "min", .args = arena_alloc(a, sizeof *best->args), .nargs = 1, .off = x->off, .end = x->end};
+    best->args[0] = x;
+    Select *q = best_copy(a, sub, sub->where);
+    q->cols = arena_alloc(a, sizeof *q->cols);
+    q->cols[0] = (ResultCol){best, NULL, "best"};
+    q->order = NULL;
+    q->norder = 0;
+    q->limit = NULL;
+    *whole = o->nulls ? o->nulls == 1 : !o->desc;
+    return q;
+}
+
 bool best_by_sub(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t offset, RowSink *sink, bool *done) {
     const Db *db = ctx->db;
     const SourceList *sl = r->sl;
@@ -148,7 +197,8 @@ bool best_by_sub(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t
     if (table_rows(t) <= LARGE_TABLE_ROWS || t->fts || t->gen || t->auto_index) return true;
     if (!by->sub->ran && !check_unrun(ctx, (Expr *)by)) return *done = true, false;
     ByBest b = {.s = s, .r = r, .ctx = ctx, .limit = limit, .offset = offset, .sub = by->sub};
-    Select *sub = by->sub;
+    Select *sub = by->sub, *least = as_least(ctx->arena, sub, &b.whole);
+    if (least) b.sub = sub = least;
     Table *of = sub->nfrom == 1 ? sub_table(ctx, sub, 0) : NULL;
     if (!of || !sub->correlated || sub->no_memo || sub->nouter != 1 || !sub_key(ctx, sub, &b.k) || b.k.coll) return true;
     Score x;

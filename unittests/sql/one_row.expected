@@ -1,0 +1,38 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6000}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)", "sum(a)"], "rows": [[812, 129856.5]]}
+{"ok": true, "columns": ["count(*)", "sum(a)", "lo", "hi"], "rows": [[812, 129856.5, 5, 9]]}
+{"ok": true, "columns": ["count(*)", "sum(a)", "lo", "hi"], "rows": [[0, null, null, null]]}
+{"ok": true, "columns": ["k", "share"], "rows": [[1, 2.716666666666667], [2, 2.716666666666667], [3, 2.716666666666667]]}
+{"ok": true, "columns": ["name", "sum(o.a) / t.total"], "rows": [["x", 0.01781981981981982], ["y", 0.022423423423423423], ["z", 0.02702702702702703]]}
+{"ok": false, "error": {"code": "ambiguous_column", "message": "ambiguous column name: m", "line": 13, "column": 57, "hint": "qualify the name: avgs.m, o.m"}}
+{"ok": true, "columns": ["id", "m"], "rows": [[284, 124.875], [321, 124.875], [642, 124.875]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: k", "line": 15, "column": 30, "hint": "check the column name and the tables in FROM"}}
+{"ok": true, "columns": ["id", "k", "a", "s", "m", "k2", "w"], "rows": [[73, 36, 21.75, "B", "3", 36, "b"], [147, 36, 23.25, "b", 0, 36, "b"]]}
+{"ok": true, "columns": ["k2", "w", "id"], "rows": [[36, "B", 73], [36, "B", 258]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[286]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[286]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[286]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[3, 1], [3, 2]]}
+{"ok": true, "columns": ["v", "(SELECT count(*) FROM c WHERE c.id < p.v)"], "rows": [[3, 2]]}
+{"ok": true, "columns": ["v", "(SELECT count(*) FROM c p WHERE p.id < 3)", "(SELECT max(v) FROM (SELECT id AS v FROM c))"], "rows": [[3, 2, 3]]}
+{"ok": false, "error": {"code": "ambiguous_column", "message": "ambiguous column name: a", "line": 24, "column": 50, "hint": "qualify the name: o.a, p.a"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: p.nope", "line": 25, "column": 14, "hint": "columns of (subquery): a"}}
+{"ok": true, "columns": ["id"], "rows": [[3]]}
+{"ok": true, "columns": ["count(*)", "a"], "rows": [[5999, null], [1, 3]]}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM o, (SELECT max(id) AS m FROM c) x WHERE o.k = x.m AND o.id > c.a)"], "rows": [[1, 162], [2, 162], [3, 162]]}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM o, (SELECT c.id AS m) x WHERE o.k = x.m)"], "rows": [[1, 163], [2, 163], [3, 163]]}
+{"ok": true, "columns": ["n", "count(*)"], "rows": [[0, 6000]]}
+{"ok": true, "columns": ["count(*)", "row_number() OVER (ORDER BY p.v)"], "rows": [[6, 1]]}
+{"ok": true, "columns": ["v", "k > p.v"], "rows": [[7, 0], [7, 1]]}
+{"ok": true, "columns": ["id"], "rows": [[7], [7], [162]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[326]]}
+{"ok": true, "columns": ["k", "count(*)"], "rows": [[0, 162], [1, 163], [2, 163]]}
+{"ok": true, "columns": ["k", "count(*)"], "rows": []}
+{"ok": true, "columns": ["k", "count(*)"], "rows": []}
+{"ok": true, "columns": ["k", "count(*)"], "rows": [[0, 162], [1, 163], [2, 163]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "changes": 0}
