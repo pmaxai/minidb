@@ -2,6 +2,23 @@
 
 Older reflections from PROGRESS.md, newest first.
 
+## Reflection 53
+2026-12-27 12:15 UTC, reflection 53 (same run, 10 commits since the last).
+- Deep checks: full checking run 6388/6388; fuzzer 9 min (8,553 scripts, 0 problems); every method, few_rows.sh,
+  small_limits.sh, arm64.sh clean; every probe with seven new seeds: what they still reported were versions of
+  SQLite that part, or orders left open (those probes know it now). Race detection found two races, one a day old, one of
+  27 Dec (a list of column copies searched without its lock): fixed, and tools/races.sh is part of the gate now.
+- Gains: reports by star joins, subqueries as lookups, tables without keys (55-133 -> 2-11 ms); nearest rows and
+  near pairs, also of the same topic (1-3 s -> 0.05-0.3); ADD COLUMN … DEFAULT without writing rows.
+- What keeps coming back: new paths miss a kind of value that an older one had (BLOB keys in star joins: wrong for 7
+  hours). A probe that only repeats the shapes of the feature does not find it: setups with odd values in every column do.
+- Found late: a source that would not compile on macOS (since the night). The gate runs macos.sh and warnings.sh on changed
+  files now, and stopped a warning of gcc 12's kind at once.
+- Speed: full benchmarks alternately with 26 Dec: nothing slower; vector searches 5-30% faster, group_by 73 -> 46 ms.
+- Next: 1. window functions by columns; 2. partitions of a window by a star join's column; 3. EXCEPT/INTERSECT … LIMIT
+  ended early; 4. rows that REPLACE deletes while an UPDATE still reads them (one of 660,000 probe statements); 5. WITH
+  tables as partners.
+
 ## Reflection 52
 2026-12-27 02:00 UTC, reflection 52 (same run, 9 commits since the last).
 - Deep checks: full checking run 6388/6388; fuzzer 10 min (6,260 scripts, 0 problems); few_rows.sh, small_limits.sh, race
@@ -1818,6 +1835,7 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 14:57 UTC (27 Dec) searches over joins ask first whether the join by its keys finds its few rows sooner than joining the nearest ones (within a document 0.9-3.4 -> 0.05 ms; `(SELECT min(distance) … WHERE f.q = q.id)` per row 3.3 ms -> 4 us); lists that depend on the row around (`c.id IN (SELECT … WHERE f.q = q.id)`) lead to the rows by key (> 10 s -> 8 ms); joins of 3-5 tables by a key they share come in SQLite's order of rows (88.4 -> 99.9% of 2,549 random joins; `a.k = c.k` derived, SQLite's cost model fitted to 10,000 of its plans), four tables 100 -> 0.06 ms; window keys of few different texts by a dictionary (118 -> 90 ms); tools/probe_row_lists.py, probe_join_keys.py in the gate
 - 12:29 UTC (27 Dec) reflection 53 (below); two races between sessions that read (counters copied with a table's definition; the list of column copies searched without its lock, since star joins of 27 Dec) fixed; tools/races.sh (`-fsanitize=thread`, 2-3 minutes) in the gate, probe_server_reads.py with subqueries as lookups, partners without keys and vectors of the same kind; README benchmarks of 12:05 UTC; all modules and tools named in the documents
 - 11:33 UTC (27 Dec) nearest rows and near pairs of the same kind (`JOIN b ON b.topic = a.topic …`): the rows that the index finds go through the int8 copy together, also in EXISTS and count(*) of a subquery, and the equality is a condition of each search for the nearest rows by min() or a window (20,000 rows of 128 dims in 10 topics: 2340 -> 253 ms, 2880 -> 251, 1150 -> 270, 1630 -> 280, 3030 -> 660); the MINIDB_ variables are read once per process
 - 10:46 UTC (27 Dec) rows added behind a table that is in the file no longer make a commit write the whole table again (196,000 rows into 400,000: 169 -> 78 ms, 60 -> 20 MB); refactor: scan.c, eval.c, dml_change.c and coltree.c split (sources.c, evalin.c, dml_delete.c, coltree_make.c; same results and speed); the gate runs tools/warnings.sh and tools/macos.sh on the sources that changed (a function called open() would not have compiled on macOS); probe_colagg, probe_colexpr, probe_or_order and probe_exprs no longer report what is left open
