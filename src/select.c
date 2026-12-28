@@ -4,6 +4,7 @@
 #include "antijoin.h"
 #include "groupbest.h"
 #include "nearcap.h"
+#include "subbest.h"
 #include "select_int.h"
 #include "unread.h"
 #include "cold.h"
@@ -772,6 +773,7 @@ bool select_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t
     if (anti_join(s, r, ctx, &x)) return ready_rows(x.s, &x.r, &x.ctx, limit, offset, sink);
     bool done;
     bool ok = best_groups(s, r, ctx, limit, offset, sink, &done);
+    if (ok && !done) ok = best_by_sub(s, r, ctx, limit, offset, sink, &done);
     if (ok && !done) ok = near_capped_rows(s, r, ctx, limit, offset, sink, &done);
     return done || !ok ? ok : ready_rows(s, r, ctx, limit, offset, sink);
 }

@@ -78,6 +78,8 @@ done << 'LIST'
 ./minidb probe_where_fix.py --rounds 10 --order
 ./minidb-check probe_where_fix.py --rounds 3
 ./minidb probe_union_all.py --rounds 25
+./minidb probe_stacked.py --rounds 25
+./minidb-check probe_stacked.py --rounds 3 --seed 60
 ./minidb-check probe_union_all.py --rounds 3
 ./minidb probe_update_sub.py --statements 200
 ./minidb probe_memory.py

@@ -5,6 +5,7 @@
 #include "astwalk.h"
 #include "cold.h"
 #include "cold_write.h"
+#include "cteown.h"
 #include "hub.h"
 #include "model.h"
 #include "pragma.h"
@@ -182,6 +183,7 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
     for (size_t i = it->schema || it->real ? 0 : db->ctes.len; i-- > 0;) { /* (main.x / temp.x is never a CTE) */
         Cte *c = db->ctes.items[i];
         if (ascii_casecmp_n(c->name, strlen(c->name), it->name, strlen(it->name)) == 0) {
+            if (cte_own_query(ctx, it, c)) return open_source(db, it, ctx);
             return cte_open(db, c, it, ctx, streams_alone(ctx->sel, it));
         }
     }

@@ -1,0 +1,11 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 9000}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[6750]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[6750]]}
+{"ok": true, "columns": ["j", "count(*)"], "rows": [["{\"k0\":[3]}", 2250], ["{\"k0\":[]}", 6750]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[2250]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[2250]]}
+{"ok": true, "columns": ["j"], "rows": [["[\"[1, 2]\",[7]]"], ["[[1,2],[7]]"]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[2250]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[2250]]}

@@ -534,7 +534,10 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   `GROUP BY` or `PARTITION BY` columns move into it (`SELECT * FROM totals
   WHERE customer = 5` reads that customer's rows, also when the 5 comes
   from `t.customer = c.id AND c.id = 5`), and so does the `LIMIT` of a query
-  that does nothing else.
+  that does nothing else. A `WITH` table read at several places is computed
+  once for all of them, but a place that asks for `customer = 5` or `customer
+  IN (5, 7)` gets those rows alone. `UNION ALL` views and subqueries pass
+  conditions, totals, `ORDER BY` and `LIMIT` on to their parts.
 - Window functions that look at no later row (`row_number`, `rank`,
   `dense_rank`, `lag`, running totals over a unique order) and share one
   window read only the rows needed: `row_number() OVER (ORDER BY amount

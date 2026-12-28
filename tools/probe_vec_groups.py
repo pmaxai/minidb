@@ -53,7 +53,7 @@ def query(r, tops):
     some = r.choice(["", "", "", "c.pos < 3", "c.pos = 0", "c.id % 7 <> 1", "c.v IS NOT NULL", "c.doc > %d" % r.randint(1, 200)] + (["d.cat = 1", "d.cat < 3", "d.id < 60"] if "docs" in item else []))
     where = " WHERE " + some if some else ""
     n = r.choice([1, 3, 10, 40])
-    if r.random() < 0.4: return thresholds(r, d, item, where)
+    if r.random() < 0.35: return thresholds(r, d, item, where)
     k = r.random()
     if k < 0.3:
         more = r.choice(["", "", ", c.id", ", count(*)" if r.random() < 0.3 else ""])
@@ -68,11 +68,15 @@ def query(r, tops):
         by = r.choice(["x, id", "id", "id DESC"])
         return "SELECT id, doc, round(x, 5) FROM (SELECT c.id, c.doc AS doc, %s AS x, row_number() OVER (PARTITION BY %s ORDER BY %s%s) AS rn FROM %s%s) WHERE rn %s ORDER BY %s LIMIT %d" % (
             d, key, d, r.choice(["", " DESC"]), item, where, r.choice(["= 1", "= 1", "<= 2"]), by, n)
-    if k < 0.7:
+    if k < 0.66:
         return "SELECT count(*), sum(id), sum(x) FROM (SELECT c.id, %s AS x, row_number() OVER (PARTITION BY %s ORDER BY %s%s) AS rn FROM %s%s) WHERE rn = 1" % (d, key, d, r.choice(["", " DESC", " NULLS LAST"]), item, where)
     if k < 0.85:
-        sub = "(SELECT %s(%s) FROM chunks c WHERE c.doc = d.id%s)" % (r.choice(["min", "min", "avg", "max"]), d, " AND c.pos < 3" if r.random() < 0.3 else "")
-        return "SELECT d.id, round(%s, 5) FROM docs d%s ORDER BY %s, d.id LIMIT %d" % (sub, r.choice(["", " WHERE d.cat = 2"]), sub, n)
+        best = r.choice(["min(%s)", "min(%s)", "min(%s)", "avg(%s)", "max(%s)", "max(1 - %s)", "1 - min(%s)", "min(round(%s, 1))"]) % d
+        sub = "(SELECT %s FROM chunks c WHERE c.doc = %s%s)" % (best, r.choice(["d.id", "d.id", "d.ref"]), r.choice(["", "", " AND c.pos < 3", " AND c.v IS NOT NULL", " AND c.pos = 2", " AND c.doc % 3 = 1"]))
+        way = r.choice(["", "", "", " NULLS LAST", " DESC", " DESC", " DESC NULLS FIRST"]) if "1 - " not in best else r.choice([" DESC", " DESC", " DESC NULLS FIRST", ""])
+        where = r.choice(["", "", " WHERE d.cat = 2", " WHERE d.id > 200", " WHERE d.ref IS NOT NULL"])
+        if r.random() < 0.3: return "SELECT d.id, d.cat, %s AS s FROM docs d%s ORDER BY s%s, d.cat, d.id LIMIT %d OFFSET %d" % (sub, where, way, n, r.choice([0, 3, 20]))
+        return "SELECT d.id, round(%s, 5) FROM docs d%s ORDER BY %s%s, d.id LIMIT %d" % (sub, where, sub, way, n)
     return "SELECT count(*), round(sum(m), 3) FROM (SELECT min(%s) AS m FROM %s%s GROUP BY %s)" % (d, item, where, key)
 
 
@@ -92,10 +96,11 @@ def main():
     asked = wrong = 0
     for seed in range(a.seed, a.seed + a.rounds):
         r = random.Random(seed)
-        docs, each = r.choice([(300, 6), (900, 5), (1000, 8), (1200, 8)])
+        docs, each = r.choice([(300, 6), (900, 5), (1000, 8), (1200, 8), (4600, 2)])
+        lost = r.choice([0, 0, 0.01])
         tops = [vec(r) for _ in range(12)]
         missing, bare = r.choice([0, 0.001, 0.05]), r.choice([0, 0, 0.002, 0.02])
-        s = ["CREATE TABLE docs (id INTEGER PRIMARY KEY, cat INT)", "INSERT INTO docs VALUES " + ", ".join("(%d, %d)" % (i, i % 5) for i in range(1, docs + 1)),
+        s = ["CREATE TABLE docs (id INTEGER PRIMARY KEY, cat INT, ref INT)", "INSERT INTO docs VALUES " + ", ".join("(%d, %d, %s)" % (i, i % 5, "NULL" if r.random() < lost else r.randrange(docs)) for i in range(1, docs + 1)),
              "CREATE TABLE chunks (id INTEGER PRIMARY KEY, doc INT, pos INT, v VECTOR(%d))" % DIMS]
         rows, i = [], 0
         for doc in range(1, docs + 1):

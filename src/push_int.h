@@ -8,6 +8,7 @@
 typedef struct Push {
     Db *db;
     Arena *a;
+    const EvalCtx *out; /* the query around … */
     Select *by;         /* the query that reads … */
     const FromItem *it; /* … this item: */
     Select *sub;
@@ -20,6 +21,7 @@ typedef struct Push {
     bool sets;          /* … with UNION, INTERSECT or EXCEPT, which keep one of the rows that are equal */
     bool filled;        /* the conditions now told stand behind an outer join that gives the item rows of NULLs */
     bool all;           /* … every condition has gone in, on a stored column that all cores keep alike */
+    bool strict;        /* … only on columns that compare alike in all cores (Select.strict) */
     bool sure;          /* … every condition has gone in, and is a comparison with a number */
 } Push;
 
@@ -33,7 +35,7 @@ const Expr *push_result_column(const Push *p, const char *name);
  * core, *stored: as a stored one? */
 bool push_kept_alike(const Push *p, const Expr *e, bool *stored);
 /* The collation of x, a result of core c. */
-int push_result_coll(const Push *p, const Select *c, const Expr *x);
+int push_result_coll(const Push *p, const Select *c, int at);
 
 /* The query does nothing but show the first rows (ordered: in an order of
  * its own, which the compound is told, too). */

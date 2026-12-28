@@ -387,11 +387,16 @@ static void run_end(EvalCtx *ctx, SubRun *r, Value *v, size_t n) {
     arena_release(r->a, r->m);
 }
 
-/* EXISTS (SELECT … LIMIT 1) asks for no less than without the LIMIT. */
+/* EXISTS (SELECT DISTINCT … ORDER BY … LIMIT 1) asks for no less than
+ * without all that. */
 static void limit_of_none(const Expr *e) {
     Select *sub = e->sub;
     const Expr *n = sub->limit;
-    if (e->kind == EX_EXISTS && n && n->kind == EX_LITERAL && n->lit.type == VT_INT && n->lit.u.i > 0 && !sub->offset && !sub->compound) sub->limit = NULL;
+    if (e->kind != EX_EXISTS || sub->offset || sub->compound) return;
+    if (n && (n->kind != EX_LITERAL || n->lit.type != VT_INT || n->lit.u.i < 1)) return;
+    sub->limit = NULL;
+    sub->distinct = false;
+    sub->order_idle = sub->norder > 0;
 }
 
 /* e->sub is bound without being run: no rows, nothing cached (Db.dry). */

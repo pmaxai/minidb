@@ -226,7 +226,7 @@ static Expr *take(const Taking *t, const Expr *e, int height) {
 }
 
 Expr *fold_copy(Db *db, Arena *a, const Expr *e, bool columns) {
-    Fold one = {db, a, 0, NULL};
+    Fold one = {.db = db, .a = a};
     static const Reach none;
     const Taking t = {&one, columns ? NULL : &none, 0, false, NULL, 0};
     return take(&t, e, 0);
@@ -248,7 +248,7 @@ void fold_no_number(Expr *e) {
 }
 
 Expr *flat_column(const Flat *f, int c, const Expr *as, uint32_t off, uint32_t end, int depth) {
-    Fold one = {NULL, f->a, 0, NULL};
+    Fold one = {.a = f->a};
     const Taking all = {&one, NULL, 0, true, NULL, 0};
     Expr *e;
     if (!depth && f->shared[c]) { /* (a subquery in it runs once for all places in a row of the query) */
@@ -590,7 +590,7 @@ void fold_from(Db *db, Select *s, Arena *a, const EvalCtx *outer) {
         any = any || it->sub || db->ctes.len || (t && t->view_sql);
     }
     if (!any || s->nested) return;
-    Fold f = {db, a, 0, outer};
+    Fold f = {.db = db, .a = a, .outer = outer};
     if (fold_totals(&f, s) || fold_rows(&f, s)) return;
     FromItem *items = arena_alloc(a, sizeof *items * (size_t)(s->nfrom + ITEMS * s->nfrom));
     int n = 0;

@@ -57,7 +57,9 @@ def expression(r):
         ("lower(s)", text), ("upper(c)", text), ("c || s", ["'redred'", "'redblue'", "'a'"]), ("length(s)", ["3", "2", "5"]), ("substr(d, 1, 7)", ["'2024-12'", "'2023-01'"]), ("trim(c)", text),
         ("strftime('%m', d)", day), ("date(d)", day), ("date(d, '+1 month')", day), ("CAST(n AS INT)", num), ("CAST(n AS TEXT)", num), ("CAST(s AS INT)", num), ("abs(n - 20)", num), ("round(n)", num), ("n * 2 + 1", num), ("n % 7", ["3", "0", "6"]),
         ("CASE WHEN n > 20 THEN s ELSE c END", text), ("coalesce(c, s)", text), ("ifnull(n, 7)", num), ("max(n, 10)", num), ("instr(s, 'e')", ["1", "2", "0"]), ("nullif(s, 'red')", text), ("typeof(n)", ["'integer'", "'text'", "'real'", "'null'"]),
-        ("replace(s, 'e', '')", ["'rd'", "'blu'"]), ("iif(n > 3, n, id)", num), ("s COLLATE NOCASE", text), ("lower(c) COLLATE NOCASE", text), ("(n, s)", ["(7, 'red')", "(20, 'a')"]), ("unicode(s)", ["114", "101"]), ("hex(s)", ["'726564'"])])
+        ("replace(s, 'e', '')", ["'rd'", "'blu'"]), ("iif(n > 3, n, id)", num), ("s COLLATE NOCASE", text), ("lower(c) COLLATE NOCASE", text), ("(n, s)", ["(7, 'red')", "(20, 'a')"]), ("unicode(s)", ["114", "101"]), ("hex(s)", ["'726564'"]),
+        ("json_object('k', CASE WHEN n > 20 THEN json_array() ELSE json('[1]') END)", ["'{\"k\":[]}'", "'{\"k\":[1]}'"]), ("json_array(coalesce(c, json('{\"x\": 1}')), s)", ["'[{\"x\":1},\"red\"]'", "'[\"red\",\"red\"]'"]),
+        ("json_set('{\"q\":0}', '$.r', iif(n > 9, json('null'), '[]'))", ["'{\"q\":0,\"r\":null}'", "'{\"q\":0,\"r\":\"[]\"}'"]), ("json_array(json_extract(m, '$.tags'), json_quote(s))", ["'[[],\"red\"]'", "'[null,\"blue\"]'"])])
 
 
 def condition(r, pool, depth=0):

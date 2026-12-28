@@ -12,6 +12,7 @@ typedef struct Fold {
     Db *db;
     Arena *a;
     int nodes; /* expressions copied so far */
+    int layers; /* queries on a UNION ALL's rows that are being looked through (fold_union.c) */
     const EvalCtx *outer; /* the query around the one that things are folded into (NULL: none, or that is not looked at) */
 } Fold;
 

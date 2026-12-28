@@ -29,8 +29,8 @@ static bool sorts_alike(const Push *p, const Expr *e) {
     for (const Select *c = p->head; c && at >= 0; c = c->next) {
         const Expr *x = query_col(p->db, p->a, c, p->sees, at);
         if (!x || x->kind == EX_SUBQUERY) return false;
-        const int own = push_result_coll(p, c, x);
-        if (coll >= 0 && own != coll) return false;
+        const int own = push_result_coll(p, c, at);
+        if (own < 0 || (coll >= 0 && own != coll)) return false;
         coll = own;
     }
     return coll >= 0 && !p->sets;

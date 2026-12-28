@@ -2,8 +2,8 @@
 """Views on views: random stacks of queries (joins, LEFT JOINs, groups, first
 rows of partitions, UNION ALL, DISTINCT, LIMIT, renamed columns), each a view,
 a WITH table or a subquery that reads the one below, and conditions on the top
-one's columns, which go down as far as they may (push.c, itemcols.c), against
-sqlite3. Columns of different affinities and collations, keys that are NULL or
+one's columns, which go down as far as they may (push.c, itemcols.c), or
+several reads of it, each with its own (cteown.c), against sqlite3. Columns of different affinities and collations, keys that are NULL or
 texts, conditions on a join's other side, tables of 60 to 9000 rows.
 
     python3 tools/probe_stacked.py [--bin ./minidb] [--seed 1] [--rounds 40]
@@ -113,8 +113,24 @@ def stack(r, i):
     return first, "WITH " + ", ".join(ctes) + " " if ctes else "", src, cols
 
 
+def twice(r, w, src, cols):
+    """The top one, a WITH table, read at several places, each with conditions of its own (cteown.c)."""
+    key = r.choice([c for c in cols if cols[c] == "key"] or list(cols))
+    where = lambda at, n=(0, 1, 1, 1, 2): "".join(" AND " + (r.choice(["%s%s = %d", "%s%s IN (%d, 3)", "%s%s IS %d"]) % (at, key, r.randint(1, 9)) if r.random() < 0.6 else cond(r, at, cols)) for _ in range(r.choice(n)))
+    some = lambda at: "%s(quote(%s%s))" % (r.choice(["max", "min", "count", "count"]), at, r.choice(list(cols)))
+    tail = lambda: r.choice(["", "", "", " ORDER BY %s LIMIT %d" % (", ".join("quote(%s)" % c for c in cols), r.choice([1, 4, 30]))])
+    form = r.randrange(6)
+    if form == 0: return w + " UNION ALL ".join("SELECT count(*), %s FROM %s y WHERE 1%s" % (some("y."), src, where("y.")) for _ in range(r.randint(2, 4)))
+    if form == 1: return w + "SELECT " + ", ".join("(SELECT %s FROM %s y WHERE 1%s)" % (some("y."), src, where("y.")) for _ in range(r.randint(2, 4)))
+    if form == 2: return w + r.choice([" UNION ALL ", " UNION ", " EXCEPT "]).join("SELECT * FROM (SELECT * FROM %s WHERE 1%s%s)" % (src, where(""), tail()) for _ in range(2))
+    if form == 3: return w + "SELECT count(*), %s, %s FROM %s y %s %s q ON q.%s = y.%s%s WHERE 1%s" % (some("y."), some("q."), src, r.choice(["JOIN", "JOIN", "LEFT JOIN"]), src, key, key, where("q.", (0, 0, 1)), where("y.") + where(r.choice(["y.", "q."]), (0, 1)))
+    if form == 4: return w + "SELECT * FROM %s y WHERE y.%s %s (SELECT %s FROM %s q WHERE 1%s)%s" % (src, key, r.choice(["IN", "IN", "NOT IN"]), key, src, where("q."), where("y."))
+    return w + "SELECT z.id, (SELECT count(*) FROM %s y WHERE y.%s = z.id%s), (SELECT count(*) FROM %s y WHERE 1%s) FROM u z WHERE z.id < 9" % (src, key, where("y.", (0, 1)), src, where("y."))
+
+
 def query(r, i):
     first, w, src, cols = stack(r, i)
+    if w and src[0] != "(" and r.random() < 0.5: return first, twice(r, w, src, cols)
     conds = [cond(r, "y.", cols) for _ in range(r.choice([0, 1, 1, 1, 2, 2]))]
     frm = "%s y" % src
     form = r.random()

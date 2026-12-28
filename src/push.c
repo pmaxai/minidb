@@ -263,8 +263,8 @@ static const Column *stored_column(const Push *p, const Select *q, const Expr *e
     return item_stored(p->db, p->a, q, p->sees, e, &of);
 }
 
-/* The collation of x, a result of core c. */
-int push_result_coll(const Push *p, const Select *c, const Expr *x) { return result_collation(x, stored_column(p, c, bare_column(x))); }
+/* The collation of result at of core c (-1: not known). */
+int push_result_coll(const Push *p, const Select *c, int at) { return item_collation(p->db, p->a, c, p->sees, at, NULL, p->out); }
 
 /* Does the column that e names have the same affinity and collation in
  * every core, *stored: as a stored one? Then each core's compares as the
@@ -279,7 +279,7 @@ bool push_kept_alike(const Push *p, const Expr *e, bool *stored) {
         const Expr *x = shown_at(p, c, at);
         const Column *k = stored_column(p, c, x);
         if (!x || (!k && (x->kind == EX_COLUMN || x->kind == EX_COLLATE || x->kind == EX_CAST || x->kind == EX_SUBQUERY))) return false;
-        if (!k && push_result_coll(p, c, x)) return false; /* (+name) */
+        if (!k && push_result_coll(p, c, at)) return false; /* (+name) */
         const int is = k ? k->no_aff ? -1 : (int)k->aff : -1, by = k ? k->coll : 0;
         if (p->sets && (is == -1 || is == AFF_NONE || by)) return false;
         if (aff != -2 && (is != aff || by != coll)) return false;
@@ -301,7 +301,7 @@ static bool parts_equals(const Push *p, const Expr *t, const Expr *e) {
     if (!one) return false;
     const Column *k = stored_column(p, q, e);
     if (t->kind == EX_LIKE) return !k || k->no_aff || k->aff == AFF_NONE || k->coll;
-    return push_result_coll(p, q, e) && expr_has_kind(t, EX_COLLATE);
+    return item_collation(p->db, p->a, q, p->sees, 0, e, p->out) && expr_has_kind(t, EX_COLLATE);
 }
 
 /* … which UNION, INTERSECT and EXCEPT take as equal? */
@@ -321,8 +321,7 @@ static bool parts_rows(const Push *p, const Expr *t) {
 static bool binary(const Push *p) {
     for (const Select *c = p->head; c; c = c->next) {
         for (int i = 0; !c->values && i < p->shown.n; i++) {
-            const Expr *x = shown_at(p, c, i);
-            if (!x || push_result_coll(p, c, x)) return false;
+            if (push_result_coll(p, c, i)) return false;
         }
     }
     return !p->shown.more;
@@ -422,8 +421,6 @@ static Expr *partners(const Push *p, const Expr *e, const Expr *col) {
     return s->cols[0].e && in->a ? in : NULL;
 }
 
-static int collation(const Push *p, const Select *core, int at) { return push_result_coll(p, core, shown_at(p, core, at)); }
-
 /* The columns of the compound that x names become p->sub's own expressions,
  * under the collation of the first core's; *other: one compares otherwise
  * there than as a column of the compound. False: not all of x can go in. */
@@ -435,9 +432,10 @@ static bool to_core(const Push *p, Expr *x, bool *other) {
         Expr *own = e && moves_in(p, e) && !e->win ? fold_as_column(p->a, fold_copy(p->db, p->a, e, true)) : NULL;
         if (!own) return false;
         *other = *other || !push_kept_alike(p, x, &plain);
-        const int at = push_place_of(p, x->name), coll = collation(p, p->head, at);
+        const int at = push_place_of(p, x->name), coll = push_result_coll(p, p->head, at), mine = push_result_coll(p, p->sub, at);
         const uint32_t off = x->off, end = x->end;
-        if (coll == collation(p, p->sub, at)) *x = *own;
+        if (coll < 0 || mine < 0) return false;
+        if (coll == mine) *x = *own;
         else *x = (Expr){.kind = EX_COLLATE, .a = own, .coll = coll, .as_col = true};
         x->off = off;
         x->end = end;
@@ -475,7 +473,7 @@ static bool in_cores(Push *p, const Expr *t, bool *other) {
     if (p->filled || (p->sets && !binary(p))) return false;
     if (p->sets && !expr_compares(t) && parts_rows(p, t)) return false;
     Expr *c = t->sub ? in_column(p, t) : fold_copy(p->db, p->a, t, true);
-    if (!c || !to_core(p, c, other) || (!*other && one_column(t))) return false;
+    if (!c || !to_core(p, c, other) || (*other ? p->strict : one_column(t) != NULL)) return false;
     add(p, c);
     return true;
 }
@@ -677,7 +675,9 @@ void push_into(EvalCtx *ctx, const FromItem *it, Select *sub, const char *const 
     Select *s = ctx->sel;
     if (!s || !sub || sub->pushed || sub->ran || sub->nested || name_probe) return;
     sub->pushed = true;
-    Push p = {.db = ctx->db, .a = ctx->arena, .by = s, .top = !ctx->parent, .it = it, .sub = sub, .names = names, .nnames = nnames, .sees = sees, .all = true, .sure = true};
+    if (s->strict) sub->strict = true;
+    for (Select *c = sub->compound; c && sub->strict; c = c->next) c->strict = true;
+    Push p = {.db = ctx->db, .a = ctx->arena, .out = ctx->parent, .by = s, .top = !ctx->parent, .it = it, .sub = sub, .names = names, .nnames = nnames, .sees = sees, .strict = sub->strict, .all = true, .sure = true};
     if (sub->compound && sub->nctes) return; /* (its cores' tables may be those) */
     query_cols(ctx->db, ctx->arena, sub, sees, &p.shown);
     /* (which rows of a small one come first: access_in_line) */

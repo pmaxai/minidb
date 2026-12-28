@@ -11,6 +11,7 @@ typedef struct Look {
     Db *db;
     Arena *a;
     int level;
+    const EvalCtx *out; /* the query around the one that reads all this, for collations (NULL: none) */
 } Look;
 
 static bool same(const char *a, const char *b) { return ascii_casecmp_n(a, strlen(a), b, strlen(b)) == 0; }
@@ -19,7 +20,7 @@ const char *item_called(const FromItem *it) { return it->flat ? it->flat->name :
 
 /* What `it`, in q, names; false: not known. */
 static bool named(const Look *l, const Select *q, const FromItem *it, size_t sees, Named *n) {
-    Fold f = {l->db, l->a, 0, NULL};
+    Fold f = {.db = l->db, .a = l->a};
     if (it->flat || it->part || it->is_func || l->level > DEEP) return false;
     for (int i = 0; i < q->nctes && !it->sub && !it->real; i++) {
         if (same(q->ctes[i].name, it->name)) return false;
@@ -62,7 +63,7 @@ static bool columns(const Look *l, const Select *q, const FromItem *it, size_t s
         out->n = n.ncols;
         return true;
     }
-    results(&(Look){l->db, l->a, l->level + 1}, n.q, n.scope, out);
+    results(&(Look){l->db, l->a, l->level + 1, l->out}, n.q, n.scope, out);
     for (int i = 0; i < out->n && !out->more; i++) { /* (a second one of a name gets another when it is stored) */
         for (int j = 0; j < i && !out->more; j++) out->more = same(out->names[i], out->names[j]);
     }
@@ -90,12 +91,12 @@ static void results(const Look *l, const Select *q, size_t sees, ItemCols *out) 
 }
 
 bool item_cols(Db *db, Arena *a, const Select *q, const FromItem *it, size_t sees, ItemCols *out) {
-    return columns(&(Look){db, a, 0}, q, it, sees, out);
+    return columns(&(Look){db, a, 0, NULL}, q, it, sees, out);
 }
 
 void query_cols(Db *db, Arena *a, const Select *q, size_t sees, ItemCols *out) {
     *out = (ItemCols){0};
-    results(&(Look){db, a, 0}, q, sees, out);
+    results(&(Look){db, a, 0, NULL}, q, sees, out);
 }
 
 static const Expr *result(const Look *l, const Select *q, size_t sees, int pos) {
@@ -126,7 +127,7 @@ static const Expr *result(const Look *l, const Select *q, size_t sees, int pos) 
     return NULL;
 }
 
-const Expr *query_col(Db *db, Arena *a, const Select *q, size_t sees, int pos) { return result(&(Look){db, a, 0}, q, sees, pos); }
+const Expr *query_col(Db *db, Arena *a, const Select *q, size_t sees, int pos) { return result(&(Look){db, a, 0, NULL}, q, sees, pos); }
 
 static const Column *stored(const Look *l, const Select *q, size_t sees, const Expr *e, const Table **t);
 
@@ -158,7 +159,7 @@ static const Column *stored_in(const Look *l, const Select *q, const FromItem *i
     int at = 0;
     while (at < own.n && !same(own.names[at], name)) at++;
     *has = at < own.n;
-    const Look in = {l->db, l->a, l->level + 1};
+    const Look in = {l->db, l->a, l->level + 1, l->out};
     const Expr *e = *has && !n.q->compound ? result(&in, n.q, n.scope, at) : NULL;
     return e && e->kind == EX_COLUMN ? stored(&in, n.q, n.scope, e, t) : NULL;
 }
@@ -181,7 +182,83 @@ static const Column *stored(const Look *l, const Select *q, size_t sees, const E
 }
 
 const Column *item_stored(Db *db, Arena *a, const Select *q, size_t sees, const Expr *e, const Table **t) {
-    return e && e->kind == EX_COLUMN ? stored(&(Look){db, a, 0}, q, sees, e, t) : NULL;
+    return e && e->kind == EX_COLUMN ? stored(&(Look){db, a, 0, NULL}, q, sees, e, t) : NULL;
+}
+
+enum { COLL_NONE = -1, COLL_UNSURE = -2 };
+
+static int collation(const Look *l, const Select *q, size_t sees, const Expr *e);
+
+/* … of result number at of q, which is no compound or one core of it. */
+static int result_collation(const Look *l, const Select *q, size_t sees, int at) {
+    if (!q->values) {
+        const Expr *e = result(l, q, sees, at);
+        return e ? collation(l, q, sees, e) : COLL_UNSURE;
+    }
+    for (int r = 0; r < q->nvalues; r++) {
+        if (fold_collate(q->values[r][at])) return COLL_UNSURE;
+    }
+    return COLL_NONE;
+}
+
+/* … of the column of item `it` called so; COLL_NONE: it has no such one. */
+static int collation_in(const Look *l, const Select *q, const FromItem *it, size_t sees, const char *name) {
+    const Table *t = NULL;
+    bool has;
+    const Column *c = stored_in(l, q, it, sees, name, &t, &has);
+    if (!has || c) return has ? c->coll : COLL_NONE;
+    Named n;
+    ItemCols own;
+    if (it->flat || !named(l, q, it, sees, &n) || n.t || !columns(l, q, it, sees, &own)) return COLL_UNSURE;
+    int at = 0;
+    while (at < own.n && !same(own.names[at], name)) at++;
+    const Look in = {l->db, l->a, l->level + 1, l->out};
+    for (const Select *s = n.q->compound ? n.q->compound : n.q; s; s = n.q->compound ? s->next : NULL) {
+        const int by = result_collation(&in, s, n.scope, at);
+        if (by != COLL_NONE) return by;
+    }
+    return COLL_BINARY; /* (a column has one, whatever it is made of) */
+}
+
+/* e is a column of a query outside. */
+static int outer_collation(const Look *l, const Expr *e) {
+    for (const EvalCtx *c = l->out; c; c = c->parent) {
+        const SourceList *sl = c->scope;
+        int hit = COLL_NONE;
+        for (int k = 0; sl && k < sl->n; k++) {
+            const int at = source_column(&sl->src[k], e->table, e->name, 0);
+            if (at >= 0) hit = hit == COLL_NONE ? sl->src[k].t->cols[at].coll : COLL_UNSURE;
+        }
+        if (hit != COLL_NONE) return hit;
+    }
+    return COLL_UNSURE;
+}
+
+/* The collation of e, a result of q: a column's own, that of a COLLATE. */
+static int collation(const Look *l, const Select *q, size_t sees, const Expr *e) {
+    e = bare_column(e);
+    if (e->kind == EX_COLLATE) return e->coll;
+    if (e->kind != EX_COLUMN) {
+        const Expr *by = fold_collate(e);
+        return by ? by->coll : COLL_NONE;
+    }
+    if (e->star) return COLL_UNSURE;
+    int hit = COLL_NONE;
+    for (int k = 0; k < q->nfrom; k++) {
+        const FromItem *it = &q->from[k];
+        if (it->part || (e->table && !same(item_called(it), e->table))) continue;
+        const int own = collation_in(l, q, it, sees, e->name);
+        if (own == COLL_NONE) continue;
+        if (hit != COLL_NONE || own == COLL_UNSURE) return COLL_UNSURE;
+        hit = own;
+    }
+    return hit == COLL_NONE ? outer_collation(l, e) : hit;
+}
+
+int item_collation(Db *db, Arena *a, const Select *q, size_t sees, int pos, const Expr *e, const EvalCtx *out) {
+    const Look l = {db, a, 0, out};
+    const int by = e ? collation(&l, q, sees, e) : result_collation(&l, q, sees, pos);
+    return by == COLL_UNSURE ? -1 : by == COLL_NONE ? COLL_BINARY : by;
 }
 
 static bool distance(const Look *l, const Select *q, size_t sees, const Expr *e);
@@ -194,7 +271,7 @@ static bool distance_in(const Look *l, const Select *q, const FromItem *it, size
     Named n;
     ItemCols own;
     if (it->flat || !named(l, q, it, sees, &n) || n.t || n.q->compound || !columns(l, q, it, sees, &own)) return false;
-    const Look in = {l->db, l->a, l->level + 1};
+    const Look in = {l->db, l->a, l->level + 1, l->out};
     for (int i = 0; i < own.n; i++) {
         if (same(own.names[i], name)) return distance(&in, n.q, n.scope, result(&in, n.q, n.scope, i));
     }
@@ -217,7 +294,7 @@ static bool distance(const Look *l, const Select *q, size_t sees, const Expr *e)
     return false;
 }
 
-bool item_names_distance(Db *db, Arena *a, const Select *q, size_t sees, const Expr *e) { return distance(&(Look){db, a, 0}, q, sees, e); }
+bool item_names_distance(Db *db, Arena *a, const Select *q, size_t sees, const Expr *e) { return distance(&(Look){db, a, 0, NULL}, q, sees, e); }
 
 static bool large(const Look *l, const Select *q, size_t sees) {
     if (q->compound && q->nctes) return false;
@@ -225,13 +302,13 @@ static bool large(const Look *l, const Select *q, size_t sees) {
         for (int k = 0; k < c->nfrom; k++) {
             Named n;
             if (!named(l, c, &c->from[k], sees, &n)) continue;
-            if (n.t ? (table_cold(n.t) ? n.t->root_rows : n.t->rows.len) > LARGE_TABLE_ROWS : large(&(Look){l->db, l->a, l->level + 1}, n.q, n.scope)) return true;
+            if (n.t ? (table_cold(n.t) ? n.t->root_rows : n.t->rows.len) > LARGE_TABLE_ROWS : large(&(Look){l->db, l->a, l->level + 1, l->out}, n.q, n.scope)) return true;
         }
     }
     return false;
 }
 
-bool query_reads_large(Db *db, Arena *a, const Select *q, size_t sees) { return large(&(Look){db, a, 0}, q, sees); }
+bool query_reads_large(Db *db, Arena *a, const Select *q, size_t sees) { return large(&(Look){db, a, 0, NULL}, q, sees); }
 
 /* ---- of stored tables alone ---- */
 
@@ -244,58 +321,7 @@ const Table *item_table(Db *db, const FromItem *it, size_t sees) {
     return t && !t->view_sql && !t->fts && !(it->stored && t->temp) ? t : NULL;
 }
 
-const Expr *push_core_column(Db *db, Arena *a, const Select *q, int pos, const char **name) {
-    for (int i = 0; i < q->ncols; i++) {
-        const ResultCol *rc = &q->cols[i];
-        if (rc->e->kind != EX_STAR) {
-            if (pos-- > 0) continue;
-            *name = rc->alias ? rc->alias : rc->e->kind == EX_COLUMN ? rc->e->name : rc->text;
-            return rc->e;
-        }
-        for (int k = 0; k < q->nfrom; k++) {
-            const FromItem *it = &q->from[k];
-            if (rc->e->table && !same(item_called(it), rc->e->table)) continue;
-            const Table *t = item_table(db, it, SIZE_MAX);
-            if (!t || it->natural || it->nusing) return NULL;
-            if (pos >= t->ncols) {
-                pos -= t->ncols;
-                continue;
-            }
-            Expr *e = arena_alloc(a, sizeof *e);
-            e->kind = EX_COLUMN;
-            e->off = rc->e->off;
-            e->end = rc->e->end;
-            e->name = *name = t->cols[pos].name;
-            e->table = item_called(it);
-            return e;
-        }
-    }
-    return NULL;
-}
-
-const Column *push_stored_column(Db *db, const Select *q, const Expr *x) {
-    const Column *c = NULL;
-    for (int k = 0; x && x->kind == EX_COLUMN && k < q->nfrom; k++) {
-        if (x->table && !same(item_called(&q->from[k]), x->table)) continue;
-        const Table *t = item_table(db, &q->from[k], SIZE_MAX);
-        const int at = t ? table_find_column(t, x->name) : -1;
-        if (!t || (at >= 0 && c)) return NULL;
-        if (at >= 0) c = &t->cols[at];
-    }
-    return c;
-}
-
 const Expr *bare_column(const Expr *x) {
     while (x && (x->kind == EX_CAST || (x->kind == EX_UNARY && x->op == OP_POS))) x = x->a;
     return x;
 }
-
-int result_collation(const Expr *x, const Column *k) {
-    x = bare_column(x);
-    if (x && x->kind == EX_COLUMN) return k ? k->coll : 0;
-    if (x && x->kind == EX_COLLATE) return x->coll;
-    const Expr *by = fold_collate(x);
-    return by ? by->coll : 0;
-}
-
-int push_collation(Db *db, const Select *q, const Expr *x) { return result_collation(x, push_stored_column(db, q, bare_column(x))); }

@@ -24,6 +24,7 @@
 #include "ast_copy.h"
 #include "exec_int.h"
 #include "fold_int.h"
+#include "itemcols.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -88,22 +89,49 @@ static bool may_rename(const Union *u, const Select *c) {
     return true;
 }
 
+static Select *copy(Arena *a, const Select *q);
+
+/* n is a query that passes on rows of a UNION ALL, SELECT x FROM (A UNION ALL
+ * B) WHERE c: n becomes SELECT x FROM (A) WHERE c UNION ALL …. */
+static bool layer(Fold *f, Named *n) {
+    const Select *q = n->q;
+    Named in;
+    if (q->nfrom != 1 || q->distinct || q->ngroup || q->having || q->norder || q->limit || q->offset || q->values || q->nctes || q->nwin || q->nested) return false;
+    if (f->layers == LEVELS || !fold_named(f, &q->from[0], n->scope, &in) || !in.q || !fold_same_names(f->db, q, n->scope)) return false;
+    Select *all = copy(f->a, q);
+    f->layers++;
+    const bool done = fold_rows(f, all);
+    f->layers--;
+    if (!done || !all->compound || all->norder) return false;
+    n->q = all;
+    return true;
+}
+
+/* Does c, a core, read its rows from one that groups or sorts them? */
+static bool costly(const Select *c) {
+    for (; c && !c->compound; c = c->nfrom == 1 ? c->from[0].sub : NULL) {
+        if (!one_by_one(c)) return true;
+        for (int k = 0; k < c->nfrom && c->nfrom > 1; k++) {
+            if (c->from[k].sub) return true;
+        }
+    }
+    return c != NULL;
+}
+
 /* Item k of s is such a UNION ALL. */
 static bool union_at(Fold *f, const Select *s, int k, Union *u) {
-    enum { MOST = 2000 };
+    enum { MOST = 300 };
     const FromItem *it = &s->from[k];
     Named n;
     if (it->is_func || (it->join != JOIN_INNER && it->join != JOIN_CROSS) || it->indexed_by || it->natural || it->nusing) return false;
-    if (!fold_named(f, it, f->db->ctes.len, &n) || !n.q || !n.q->compound || n.q->norder || n.q->limit || n.q->offset || n.q->nctes) return false;
+    if (!fold_named(f, it, f->db->ctes.len, &n) || !n.q || (!n.q->compound && !layer(f, &n)) || n.q->norder || n.q->limit || n.q->offset || n.q->nctes) return false;
     *u = (Union){.f = f, .s = s, .k = k, .head = n.q->compound, .alias = it->alias ? it->alias : it->sub ? "" : it->name};
-    const char *name;
-    while (u->ncols < MOST && push_core_column(f->db, f->a, u->head, u->ncols, &name)) u->ncols++;
-    if (!u->ncols || (n.ncols && n.ncols != u->ncols)) return false;
-    u->names = arena_alloc(f->a, sizeof *u->names * (size_t)u->ncols);
+    ItemCols own;
+    query_cols(f->db, f->a, u->head, n.scope, &own);
+    if (own.more || !own.n || own.n > MOST || (n.ncols && n.ncols != own.n)) return false;
+    u->ncols = own.n;
+    u->names = n.ncols ? n.cols : own.names;
     for (int i = 0; i < u->ncols; i++) {
-        push_core_column(f->db, f->a, u->head, i, &name);
-        u->names[i] = n.ncols ? n.cols[i] : name;
-        if (!u->names[i]) return false;
         for (int j = 0; j < i; j++) {
             if (same(u->names[i], u->names[j])) return false;
         }
@@ -111,10 +139,9 @@ static bool union_at(Fold *f, const Select *s, int k, Union *u) {
     int cores = 0;
     for (const Select *c = u->head; c; c = c->next, cores++) {
         if (cores == CORES || c->nvalues || c->compound || c->nctes || c->norder || c->limit || c->offset || (c->next && c->next_op != CO_UNION_ALL)) return false;
-        if (!fold_same_names(f->db, c, n.scope) || (n.scope != f->db->ctes.len && !one_by_one(c))) return false; /* (a WITH table's rows may be read twice) */
-        int m = 0;
-        while (m <= u->ncols && push_core_column(f->db, f->a, c, m, &name)) m++;
-        if (m != u->ncols || !may_rename(u, c)) return false;
+        if (!fold_same_names(f->db, c, n.scope) || (n.scope != f->db->ctes.len && costly(c))) return false; /* (a WITH table's rows may be read twice) */
+        query_cols(f->db, f->a, c, n.scope, &own);
+        if (own.more || own.n != u->ncols || !may_rename(u, c)) return false;
     }
     return true;
 }
@@ -133,8 +160,7 @@ static Select *core(const Union *u, const Select *c) {
     Select *q = copy(a, &one);
     ResultCol *cols = arena_alloc(a, sizeof *cols * (size_t)u->ncols);
     for (int i = 0; i < u->ncols; i++) {
-        const char *name;
-        cols[i] = (ResultCol){(Expr *)push_core_column(u->f->db, a, q, i, &name), u->names[i], NULL};
+        cols[i] = (ResultCol){(Expr *)query_col(u->f->db, a, q, u->f->db->ctes.len, i), u->names[i], NULL};
     }
     q->cols = cols;
     q->ncols = u->ncols;
@@ -214,16 +240,24 @@ static Expr *part(Totals *t, const Expr *call, AggKind kind, int at, const char 
     return call_of(a, with, column(a, part_name(a, i), call), call);
 }
 
+/* The stored column that column at of core c is, or NULL. */
+static const Column *stored(const Union *u, const Select *c, int at) {
+    const Table *t;
+    return item_stored(u->f->db, u->f->a, c, u->f->db->ctes.len, query_col(u->f->db, u->f->a, c, u->f->db->ctes.len, at), &t);
+}
+
+/* Column at of core c compares as bytes. */
+static bool as_bytes(const Union *u, const Select *c, int at) { return !item_collation(u->f->db, u->f->a, c, u->f->db->ctes.len, at, NULL, u->f->outer); }
+
 /* Does column at compare alike in every core (as push.c kept_alike)? */
 static bool alike(const Union *u, int at) {
     int aff = -2, coll = 0;
     for (const Select *c = u->head; c; c = c->next) {
-        const char *name;
-        const Expr *x = push_core_column(u->f->db, u->f->a, c, at, &name);
-        const Column *k = push_stored_column(u->f->db, c, x);
+        const Expr *x = query_col(u->f->db, u->f->a, c, u->f->db->ctes.len, at);
+        const Column *k = stored(u, c, at);
         if (!c->nfrom || !x) return false;
         if (!k && (x->kind == EX_COLUMN || x->kind == EX_COLLATE || x->kind == EX_CAST || x->kind == EX_SUBQUERY)) return false;
-        if (!k && push_collation(u->f->db, c, x)) return false; /* (+name) */
+        if (!k && !as_bytes(u, c, at)) return false; /* (+name) */
         const int is = k ? k->no_aff ? -1 : (int)k->aff : -1, by = k ? k->coll : 0;
         if (aff != -2 && (is != aff || by != coll)) return false;
         aff = is;
@@ -236,11 +270,9 @@ static bool alike(const Union *u, int at) {
  * compared as bytes? */
 static bool all_cores(const Union *u, int at, bool whole) {
     for (const Select *c = u->head; c; c = c->next) {
-        const char *name;
-        const Expr *x = push_core_column(u->f->db, u->f->a, c, at, &name);
-        if (!x || push_collation(u->f->db, c, x)) return false;
+        if (!as_bytes(u, c, at)) return false;
         if (whole) {
-            const Column *k = push_stored_column(u->f->db, c, x);
+            const Column *k = stored(u, c, at);
             if (!k || k->no_aff || k->aff != AFF_INTEGER) return false;
         }
     }

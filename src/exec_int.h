@@ -500,13 +500,6 @@ const Expr *fold_collate(const Expr *e);
  * sees: the WITH tables (Db.ctes) that it sees, while all that the query sees
  * are there. */
 void push_into(EvalCtx *ctx, const FromItem *it, struct Select *sub, const char *const *names, int nnames, size_t sees);
-/* itemcols.c: what is known of a query that is not bound yet, if it reads
- * stored tables: result column number pos
- * of q (*name: what q calls it; NULL: none, or not known), the stored column
- * that x, in q, is (or NULL), and the collation of x, a result of q. */
-const Expr *push_core_column(Db *db, Arena *a, const struct Select *q, int pos, const char **name);
-const Column *push_stored_column(Db *db, const struct Select *q, const Expr *x);
-int push_collation(Db *db, const struct Select *q, const Expr *x);
 /* Written alike (compound.c; a column's table may be left out on either
  * side): in one query, the same value. */
 bool expr_alike(const Expr *x, const Expr *y);

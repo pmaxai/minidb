@@ -349,10 +349,14 @@ static int known_aff(const Expr *e, const int *own) {
     return aff >= OWN_COLUMN ? own[aff - OWN_COLUMN] : aff;
 }
 
+/* … a column of that affinity gives */
+static int column_kinds(int aff) { return num_aff(aff) ? 5 : aff == AFF_TEXT ? 6 : 7; }
+
 /* What kinds of values an expression gives, as SQLite's
  * sqlite3ExprDataType: 1 numbers, 2 text, 4 blobs. */
 static int data_kinds(const Expr *e, const int *own) {
     while (e) {
+        if (e->as_col) return column_kinds(known_aff(e, own)); /* (what a folded subquery's column was made of) */
         switch (e->kind) {
         case EX_COLLATE: e = e->a; continue;
         case EX_UNARY:
@@ -367,10 +371,7 @@ static int data_kinds(const Expr *e, const int *own) {
         case EX_FTS_AUX: return 7;
         case EX_COLUMN:
         case EX_SUBQUERY:
-        case EX_CAST: {
-            const int aff = known_aff(e, own);
-            return num_aff(aff) ? 5 : aff == AFF_TEXT ? 6 : 7;
-        }
+        case EX_CAST: return column_kinds(known_aff(e, own));
         case EX_CASE: {
             int r = 0;
             for (int i = 1; i < e->nargs; i += 2) r |= data_kinds(e->args[i], own);

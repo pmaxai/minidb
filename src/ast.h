@@ -270,6 +270,7 @@ typedef struct FromItem {
     struct Flat *flat;     /* a subquery, WITH table or view folded into this query (fold.c): what it shows; its tables are this item … */
     bool part;             /* … and those after it with this set (no name reaches them) */
     bool real;             /* name is a stored table's, whatever WITH has */
+    bool own_tried;        /* it names a WITH table read elsewhere, too: cteown.c has looked whether it should read a copy of its own */
     bool leads;            /* its loop is the outermost: a recursion's step over many rows at once (cte.c) */
     struct Table *past;    /* a function run again for each row of other items: the rows it had (scan.c lateral_run) */
     struct Table *kept;    /* what it reads is stored once for every run of the query: a view's, WITH table's or subquery's rows that depend on none (sources.c open_item) */
@@ -358,6 +359,7 @@ typedef struct Select {
     signed char sub_aggs;  /* … or may: 1 (0: not looked yet, -1: no) */
     bool subs;             /* its expressions have subqueries in them (set when they bind) */
     bool partner;          /* made by push.c: the values that an equality leaves for a column (the same values wherever a copy of it stands) */
+    bool strict;           /* conditions go into it only on columns that compare alike in all cores, whatever SQLite does (cteown.c) */
     bool pushed;           /* push_into has told it what the query reading it wants: conditions, a LIMIT, and */
     const Expr *rn;        /* only rows whose result rn, a row_number() or rank(), is … */
     int64_t rn_most;       /* … at most this (0: all); */

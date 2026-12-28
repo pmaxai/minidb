@@ -32,11 +32,14 @@ bool item_names_distance(Db *db, Arena *a, const Select *q, size_t sees, const E
 /* Is one of the stored tables that q reads, at whatever depth, a large one? */
 bool query_reads_large(Db *db, Arena *a, const Select *q, size_t sees);
 
+/* The collation of e, or else of result number pos of q, a core, through
+ * whatever is below it; out: the query around the one that reads q; -1: not
+ * known. */
+int item_collation(Db *db, Arena *a, const Select *q, size_t sees, int pos, const Expr *e, const EvalCtx *out);
+
 /* The stored table that `it`, which sees so many WITH tables, names, or NULL. */
 const Table *item_table(Db *db, const FromItem *it, size_t sees);
 /* x without the CASTs and + before it, which keep a column's collation. */
 const Expr *bare_column(const Expr *x);
-/* The collation of x, a result; k: the stored column it is, or NULL. */
-int result_collation(const Expr *x, const Column *k);
 
 #endif

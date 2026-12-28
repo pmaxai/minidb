@@ -115,6 +115,18 @@ static uint64_t hash_expr(uint64_t h, const Expr *e) {
 
 /* ---- working it out ---- */
 
+/* May e be JSON, which a mark on its text says that goes with the row (and is
+ * the thread's own)? */
+static bool json_in(const Expr *e) {
+    if (!e) return false;
+    if (e->kind == EX_FUNC && e->name && ascii_casecmp_n(e->name, 4, "json", 4) == 0) return true;
+    if (json_in(e->a) || json_in(e->b) || json_in(e->c)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (json_in(e->args[i])) return true;
+    }
+    return false;
+}
+
 /* A bound tree (that suits) in an arena that outlives its statement. */
 static Expr *tree_copy(Arena *a, const Expr *e) {
     if (!e) return NULL;
@@ -133,7 +145,7 @@ static Expr *tree_copy(Arena *a, const Expr *e) {
     o->c = tree_copy(a, e->c);
     o->args = arena_alloc(a, sizeof *o->args * ((size_t)e->nargs + 1));
     for (int i = 0; i < e->nargs; i++) o->args[i] = tree_copy(a, e->args[i]);
-    o->cache = e->cache ? &o->cache_store : NULL;
+    o->cache = e->cache && !json_in(e) ? &o->cache_store : NULL; /* (a value that is kept would lose its mark) */
     o->cache_store = (struct ExprCache){0};
     o->in = e->in ? arena_alloc(a, sizeof *o->in) : NULL;
     if (e->kind == EX_FUNC) o->pure = PURE_INDEX; /* ('now' is an error) */
