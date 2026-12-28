@@ -1,65 +1,54 @@
 #include "guess.h"
+#include "rowhold.h"
 #include "select_int.h"
-
-#include <string.h>
-
-typedef struct Held {
-    RowSink *to;
-    Arena *a;
-    VEC(const Value *) rows;
-    int ncols;
-} Held;
-
-/* (the statement's columns are named once, whichever run gives the rows) */
-static bool held_begin(RowSink *k, int ncols, const char *const *names) {
-    Held *h = k->ud;
-    h->ncols = ncols;
-    h->to->aff = k->aff;
-    h->to->colls = k->colls;
-    h->to->decl = k->decl;
-    h->to->types = k->types;
-    return h->to->begin(h->to, ncols, names);
-}
-
-static bool held_row(RowSink *k, const Value *vals) {
-    Held *h = k->ud;
-    Value *own = arena_alloc_raw(h->a, sizeof *own * (size_t)(h->ncols + 1));
-    for (int i = 0; i < h->ncols; i++) own[i] = value_copy(h->a, vals[i]);
-    vec_push(&h->rows, own);
-    return true;
-}
 
 static bool named_already(RowSink *k, int ncols, const char *const *names) {
     (void)k, (void)ncols, (void)names;
     return true;
 }
 
-bool guess_run(Db *db, Select *s, SourceList *sl, RowSink *sink, EvalCtx *ctx) {
-    Held h = {.to = sink, .a = ctx->arena};
-    RowSink first = *sink;
-    first.begin = held_begin;
-    first.row = held_row;
-    first.room = NULL;
-    first.ud = &h;
-    EvalCtx own = *ctx;
-    bool ok = select_on(db, s, sl, &first, &own);
-    if (ok && ((int64_t)h.rows.len >= s->limit->lit.u.i || !*s->guess->rn_cut)) {
-        for (size_t i = 0; ok && i < h.rows.len; i++) ok = sink->row(sink, h.rows.items[i]);
-        vec_free(&h.rows);
-        return ok;
-    }
-    vec_free(&h.rows);
-    if (!ok) return false;
+/* The subquery gives so many rows the next time (0: all). */
+static void gives(Db *db, Select *s, int64_t most) {
     Select *q = s->guess;
-    s->guess = NULL;
-    s->guessed = true;
-    q->rn_lead = 0;
+    *q->rn_cut = false;
+    if (!q->no_ties) {
+        q->rn_lead = most;
+    } else if (most) {
+        q->limit->lit = v_int(most);
+    } else {
+        q->limit = NULL;
+        q->norder = 0;
+        q->no_ties = false;
+    }
     s->from[s->guess_item].kept = NULL;
     for (size_t i = 0; i < db->ctes.len; i++) {
         if (db->ctes.items[i]->sel == q) db->ctes.items[i]->table = NULL;
     }
-    RowSink all = *sink;
-    all.begin = named_already;
-    all.row = sink->row;
-    return build_sources(db, s, sl, ctx) && select_on(db, s, sl, &all, ctx);
+    if (most) return;
+    s->guess = NULL;
+    s->guessed = true;
+}
+
+bool guess_run(Db *db, Select *s, SourceList *sl, RowSink *sink, EvalCtx *ctx) {
+    enum { MOST = 2000 };
+    const Select *q = s->guess;
+    const int64_t wanted = s->limit->lit.u.i;
+    RowSink named = *sink; /* (the statement's columns are named once, whichever run gives the rows) */
+    named.begin = named_already;
+    for (int64_t most = q->no_ties ? q->limit->lit.u.i : q->rn_lead; most;) {
+        RowHold h;
+        row_hold(&h, sink, ctx->arena, 0);
+        EvalCtx own = *ctx;
+        const bool ok = select_on(db, s, sl, &h.sink, &own);
+        const int64_t got = (int64_t)h.rows.len;
+        if (ok && (got >= wanted || !*q->rn_cut)) return row_hold_give(&h);
+        row_hold_free(&h);
+        if (!ok) return false;
+        most = most * 2 * wanted / (got + 1) > most * 8 ? most * 2 * wanted / (got + 1) : most * 8;
+        if (most > MOST) most = 0;
+        gives(db, s, most);
+        if (!build_sources(db, s, sl, ctx)) return false;
+        sink = &named;
+    }
+    return select_on(db, s, sl, &named, ctx);
 }

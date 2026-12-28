@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The best rows of groups by distance where some vectors are missing: GROUP
-BY … ORDER BY min(distance) LIMIT, the first row of each partition of a
-window, documents ordered by a subquery over their chunks; alone, joined with
+BY … ORDER BY min(distance) LIMIT, also with HAVING, thresholds and other
+aggregates beside it (groupbest.c), the first row of each partition of a window, documents ordered by a subquery over their chunks; alone, joined with
 a table of documents before or after, and with conditions; whole documents
 without vectors, too. Against sqlite3 with the distance written in Python.
 
@@ -23,6 +23,28 @@ def vec(r, near=None):
     return [round(x, 3) + 0.0005 for x in v]
 
 
+def thresholds(r, d, item, where):
+    """Groups with bounds on their best distance, and with other aggregates."""
+    down = r.random() < 0.3
+    best = r.choice(["max(1 - %s)", "-min(%s)", "max(0.5 - %s) * 2"] if down else ["min(%s)", "min(%s)", "min(%s)", "min(%s) + 1", "min(%s * 2)", "min(round(%s, 1))", "min(round(%s, 1))"]) % d
+    at = (lambda x: "%.4f" % (1 - x if best.startswith("max(1") else -x if down and best[0] == "-" else 2 * (0.5 - x) if down else x + 1 if "+ 1" in best else 2 * x if "* 2)" in best else x))(r.choice([0.02137, 0.1537, 0.4537, 0.8137, 1.2037]))
+    lt, gt = (">", "<") if down else ("<", ">")
+    key = r.choice(["c.doc", "c.doc", "c.doc", "c.pos", "c.doc, c.pos % 2", "c.doc % 50", "c.doc + 0"] + (["d.id", "d.id", "d.id, d.cat", "d.cat"] if "docs" in item else []))
+    others = r.choice([[], ["count(*)"], ["count(*)", "avg(c.pos)"], ["sum(c.id)"], ["round(avg(%s), 4)" % d], ["max(c.pos)"], ["count(c.v)"], ["c.id"], ["group_concat(c.pos)"]])
+    test = ["best %s %s" % (lt, at)] * 3 + ["%s > best" % at if not down else "%s < best" % at, "%s %s= %s" % (best, lt, at), "best %s %s" % (gt, at), "best %s %s AND count(*) > 2" % (lt, at), "count(*) > 3", "best %s %s OR count(*) > 9" % (lt, at), "best BETWEEN 0.1 AND 0.7",
+            "best IS NOT NULL", "best %s %s AND %s < 90" % (lt, at, key.split(",")[0]), "NOT best %s %s" % (gt, at), "best %s %s AND best %s 0.1" % (lt, at, gt)]
+    having, outer = r.choice([" HAVING " + r.choice(test), " HAVING " + r.choice(test), ""]), ""
+    if r.random() < 0.2: having, outer = "", " WHERE " + r.choice(test[:4] + ["best IS NOT NULL"])
+    way = r.choice(["", " DESC"])
+    order = r.choice(["best%s%s" % (r.choice(["", "", "", " DESC"]) if r.random() < 0.2 else " DESC" if down else "", r.choice(["", "", "", " NULLS LAST", " NULLS FIRST"]))] * 5 + [key.split(", ")[0], "count(*) DESC"]) + r.choice(["", "", ", count(*) DESC"]) + "".join(", " + k + way for k in key.split(", "))
+    limit = r.choice([" LIMIT 3", " LIMIT 1", " LIMIT 5", " LIMIT 10", " LIMIT 10", " LIMIT 40", " LIMIT 10 OFFSET 5"])
+    names = ["k%d" % i for i in range(len(key.split(", ")))]
+    q = "SELECT %s, %s AS best%s FROM %s%s GROUP BY %s%s" % (", ".join("%s AS %s" % x for x in zip(key.split(", "), names)), best, "".join(", " + o for o in others), item, where, key, having)
+    if outer:
+        return "SELECT * FROM (%s)%s ORDER BY %s, %s%s" % (q, outer, order.split(",")[0] if order.startswith("best") else "best", ", ".join(names), limit)
+    return q + " ORDER BY " + order + limit
+
+
 def query(r, tops):
     d = "vec_distance_cosine(c.v, '%s')" % json.dumps(vec(r, r.choice(tops)))
     joined = r.random()
@@ -31,6 +53,7 @@ def query(r, tops):
     some = r.choice(["", "", "", "c.pos < 3", "c.pos = 0", "c.id % 7 <> 1", "c.v IS NOT NULL", "c.doc > %d" % r.randint(1, 200)] + (["d.cat = 1", "d.cat < 3", "d.id < 60"] if "docs" in item else []))
     where = " WHERE " + some if some else ""
     n = r.choice([1, 3, 10, 40])
+    if r.random() < 0.4: return thresholds(r, d, item, where)
     k = r.random()
     if k < 0.3:
         more = r.choice(["", "", ", c.id", ", count(*)" if r.random() < 0.3 else ""])
@@ -69,7 +92,7 @@ def main():
     asked = wrong = 0
     for seed in range(a.seed, a.seed + a.rounds):
         r = random.Random(seed)
-        docs, each = r.choice([(300, 6), (900, 5), (1200, 8)])
+        docs, each = r.choice([(300, 6), (900, 5), (1000, 8), (1200, 8)])
         tops = [vec(r) for _ in range(12)]
         missing, bare = r.choice([0, 0.001, 0.05]), r.choice([0, 0, 0.002, 0.02])
         s = ["CREATE TABLE docs (id INTEGER PRIMARY KEY, cat INT)", "INSERT INTO docs VALUES " + ", ".join("(%d, %d)" % (i, i % 5) for i in range(1, docs + 1)),

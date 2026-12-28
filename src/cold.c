@@ -250,6 +250,8 @@ bool cold_fill(Scan *sc, const Expr *where) {
         ok = cold_read(db, t, to, &need);
     } else if (ok && vector_search(sc, t, to, where)) {
         to->cold_work = 1;
+    } else if (ok && sc->topk_only) {
+        sc->topk_none = true;
     } else if (ok && (need.make.k || need.make.xp) && make_index(db, t)) {
         if (!cold_give_way(sc, 0)) return false;
         cold_make_index(db, t, &need.make); /* (stored after the statement) */
@@ -273,6 +275,14 @@ void cold_unfill(Scan *sc) {
         rows_free(to);
         table_touch(to);
     }
+}
+
+void cold_anew(Scan *sc) {
+    for (int k = 0; k < sc->sl->n; k++) {
+        Table *to = sc->sl->src[k].t;
+        if (to->origin) cold_stream_end(to);
+    }
+    cold_unfill(sc);
 }
 
 static void stand_in_end(struct ColdTable *c) {

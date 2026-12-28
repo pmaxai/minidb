@@ -45,8 +45,14 @@ def query(r):
     else:
         over = over.replace("ORDER BY ", "ORDER BY %s%s%s" % (by, desc, r.choice(r.ends)))
         sub = inner.replace(" AS s FROM", " AS s, %s AS rn FROM" % over)
+    grouped = r.random() < 0.4
+    if grouped:
+        best = "%s(%s)" % ("max" if desc else "min", "s0" if r.random() < 0.3 else r.choice(["%s", "%s", "%s", "round(%s, 1)"]) % by)
+        own = r.choice([" WHERE id > 40", "", "", " WHERE v IS NOT NULL"])
+        own = "(SELECT id, doc, x, %s AS s0 FROM c%s)" % (by, own) if "s0" in best else "c" + own
+        sub = "SELECT %s, doc, %s AS x, %s%s AS s FROM %s GROUP BY doc%s" % (r.choice(["max(id) AS id", "doc AS id"]), r.choice(["count(*)", "max(x)", "7"]), best, "" if r.random() < 0.8 else " + 1", own, r.choice(["", "", "", " HAVING count(*) > 1", " HAVING s < 0.9"]))
     keep = r.choice(["r.rn = 1", "r.rn = 1", "r.rn = 1", "r.rn <= 2", "rn < 3", "1 = rn"])
-    conds = [keep] + r.choice([[], [], ["r.s < 1"], ["r.id % 2 = 0"], ["r.doc < 20"], ["r.s IS NOT NULL"]])
+    conds = ([] if grouped else [keep]) + r.choice([[], [], ["r.s < 1"], ["r.id % 2 = 0"], ["r.doc < 20"], ["r.s IS NOT NULL"]] + [["r.x > 3"]] * (2 * grouped))
     frm, shown = "r", ["r.id", "r.doc", "r.s"]
     k = r.random()
     if k < 0.5:
@@ -60,10 +66,11 @@ def query(r):
     elif k < 0.8:
         conds.append("EXISTS (SELECT 1 FROM t WHERE t.doc = r.doc)")
     r.shuffle(conds)
+    if not conds: conds = ["1"] if r.random() < 0.3 else []
     order = "%s%s, r.id%s" % (r.choice(["r.s", "r.s", "3"]), desc if r.random() < 0.95 else "", ", t.tag, t.rowid" if " t ON" in frm else "")
-    q = "SELECT %s FROM %s WHERE %s ORDER BY %s LIMIT %d%s" % (", ".join(shown), frm, " AND ".join(conds), order, r.choice([1, 3, 10, 40]), r.choice(["", "", "", " OFFSET 5"]))
+    q = "SELECT %s FROM %s%s ORDER BY %s LIMIT %d%s" % (", ".join(shown), frm, " WHERE " + " AND ".join(conds) if conds else "", order, r.choice([1, 3, 10, 40]), r.choice(["", "", "", " OFFSET 5"]))
     if r.random() < 0.5: return "WITH r AS (%s) %s" % (sub, q)
-    return q.replace(" r ", " (%s) r " % sub, 1) if " r " in q.split("WHERE")[0] else q.replace("FROM r,", "FROM (%s) r," % sub)
+    return q.replace(" r ", " (%s) r " % sub, 1) if " r " in q.split("WHERE")[0].split("ORDER BY")[0] else q.replace("FROM r,", "FROM (%s) r," % sub)
 
 
 def cosine(a, b):

@@ -26,6 +26,9 @@ const Expr *query_col(Db *db, Arena *a, const Select *q, size_t sees, int pos);
 /* The stored column that e, a column named in q, is, *t its table; NULL: it is
  * none, or not known. */
 const Column *item_stored(Db *db, Arena *a, const Select *q, size_t sees, const Expr *e, const Table **t);
+/* Is there a distance between vectors in e, of q, or behind a column that it
+ * names (a subquery's dist)? */
+bool item_names_distance(Db *db, Arena *a, const Select *q, size_t sees, const Expr *e);
 /* Is one of the stored tables that q reads, at whatever depth, a large one? */
 bool query_reads_large(Db *db, Arena *a, const Select *q, size_t sees);
 

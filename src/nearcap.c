@@ -1,6 +1,8 @@
 #include "nearcap.h"
 #include "aggregate.h"
 #include "ast_copy.h"
+#include "cold.h"
+#include "rowhold.h"
 
 #include <math.h>
 #include <string.h>
@@ -72,6 +74,22 @@ static Expr *vector_of(Arena *a, const End *x) {
     return e;
 }
 
+/* dist between x (NULL: the same) and the vector v. */
+static Expr *distance_to(Arena *a, const Expr *dist, Expr *x, Value v) {
+    Expr *e = arena_alloc(a, sizeof *e), *q = arena_alloc(a, sizeof *q);
+    *q = (Expr){.kind = EX_LITERAL, .lit = v};
+    *e = (Expr){.kind = EX_FUNC, .name = dist->name, .fdef = dist->fdef, .nargs = 2, .args = arena_alloc(a, sizeof(Expr *) * 2)};
+    e->args[0] = x ? x : q;
+    e->args[1] = q;
+    return e;
+}
+
+/* Has v a distance to other vectors (by the cosine one without a direction has none)? */
+static bool reaches(EvalCtx *ctx, const Expr *dist, Value v) {
+    Value d;
+    return v.type == VT_VECTOR && eval_quiet(ctx, distance_to(ctx->arena, dist, NULL, v), &d) && d.type == VT_REAL;
+}
+
 /* The first so many values of e, a query of x's table alone. */
 static bool ask(EvalCtx *ctx, const FromItem *items, const End *x, Expr *e, bool sorted, int64_t most, Got *g) {
     Arena *a = ctx->arena;
@@ -98,11 +116,7 @@ static double horizon(EvalCtx *ctx, const FromItem *items, const Expr *dist, con
     double least = INFINITY;
     Got g = {0};
     for (size_t i = 0; i < from->v.len && i < ASKED && least >= 0; i++) {
-        Expr *e = arena_alloc(ctx->arena, sizeof *e), *q = arena_alloc(ctx->arena, sizeof *q);
-        *q = (Expr){.kind = EX_LITERAL, .lit = from->v.items[i]};
-        *e = (Expr){.kind = EX_FUNC, .name = dist->name, .nargs = 2, .args = arena_alloc(ctx->arena, sizeof(Expr *) * 2)};
-        e->args[0] = vector_of(ctx->arena, to);
-        e->args[1] = q;
+        Expr *e = distance_to(ctx->arena, dist, vector_of(ctx->arena, to), from->v.items[i]);
         if (!ask(ctx, items, to, e, true, most, &g) || !g.v.len) least = -1;
         else if (nulls && g.v.items[0].type == VT_NULL) least = -1;
         else if ((int64_t)g.v.len < most) continue;
@@ -110,21 +124,6 @@ static double horizon(EvalCtx *ctx, const FromItem *items, const Expr *dist, con
     }
     vec_free(&g.v);
     return least;
-}
-
-typedef struct Kept {
-    RowSink *to;
-    Arena *a;
-    VEC(const Value *) rows;
-    int ncols;
-} Kept;
-
-static bool kept_row(RowSink *k, const Value *vals) {
-    Kept *h = k->ud;
-    Value *own = arena_alloc_raw(h->a, sizeof *own * (size_t)(h->ncols + 1));
-    for (int i = 0; i < h->ncols; i++) own[i] = value_copy(h->a, vals[i]);
-    vec_push(&h->rows, own);
-    return true;
 }
 
 bool near_capped_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t offset, RowSink *sink, bool *done) {
@@ -170,7 +169,7 @@ bool near_capped_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, in
         if (!ask(ctx, s->from, &end[i], vector_of(ctx->arena, &end[i]), false, FEW_VECTORS + 1, &few) || few.v.len > FEW_VECTORS || !few.v.len) continue;
         near = 1 - i;
         for (size_t j = 0; j < few.v.len; j++) {
-            if (few.v.items[j].type != VT_VECTOR && nulls) near = -1;
+            if (nulls && !reaches(ctx, score.in, few.v.items[j])) near = -1;
         }
     }
     const Expr *where = s->where;
@@ -178,7 +177,8 @@ bool near_capped_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, in
     const bool was = outer && outer->leads;
     if (outer) outer->leads = true; /* (the few first, whatever SQLite does) */
     bool ok = true;
-    Kept h = {.to = sink, .a = ctx->arena, .ncols = r->ncols};
+    RowHold h;
+    row_hold(&h, sink, ctx->arena, r->ncols);
     for (int64_t most = 4 * (limit + offset) + 32; near >= 0 && ok && !*done && most < (int64_t)rows[near] / 8; most *= 8) {
         const double cap = horizon(ctx, s->from, score.in, &end[near], &few, most, nulls);
         if (cap < 0 || !isfinite(cap)) break;
@@ -193,19 +193,16 @@ bool near_capped_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, in
         s->where = below;
         s->capped = true;
         h.rows.len = 0;
-        RowSink own = *sink;
-        own.row = kept_row;
-        own.room = NULL;
-        own.ud = &h;
-        ok = ready_rows(s, r, ctx, limit, offset, &own);
+        ok = ready_rows(s, r, ctx, limit, offset, &h.sink);
         *done = ok && (int64_t)h.rows.len == limit;
+        if (ok && !*done) cold_anew(&sc); /* (another cap, other rows) */
     }
     s->where = (Expr *)where;
     s->capped = false;
     if (outer) outer->leads = was;
     vec_free(&few.v);
-    for (size_t i = 0; *done && ok && i < h.rows.len; i++) ok = sink->row(sink, h.rows.items[i]);
-    vec_free(&h.rows);
-    if (!ok) *done = true;
+    if (*done) return row_hold_give(&h);
+    row_hold_free(&h);
+    *done = !ok;
     return ok;
 }

@@ -22,3 +22,4 @@
 {"ok": true, "columns": ["json_patch('{a\\u0062:1}', '{\"ab\": 2}')"], "rows": [["{\"a\\u0062\":2}"]]}
 {"ok": true, "columns": ["json_group_object(key, value)"], "rows": [["{\"ab\":1}"]]}
 {"ok": true, "columns": ["json_remove('{a\\u0062:1, z:2}', '$.ab')"], "rows": [["{\"z\":2}"]]}
+{"ok": true, "columns": ["fullkey", "key"], "rows": [["$", null], ["$.\"a\tb\"", "a\tb"], ["$.\"c\\'d\"", "c'd"], ["$.\"c\\'d\"[0]", 0], ["$.\"e\\x09\"", "e\t"], ["$.\"e\\x09\".\"f\\v\"", "f\u000b"], ["$.\"\\0\"", "\u0000"], ["$.\"g\\n\"", "g\n"], ["$.\"h\\\"i\"", "h\"i"], ["$.\"a\\u0062\"", "ab"]]}

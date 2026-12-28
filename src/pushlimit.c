@@ -70,15 +70,33 @@ static bool only_rn(const Push *p, const Expr *t) {
     return t->op != OP_EQ || p->sub->rn_most == 1;
 }
 
+/* min() or max() of a distance: the groups that lead by it can be searched for. */
+static bool best_distance(const Push *p, const Expr *e) {
+    const Expr *agg = agg_find(e);
+    if (!agg || agg->nargs != 1) return false;
+    const AggKind kind = aggregate_kind(agg);
+    return (kind == AGG_MIN || kind == AGG_MAX) && item_names_distance(p->db, p->a, p->sub, p->sees, agg->args[0]);
+}
+
+static bool only_groups(const Select *q) {
+    for (int i = 0; i < q->ncols; i++) {
+        if (q->cols[i].e->kind == EX_STAR || has_window(q->cols[i].e)) return false;
+    }
+    return q->ngroup && !q->compound && !q->values && !q->distinct && !q->norder && !q->limit && !q->offset;
+}
+
 /* SELECT … FROM (… row_number() OVER (PARTITION BY doc ORDER BY d) AS rn …)
  * WHERE rn = 1 ORDER BY d LIMIT 10: the subquery hears of the rest, too. With
- * other conditions or a join it cannot know how many are enough (guess.h). */
+ * other conditions or a join it cannot know how many are enough (guess.h). The
+ * same for SELECT … FROM (SELECT doc, min(distance) AS d … GROUP BY doc) ORDER
+ * BY d LIMIT 10. */
 void push_lead(Push *p) {
     Select *s = p->by;
     Select *q = p->sub;
     int64_t n, skip = 0;
-    if (!q->rn_most || q->lead || !s->limit || !s->norder || s->compound || s->distinct || s->ngroup || s->having) return;
-    const bool alone = s->nfrom == 1 && s->where && only_rn(p, s->where);
+    const bool groups = !q->rn_most && only_groups(q) && !p->db->plan;
+    if ((!q->rn_most && !groups) || q->lead || !s->limit || !s->norder || s->compound || s->distinct || s->ngroup || s->having) return;
+    const bool alone = s->nfrom == 1 && (groups ? (!s->where || p->sure) && s->norder == 1 : s->where && only_rn(p, s->where));
     if (!alone && (!p->top || s->guess || s->guessed || p->it->join == JOIN_LEFT || p->it < s->from || p->it >= s->from + s->nfrom)) return;
     for (int k = 0; k < s->nfrom && !alone; k++) {
         if (s->from[k].join == JOIN_RIGHT || s->from[k].join == JOIN_FULL || s->from[k].natural || s->from[k].nusing) return;
@@ -106,12 +124,22 @@ void push_lead(Push *p) {
     for (int k = 0; k < s->nfrom && !e->table; k++) { /* (no other table's) */
         if (&s->from[k] != p->it && push_item_has(p, s, k, e->name)) return;
     }
+    const int64_t most = alone ? n + skip : 2 * (n + skip) + 8;
+    if (groups) {
+        if (col >= q->ncols || !best_distance(p, q->cols[col].e) || !query_reads_large(p->db, p->a, q, p->sees)) return;
+        q->order = arena_alloc(p->a, sizeof *q->order);
+        q->order[0] = s->order[0];
+        q->order[0].e = literal(p->a, col + 1, s->limit);
+        q->norder = 1;
+        q->limit = literal(p->a, most, s->limit);
+        q->no_ties = !alone; /* (which of equal ones come first is this query's matter) */
+    }
     q->lead = arena_alloc(p->a, sizeof *q->lead);
     *q->lead = s->order[0];
     q->lead->e = NULL; /* (once it is bound) */
     q->lead_col = col + 1;
     q->rn_cut = arena_alloc(p->a, sizeof *q->rn_cut);
-    q->rn_lead = alone ? n + skip : 2 * (n + skip) + 8;
+    if (!groups) q->rn_lead = most;
     if (alone) return;
     s->guess = q;
     s->guess_item = (int)(p->it - s->from);

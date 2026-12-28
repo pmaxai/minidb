@@ -23,3 +23,5 @@ SELECT json_error_position('{a\u006:1}'), json_error_position('{a\u0062 1}');
 SELECT json_patch('{a\u0062:1}', '{"ab": 2}');
 SELECT json_group_object(key, value) FROM json_each('{a\u0062:1}');
 SELECT json_remove('{a\u0062:1, z:2}', '$.ab');
+-- paths have the keys as they are written
+SELECT fullkey, key FROM json_tree('{"a	b":1, ''c\''d'':[2], "e\x09":{"f\v":3}, "\0":4, "g\n":5, ''h"i'':6, a\u0062:7}');

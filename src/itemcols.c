@@ -184,6 +184,41 @@ const Column *item_stored(Db *db, Arena *a, const Select *q, size_t sees, const 
     return e && e->kind == EX_COLUMN ? stored(&(Look){db, a, 0}, q, sees, e, t) : NULL;
 }
 
+static bool distance(const Look *l, const Select *q, size_t sees, const Expr *e);
+
+/* … behind the column of item `it` called so. */
+static bool distance_in(const Look *l, const Select *q, const FromItem *it, size_t sees, const char *name) {
+    for (int i = 0; it->flat && i < it->flat->ncols; i++) {
+        if (same(it->flat->names[i], name)) return expr_names_distance(it->flat->cols[i]);
+    }
+    Named n;
+    ItemCols own;
+    if (it->flat || !named(l, q, it, sees, &n) || n.t || n.q->compound || !columns(l, q, it, sees, &own)) return false;
+    const Look in = {l->db, l->a, l->level + 1};
+    for (int i = 0; i < own.n; i++) {
+        if (same(own.names[i], name)) return distance(&in, n.q, n.scope, result(&in, n.q, n.scope, i));
+    }
+    return false;
+}
+
+static bool distance(const Look *l, const Select *q, size_t sees, const Expr *e) {
+    if (!e || expr_names_distance(e)) return e != NULL;
+    if (e->kind == EX_COLUMN) {
+        for (int k = 0; k < q->nfrom && !e->star; k++) {
+            const FromItem *it = &q->from[k];
+            if (!it->part && (!e->table || same(item_called(it), e->table)) && distance_in(l, q, it, sees, e->name)) return true;
+        }
+        return false;
+    }
+    if (distance(l, q, sees, e->a) || distance(l, q, sees, e->b)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (distance(l, q, sees, e->args[i])) return true;
+    }
+    return false;
+}
+
+bool item_names_distance(Db *db, Arena *a, const Select *q, size_t sees, const Expr *e) { return distance(&(Look){db, a, 0}, q, sees, e); }
+
 static bool large(const Look *l, const Select *q, size_t sees) {
     if (q->compound && q->nctes) return false;
     for (const Select *c = q->compound ? q->compound : q; c; c = q->compound ? c->next : NULL) {

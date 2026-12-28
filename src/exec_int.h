@@ -724,6 +724,8 @@ typedef struct Scan {
     struct NearPairs *pairs; /* joins: ORDER BY a distance between two tables' vectors LIMIT k (vecnear.c; NULL: not) */
     bool topk_exact;    /* … and not approximately, whatever the recall target: only ORDER BY the distance itself
                            with a LIMIT may be answered so (SPEC stage 3) */
+    bool topk_only;     /* … of a table in the file by its index there, or not at all: then its stand-in is */
+    bool topk_none;     /* … empty, and this is set */
     bool topk_nones;    /* scan_vec_topk: rows without a distance are among those left */
     size_t rows_read;   /* … rows a search in the file looked at (vindex_cold_topk) */
     bool any_order;     /* the order of the rows does not show in the result; a stream from an index
@@ -883,6 +885,8 @@ typedef struct Score {
     int n;
     ScoreStep step[SCORE_STEPS]; /* from the inside out */
 } Score;
+/* Is there a distance between vectors in e (bound or not)? */
+bool expr_names_distance(const Expr *e);
 bool score_of(EvalCtx *ctx, const Expr *e, Score *s);
 bool score_steps_same(const Score *a, const Score *b);
 /* `score op c`: *below such that no distance above it passes. */

@@ -44,6 +44,8 @@ int64_t cold_counted(Scan *sc, const Expr *where);
 /* The stand-ins of sc's tables are empty again: another scan of them wants
  * other rows (no row of theirs is used any more). */
 void cold_unfill(Scan *sc);
+/* … also what passed through them, block by block: a scan of its own follows. */
+void cold_anew(Scan *sc);
 /* About to spend on cold table t what reading this many of its rows in
  * passing costs (looking one up counts for up to 20): false when reading
  * it whole is the better deal by now. */

@@ -363,8 +363,10 @@ typedef struct Select {
     int64_t rn_lead;       /* … of these the first so many (0: all) in the order `lead` of one of its results */
     struct OrderTerm *lead;
     int lead_col;          /* … this one, from 1 */
+    bool no_ties;          /* its LIMIT is a guess (guess.h): none of the rows that may equal one left out, by its ORDER BY */
     bool *rn_cut;          /* set: there were others */
     bool capped;           /* it runs under a guessed cap on the distance it sorts by (nearcap.h) */
+    bool best_only;        /* its groups are worth it only if a search finds the best (groupbest.c): no table is read whole for them */
     struct Select *guess;  /* the subquery in FROM (item guess_item) that gives fewer rows than this query may need (guess.h); */
     int guess_item;
     bool guessed;          /* … did so, and it was too few */

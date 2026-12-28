@@ -236,9 +236,10 @@ bool join_topk_best(JoinTopk *j, Scan *o, const Expr *own, bool *all) {
         o->topk_last = j->order.nulls == 2;
         o->topk_e = j->e;
         o->topk_k = (int64_t)j->take;
+        o->topk_only = o->ctx->sel && o->ctx->sel->best_only;
     }
     scan_narrow(o, own);
-    if (o->failed) return false;
+    if (o->failed || o->topk_none) return false;
     const Table *t = o->sl->src[0].t;
     const bool best = rank && o->ix && !o->match; /* the postings gave the best of them right away */
     const size_t there = o->ix ? o->ix_n : o->narrowed ? o->end - o->next : t->rows.len;

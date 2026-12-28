@@ -1,6 +1,7 @@
 /* SELECT pipeline: see exec_int.h. */
 #include <stdlib.h>
 #include "guess.h"
+#include "groupbest.h"
 #include "nearcap.h"
 #include "select_int.h"
 #include "unread.h"
@@ -765,6 +766,13 @@ void ready_put_away(const Select *s) {
     }
 }
 
+bool select_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t offset, RowSink *sink) {
+    bool done;
+    bool ok = best_groups(s, r, ctx, limit, offset, sink, &done);
+    if (ok && !done) ok = near_capped_rows(s, r, ctx, limit, offset, sink, &done);
+    return done || !ok ? ok : ready_rows(s, r, ctx, limit, offset, sink);
+}
+
 bool select_on(Db *db, Select *s, SourceList *sl, RowSink *sink, EvalCtx *ctxp) {
     EvalCtx ctx = *ctxp; /* subqueries run below point at this copy */
     ReadySelect r = {.of = s, .sl = sl};
@@ -774,9 +782,7 @@ bool select_on(Db *db, Select *s, SourceList *sl, RowSink *sink, EvalCtx *ctxp) 
     if (s->no_values && !ready_no_values(s, &ctx, &r)) return false;
     if (s->unread && !unread_drop(s, &ctx, &r)) return false;
     if (!access_in_line(&ctx, s, sl)) return false;
-    bool done;
-    bool ok = near_capped_rows(s, &r, &ctx, limit, offset, sink, &done);
-    if (ok && !done) ok = ready_rows(s, &r, &ctx, limit, offset, sink);
+    bool ok = s->no_ties ? best_no_ties(s, &r, &ctx, limit, sink) : select_rows(s, &r, &ctx, limit, offset, sink);
     if (ok && sink->typed && !s->expected) s->expected = access_expected(ctxp, sl, s, r.grouped);
     /* (also when the sink stopped early: false without an error) */
     const bool bound = (ok || !ctxp->err->set) && check_unrun_select(ctxp, s);

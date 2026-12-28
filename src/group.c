@@ -6,48 +6,6 @@
 
 #include <string.h>
 
-bool has_aggregate(const Expr *e) {
-    if (!e) return false;
-    if (e->kind == EX_FUNC && e->win) {
-        for (int i = 0; i < e->win->npart; i++) {
-            if (has_aggregate(e->win->part[i])) return true;
-        }
-        for (int i = 0; i < e->win->norder; i++) {
-            if (has_aggregate(e->win->order[i].e)) return true;
-        }
-        for (int i = 0; i < e->nargs; i++) {
-            if (has_aggregate(e->args[i])) return true;
-        }
-        return false;
-    }
-    if (e->kind == EX_FUNC && aggregate_kind(e) != AGG_NONE) return !e->agg_out;
-    if (has_aggregate(e->a) || has_aggregate(e->b) || has_aggregate(e->c)) return true;
-    for (int i = 0; i < e->nargs; i++) {
-        if (has_aggregate(e->args[i])) return true;
-    }
-    return false;
-}
-
-static void collect_aggs(Expr *e, ExprList *calls) {
-    if (!e) return;
-    if (e->kind == EX_FUNC && e->win) {
-        for (int i = 0; i < e->win->npart; i++) collect_aggs(e->win->part[i], calls);
-        for (int i = 0; i < e->win->norder; i++) collect_aggs(e->win->order[i].e, calls);
-        for (int i = 0; i < e->nargs; i++) collect_aggs(e->args[i], calls);
-        return;
-    }
-    if (e->kind == EX_FUNC && aggregate_kind(e) != AGG_NONE) {
-        if (e->agg_out) return;
-        vec_push(calls, e);
-        e->agg = (int)calls->len;
-        return;
-    }
-    collect_aggs(e->a, calls);
-    collect_aggs(e->b, calls);
-    collect_aggs(e->c, calls);
-    for (int i = 0; i < e->nargs; i++) collect_aggs(e->args[i], calls);
-}
-
 /* e reads no column of the query's tables (a constant for the planner). */
 static bool no_columns(const Expr *e) {
     if (!e) return true;
@@ -503,19 +461,28 @@ static bool best_distance(const ResultCol *rcs, int ncols, EvalCtx *ctx) {
     return false;
 }
 
-bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
-                    ExprList *wins, int64_t limit, int64_t offset, RowSink *sink) {
+bool grouped_near(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
+                  ExprList *wins, int64_t limit, int64_t offset, RowSink *sink, bool *done) {
     Nearest near = {0};
+    *done = false;
     near.off = (s->ngroup ? limit < 1 || limit >= INT64_MAX - offset || !s->norder : !limit || !best_distance(rcs, ncols, ctx)) || s->having ||
                s->distinct || wins->len || join_topk_skip(s);
     while (!near.off) {
         near.again = near.redo = false;
         const bool ok = grouped(s, sl, rcs, ncols, ref, ctx, wins, limit, offset, sink, &near, NULL);
-        if (!ok || !near.again) return ok;
+        if (!ok || !near.again) return *done = true, ok;
         if (near.redo) continue;
         if (near.off || !join_topk_next(&near.j, s, s->ngroup ? limit + offset : 1, near.got)) break;
         near.take = near.j.take;
     }
+    return true;
+}
+
+bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
+                    ExprList *wins, int64_t limit, int64_t offset, RowSink *sink) {
+    bool done;
+    const bool near = grouped_near(s, sl, rcs, ncols, ref, ctx, wins, limit, offset, sink, &done);
+    if (done) return near;
     const bool some = sl->n > 1 && s->ngroup && limit > 0 && limit < INT64_MAX - offset && !s->distinct && !wins->len;
     const bool few = s->having && s->ngroup && sl->n == 1 && limit > 0 && limit < INT64_MAX - offset && !s->distinct && !wins->len;
     GroupLead lead = {.take = some ? lead_take(limit + offset) : 0, .few = few ? lead_take(limit + offset) : 0};
@@ -529,60 +496,8 @@ bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
 static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
                     ExprList *wins, int64_t limit, int64_t offset, RowSink *sink, Nearest *near, GroupLead *lead) {
     Arena *a = ctx->arena;
-    DbError *err = ctx->err;
     ExprList calls = {0};
-    for (int i = 0; i < ncols; i++) collect_aggs(rcs[i].e, &calls);
-    collect_aggs(s->having, &calls);
-    for (int i = 0; i < s->norder; i++) {
-        if (ref[i] < 0) collect_aggs(s->order[i].e, &calls);
-    }
-    if (s->outer_aggs) {
-        for (int i = 0; i < ncols; i++) agg_pull(rcs[i].e, &calls, a);
-        agg_pull(s->having, &calls, a);
-        for (int i = 0; i < s->norder; i++) {
-            if (ref[i] < 0) agg_pull(s->order[i].e, &calls, a);
-        }
-    }
-    for (size_t i = 0; i < calls.len; i++) { /* sum(count(*)): as SQLite's prepare */
-        const Expr *c = calls.items[i], *in = NULL;
-        for (int j = 0; j < c->nargs && !in; j++) in = agg_find(c->args[j]);
-        for (int j = 0; j < c->nagg_order && !in; j++) in = agg_find(c->agg_order[j].e);
-        if (in) {
-            vec_free(&calls);
-            db_error(err, "misuse_of_aggregate", in->off, "misuse of aggregate function %s()", in->name);
-            db_error_hint(err, "an aggregate cannot take another aggregate; aggregate a subquery's result instead");
-            return false;
-        }
-    }
-    BindScope scope = {sl, rcs, ncols, ctx->parent, s};
-    for (int i = 0; i < s->ngroup; i++) {
-        int64_t num;
-        Expr *core = s->group[i]; /* (GROUP BY 2 COLLATE NOCASE: the COLLATE stays on top) */
-        while (core->kind == EX_COLLATE && core->a) core = core->a;
-        if (term_number(core, &num)) { /* GROUP BY 2: the second result column, as SQLite */
-            if (num < 1 || num > ncols) {
-                vec_free(&calls);
-                return db_error(err, "syntax_error", s->group[i]->off,
-                                "%d%s GROUP BY term out of range - should be between 1 and %d", i + 1, nth(i), ncols);
-            }
-            *core = *rcs[num - 1].e; /* the bound result expression (as an alias) */
-        } else if (!bind_scoped(s->group[i], &scope, err)) {
-            vec_free(&calls);
-            return false;
-        }
-        fold_no_number(core); /* (nor is it one the next time it is bound) */
-        if (has_aggregate(s->group[i])) {
-            vec_free(&calls);
-            db_error(err, "misuse_of_aggregate", s->group[i]->off,
-                     "aggregate functions are not allowed in the GROUP BY clause");
-            db_error_hint(err, "aggregates are allowed in the SELECT list, HAVING and ORDER BY");
-            return false;
-        }
-    }
-    if (!bind_scoped(s->having, &scope, err)) {
-        vec_free(&calls);
-        return false;
-    }
+    if (!group_bind(s, sl, rcs, ncols, ref, ctx, &calls)) return false;
     Expr *on_keys, *on_all;
     having_split(ctx, s, &on_keys, &on_all);
     int nagg = (int)calls.len;

@@ -264,16 +264,23 @@ typedef struct Walk {
     bool tree;
 } Walk;
 
-/* ".key" (quoted unless it is a letter then letters/digits) or "[i]". */
+/* ".key" as it is written, but for a " between two ' (quoted unless it is a letter then letters/digits). */
 static void put_step_key(StrBuf *sb, const Jv *k) {
-    bool plain = k->n > 0 && ((k->s[0] | 0x20) >= 'a' && (k->s[0] | 0x20) <= 'z');
-    for (uint32_t i = 1; plain && i < k->n; i++) {
-        char c = k->s[i];
+    const char *s = k->raw ? k->raw : k->s;
+    const uint32_t n = k->raw ? k->raw_n : k->n;
+    bool plain = n > 0 && ((s[0] | 0x20) >= 'a' && (s[0] | 0x20) <= 'z');
+    for (uint32_t i = 1; plain && i < n; i++) {
+        char c = s[i];
         plain = ((c | 0x20) >= 'a' && (c | 0x20) <= 'z') || (c >= '0' && c <= '9');
     }
     sb_putc(sb, '.');
     if (!plain) sb_putc(sb, '"');
-    sb_append(sb, k->s, k->n);
+    if (plain || !memchr(s, '"', n)) sb_append(sb, s, n);
+    else for (uint32_t i = 0; i < n; i++) {
+        if (s[i] == '"') sb_putc(sb, '\\');
+        if (s[i] == '\\' && i + 1 < n) sb_putc(sb, s[i++]);
+        sb_putc(sb, s[i]);
+    }
     if (!plain) sb_putc(sb, '"');
 }
 

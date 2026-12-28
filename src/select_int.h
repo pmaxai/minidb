@@ -62,6 +62,8 @@ bool rows_differ(const Select *s, const ReadySelect *r);
 /* s, whose FROM is open: its rows to sink (select.c). */
 /* … bound (r); s and r stay as they are, so it may be done again. */
 bool ready_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t offset, RowSink *sink);
+/* … by the ways for the nearest rows and groups first (groupbest.h, nearcap.h). */
+bool select_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t offset, RowSink *sink);
 bool select_on(Db *db, Select *s, SourceList *sl, RowSink *sink, EvalCtx *ctxp);
 bool ready_no_values(const Select *s, EvalCtx *ctx, ReadySelect *r);
 /* Only embeds and pins. */
@@ -298,6 +300,13 @@ bool check_unrun_select(EvalCtx *ctx, Select *s);
 bool has_aggregate(const Expr *e);
 bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
                     ExprList *wins, int64_t limit, int64_t offset, RowSink *sink);
+/* … if ORDER BY takes the groups by their nearest rows' distances and a search
+ * finds those of the LIMIT: *done, else nothing was given to sink. */
+bool grouped_near(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
+                  ExprList *wins, int64_t limit, int64_t offset, RowSink *sink, bool *done);
+/* groupbind.c: GROUP BY and HAVING bound (again: as they are), the calls of
+ * aggregates added to calls, which is freed if it fails. */
+bool group_bind(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, const int *ref, EvalCtx *ctx, ExprList *calls);
 
 /* lead.c: the first rows in ORDER BY's order of a join of tables in the
  * file, into c: 1; 0: not this way (c is empty), -1: an error. */
