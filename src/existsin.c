@@ -96,7 +96,7 @@ static bool turn(EvalCtx *ctx, const Select *s, const SourceList *sl, Expr *e) {
     Select *sub = e->sub;
     SubKey k;
     if (!sub->correlated || sub->no_memo || sub->nouter != 1 || !sub_key(ctx, sub, &k) || k.coll || expr_collation(k.in) || expr_collation(k.out) || !k.rest) return false;
-    if (!early_plain(k.rest) || early_may_fail(k.rest) || !pays(ctx, s, sl, sub, &k)) return false;
+    if (!early_plain(k.rest) || early_may_fail(k.rest, NULL) || !pays(ctx, s, sl, sub, &k)) return false;
     for (int i = 0; i < sub->ncols; i++) {
         if (!sub->cols[i].e || has_aggregate(sub->cols[i].e)) return false; /* (one row whatever WHERE says) */
     }

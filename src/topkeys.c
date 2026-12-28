@@ -9,6 +9,7 @@
 
 #include "colcache.h"
 #include "colexpr.h"
+#include "computed.h"
 #include "astwalk.h"
 #include "exec_int.h"
 
@@ -191,6 +192,28 @@ static bool filtered(Scan *sc, Expr *where, Table *t, const uint32_t **ix, size_
     return true;
 }
 
+/* No value of the copies that stand in w for expressions could not be had. */
+static bool all_had(const Expr *w, Table *t) {
+    if (!w) return true;
+    if (w->kind == EX_COLUMN && w->col >= COMPUTED) {
+        ColView v;
+        size_t count[5];
+        if (!colcache_view_cheap(t, w->col, t->rows.len, &v)) return false;
+        colcache_kinds(&v, NULL, 0, t->rows.len, count);
+        return !count[3];
+    }
+    return all_had(w->a, t) && all_had(w->b, t) && all_had(w->c, t);
+}
+
+/* Is WHERE an error for no row, as far as can be told? It is if there are
+ * copies of the json_extract() and the like in it, and all rows have a value. */
+static bool cannot_fail(EvalCtx *ctx, const Expr *w, Table *t) {
+    if (w->kind == EX_BINARY && w->op == OP_AND) return cannot_fail(ctx, w->a, t) && cannot_fail(ctx, w->b, t);
+    if (!early_may_fail(w, t)) return true;
+    const Expr *x = computed_term(ctx, w, t, 0);
+    return x && !early_may_fail(x, t) && all_had(x, t);
+}
+
 bool scan_top_keys(Scan *sc, Expr *where, const Expr *e, const OrderTerm *by, int64_t k, TopWant want) {
     if (sc->sl->n != 1 || sc->started || sc->done || sc->failed || sc->reverse || sc->covering || k < 1 || k > MOST_KEYS || !colcache_on()) return false;
     Table *t = sc->sl->src[0].t;
@@ -202,6 +225,7 @@ bool scan_top_keys(Scan *sc, Expr *where, const Expr *e, const OrderTerm *by, in
     const uint32_t *ix = sc->ix;
     size_t lo = !ix && sc->narrowed ? sc->next : 0, hi = ix ? sc->ix_n : sc->narrowed && sc->end < n ? sc->end : n;
     if (hi < lo + MIN_ROWS) return false;
+    if (where && !(sc->narrowed && sc->exact) && !cannot_fail(ctx, where, t)) return false; /* (it is an error to look at them all) */
     TopKeys w = {.t = t, .desc = by->desc, .k = (size_t)k};
     bool exact = !where || (sc->narrowed && sc->exact);
     const bool plain = e->kind == EX_COLUMN;

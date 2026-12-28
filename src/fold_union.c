@@ -223,6 +223,7 @@ static bool alike(const Union *u, int at) {
         const Column *k = push_stored_column(u->f->db, u->f->a, c, x);
         if (!c->nfrom || !x) return false;
         if (!k && (x->kind == EX_COLUMN || x->kind == EX_COLLATE || x->kind == EX_CAST || x->kind == EX_SUBQUERY)) return false;
+        if (!k && push_collation(u->f->db, u->f->a, c, x)) return false; /* (+name) */
         const int is = k ? k->no_aff ? -1 : (int)k->aff : -1, by = k ? k->coll : 0;
         if (aff != -2 && (is != aff || by != coll)) return false;
         aff = is;

@@ -367,6 +367,9 @@ typedef struct WinNeed {
 bool window_need(const Select *s, const SourceList *sl, const ResultCol *rcs, const int *ref, const ExprList *wins,
                  int64_t limit, int64_t offset, Arena *a, WinNeed *need);
 bool window_first_of_each(Select *s, const SourceList *sl, EvalCtx *ctx, const WinNeed *need, WinRows *rows);
+/* … will the first rows of all partitions together do, as the query around it
+ * wants those that come first (Select.rn_lead) by the window's own order? */
+bool window_leads(const Select *s, EvalCtx *ctx, const WinNeed *need);
 /* nearest.c: the rows window_first_of_each needs if they are the nearest of
  * one table for each row of another (NULL: not so); each stands in ctx->row
  * and satisfies WHERE. */

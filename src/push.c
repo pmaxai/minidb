@@ -348,30 +348,6 @@ static const Column *stored_column(const Push *p, const Select *q, const Expr *e
     return c;
 }
 
-/* Does the column that e names have the same affinity and collation in
- * every core, *stored: as a stored one? Then each core's compares as the
- * whole compound's does. (With sets values that are equal must look alike, too:
- * no 1 and 1.0, no 'a' and 'A'.) */
-static bool kept_alike(const Push *p, const Expr *e, bool *stored) {
-    const int at = place_of(p, e->name);
-    int aff = -2, coll = 0;
-    *stored = true;
-    if (at < 0) return false;
-    for (const Select *c = p->head; c; c = c->next) {
-        const char *name;
-        const Expr *x = c->values ? NULL : column_at(p, c, at, &name);
-        const Column *k = stored_column(p, c, x);
-        if (!x || (!k && (x->kind == EX_COLUMN || x->kind == EX_COLLATE || x->kind == EX_CAST || x->kind == EX_SUBQUERY))) return false;
-        const int is = k ? k->no_aff ? -1 : (int)k->aff : -1, by = k ? k->coll : 0;
-        if (p->sets && (is == -1 || is == AFF_NONE || by)) return false;
-        if (aff != -2 && (is != aff || by != coll)) return false;
-        aff = is;
-        coll = by;
-        *stored = *stored && k;
-    }
-    return true;
-}
-
 /* The first COLLATE in e, or NULL. */
 static const Expr *collate_in(const Expr *e) {
     if (!e || e->sub || e->kind == EX_COLLATE) return e && !e->sub ? e : NULL;
@@ -392,6 +368,31 @@ static int result_coll(const Push *p, const Select *c, const Expr *x) {
     }
     const Expr *by = collate_in(x);
     return by ? by->coll : 0;
+}
+
+/* Does the column that e names have the same affinity and collation in
+ * every core, *stored: as a stored one? Then each core's compares as the
+ * whole compound's does. (With sets values that are equal must look alike, too:
+ * no 1 and 1.0, no 'a' and 'A'.) */
+static bool kept_alike(const Push *p, const Expr *e, bool *stored) {
+    const int at = place_of(p, e->name);
+    int aff = -2, coll = 0;
+    *stored = true;
+    if (at < 0) return false;
+    for (const Select *c = p->head; c; c = c->next) {
+        const char *name;
+        const Expr *x = c->values ? NULL : column_at(p, c, at, &name);
+        const Column *k = stored_column(p, c, x);
+        if (!x || (!k && (x->kind == EX_COLUMN || x->kind == EX_COLLATE || x->kind == EX_CAST || x->kind == EX_SUBQUERY))) return false;
+        if (!k && result_coll(p, c, x)) return false; /* (+name) */
+        const int is = k ? k->no_aff ? -1 : (int)k->aff : -1, by = k ? k->coll : 0;
+        if (p->sets && (is == -1 || is == AFF_NONE || by)) return false;
+        if (aff != -2 && (is != aff || by != coll)) return false;
+        aff = is;
+        coll = by;
+        *stored = *stored && k;
+    }
+    return true;
 }
 
 /* Do all cores' columns compare as bytes? Else SQLite tells the cores of a

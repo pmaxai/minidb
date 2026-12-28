@@ -10,9 +10,11 @@
  * then the join runs as ever. Rows left out come after all rows joined, so
  * k rows from the join are the answer. */
 #include "cold.h"
+#include "colindex.h"
 #include "exec_int.h"
 #include "fts_match.h"
 #include "select_int.h"
+#include "vecscan.h"
 
 #include <math.h>
 #include <string.h>
@@ -80,6 +82,7 @@ bool join_topk_plan(JoinTopk *j, Scan *sc, const Expr *e, const OrderTerm *by, i
     j->take = (size_t)most * 4 + 32;
     j->needed = 0;
     j->join_ns = 0;
+    j->given = NULL;
     return true;
 }
 
@@ -146,9 +149,88 @@ bool join_topk_first(JoinTopk *j, Select *s, const SourceList *sl, EvalCtx *ctx,
     return first;
 }
 
+/* The rows given, as far as own lets them through. */
+static bool given_rows(const JoinTopk *j, Scan *o, const Expr *own) {
+    EvalCtx *ctx = o->ctx;
+    const Value *row = ctx->row;
+    const int64_t rowid = ctx->rowid;
+    uint32_t *ix = arena_alloc_raw(ctx->arena, sizeof *ix * (j->ngiven + 1));
+    size_t n = 0;
+    bool ok = true;
+    for (size_t i = 0; ok && i < j->ngiven; i++) {
+        const Row *r = o->sl->src[0].t->rows.items[j->given[i]];
+        bool yes = true;
+        ctx->row = r->vals;
+        ctx->rowid = r->rowid;
+        ok = !own || eval_test(ctx, own, false, &yes);
+        if (ok && yes) ix[n++] = j->given[i];
+    }
+    ctx->row = row;
+    ctx->rowid = rowid;
+    o->ix = ix;
+    o->ix_n = n;
+    o->next = 0;
+    o->narrowed = true;
+    o->failed = !ok;
+    return ok;
+}
+
+/* The column of the ranked table that a GROUP BY term is, or equals by a
+ * condition of the join; -2: none. */
+static int group_column(const JoinTopk *j, const Scan *sc, const Select *s) {
+    const SourceList *sl = sc->sl;
+    for (int i = 0; i < s->ngroup; i++) {
+        const Expr *g = s->group[i], *w;
+        int from;
+        if (g->kind != EX_COLUMN || g->depth) continue;
+        if (sl->n == 1) return g->col;
+        if (access_src_of_col(sl, g->col) == j->src) return access_level_col(sl, j->src, g);
+        for (int t = 0; access_term(sc, t, &w, &from); t++) {
+            if (sc->fills[from] || w->kind != EX_BINARY || w->op != OP_EQ || w->coll || w->a->kind != EX_COLUMN || w->b->kind != EX_COLUMN) continue;
+            const Expr *other = !w->a->depth && w->a->col == g->col ? w->b : !w->b->depth && w->b->col == g->col ? w->a : NULL;
+            if (other && !other->depth && access_src_of_col(sl, other->col) == j->src && other->aff == g->aff) return access_level_col(sl, j->src, other);
+        }
+    }
+    return -2;
+}
+
+bool join_topk_mates(const JoinTopk *j, const Scan *sc, const Select *s, uint32_t **rows, size_t *n) {
+    enum { NONES = 64, MATES = 8192 };
+    const Scan *o = sc->sl->n > 1 ? sc->outer : sc;
+    Table *t = o->sl->src[0].t;
+    EvalCtx *ctx = o->ctx;
+    const Value *row = ctx->row;
+    const int64_t rowid = ctx->rowid;
+    const int c = group_column(j, sc, s);
+    uint32_t *out = arena_alloc_raw(ctx->arena, sizeof *out * MATES);
+    int nones = 0;
+    bool ok = c >= 0 && c < t->ncols;
+    *n = 0;
+    for (size_t i = 0; ok && i < o->ix_n; i++) {
+        const Row *r = t->rows.items[o->ix[i]];
+        const uint32_t *pos;
+        size_t m;
+        Value v;
+        ctx->row = r->vals;
+        ctx->rowid = r->rowid;
+        ok = eval_silent(ctx, j->e, &v);
+        if (!ok || v.type != VT_NULL) continue;
+        ok = ++nones <= NONES && r->vals[c].type != VT_NULL && colidx_equal(t, c, r->vals[c], ctx->arena, &pos, &m) && *n + m <= MATES;
+        if (ok) memcpy(out + *n, pos, sizeof *out * m), *n += m;
+    }
+    ctx->row = row;
+    ctx->rowid = rowid;
+    *rows = out;
+    return ok;
+}
+
 bool join_topk_best(JoinTopk *j, Scan *o, const Expr *own, bool *all) {
     enum { FEW = 64 }; /* (among so few vec_topk looks for none) */
     const bool rank = j->e->kind == EX_FTS_AUX;
+    if (j->given) {
+        *all = false;
+        return given_rows(j, o, own);
+    }
     o->topk_exact = j->exact;
     if (!j->order.desc) {
         o->topk_last = j->order.nulls == 2;

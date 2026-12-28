@@ -5,6 +5,8 @@
 #include "keymap.h"
 #include "select_int.h"
 
+#include <string.h>
+
 #ifndef SUB_GROUPS_ROWS
 #define SUB_GROUPS_ROWS 1024
 #endif
@@ -39,6 +41,17 @@ static bool of_group(const Expr *e) {
     return true;
 }
 
+/* Does e compute a distance? Those of all rows take far less together than one by one. */
+static bool distances(const Expr *e) {
+    if (!e) return false;
+    if (e->kind == EX_FUNC && e->fdef && strncmp(e->fdef->name, "vec_distance", 12) == 0) return true;
+    if (distances(e->a) || distances(e->b) || distances(e->c)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (distances(e->args[i])) return true;
+    }
+    return false;
+}
+
 /* Values of both sides that are equal have the same key: no conversion
  * between numbers and texts, no collation. */
 static bool same_kind(const Expr *a, const Expr *b) {
@@ -58,7 +71,7 @@ static SubGroups *plan(const EvalCtx *ctx, const Select *sub) {
         cold = cold || t->cold;
     }
     if (rows < SUB_GROUPS_ROWS) return g;
-    g->worth = rows < 1024 ? 0 : (int64_t)rows * (cold ? 150 : 60);
+    g->worth = rows < 1024 ? 0 : (int64_t)rows * (cold ? 150 : distances(e) ? 25 : 60);
     g->state = WAITING;
     return g;
 }

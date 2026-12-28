@@ -57,6 +57,7 @@ static Value *list_room(RowSink *k, size_t n) {
 bool sub_local(const Expr *e) {
     if (!e) return true;
     if (e->kind == EX_COLUMN) return e->depth == 0;
+    if (e->kind == EX_SUBQUERY && !e->rown && e->sub->ran && !e->sub->correlated) return true; /* (one value for the statement) */
     if (e->sub || e->kind == EX_SUBQUERY || e->kind == EX_EXISTS || e->win) return false;
     if (!sub_local(e->a) || !sub_local(e->b) || !sub_local(e->c)) return false;
     for (int i = 0; i < e->nargs; i++) {

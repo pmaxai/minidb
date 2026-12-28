@@ -81,23 +81,37 @@ bool early_plain(const Expr *e) {
     return plain(e, false, &sub);
 }
 
-/* Can e be an error for some row? */
-static bool may_fail(const Expr *e) {
+/* Is e the distance of a VECTOR(n) column of t from something that is the same
+ * for all of its rows, or from another such column? Then it is an error for
+ * every row, or for none. */
+static bool fits_all(const Expr *e, const Table *t) {
+    if (!t || e->nargs != 2 || ascii_casecmp_n(e->name, 13, "vec_distance_", 13)) return false;
+    int dims[2] = {0, 0};
+    for (int i = 0; i < 2; i++) {
+        const Expr *x = e->args[i];
+        if (x->kind == EX_COLUMN && !x->depth && x->col >= 0 && x->col < t->ncols) dims[i] = t->cols[x->col].vec_dims;
+        else if (x->konst || (x->kind == EX_SUBQUERY && !x->sub->correlated) || (x->kind == EX_COLUMN && x->depth)) dims[i] = -1;
+    }
+    return dims[0] && dims[1] && (dims[0] == dims[1] || dims[0] < 0 || dims[1] < 0);
+}
+
+/* Can e be an error for some row (of t alone, if not NULL) but not for others? */
+static bool may_fail(const Expr *e, const Table *t) {
     static const char *const names[] = {"json", "vec", "embed", "abs"};
-    if (!e || e->konst) return false;
+    if (!e || e->konst || (e->kind == EX_FUNC && fits_all(e, t))) return false;
     if (e->kind == EX_BINARY && (e->op == OP_PTR || e->op == OP_PTR2)) return true;
     for (size_t i = 0; e->kind == EX_FUNC && i < sizeof names / sizeof *names; i++) {
         const size_t n = strlen(names[i]);
         if (strlen(e->name) >= n && ascii_casecmp_n(e->name, n, names[i], n) == 0) return true;
     }
-    if (may_fail(e->a) || may_fail(e->b) || may_fail(e->c)) return true;
+    if (may_fail(e->a, t) || may_fail(e->b, t) || may_fail(e->c, t)) return true;
     for (int i = 0; i < e->nargs; i++) {
-        if (may_fail(e->args[i])) return true;
+        if (may_fail(e->args[i], t)) return true;
     }
     return false;
 }
 
-bool early_may_fail(const Expr *e) { return may_fail(e); }
+bool early_may_fail(const Expr *e, const Table *t) { return may_fail(e, t); }
 
 /* Does e take longer than a look at what is known of a row? */
 static bool takes_time(const Expr *e) {
@@ -146,7 +160,7 @@ static bool has_value(const Scan *sc, int k, int col) {
     for (int i = 0; access_term(sc, i, &w, &from); i++) {
         if (from != k) continue;
         bool sub = false;
-        if (!plain(w, false, &sub) || may_fail(w)) return false; /* (it is an error to look at them all) */
+        if (!plain(w, false, &sub) || may_fail(w, NULL)) return false; /* (it is an error to look at them all) */
         if (w->kind == EX_BINARY && !w->rown && (w->op == OP_EQ || w->op == OP_NE || (w->op >= OP_LT && w->op <= OP_GE))) yes = yes || is_col(sc, k, w->a, col) || is_col(sc, k, w->b, col);
     }
     return yes;
@@ -203,7 +217,7 @@ void early_plan(Scan *sc) {
     int from;
     struct EarlyTerms *et = NULL;
     bool any = false, strict = false;
-    for (int i = 0; !strict && access_term(sc, i, &w, &from); i++) strict = from && !sc->fills[from] && may_fail(w);
+    for (int i = 0; !strict && access_term(sc, i, &w, &from); i++) strict = from && !sc->fills[from] && may_fail(w, NULL);
     for (int i = 0; access_term(sc, i, &w, &from); i++) {
         bool sub = false;
         if (!plain(w, true, &sub)) continue;

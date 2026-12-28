@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-28 00:39 UTC
+Updated: 2026-12-28 01:45 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (00:39 UTC 28 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (01:45 UTC 28 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,7 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions (it knows partial ones of columns).
 
 ## Done (latest 10, newest first)
+- 01:45 UTC (28 Dec) speed: the best chunk of each document (`GROUP BY … ORDER BY min(distance) LIMIT`) stays a nearest-rows search although some rows have no vector (2.7 → 0.22 ms, joined 10.9 → 0.20), the first row of each partition by column copies (11 → 4.5 ms), windows over joins with parent tables (14 → 3.5), scores per document by subqueries (24 → 6). Fixed, found by new seeds: `+name` in the first core of a UNION ALL lost its collation; `ORDER BY b LIMIT 5` hid an error (malformed JSON, vectors of other sizes) in rows it never looked at. New `tools/probe_vec_groups.py`.
 - 00:39 UTC (28 Dec) cosine bounds by angles, not distances: exact and approximate searches near their rows read fewer lists (per search: top 1 26.6 → 12.7 µs, exact top 5 38 → 25); nearest rows among `x IN (SELECT …)`: a constant set is listed once per statement, a long one not looked up, no second test of rows found (per outer row 1.16 → 0.15 ms, 0.35 → 0.08; once 1.2 → 0.6)
 - 23:22 UTC (27 Dec) joins of chunks with their documents as a search or a score on the chunks alone, also per outer row (starjoin.c `star_near`: time-decay score 16 → 2.3 ms, `d.tenant IN (…)` per row 0.6 → 0.2 ms); the loops' costs ask the vector index what a distance cap reads and count all equalities (joinown.c; 600 random statements 6.9 → 4.1 s); a kept plan is made again after 16 runs; distance caps before long `IN (SELECT …)` lists (8.7 → 1.9 ms)
 - 19:27 UTC (27 Dec) an index on a filter's column no longer slows searches down: a range that keeps many rows goes by the vectors' lists, the condition tested on copies of its columns (960,000 rows, `day >= x`: 30-140 -> 0.25-0.6 ms; `count(*)` under a distance 10 -> 0.25); distances as values are worked out for whole blocks on all cores (`avg(distance)` 9 -> 2.4 ms, `ORDER BY 0.7 * d1 + 0.3 * d2` 12 -> 3.1, `(1 - d) * exp(-age)` 11.6 -> 1.7); EXISTS under a distance tries some rows first (15 -> 3 ms), as a list in joins 251 -> 1.6; MATCH tested row by row marks its rows. Fixed: a crash where statements side by side work with more than 8 expressions of a table (its copy was put out meanwhile), `WHERE CAST(x AS TEXT)`, which of equal rows come (small LIMITs, partial indexes, lookups per row: 0.8 -> 0.1% unlike SQLite). New: tools/random_search.py, probe_tie_rows, probe_vec_ranges, probe_vec_values
@@ -31,7 +32,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions (it k
 - 10:46 UTC (27 Dec) rows added behind a table that is in the file no longer make a commit write the whole table again (196,000 rows into 400,000: 169 -> 78 ms, 60 -> 20 MB); refactor: scan.c, eval.c, dml_change.c and coltree.c split (sources.c, evalin.c, dml_delete.c, coltree_make.c; same results and speed); the gate runs tools/warnings.sh and tools/macos.sh on the sources that changed (a function called open() would not have compiled on macOS); probe_colagg, probe_colexpr, probe_or_order and probe_exprs no longer report what is left open
 - 09:33 UTC (27 Dec) `ALTER TABLE … ADD COLUMN … DEFAULT` leaves the rows in the file as they are (the column keeps the value of rows that end before it: `Column.fill`, docs/STORAGE.md; catalog format 5, which older programs refuse): a process of its own 0.8 s -> 2 ms at 500,000 rows, in a session that read the table 249 -> 33 ms; ADD COLUMN and DROP COLUMN make rows anew in chunks, column indexes stay (147 -> 33 ms); tools/probe_added_columns.py in the gate
 - 08:40 UTC (27 Dec) the partners of star joins and of subqueries as lookups need no declared key any more: a column whose values are found all different will do (keyidx.c `key_found`, kept per version of the table), as in tables loaded from files (reports over 400,000 rows without any key: 73 -> 11, 133 -> 10, 55 -> 4 ms, sqlite3 160-600)
-- 08:11 UTC (27 Dec) scalar subqueries that find one row by its key, `(SELECT region FROM store WHERE id = s.store_id)`, are columns as good as the table's own in grouped queries, filters and ORDER BY (starjoin.c `mapped_sub`; 300,000 rows: groups by one 24 -> 1.7 ms, sqlite3 115; filters 18 -> 0.1-1.7; the first query mostly 5-10 times faster, too), joins sorted by a column from beside the large table 20 -> 5-9 ms; fix: grouped joins by a UNIQUE text key missed rows whose key is a BLOB (since 01:00 today; found by the extended probe_star_join.py); fix: digits of a number behind the 19th or 20th are not read, as in SQLite (one unit in the last place, 1 of 2,000 such numbers); probe_upsert.py asks SQLite 3.45 where 3.55 answers otherwise
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

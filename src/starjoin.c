@@ -228,7 +228,7 @@ static Expr *mapped_sub(Map *m, const Expr *e) {
     SubOneRow q;
     if (!sub_one_row(m->ctx, e, m->sl->src[m->base].t->rows.len / 2, &q) || !ordinary(q.src)) return NULL;
     const int aff = expr_affinity_of(q.key);
-    if (!early_plain(q.key) || early_may_fail(q.key) || expr_collation(q.key)) return NULL;
+    if (!early_plain(q.key) || early_may_fail(q.key, NULL) || expr_collation(q.key)) return NULL;
     if (q.by < 0 ? !number_aff(aff) : !one_each(q.t, q.by, aff, m->sl->src[m->base].t->rows.len)) return NULL;
     const Expr *key = outward(m, &q, NULL, q.key);
     if (m->fails) return NULL;
@@ -305,7 +305,7 @@ static bool finds_one(const Scan *sc, Map *m, int s, const Expr *w, int from) {
         const int c = access_level_col(m->sl, s, own);
         if (c < 0 || key->konst || expr_collation(key)) continue;
         const uint32_t reads = access_reads(m->sl, key);
-        if (!reads || (reads & ~m->known) || !early_plain(key) || early_may_fail(key)) continue;
+        if (!reads || (reads & ~m->known) || !early_plain(key) || early_may_fail(key, NULL)) continue;
         const int aff = expr_affinity_of(key);
         const bool rowid = c == t->ncols || c == t->ipk;
         if (rowid ? !number_aff(aff) : !one_each(m->sl->src[s].t, c, aff, m->sl->src[m->base].t->rows.len)) continue;
@@ -319,12 +319,13 @@ static bool finds_one(const Scan *sc, Map *m, int s, const Expr *w, int from) {
 }
 
 /* The table that all others hang on: the outermost one, or the largest if the
- * order of the rows does not show. */
+ * order of the rows does not show (or only in ties of so many rows: covering.c). */
 static int large_one(const Scan *sc) {
     const SourceList *sl = sc->sl;
     int s = sc->ord ? sc->ord[0] : 0;
-    for (int i = 0; i < sl->n && own_order_free(sc); i++) {
-        if (!sc->fills[i] && sl->src[i].t->rows.len > sl->src[s].t->rows.len) s = i;
+    const bool free = own_order_free(sc);
+    for (int i = 0; i < sl->n && (free || sc->sorts); i++) {
+        if (!sc->fills[i] && (free || sl->src[i].t->rows.len > LARGE_TABLE_ROWS) && sl->src[i].t->rows.len > sl->src[s].t->rows.len) s = i;
     }
     return s;
 }

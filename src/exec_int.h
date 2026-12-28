@@ -892,8 +892,13 @@ typedef struct JoinTopk {
     bool late;         /* one table: the best of all rows that satisfy own (NULL: of all), WHERE to be tested on them */
     const Expr *own;
     bool exact;        /* Scan.topk_exact */
+    const uint32_t *given; /* a round of these rows, not of the best ones (NULL) */
+    size_t ngiven;
 } JoinTopk;
 bool join_topk_plan(JoinTopk *j, Scan *sc, const Expr *e, const OrderTerm *by, int64_t most);
+/* After a round with rows that have no distance (nones), for s with GROUP BY:
+ * all rows of the groups of these. False: they are many, or not to be had soon. */
+bool join_topk_mates(const JoinTopk *j, const Scan *sc, const struct Select *s, uint32_t **rows, size_t *n);
 /* Is it faster to find the rows that the conditions on the other tables
  * leave, by the join as any other, than to join the nearest (best) ones? */
 bool join_topk_first(JoinTopk *j, struct Select *s, const SourceList *sl, EvalCtx *ctx, int64_t most);
@@ -1132,7 +1137,7 @@ uint32_t early_own(const Scan *sc, int k);
 /* Is e made of columns, constants, operators and functions that always give
  * the same for the same arguments, without subqueries? */
 bool early_plain(const Expr *e);
-bool early_may_fail(const Expr *e); /* … can it be an error for some row? */
+bool early_may_fail(const Expr *e, const Table *t); /* … can it be an error for some row (of t alone, if not NULL)? */
 const uint32_t *early_list(Scan *sc, int k, uint32_t terms, const uint32_t *order, size_t *n);
 int access_on_passes(Scan *sc, int item);
 /* … for joins that are all inner: a.x = b.y and b.y < 5 give a.x < 5 (Scan.derived). */

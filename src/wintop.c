@@ -18,9 +18,11 @@
  * looks at no later row. The rows left are numbered as all of them would
  * be (window_finish). */
 #include "aggregate.h"
+#include "colexpr.h"
 #include "functions.h"
 #include "select_int.h"
 
+#include <math.h>
 #include <string.h>
 
 enum { FIRST_MOST = 100000, EACH_MOST = 1000 };
@@ -304,13 +306,17 @@ static bool kept_before(EvalCtx *ctx, const OrderTerm *lead, const WinRows *rows
     return true;
 }
 
+bool window_leads(const Select *s, EvalCtx *ctx, const WinNeed *need) {
+    return s->rn_lead && need->first <= 0 && need->nby > need->npart && leads_so(ctx, s->lead, need->by + need->npart);
+}
+
 /* The first rows of all by the window's order, if they are enough for what
  * the query around it wants (*got; else all have to be read). */
 static bool lead_rows(Select *s, const SourceList *sl, EvalCtx *ctx, const WinNeed *need, int width, Parts *parts, bool *got) {
     const OrderTerm *in = need->by + need->npart;
     size_t all = 1;
     *got = false;
-    if (!s->rn_lead || need->nby == need->npart || !leads_so(ctx, s->lead, in)) return true;
+    if (!window_leads(s, ctx, need)) return true;
     for (int k = 0; k < sl->n; k++) all = sl->src[k].t->rows.len > all ? sl->src[k].t->rows.len : all;
     WinRows rows = {0};
     bool ok = true;
@@ -335,6 +341,97 @@ static bool lead_rows(Select *s, const SourceList *sl, EvalCtx *ctx, const WinNe
     return ok;
 }
 
+/* The first row of each partition, from the copies of its number and of what
+ * orders it, or that computed a block at a time (the distance of all chunks,
+ * the nearest of each document): of t's rows pos[0 .. m), NULL: of all. False:
+ * not so, nothing done. */
+static bool first_by_copies(Table *t, EvalCtx *ctx, const WinNeed *need, const uint32_t *pos, size_t m, WinRows *rows) {
+    enum { LEAST = 1024, SPREAD = 4 };
+    const Expr *part = need->by[0].e, *e = need->by[1].e;
+    const size_t n = t->rows.len;
+    ColView id, by;
+    if (m < LEAST || part->kind != EX_COLUMN || part->depth || part->col < 0 || part->col >= t->ncols || expr_collation(e)) return false;
+    const bool most = m * 2 >= n;
+    if (!(most ? colcache_view(t, part->col, &id) : colcache_view_cheap(t, part->col, m, &id))) return false;
+    int64_t lo = INT64_MAX, hi = INT64_MIN;
+    for (size_t i = 0; i < m; i++) {
+        const size_t p = pos ? pos[i] : i;
+        if (id.kind[p] != 1) return false;
+        lo = id.iv[p] < lo ? id.iv[p] : lo;
+        hi = id.iv[p] > hi ? id.iv[p] : hi;
+    }
+    const uint64_t span = (uint64_t)hi - (uint64_t)lo;
+    if (span > (uint64_t)m * SPREAD + LEAST) return false;
+    if (e->kind == EX_COLUMN) {
+        if (e->depth || e->col < 0 || e->col >= t->ncols || !(most ? colcache_view(t, e->col, &by) : colcache_view_cheap(t, e->col, m, &by))) return false;
+    } else {
+        const ColExpr *x = colexpr_of(ctx, e, t, m);
+        if (!x || x->text != -1 || !(x->ndist || most) || !colexpr_view(ctx, x, t, pos, m, &by)) return false;
+    }
+    typedef struct Best {
+        double key;
+        uint32_t at;
+    } Best;
+    uint32_t *which = arena_alloc(ctx->arena, sizeof *which * (size_t)(span + 1)); /* (1 + its place in best) */
+    Best *best = arena_alloc_raw(ctx->arena, sizeof *best * (size_t)(span < m ? span + 1 : m));
+    size_t have = 0;
+    const double none = nulls_first(&need->by[1]) ? -INFINITY : INFINITY;
+    for (size_t i = 0; i < m; i++) {
+        const size_t p = pos ? pos[i] : i;
+        double key = none;
+        if (by.kind[p] == 1) {
+            key = (double)by.iv[p];
+            if (!(fabs(key) < 0x1p53)) return false; /* (not to be told from its neighbours) */
+        } else if (by.kind[p] == 2) {
+            memcpy(&key, &by.iv[p], sizeof key);
+            if (!isfinite(key)) return false;
+        } else if (by.kind[p]) {
+            return false;
+        }
+        if (by.kind[p] && need->by[1].desc) key = -key;
+        uint32_t *w = &which[(uint64_t)id.iv[p] - (uint64_t)lo];
+        if (!*w) {
+            best[have++] = (Best){key, (uint32_t)p};
+            *w = (uint32_t)have;
+        } else if (key < best[*w - 1].key) {
+            best[*w - 1] = (Best){key, (uint32_t)p};
+        }
+    }
+    vec_reserve(rows, rows->len + have);
+    for (size_t i = 0; i < have; i++) {
+        const Row *r = t->rows.items[best[i].at];
+        vec_push(rows, ((WinRow){r->vals, r->rowid, NULL}));
+    }
+    return true;
+}
+
+/* … of all rows of the scan (one table). *done: they are in rows; else the
+ * positions of its rows are in *pos (NULL: not even that was begun). */
+static bool first_of_scan(Scan *sc, Select *s, const WinNeed *need, WinRows *rows, uint32_t **pos, size_t *m, bool *done) {
+    Table *t = sc->sl->src[0].t;
+    EvalCtx *ctx = sc->ctx;
+    const size_t n = t->rows.len;
+    const Db *db = ctx->db;
+    *done = false;
+    *pos = NULL;
+    if (need->each != 1 || need->ties || need->npart != 1 || need->nby != 2 || !colcache_on() || t->fts || t->gen || t->stream || sc->reverse || sc->done || sc->failed ||
+        n >= CC_UNDECIDED || !db || db->dry) return true;
+    if (!s->where && !sc->ix && !sc->narrowed) {
+        *done = first_by_copies(t, ctx, need, NULL, n, rows);
+        return true;
+    }
+    *pos = arena_alloc_raw(ctx->arena, sizeof **pos * (n + 1));
+    *m = 0;
+    bool ok = true;
+    while (ok && scan_next(sc, &ok)) {
+        bool keep = true;
+        if (!sc->exact) ok = scan_where_ok(sc, ctx, s->where, &keep);
+        if (ok && keep && *m < n) (*pos)[(*m)++] = (uint32_t)sc->cur;
+    }
+    *done = ok && first_by_copies(t, ctx, need, *pos, *m, rows);
+    return ok;
+}
+
 bool window_first_of_each(Select *s, const SourceList *sl, EvalCtx *ctx, const WinNeed *need, WinRows *rows) {
     const int width = sl->n > 1 ? sl->width : 0;
     Parts parts;
@@ -346,8 +443,24 @@ bool window_first_of_each(Select *s, const SourceList *sl, EvalCtx *ctx, const W
         parts_begin(&parts, need, ctx->arena);
         Scan sc;
         struct Nearest *near = nearest_begin(s, sl, ctx, need);
+        uint32_t *pos = NULL;
+        size_t m = 0;
+        bool done = false;
         if (!near) scan_to_sort(&sc, s, sl, ctx, need->by, need->nby);
-        while (ok && (near ? nearest_next(near, &ok) : scan_next(&sc, &ok))) {
+        if (!near && sl->n == 1) ok = first_of_scan(&sc, s, need, rows, &pos, &m, &done);
+        for (size_t i = 0; ok && !done && i < m; i++) {
+            const Row *r = sl->src[0].t->rows.items[pos[i]];
+            ctx->row = r->vals;
+            ctx->rowid = r->rowid;
+            ok = parts_add(&parts, ctx, width);
+        }
+        if (done) {
+            nearest_end(near);
+            parts_end(&parts);
+            plan_note(ctx->db, "WINDOW OVER THE FIRST ROW OF EACH PARTITION, BY COLUMN COPIES: %zu partitions", rows->len);
+            return ok;
+        }
+        while (ok && !pos && (near ? nearest_next(near, &ok) : scan_next(&sc, &ok))) {
             bool keep = true;
             if (!near && !sc.exact) ok = scan_where_ok(&sc, ctx, s->where, &keep);
             if (ok && keep) ok = parts_add(&parts, ctx, width);

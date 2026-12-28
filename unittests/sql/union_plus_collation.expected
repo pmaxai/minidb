@@ -1,0 +1,6 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["a", "a < 'b'", "a<'C'", "b BETWEEN 1 AND '3'"], "rows": [["3", 1, 1, null], ["B2", 0, 1, 0], ["C2", 0, 0, 0]]}
+{"ok": true, "columns": ["a", "a < 'b'", "a<'C'", "b BETWEEN 1 AND '3'"], "rows": [["3", 1, 1, null], ["B2", 0, 1, 0], ["C2", 0, 0, 0]]}
+{"ok": true, "columns": ["a", "a < 'b'", "a<'C'", "b BETWEEN 1 AND '3'"], "rows": [["B2", 1, 1, 0], ["C2", 1, 0, 0], ["3", 1, 1, null]]}
+{"ok": true, "columns": ["a", "a < 'b'", "a<'C'", "b ='Q'"], "rows": [["B2", 1, 1, 1], ["C2", 1, 0, 1]]}

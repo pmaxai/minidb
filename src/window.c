@@ -554,7 +554,17 @@ bool select_windowed(Select *s, const SourceList *sl, ResultCol *rcs, int ncols,
     bool ok = true;
     size_t enough = SIZE_MAX;
     WinNeed need;
-    if (window_need(s, sl, rcs, ref, wins, limit, offset, ctx->arena, &need)) {
+    const bool part = window_need(s, sl, rcs, ref, wins, limit, offset, ctx->arena, &need);
+    if (sl->n > 1 && star_likely(sl) && !(part && window_leads(s, ctx, &need))) { /* (else the first rows of all may do) */
+        Scan of;
+        scan_init(&of, sl, s->from, ctx);
+        of.sorts = true;
+        access_plan_order(&of, s->where);
+        struct Star *star = star_begin(&of, s, rcs, ncols, ref, wins);
+        if (star) return select_windowed(star->s, &star->sl, star->rcs, ncols, ref, &star->ctx, &star->wins, limit, offset, sink);
+        if (of.failed) return false;
+    }
+    if (part) {
         if (need.first > 0 && !need.nby) {
             enough = (size_t)need.first; /* (as the scan gives them) */
         } else {
