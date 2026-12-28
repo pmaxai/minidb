@@ -2,6 +2,7 @@
 #include "bert_pool.h"
 
 #include <pthread.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -157,6 +158,16 @@ void pool_run(void (*fn)(void *), void *arg) {
     pool_post(fn, arg);
     fn(arg);
     pool_wait();
+}
+
+int pool_until(atomic_int *at, int to) {
+    enum { SPINS = 100 }; /* (a few us: then others may need this processor to get on) */
+    int is;
+    for (unsigned i = 0; (is = atomic_load_explicit(at, memory_order_acquire)) < to; i++) {
+        if (i > SPINS) sched_yield();
+        else cpu_relax();
+    }
+    return is;
 }
 
 int pool_threads(void) { return pool.n + 1; }

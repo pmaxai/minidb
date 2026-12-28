@@ -391,14 +391,16 @@ static bool win_aggregate(const WinRun *w, AggKind kind, size_t ps, size_t pe) {
     for (size_t j = ps; j < pe; j++) {
         size_t i = j - ps;
         if (back) {
-            for (; win->fstart == FB_FOLLOWING && added < f.fe[i]; added++) { /* (as in SQLite: here new rows come in before old ones go, also those that no frame has) */
-                if (!step(w, &st, kind, added)) return false;
-            }
             for (; out < f.fs[i] && out < added; out++) {
                 win_set(w->ctx, row_at(w, out));
                 if (!agg_unstep(&st, kind, w->call, w->ctx)) return false;
             }
-            if (win->fstart != FB_FOLLOWING && out < f.fs[i]) out = added = f.fs[i]; /* (empty: 1 PRECEDING AND 3 PRECEDING) */
+            for (; out < f.fs[i] && win->fstart == FB_FOLLOWING && win->frame != FR_ROWS; out++, added++) { /* (as in SQLite 3.55: rows before 1 FOLLOWING come and go, but for ROWS) */
+                if (!step(w, &st, kind, out)) return false;
+                win_set(w->ctx, row_at(w, out));
+                if (!agg_unstep(&st, kind, w->call, w->ctx)) return false;
+            }
+            if (out < f.fs[i]) out = added = f.fs[i]; /* (rows that no frame has: 1 PRECEDING AND 3 PRECEDING) */
         } else if (!grows) {
             memset(&st, 0, sizeof st);
             added = f.fs[i];

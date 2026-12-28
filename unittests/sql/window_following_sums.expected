@@ -1,0 +1,8 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["id", "sum(v) OVER (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 1 FOLLOWING)"], "rows": [[0, 5], [1, 9223372036854775807], [2, 7], [3, null]]}
+{"ok": true, "columns": ["id", "sum(v) OVER (ORDER BY id GROUPS BETWEEN 1 FOLLOWING AND 1 FOLLOWING)"], "rows": [[0, 5], [1, 9223372036854775807], [2, 7], [3, null]]}
+{"ok": true, "columns": ["id", "sum(v) OVER (ORDER BY id ROWS BETWEEN 2 FOLLOWING AND 3 FOLLOWING)"], "rows": [[0, 9223372036854775807], [1, null], [2, null]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id", "sum(v) OVER (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 1 FOLLOWING)"], "rows": [[0, 5], [1, 9223372036854775807], [2, 7], [3, null]]}
+{"ok": true, "columns": ["id", "sum(v) OVER (ORDER BY id RANGE BETWEEN 1 FOLLOWING AND 1 FOLLOWING)"], "rows": [[0, 5.0], [1, 9.223372036854776e+18], [2, 7.0], [3, null]]}

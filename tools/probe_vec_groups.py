@@ -46,7 +46,7 @@ def query(r, tops):
         return "SELECT id, doc, round(x, 5) FROM (SELECT c.id, c.doc AS doc, %s AS x, row_number() OVER (PARTITION BY %s ORDER BY %s%s) AS rn FROM %s%s) WHERE rn %s ORDER BY %s LIMIT %d" % (
             d, key, d, r.choice(["", " DESC"]), item, where, r.choice(["= 1", "= 1", "<= 2"]), by, n)
     if k < 0.7:
-        return "SELECT count(*), sum(id), round(sum(x), 3) FROM (SELECT c.id, %s AS x, row_number() OVER (PARTITION BY %s ORDER BY %s%s) AS rn FROM %s%s) WHERE rn = 1" % (d, key, d, r.choice(["", " DESC", " NULLS LAST"]), item, where)
+        return "SELECT count(*), sum(id), sum(x) FROM (SELECT c.id, %s AS x, row_number() OVER (PARTITION BY %s ORDER BY %s%s) AS rn FROM %s%s) WHERE rn = 1" % (d, key, d, r.choice(["", " DESC", " NULLS LAST"]), item, where)
     if k < 0.85:
         sub = "(SELECT %s(%s) FROM chunks c WHERE c.doc = d.id%s)" % (r.choice(["min", "min", "avg", "max"]), d, " AND c.pos < 3" if r.random() < 0.3 else "")
         return "SELECT d.id, round(%s, 5) FROM docs d%s ORDER BY %s, d.id LIMIT %d" % (sub, r.choice(["", " WHERE d.cat = 2"]), sub, n)

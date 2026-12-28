@@ -190,6 +190,7 @@ static bool own_backwards(Scan *sc) {
 }
 
 void scan_descend(Scan *sc, const int *cols, int n) {
+    if (sc->reverse) return; /* (as SQLite walks an index: covering.c) */
     bool unique = false;
     for (int i = 0; i < n; i++) unique = unique || cols[i] == -1 || cols[i] == sc->sl->src[0].t->ipk;
     if (unique || !own_backwards(sc)) scan_reverse(sc);

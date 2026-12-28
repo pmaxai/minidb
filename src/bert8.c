@@ -248,6 +248,101 @@ static void encode_text(const Bert *m, float *X, int T, int parts) {
     free(room);
 }
 
+/* ---- a short text on several threads ---- */
+
+/* Its time goes into reading the weights, so the threads share the outputs of
+ * every product. One job for the whole text: the threads meet after each step
+ * in a counter that both watch (a job a step cost them 1-3 us each time, 30
+ * times a text), and who comes last does what is left to do between two steps.
+ * The parts of a step are for whoever comes, as those of a job: a thread that
+ * the system has stopped is waited for only while it has one. */
+enum { STEP_QKV, STEP_OUT, STEP_INTER, STEP_BACK, STEPS };
+
+typedef struct ShortStep {
+    Parts parts;
+    atomic_int done;
+} ShortStep;
+
+typedef struct ShortText {
+    const Bert *m;
+    float *X, *Q, *K, *V, *C;
+    Scratch s;
+    int T, n, unit; /* n: parts of a step; outputs are shared by the unit (a head's queries, keys and values are one thread's) */
+    ShortStep *at;
+    atomic_int step;
+} ShortText;
+
+static int share(int all, int unit, int k, int n) { return k == n ? all : (int)((long long)(all / unit) * k / n) * unit; }
+
+static void short_part(ShortText *j, int step, int k) {
+    const Bert *m = j->m;
+    const BertLayer *L = &m->L[step / STEPS];
+    const int H = m->hidden, o0 = share(H, j->unit, k, j->n), o1 = share(H, j->unit, k + 1, j->n);
+    switch (step % STEPS) {
+    case STEP_QKV: {
+        const int dh = H / m->heads;
+        mat8_linear(L->q8, j->s.x, L->qb, o0, o1, j->Q);
+        mat8_linear(L->k8, j->s.x, L->kb, o0, o1, j->K);
+        mat8_linear(L->v8, j->s.x, L->vb, o0, o1, j->V);
+        const Attention a = {j->Q, j->K, j->V, NULL, j->C, j->T, H, m->heads};
+        mat8_attention(&a, o0 / dh, o1 / dh, 0, j->T);
+        break;
+    }
+    case STEP_OUT: mat8_linear(L->o8, j->s.x, L->ob, o0, o1, j->s.Y); break;
+    case STEP_INTER: mat8_linear_gelu(L->i8, j->s.x, L->ib, share(m->inter, 32, k, j->n), share(m->inter, 32, k + 1, j->n), j->s.mid); break;
+    default: mat8_linear(L->o28, j->s.mid, L->o2b, o0, o1, j->s.Y);
+    }
+}
+
+static void short_between(ShortText *j, int step) {
+    const Bert *m = j->m;
+    const BertLayer *L = &m->L[step / STEPS];
+    switch (step % STEPS) {
+    case STEP_QKV: act8_fill(j->s.x, j->C, j->T); break;
+    case STEP_OUT:
+        residual(m, j->X, j->s.Y, j->T, L->ln1w, L->ln1b);
+        act8_fill(j->s.x, j->X, j->T);
+        act8_begin(j->s.mid, j->T);
+        break;
+    case STEP_INTER: act8_end(j->s.mid); break;
+    default:
+        residual(m, j->X, j->s.Y, j->T, L->ln2w, L->ln2b);
+        if (step + 1 < m->layers * STEPS) act8_fill(j->s.x, j->X, j->T);
+    }
+}
+
+static void short_run(void *arg) {
+    ShortText *j = arg;
+    const int steps = j->m->layers * STEPS;
+    for (int s = atomic_load_explicit(&j->step, memory_order_acquire); s < steps;) {
+        ShortStep *st = &j->at[s];
+        int tried = 0;
+        for (int k; (k = part_take(&st->parts, &tried)) >= 0;) {
+            short_part(j, s, k);
+            if (atomic_fetch_add_explicit(&st->done, 1, memory_order_acq_rel) + 1 < j->n) continue;
+            short_between(j, s);
+            atomic_store_explicit(&j->step, s + 1, memory_order_release);
+        }
+        s = pool_until(&j->step, s + 1);
+    }
+}
+
+static bool encode_short(const Bert *m, float *X, int T, int parts) {
+    const int dh = m->hidden / m->heads, unit = dh < 32 ? 32 : dh;
+    if (unit % dh || unit % 16 || m->hidden % unit || m->hidden / unit < parts || m->inter / 32 < parts) return false;
+    const size_t size = (size_t)T * (size_t)m->hidden;
+    float *room = xaligned(sizeof(float) * size * 4, 0);
+    ShortText j = {.m = m, .X = X, .Q = room, .K = room + size, .V = room + 2 * size, .C = room + 3 * size, .s = scratch_make(m, T), .T = T, .n = parts, .unit = unit};
+    j.at = xcalloc((size_t)(m->layers * STEPS), sizeof *j.at);
+    for (int s = 0; s < m->layers * STEPS; s++) j.at[s].parts.n = parts;
+    act8_fill(j.s.x, X, T);
+    pool_run(short_run, &j);
+    free(j.at);
+    scratch_free(&j.s);
+    free(room);
+    return true;
+}
+
 /* ---- any texts ---- */
 
 void bert8_encode(const Bert *m, float *X, const int *lens, int nb, int rows) {
@@ -258,6 +353,9 @@ void bert8_encode(const Bert *m, float *X, const int *lens, int nb, int rows) {
             encode_text(m, X, rows, parts);
             return;
         }
+    } else if (nb == 1) {
+        const int parts = parts_for((size_t)rows * h * h * 3, m->hidden / 32);
+        if (parts > 1 && encode_short(m, X, rows, parts)) return;
     }
     int most = ATT_ROWS;
     for (int b = 0; b < nb; b++) most = lens[b] > most ? lens[b] : most;

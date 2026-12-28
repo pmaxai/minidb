@@ -26,6 +26,9 @@ int pool_threads(void);
 /* Helpers that get to it run fn(arg); the caller runs fn(arg) too (it
  * takes whatever parts are left). Returns when all are done. */
 void pool_run(void (*fn)(void *), void *arg);
+/* Waits until *at is at least `to` (steps of a job that its threads share);
+ * what it is then. */
+int pool_until(atomic_int *at, int to);
 void pool_stop(void);
 
 /* The n parts of a job, for whoever comes. A thread takes the part with
