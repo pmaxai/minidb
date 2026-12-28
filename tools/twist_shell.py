@@ -48,7 +48,7 @@ def styled(sql, r):
     return "".join(out)
 
 
-def viewed(sql, tables):
+def viewed(sql, tables, shape=lambda t: "SELECT * FROM " + t):
     """FROM t [AS a] becomes FROM (SELECT * FROM t) AS a."""
     if re.search(r"rowid|\boid\b|MATCH|rank|INDEXED|\bWITH\b", sql, re.I):
         return sql
@@ -60,7 +60,7 @@ def viewed(sql, tables):
             named = after.upper() == "AS" or (re.fullmatch(r"[A-Za-z_]\w*", after) and after.upper() not in KEYWORDS | {"CROSS", "NATURAL", "FULL", "RIGHT", "WINDOW"})
             if after == ".":
                 continue
-            toks[i] = f"(SELECT * FROM {toks[i]})" + ("" if named else f" AS {toks[i]}")
+            toks[i] = f"({shape(toks[i])})" + ("" if named else f" AS {toks[i]}")
     return "".join(toks)
 
 

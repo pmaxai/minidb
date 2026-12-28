@@ -299,6 +299,7 @@ bool ready_bind(Select *s, EvalCtx *ctx, ReadySelect *r) {
         if (!bind_scoped(r->rcs[i].e, &base, err)) return false;
     }
     s->shown = r->rcs;
+    if (s->lead && s->lead_col <= r->ncols) s->lead->e = r->rcs[s->lead_col - 1].e;
     s->nshown = r->ncols;
     const BindScope where_scope = {sl, r->rcs, r->ncols, ctx->parent, s};
     const bool again = s->costly_last;

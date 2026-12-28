@@ -25,30 +25,14 @@
 #include "astwalk.h"
 #include "itemcols.h"
 #include "parser.h"
+#include "push_int.h"
 
 #include <string.h>
-
-typedef struct Push {
-    Db *db;
-    Arena *a;
-    const Select *by;   /* the query that reads … */
-    const FromItem *it; /* … this item: */
-    Select *sub;
-    const char *const *names; /* its columns' names, where a view or WITH table lists them */
-    int nnames;
-    size_t sees;        /* the WITH tables it sees */
-    ItemCols shown;     /* … its own names for them */
-    const Select *head; /* a core of a compound: the first one, whose names count (NULL: no compound) */
-    bool sets;          /* … with UNION, INTERSECT or EXCEPT, which keep one of the rows that are equal */
-    bool filled;        /* the conditions now told stand behind an outer join that gives the item rows of NULLs */
-    bool all;           /* … every condition has gone in, on a stored column that all cores keep alike */
-    bool sure;          /* … every condition has gone in, and is a comparison with a number */
-} Push;
 
 static bool same(const char *a, const char *b) { return ascii_casecmp_n(a, strlen(a), b, strlen(b)) == 0; }
 
 /* Is there a column of that name in item k of q? 1, 0, or -1: not known. */
-static int item_has(const Push *p, const Select *q, int k, const char *name) {
+int push_item_has(const Push *p, const Select *q, int k, const char *name) {
     ItemCols c;
     if (!item_cols(p->db, p->a, q, &q->from[k], q == p->by ? p->db->ctes.len : p->sees, &c)) return -1;
     for (int i = 0; i < c.n; i++) {
@@ -62,7 +46,7 @@ static const Expr *shown_at(const Push *p, const Select *q, int pos) { return qu
 
 /* The place among its columns (the first core's, of a compound) of the one
  * called name, or -1. */
-static int place_of(const Push *p, const char *name) {
+int push_place_of(const Push *p, const char *name) {
     for (int i = 0; i < p->nnames; i++) {
         if (same(p->names[i], name)) return i;
     }
@@ -74,8 +58,8 @@ static int place_of(const Push *p, const char *name) {
 
 /* The expression of the first result column of that name (of the subquery's
  * own names), or NULL. */
-static const Expr *result_column(const Push *p, const char *name) {
-    const int at = place_of(p, name);
+const Expr *push_result_column(const Push *p, const char *name) {
+    const int at = push_place_of(p, name);
     return at < 0 ? NULL : shown_at(p, p->sub, at);
 }
 
@@ -88,7 +72,7 @@ static const Expr *column_named(const Push *p, const Expr *e) {
         if (it->part) continue;
         if (e->table && (it == p->it) != same(item_called(it), e->table)) return NULL;
     }
-    return result_column(p, e->name);
+    return push_result_column(p, e->name);
 }
 
 static bool one_of(const Expr *e, Expr *const *list, int n) {
@@ -114,7 +98,7 @@ static bool grouped_by(const Push *p, const Expr *e) {
         for (int c = 0; c < q->ncols; c++) {
             if (q->cols[c].e != e || !q->cols[c].alias || !same(q->cols[c].alias, g->name)) continue;
             int has = 0; /* (a column of that name comes before the alias) */
-            for (int k = 0; k < q->nfrom && !has; k++) has = item_has(p, q, k, g->name);
+            for (int k = 0; k < q->nfrom && !has; k++) has = push_item_has(p, q, k, g->name);
             if (!has) return true;
         }
     }
@@ -280,14 +264,14 @@ static const Column *stored_column(const Push *p, const Select *q, const Expr *e
 }
 
 /* The collation of x, a result of core c. */
-static int result_coll(const Push *p, const Select *c, const Expr *x) { return result_collation(x, stored_column(p, c, bare_column(x))); }
+int push_result_coll(const Push *p, const Select *c, const Expr *x) { return result_collation(x, stored_column(p, c, bare_column(x))); }
 
 /* Does the column that e names have the same affinity and collation in
  * every core, *stored: as a stored one? Then each core's compares as the
  * whole compound's does. (With sets values that are equal must look alike, too:
  * no 1 and 1.0, no 'a' and 'A'.) */
-static bool kept_alike(const Push *p, const Expr *e, bool *stored) {
-    const int at = place_of(p, e->name);
+bool push_kept_alike(const Push *p, const Expr *e, bool *stored) {
+    const int at = push_place_of(p, e->name);
     int aff = -2, coll = 0;
     *stored = true;
     if (at < 0) return false;
@@ -295,7 +279,7 @@ static bool kept_alike(const Push *p, const Expr *e, bool *stored) {
         const Expr *x = shown_at(p, c, at);
         const Column *k = stored_column(p, c, x);
         if (!x || (!k && (x->kind == EX_COLUMN || x->kind == EX_COLLATE || x->kind == EX_CAST || x->kind == EX_SUBQUERY))) return false;
-        if (!k && result_coll(p, c, x)) return false; /* (+name) */
+        if (!k && push_result_coll(p, c, x)) return false; /* (+name) */
         const int is = k ? k->no_aff ? -1 : (int)k->aff : -1, by = k ? k->coll : 0;
         if (p->sets && (is == -1 || is == AFF_NONE || by)) return false;
         if (aff != -2 && (is != aff || by != coll)) return false;
@@ -317,14 +301,14 @@ static bool parts_equals(const Push *p, const Expr *t, const Expr *e) {
     if (!one) return false;
     const Column *k = stored_column(p, q, e);
     if (t->kind == EX_LIKE) return !k || k->no_aff || k->aff == AFF_NONE || k->coll;
-    return result_coll(p, q, e) && expr_has_kind(t, EX_COLLATE);
+    return push_result_coll(p, q, e) && expr_has_kind(t, EX_COLLATE);
 }
 
 /* … which UNION, INTERSECT and EXCEPT take as equal? */
 static bool parts_rows(const Push *p, const Expr *t) {
     if (!t) return false;
     bool stored;
-    if (t->kind == EX_COLUMN) return !kept_alike(p, t, &stored);
+    if (t->kind == EX_COLUMN) return !push_kept_alike(p, t, &stored);
     if (parts_rows(p, t->a) || parts_rows(p, t->b) || parts_rows(p, t->c)) return true;
     for (int i = 0; i < t->nargs; i++) {
         if (parts_rows(p, t->args[i])) return true;
@@ -338,7 +322,7 @@ static bool binary(const Push *p) {
     for (const Select *c = p->head; c; c = c->next) {
         for (int i = 0; !c->values && i < p->shown.n; i++) {
             const Expr *x = shown_at(p, c, i);
-            if (!x || result_coll(p, c, x)) return false;
+            if (!x || push_result_coll(p, c, x)) return false;
         }
     }
     return !p->shown.more;
@@ -352,7 +336,7 @@ static bool reads_only(const Push *p, const Expr *e, const FromItem *of) {
         for (int k = 0; k < p->by->nfrom; k++) {
             const FromItem *it = &p->by->from[k];
             if (e->star || it->natural || it->nusing) return false;
-            if (!it->part && (e->table ? (it == of) != same(item_called(it), e->table) : item_has(p, p->by, k, e->name) != (it == of))) return false;
+            if (!it->part && (e->table ? (it == of) != same(item_called(it), e->table) : push_item_has(p, p->by, k, e->name) != (it == of))) return false;
         }
         return true;
     }
@@ -438,7 +422,7 @@ static Expr *partners(const Push *p, const Expr *e, const Expr *col) {
     return s->cols[0].e && in->a ? in : NULL;
 }
 
-static int collation(const Push *p, const Select *core, int at) { return result_coll(p, core, shown_at(p, core, at)); }
+static int collation(const Push *p, const Select *core, int at) { return push_result_coll(p, core, shown_at(p, core, at)); }
 
 /* The columns of the compound that x names become p->sub's own expressions,
  * under the collation of the first core's; *other: one compares otherwise
@@ -450,8 +434,8 @@ static bool to_core(const Push *p, Expr *x, bool *other) {
         bool plain;
         Expr *own = e && moves_in(p, e) && !e->win ? fold_as_column(p->a, fold_copy(p->db, p->a, e, true)) : NULL;
         if (!own) return false;
-        *other = *other || !kept_alike(p, x, &plain);
-        const int at = place_of(p, x->name), coll = collation(p, p->head, at);
+        *other = *other || !push_kept_alike(p, x, &plain);
+        const int at = push_place_of(p, x->name), coll = collation(p, p->head, at);
         const uint32_t off = x->off, end = x->end;
         if (coll == collation(p, p->sub, at)) *x = *own;
         else *x = (Expr){.kind = EX_COLLATE, .a = own, .coll = coll, .as_col = true};
@@ -649,7 +633,7 @@ static void term(Push *p, const Expr *t) {
         return;
     }
     bool plain;
-    if (p->head && !kept_alike(p, *at, &plain)) {
+    if (p->head && !push_kept_alike(p, *at, &plain)) {
         p->all = false;
         return;
     }
@@ -676,93 +660,6 @@ static void term(Push *p, const Expr *t) {
     p->sure = sure;
 }
 
-static bool number(const Expr *e, int64_t *n) {
-    if (e->kind != EX_LITERAL || e->lit.type != VT_INT || e->lit.u.i < 0) return false;
-    *n = e->lit.u.i;
-    return true;
-}
-
-static Expr *literal(Arena *a, int64_t n, const Expr *at) {
-    Expr *e = arena_alloc(a, sizeof *e);
-    e->kind = EX_LITERAL;
-    e->lit = v_int(n);
-    e->off = at->off;
-    e->end = at->end;
-    return e;
-}
-
-/* The query does nothing but show the first rows (ordered: in an order of
- * its own, which the compound is told, too). */
-static void limit_too(Push *p, bool ordered) {
-    const Select *s = p->by;
-    Select *q = p->sub;
-    int64_t n, skip = 0;
-    if (s->nfrom != 1 || !s->limit || s->compound || s->values || s->distinct || s->ngroup || s->having || !s->norder != !ordered ||
-        q->limit || q->offset || q->values) {
-        return;
-    }
-    if (!number(s->limit, &n) || (s->offset && !number(s->offset, &skip)) || n > INT64_MAX - skip) return;
-    for (int i = 0; i < s->ncols; i++) {
-        if (agg_find(s->cols[i].e) || has_window(s->cols[i].e)) return;
-    }
-    OrderTerm *by = ordered ? arena_alloc(p->a, sizeof *by * (size_t)s->norder) : NULL;
-    for (int i = 0; ordered && i < s->norder; i++) {
-        const Expr *e = s->order[i].e;
-        bool plain;
-        if (e->kind != EX_COLUMN || e->star || (e->table && !same(item_called(p->it), e->table)) || !kept_alike(p, e, &plain) || !plain) return;
-        for (int c = 0; c < s->ncols; c++) { /* (a result column's name comes before the subquery's) */
-            if (s->cols[c].alias && !e->table && same(s->cols[c].alias, e->name)) return;
-        }
-        by[i] = s->order[i];
-        by[i].e = literal(p->a, place_of(p, e->name) + 1, e);
-    }
-    if (ordered) q->order = by, q->norder = s->norder;
-    q->limit = literal(p->a, n + skip, s->limit);
-}
-
-/* Does t say no more than that rn is at most rn_most? */
-static bool only_rn(const Push *p, const Expr *t) {
-    const Expr *c = t->kind == EX_BINARY && (t->op == OP_EQ || t->op == OP_LE || t->op == OP_LT) ? t->a : NULL;
-    if (!c || c->kind != EX_COLUMN || c->star || (c->table && !same(item_called(p->it), c->table)) || result_column(p, c->name) != p->sub->rn) return false;
-    return t->op != OP_EQ || p->sub->rn_most == 1;
-}
-
-/* SELECT … FROM (… row_number() OVER (PARTITION BY doc ORDER BY d) AS rn …)
- * WHERE rn = 1 ORDER BY d LIMIT 10: the subquery hears of the rest, too. */
-static void lead_too(Push *p) {
-    const Select *s = p->by;
-    Select *q = p->sub;
-    int64_t n, skip = 0;
-    if (!q->rn_most || s->nfrom != 1 || !s->limit || !s->norder || s->compound || s->distinct || s->ngroup || s->having || !s->where || !only_rn(p, s->where)) return;
-    if (!number(s->limit, &n) || (s->offset && !number(s->offset, &skip)) || n > 10000 || skip > 10000) return;
-    for (int i = 0; i < s->ncols; i++) {
-        if (agg_find(s->cols[i].e) || has_window(s->cols[i].e)) return;
-    }
-    const Expr *e = s->order[0].e;
-    int64_t at;
-    if (term_number(e, &at)) {
-        for (int i = 0; i < s->ncols; i++) {
-            if (s->cols[i].e->kind == EX_STAR) return;
-        }
-        if (at < 1 || at > s->ncols) return;
-        e = s->cols[at - 1].e;
-    }
-    for (int i = 0; i < s->ncols && e->kind == EX_COLUMN && !e->table; i++) { /* (a result's name comes before the subquery's) */
-        if (!s->cols[i].alias || !same(s->cols[i].alias, e->name)) continue;
-        e = s->cols[i].e;
-        break;
-    }
-    if (e->kind != EX_COLUMN || e->star || (e->table && !same(item_called(p->it), e->table))) return;
-    const Expr *own = result_column(p, e->name);
-    bool there = false; /* (else it is a copy, which nobody binds) */
-    for (int i = 0; i < q->ncols; i++) there = there || q->cols[i].e == own;
-    if (!own || !there) return;
-    q->lead = arena_alloc(p->a, sizeof *q->lead);
-    *q->lead = s->order[0];
-    q->lead->e = (Expr *)own;
-    q->rn_lead = n + skip;
-}
-
 static void conditions(Push *p) {
     const Select *s = p->by;
     bool filled = p->it->join == JOIN_LEFT;
@@ -777,18 +674,18 @@ static void conditions(Push *p) {
 }
 
 void push_into(EvalCtx *ctx, const FromItem *it, Select *sub, const char *const *names, int nnames, size_t sees) {
-    const Select *s = ctx->sel;
+    Select *s = ctx->sel;
     if (!s || !sub || sub->pushed || sub->ran || sub->nested || name_probe) return;
     sub->pushed = true;
-    Push p = {.db = ctx->db, .a = ctx->arena, .by = s, .it = it, .sub = sub, .names = names, .nnames = nnames, .sees = sees, .all = true, .sure = true};
+    Push p = {.db = ctx->db, .a = ctx->arena, .by = s, .top = !ctx->parent, .it = it, .sub = sub, .names = names, .nnames = nnames, .sees = sees, .all = true, .sure = true};
     if (sub->compound && sub->nctes) return; /* (its cores' tables may be those) */
     query_cols(ctx->db, ctx->arena, sub, sees, &p.shown);
     /* (which rows of a small one come first: access_in_line) */
     const bool cut = !ctx->parent || !s->where || query_reads_large(ctx->db, ctx->arena, sub, sees);
     if (!sub->compound) {
         conditions(&p);
-        lead_too(&p);
-        if (cut && (!s->where || p.sure)) limit_too(&p, false);
+        push_lead(&p);
+        if (cut && (!s->where || p.sure)) push_limit(&p, false);
         return;
     }
     for (const Select *c = sub->compound; c->next; c = c->next) p.sets = p.sets || c->next_op != CO_UNION_ALL;
@@ -800,5 +697,5 @@ void push_into(EvalCtx *ctx, const FromItem *it, Select *sub, const char *const 
     }
     p.sub = sub;
     if (!cut || (s->where && !p.all)) return;
-    limit_too(&p, s->norder > 0);
+    push_limit(&p, s->norder > 0);
 }

@@ -300,6 +300,22 @@ static bool apply_node(const Ctx *x, PageNo pg, const BtChange *ch, size_t n, En
     return ok;
 }
 
+/* The root *e, a page of an earlier commit: a tree that lost the rest of its
+ * pages. Written anew: readers with rows in memory know by the generation of
+ * the root that there are changes. */
+static bool renew_root(const Ctx *x, Entry *e) {
+    const uint8_t *page = pager_new_page(x->p, e->child);
+    if (!page) return false;
+    uint8_t buf[PAGE_SIZE];
+    memcpy(buf, page, PAGE_SIZE);
+    const bool leaf = pg_type(buf) == PG_LEAF;
+    pg_put_u64(buf + 8, pager_next_gen(x->p)); /* (pg_gen) */
+    if (!is_shared(x, e->child, false, get_i64(buf + HDR + (leaf ? 0 : 8)), e->gen)) pager_free(x->p, e->child, e->gen);
+    e->child = pager_alloc(x->p);
+    e->gen = pager_next_gen(x->p);
+    return pager_write(x->p, e->child, buf);
+}
+
 bool bt_apply(Pager *p, const BtTree *t, const BtChange *ch, size_t n, const BtShare *sh, BtTree *out) {
     *out = *t;
     if (n == 0) return true;
@@ -323,6 +339,7 @@ bool bt_apply(Pager *p, const BtTree *t, const BtChange *ch, size_t n, const BtS
             pager_free(p, e.child, pg_gen(b));
             e = c;
         }
+        if (e.gen != pager_next_gen(p)) ok = renew_root(&x, &e);
         *out = (BtTree){e.child, e.gen, e.rows};
     }
     vec_free(&level);

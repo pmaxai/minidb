@@ -362,6 +362,11 @@ typedef struct Select {
     int64_t rn_most;       /* … at most this (0: all); */
     int64_t rn_lead;       /* … of these the first so many (0: all) in the order `lead` of one of its results */
     struct OrderTerm *lead;
+    int lead_col;          /* … this one, from 1 */
+    bool *rn_cut;          /* set: there were others */
+    struct Select *guess;  /* the subquery in FROM (item guess_item) that gives fewer rows than this query may need (guess.h); */
+    int guess_item;
+    bool guessed;          /* … did so, and it was too few */
     unsigned char near_skip;  /* correlated: so many runs go without a look at the nearest rows first … */
     unsigned char near_skips; /* … and so many did after the last one where that was no help (jointopk.c) */
     const struct Expr *res0; /* first result column as last run (bound;

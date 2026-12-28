@@ -42,6 +42,15 @@ def setup(r, n):
     return sql
 
 
+def nested(r, q, frm):
+    """q reads its tables through a subquery or a WITH table"""
+    inner = "SELECT c.id, c.doc, c.pos, c.body, c.head, c.v%s FROM %s" % (", d.name AS name, d.ten AS ten, d.id AS did" if " d ON" in frm else ", t.tag AS tag" if " tags t" in frm else "", frm)
+    a, b = q.split(" FROM " + frm, 1)
+    a, b = [x.replace("d.name", "c.name").replace("d.ten", "c.ten").replace("d.id", "c.did").replace("t.tag", "c.tag") for x in (a, b)]
+    if r.random() < 0.5: return "%s FROM (%s) c%s" % (a, inner, b)
+    return "WITH w AS (%s) %s FROM w AS c%s" % (inner, a, b)
+
+
 def query(r):
     dist = "vec_distance_cosine(c.v, '[%s]')" % ",".join("%.2f" % r.gauss(0, 1) for _ in range(8))
     rank, k = r.choice(["bm25(f)", "f.rank", "bm25(f, 2.0, 0.5)"]), r.random()
@@ -61,10 +70,11 @@ def query(r):
     name = r.choice(["", ", c.body", ", c.doc"] + ([", d.name", ", d.name"] if " d ON" in frm else []) + ([", snippet(f, 0, '[', ']', '..', 4)", ", f.head"] if words else []))
     lim = r.choice([1, 3, 10])
     k = r.random()
-    if k < 0.7: return "SELECT c.id%s FROM %s%s ORDER BY %s%s, c.id LIMIT %d" % (name, frm, where, by, desc, lim)
-    if k < 0.85: return "SELECT c.doc, min(%s) AS m FROM %s%s GROUP BY c.doc ORDER BY m, c.doc LIMIT %d" % (dist, frm, where, lim)
+    seen = (lambda q: nested(r, q, frm)) if not words and r.random() < 0.5 else (lambda q: q)
+    if k < 0.7: return seen("SELECT c.id%s FROM %s%s ORDER BY %s%s, c.id LIMIT %d" % (name, frm, where, by, desc, lim))
+    if k < 0.85: return seen("SELECT c.doc, min(%s) AS m FROM %s%s GROUP BY c.doc ORDER BY m, c.doc LIMIT %d" % (dist, frm, where, lim))
     if k < 0.92: return "SELECT count(*), sum(c.pos) FROM %s%s" % (frm, where)
-    return "SELECT c.id, %s AS s FROM %s%s ORDER BY s%s, c.id LIMIT %d" % (by, frm, where, desc, lim)
+    return seen("SELECT c.id, %s AS s FROM %s%s ORDER BY s%s, c.id LIMIT %d" % (by, frm, where, desc, lim))
 
 
 def main():

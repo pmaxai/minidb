@@ -111,6 +111,7 @@ static void commit(Pager *p, PagerView *v, BtTree *t, size_t n) {
     CHECK(pager_begin(p, v));
     CHECK(bt_apply(p, t, ch, n, NULL, t));
     CHECK(pager_commit(p, v, "r", 1));
+    CHECK(!n || t->gen == v->gen); /* (also a tree that lost all pages but an old one: other processes go by it) */
 }
 
 int main(void) {
@@ -198,6 +199,24 @@ int main(void) {
     commit(p, &v, &t, n);
     CHECK(t.root == 0 && t.rows == 0);
     verify_each(p, &t);
+
+    /* some rows after the other from the front: the last page, written long
+     * ago, is the whole tree one day */
+    for (int step = 3; step <= 60; step++) {
+        n = 0;
+        for (int64_t id = 1; id <= 100; id++) upsert(n++, id);
+        commit(p, &v, &t, n);
+        for (int64_t id = 1; id <= 100; id += step) {
+            n = 0;
+            for (int64_t k = id; k < id + step && k <= 100; k++) {
+                ch[n++] = (BtChange){.rowid = k, .del = true};
+                version[k] = 0;
+            }
+            since = v.gen;
+            commit(p, &v, &t, n);
+            verify(p, &v, &t, since);
+        }
+    }
     pager_close(p);
     pager_view_free(&v);
     for (int i = 0; i < N; i++) free(bufs[i]);

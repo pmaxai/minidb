@@ -337,8 +337,8 @@ static void plan_init(Plan *p, const Scan *sc, const Expr *where) {
         jc_find_fixed(p, where);
         for (int j = 1; j < p->n; j++) jc_find_fixed(p, sc->fills[j] ? NULL : sc->items[j].on);
     }
-    jc_add_terms(p, jc_parsed(sc->ctx->arena, where), 0, false); /* (0 OR a = 1 fixes no column, yet) */
-    for (int j = 1; j < p->n; j++) jc_add_terms(p, jc_parsed(sc->ctx->arena, sc->items[j].on), sc->fills[j] ? j : 0, false);
+    jc_add_terms(p, where, 0, false); /* (0 OR a = 1 fixes no column, yet) */
+    for (int j = 1; j < p->n; j++) jc_add_terms(p, sc->items[j].on, sc->fills[j] ? j : 0, false);
     jc_add_terms(p, sc->derived, 0, true);
     jc_more_terms(p);
     find_wanted(p);

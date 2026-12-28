@@ -51,17 +51,20 @@ static bool cpu_has_amx(void) {
 }
 
 bool amx_ready(void) {
-    static int ready = -1;
+    static int known = -1; /* (threads may ask at once: each finds the same) */
+    int ready = __atomic_load_n(&known, __ATOMIC_ACQUIRE);
     if (ready < 0) {
         ready = __builtin_cpu_supports("avx512bf16") && __builtin_cpu_supports("avx512bw") &&
                 __builtin_cpu_supports("avx512vl");
-        tiles_ok = ready && cpu_has_amx() &&
-                   !getenv("MINIDB_AMX_NO_TILES") && syscall(SYS_arch_prctl, ARCH_REQ_XCOMP_PERM, XFEATURE_XTILEDATA) == 0;
+        const int tiles = ready && cpu_has_amx() &&
+                          !getenv("MINIDB_AMX_NO_TILES") && syscall(SYS_arch_prctl, ARCH_REQ_XCOMP_PERM, XFEATURE_XTILEDATA) == 0;
+        __atomic_store_n(&tiles_ok, tiles, __ATOMIC_RELAXED);
+        __atomic_store_n(&known, ready, __ATOMIC_RELEASE);
     }
     return ready == 1;
 }
 
-bool amx_has_tiles(void) { return amx_ready() && tiles_ok == 1; }
+bool amx_has_tiles(void) { return amx_ready() && __atomic_load_n(&tiles_ok, __ATOMIC_RELAXED) == 1; }
 #else
 bool amx_ready(void) { return false; }
 bool amx_has_tiles(void) { return false; }

@@ -152,8 +152,10 @@ static bool is_whole(const Expr *e, bool zero) { return e->kind == EX_LITERAL &&
 
 static bool is_func(const Expr *w, const char *name) { return w->kind == EX_FUNC && w->fdef && w->nargs && !w->win && strcmp(w->fdef->name, name) == 0; }
 
-/* The parser of SQLite 3.55 (not yet that of 3.45) leaves x of 0 OR x, and of
- * 5 IS NULL OR x; unlikely(x) finds what x does (likely(x) would be too much). */
+/* SQLite 3.55 (not yet 3.45) plans with x for 0 OR x, and for 5 IS NULL OR x,
+ * where that is all of a condition: (0 OR x) OR y stays as it is, and what
+ * comes of 0 OR (x AND y) is no longer taken apart. unlikely(x) finds what x
+ * does (likely(x) would be too much). */
 const Expr *jc_parsed(Arena *a, const Expr *w) {
     if (!w) return w;
     if (is_func(w, "unlikely") || is_func(w, "likelihood")) return jc_parsed(a, w->args[0]);
@@ -171,12 +173,7 @@ const Expr *jc_parsed(Arena *a, const Expr *w) {
     const Expr *l = jc_parsed(a, w->a), *r = jc_parsed(a, w->b);
     if (is_whole(l, or) || is_whole(r, !or)) return r;
     if (is_whole(r, or) || is_whole(l, !or)) return l;
-    if (l == w->a && r == w->b) return w;
-    Expr *x = arena_alloc(a, sizeof *x);
-    *x = *w;
-    x->a = (Expr *)l;
-    x->b = (Expr *)r;
-    return x;
+    return w;
 }
 
 static bool other_affinity(const Expr *col, const Expr *value) {
@@ -258,6 +255,7 @@ void jc_add_terms(Plan *p, const Expr *w, int outer, bool derived) {
         jc_add_terms(p, w->b, outer, derived);
         return;
     }
+    w = jc_parsed(p->sc->ctx->arena, w);
     if (p->nt == TERMS || w->factored || says_nothing(p, w)) return; /* (SQLite does not see what the sides of an OR have in common) */
     Term *t = &p->t[p->nt++];
     *t = (Term){.w = w, .outer = outer, .derived = derived, .lowers = p->own ? 1 : lowers(w)};

@@ -18,6 +18,7 @@
  * looks at no later row. The rows left are numbered as all of them would
  * be (window_finish). */
 #include "aggregate.h"
+#include "cold.h"
 #include "colexpr.h"
 #include "functions.h"
 #include "select_int.h"
@@ -310,6 +311,14 @@ bool window_leads(const Select *s, EvalCtx *ctx, const WinNeed *need) {
     return s->rn_lead && need->first <= 0 && need->nby > need->npart && leads_so(ctx, s->lead, need->by + need->npart);
 }
 
+/* Tables still in the file have the rows that a scan asked for: not those of
+ * the next one, which wants more. */
+static void unfill(Select *s, const SourceList *sl, EvalCtx *ctx) {
+    Scan sc;
+    scan_init(&sc, sl, s->from, ctx);
+    cold_unfill(&sc);
+}
+
 /* The first rows of all by the window's order, if they are enough for what
  * the query around it wants (*got; else all have to be read). */
 static bool lead_rows(Select *s, const SourceList *sl, EvalCtx *ctx, const WinNeed *need, int width, Parts *parts, bool *got) {
@@ -317,11 +326,16 @@ static bool lead_rows(Select *s, const SourceList *sl, EvalCtx *ctx, const WinNe
     size_t all = 1;
     *got = false;
     if (!window_leads(s, ctx, need)) return true;
-    for (int k = 0; k < sl->n; k++) all = sl->src[k].t->rows.len > all ? sl->src[k].t->rows.len : all;
+    for (int k = 0; k < sl->n; k++) {
+        const Table *t = sl->src[k].t;
+        const size_t len = t->origin ? (size_t)t->origin->root_rows : t->rows.len; /* (it may still be in the file) */
+        all = len > all ? len : all;
+    }
     WinRows rows = {0};
     bool ok = true;
     for (size_t take = (size_t)(s->rn_lead * need->each) * 4 + 32; ok && !*got && take <= all / 8; take *= 8) {
         size_t n = 0;
+        if (rows.len) unfill(s, sl, ctx);
         rows.len = 0;
         ok = select_first_rows(s, sl, ctx, in, need->nby - need->npart, (int64_t)take, &rows);
         const bool whole = ok && rows.len < take;
@@ -336,7 +350,9 @@ static bool lead_rows(Select *s, const SourceList *sl, EvalCtx *ctx, const WinNe
             ok = parts_add(parts, ctx, width);
         }
         *got = ok && (whole || parts_rows(parts) >= (size_t)s->rn_lead);
+        if (*got && !whole) *s->rn_cut = true;
     }
+    if (rows.len && !*got) unfill(s, sl, ctx);
     vec_free(&rows);
     return ok;
 }

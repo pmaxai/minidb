@@ -13,8 +13,9 @@ mkdir -p "$out"
 rm -f "$out"/*
 one() {
     n=$(basename "$1" .py)
-    case $n in probe_crash*|probe_disk_full|probe_vec_*|probe_procs|probe_server*|probe_txn_big|probe_commit_groups|probe_embed*|probe_slow|probe_cold*|probe_first_use|probe_recall|probe_place|probe_fts*|probe_join_counts) exit 0;;
+    case $n in probe_crash*|probe_disk_full|probe_vec_cold|probe_vec_huge|probe_vec_forms|probe_procs|probe_server*|probe_txn_big|probe_commit_groups|probe_embed*|probe_slow|probe_cold*|probe_first_use|probe_recall|probe_place|probe_fts*|probe_join_counts) exit 0;;
         probe_index_ties|probe_index_pick|probe_tie_rows|probe_row_order|probe_errors) exit 0;; esac # (about which of equal rows come first, and errors)
+    case $n in probe_vec_*|probe_search_*) export WRAP_VEC=1;; esac
     { grep -q -- "--seed" "$1" && grep -q -- "--bin" "$1"; } || grep -q probe_options "$1" || exit 0
     grep -q "Popen" "$1" && exit 0 # (they talk line by line)
     WRAP_LOG="$3/$n" timeout 900 python3 "$1" --seed "$2" --bin tools/wrap_shell.py > "$3/$n.out" 2>&1

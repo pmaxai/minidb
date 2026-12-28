@@ -1,5 +1,6 @@
 /* SELECT pipeline: see exec_int.h. */
 #include <stdlib.h>
+#include "guess.h"
 #include "select_int.h"
 #include "unread.h"
 #include "cold.h"
@@ -410,7 +411,6 @@ bool eval_limit(EvalCtx *ctx, Expr *e, int64_t *out) {
     return true;
 }
 
-static bool select_on(Db *db, Select *s, SourceList *sl, RowSink *sink, EvalCtx *ctxp);
 static bool run_again(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer);
 
 /* VALUES (…), …: columns column1, column2, … */
@@ -508,6 +508,7 @@ static bool run_query(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *o
     if (!build_sources(db, s, &sl, &ctx)) return false;
     if (s->compound) return run_compound(db, s, sink, err, outer);
     ctx.scope = &sl;
+    if (s->guess && !db->dry && !db->plan) return guess_run(db, s, &sl, sink, &ctx);
     return select_on(db, s, &sl, sink, &ctx);
 }
 
@@ -763,7 +764,7 @@ void ready_put_away(const Select *s) {
     }
 }
 
-static bool select_on(Db *db, Select *s, SourceList *sl, RowSink *sink, EvalCtx *ctxp) {
+bool select_on(Db *db, Select *s, SourceList *sl, RowSink *sink, EvalCtx *ctxp) {
     EvalCtx ctx = *ctxp; /* subqueries run below point at this copy */
     ReadySelect r = {.of = s, .sl = sl};
     int64_t limit, offset;

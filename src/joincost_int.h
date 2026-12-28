@@ -146,7 +146,7 @@ typedef struct Plan {
 int jc_column(const SourceList *sl, int s, const Expr *e);
 /* The conditions in w's AND chain (outer: a LEFT JOIN's ON). */
 void jc_add_terms(Plan *p, const Expr *w, int outer, bool derived);
-const Expr *jc_parsed(Arena *a, const Expr *w); /* … what SQLite's parser leaves of it */
+const Expr *jc_parsed(Arena *a, const Expr *w); /* … what SQLite plans with instead */
 /* … Plan.fixed, before all others. */
 void jc_find_fixed(Plan *p, const Expr *w);
 /* The tables whose columns e, in a condition of WHERE or an inner join, names. */

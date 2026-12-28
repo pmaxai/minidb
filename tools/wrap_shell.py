@@ -9,9 +9,12 @@ so any probe can bring the queries:
     WRAP_LOG=/tmp/wrap.log tools/probe_mixed.py --bin tools/wrap_shell.py
     tools/wrap_all.sh [SEED]      (every probe that writes plain SQL)
 
-MINIDB_BIN: the program (./minidb); WRAP_MORE: how many more questions per
+MINIDB_BIN: the program (./minidb); WRAP_BIN: another stand-in that runs it, as
+tools/cold_shell.py; WRAP_MORE: how many more questions per
 query (3). Left out are queries that sqlite3 does not know (vectors), takes
 longer than a second for or answers otherwise in the script itself (ties).
+WRAP_VEC=1: with searches by vectors, for whose distances sqlite3 gets Python
+functions: numbers are compared to 1e-5, minidb searches exactly.
 """
 import json
 import os
@@ -23,13 +26,22 @@ import sys
 import time
 import zlib
 
+from twist_shell import viewed
 from warm_shell import CHANGE, QUERY, statements
 
-BIN = os.environ.get("MINIDB_BIN") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "minidb")
+BIN = os.environ.get("WRAP_BIN") or os.environ.get("MINIDB_BIN") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "minidb")
 LOG = os.environ.get("WRAP_LOG") or "/tmp/wrap.log"
 MORE = int(os.environ.get("WRAP_MORE") or 3)
 CONSTANT = re.compile(r"((?:[=<>]|\bIN \(|\bBETWEEN|\bLIKE|[-+*/%,(])\s*)(\d+\.\d+|\d+|'(?:[^']|'')*')(?=\s|\)|,|$)", re.I)
+# what a table is read through: queries that go into the one around them
+VIEWS = ["SELECT * FROM %s", "SELECT z_.* FROM (SELECT * FROM %s) z_", "SELECT y_.* FROM %s AS x_ JOIN %s AS y_ ON y_.rowid = x_.rowid", "SELECT y_.* FROM %s AS x_, %s AS y_ WHERE y_.rowid = x_.rowid",
+         "SELECT x_.* FROM %s AS x_ LEFT JOIN %s AS y_ ON y_.rowid = x_.rowid", "SELECT * FROM %s LIMIT 100000", "SELECT * FROM %s UNION ALL SELECT * FROM %s WHERE 0"]
+VEC = bool(os.environ.get("WRAP_VEC"))
+if VEC:
+    from around_vec import ONLY_HERE, distance
+    os.environ["MINIDB_VECTOR_RECALL"] = "1"
 OPEN = re.compile(r"\b(LIMIT|OVER|GROUP_CONCAT|STRING_AGG|JSON_GROUP|OFFSET|RANDOM|MATCH|TOTAL|SUM|AVG)\b", re.I)  # (which rows, or their order, may be left open)
+SORTED = re.compile(r"^(?!.*\b(OVER|GROUP_CONCAT|STRING_AGG|JSON_GROUP|RANDOM|MATCH)\b).*\bORDER BY\b.*\bid( DESC)? LIMIT \d+$", re.I | re.S)  # (by a key in the end)
 NAMED = re.compile(r"^\s*WITH\b", re.I)
 
 
@@ -71,9 +83,15 @@ def tidy(v):
     return "\n".join(sorted(v.split("\n"))) if "\n" in v else v
 
 
+NUMBER = re.compile(r"(-?\d+(?:\.\d+)?(?:e[-+]?\d+)?)")
+
+
 def near(a, b):
     if isinstance(a, float) or isinstance(b, float):
-        return isinstance(a, (int, float)) and isinstance(b, (int, float)) and (a == b or abs(a - b) <= 1e-9 * max(abs(a), abs(b), 1e-3))
+        return isinstance(a, (int, float)) and isinstance(b, (int, float)) and (a == b or abs(a - b) <= (1e-5 if VEC else 1e-9) * max(abs(a), abs(b), 1 if VEC else 1e-3))
+    if VEC and isinstance(a, str) and isinstance(b, str) and a != b:
+        a, b = NUMBER.split(a), NUMBER.split(b)
+        return len(a) == len(b) and a[::2] == b[::2] and all(abs(float(x) - float(y)) <= 2e-4 * max(1, abs(float(x))) for x, y in zip(a[1::2], b[1::2]))
     return type(a) is type(b) and a == b
 
 
@@ -88,6 +106,8 @@ def literal(v):
         return "NULL"
     if isinstance(v, bytes):
         return "x'%s'" % v.hex()
+    if VEC and isinstance(v, float) and v != round(v, 3):
+        return "%.3f37" % v  # (its last digits are not the same here and there)
     return repr(v) if isinstance(v, (int, float)) and abs(v) < 1e300 else "'%s'" % str(v).replace("'", "''").replace("\0", "")
 
 
@@ -95,12 +115,12 @@ def inside(r, q, n):
     """q once per row of an outer query that brings one of its constants:
     the text, and whether only the rows with the constant itself are sure."""
     at = [m for m in CONSTANT.finditer(q) if not re.search(r"\b(ORDER|GROUP) BY[^()]*$|\b(LIMIT|OFFSET)\s*$", q[:m.end(1)], re.I) and
-          not re.match(r"\s+(PRECEDING|FOLLOWING)", q[m.end(2):], re.I) and not re.match(r"'(\[|\{|.*%[^'%]*[a-z])", m.group(2))]  # (JSON, formats: other errors)
+          not re.match(r"\s+(PRECEDING|FOLLOWING)", q[m.end(2):], re.I) and (not re.match(r"'(\[|\{|.*%[^'%]*[a-z])", m.group(2)) or (VEC and re.search(r"vec_distance_\w+\([^()]*$", q[:m.start(2)])))]  # (JSON, formats: other errors)
     if not at:
         return None
     m = r.choice(at)
     v = m.group(2)
-    near_by = "'%s'" % v.strip("'").swapcase() if v[0] == "'" else str(int(float(v)) + r.choice([-1, 1, 2]))
+    near_by = json.dumps(json.loads(v.strip("'"))[::-1]).join("''") if v.startswith("'[") else "'%s'" % v.strip("'").swapcase() if v[0] == "'" else str(int(float(v)) + r.choice([-1, 1, 2]))
     vals = r.choice([[v, v], [v, near_by, v], [near_by, v, near_by, v], [v, "NULL", near_by], [near_by, "NULL", v]])
     own = q[:m.start(2)] + r.choice(["o_.v", "o_.v", "+o_.v", "o_.w"]) + q[m.end(2):]
     names = ["c%d_" % i for i in range(n)]
@@ -115,6 +135,13 @@ def inside(r, q, n):
         one = "%s IN (%s)" % (near_by if r.random() < 0.3 else v, own)
     outer = " UNION ALL ".join("SELECT %d AS i, %s AS v, %s AS w" % (i, x, x) for i, x in enumerate(vals))
     return "SELECT o_.i, o_.v IS %s, %s FROM (%s) o_%s" % (v, one, outer, r.choice(["", "", " ORDER BY o_.i DESC", " WHERE o_.i >= 0"]))
+
+
+def through(r, db, q):
+    """q with its tables read through subqueries, or None."""
+    names = ask(db, "SELECT lower(name) FROM sqlite_master WHERE type = 'table' AND sql NOT LIKE '%VIRTUAL%'")
+    own = viewed(q, {n[0] for n in names[1]} if names else set(), lambda t: r.choice(VIEWS).replace("%s", t))
+    return own if own != q else None
 
 
 def around(r, q, names, rows, i):
@@ -142,7 +169,7 @@ def around(r, q, names, rows, i):
     if form == 6:
         return ["WITH %s SELECT %s FROM z_ WHERE %s ORDER BY %s LIMIT 5" % (z, ", ".join("quote(%s)" % c for c in cols), cond, ", ".join("quote(%s)%s" % (c, r.choice(["", " DESC"])) for c in r.sample(cols, n)))]
     if form == 7:
-        return ["CREATE TEMP VIEW wrap_%d_ (%s) AS %s" % (i, ", ".join(cols), q), "SELECT * FROM wrap_%d_ x WHERE %s" % (i, cond), "DROP VIEW wrap_%d_" % i]
+        return ["CREATE %sVIEW wrap_%d_ (%s) AS %s" % ("" if os.environ.get("WRAP_BIN") else "TEMP ", i, ", ".join(cols), q), "SELECT * FROM wrap_%d_ x WHERE %s" % (i, cond), "DROP VIEW wrap_%d_" % i]
     return ["SELECT x.%s, (WITH %s SELECT count(*) FROM z_ WHERE %s = x.%s) FROM (SELECT DISTINCT %s FROM (WITH %s SELECT * FROM z_) ORDER BY 1 LIMIT 5) x ORDER BY 1" % (a, z, b, a, a, z)] if len(rows) < 500 and not NAMED.match(q) else None
 
 
@@ -161,12 +188,17 @@ def main():
     if len(lines) != len(parts):
         sys.exit(first.returncode)
     db = sqlite3.connect(":memory:", isolation_level=None)
+    if VEC:
+        db.create_function("vec_distance_cosine", 2, distance(True), deterministic=True)
+        db.create_function("vec_distance_l2", 2, distance(False), deterministic=True)
     script, checks, lost, many = [], [], False, None
     for s, line in zip(parts, lines):
         script.append(s)
         checks.append(None)
         if not QUERY.match(s) or CHANGE.match(s) and not NAMED.match(s):
             many = None
+            if VEC and ONLY_HERE.match(s):
+                continue
             try:
                 db.execute(s).fetchmany(1)
             except (sqlite3.Error, sqlite3.Warning, ValueError):
@@ -175,7 +207,7 @@ def main():
         if lost:
             continue
         q = s.strip().rstrip(";").strip()
-        if "--" in q or re.search(r"\b(INSERT|UPDATE|DELETE|EMBED|VEC_\w+)\b", q, re.I):
+        if "--" in q or re.search(r"\b(INSERT|UPDATE|DELETE|EMBED%s)\b" % ("" if VEC else r"|VEC_\w+"), q, re.I):
             if NAMED.match(q):
                 ask(db, q)
             continue
@@ -189,12 +221,16 @@ def main():
         r = random.Random(zlib.crc32(q.encode(errors="replace")))
         loose = bool(OPEN.search(q))
         for i in range(MORE):
-            it = inside(r, q, len(want[0])) if r.random() < 0.5 else None
-            more = [it] if it else around(r, q, want[0], want[1], len(script))
+            it, own = inside(r, q, len(want[0])) if r.random() < 0.4 else None, None
+            if not it and (not loose or SORTED.search(q)) and r.random() < 0.4:
+                own = through(r, db, q)
+            more = [it] if it else [own] if own else around(r, q, want[0], want[1], len(script))
             if not more:
                 continue
             for m in more:
                 w = ask(db, m) if QUERY.match(m) else db.execute(m) and None
+                if not w and own:
+                    continue
                 script.append(m + ";")
                 checks.append((q, m, it is not None, loose, [[plain(v) for v in x] for x in w[1]]) if w else None)
     out = run("\n".join(script) + rest).stdout.splitlines()
