@@ -22,6 +22,7 @@ struct IvfFile {
     uint32_t *start;  /* nlist + 1: each list's first member */
     float *radius;
     float *cent, *cnorm; /* read when needed */
+    bool flat;        /* … ivf_flat of them */
     uint64_t none, nzero; /* rows without a distance, those of them with a vector of zeros */
     uint64_t at_cent;
     /* with IVF_EST_MAGIC: where the statistics and the codes start, bytes
@@ -136,6 +137,7 @@ static bool centroids(IvfFile *f, Pager *p) {
     f->cent = x;
     f->cnorm = xmalloc(sizeof(float) * (size_t)f->nlist);
     for (int c = 0; c < f->nlist; c++) f->cnorm[c] = ivf_dotf(x + (size_t)c * f->dims, x + (size_t)c * f->dims, f->dims);
+    f->flat = ivf_flat(f->l2, f->cnorm, f->nlist);
     return true;
 }
 
@@ -195,8 +197,7 @@ bool ivf_file_search(IvfFile *f, Pager *p, const float *q, uint32_t dims, size_t
     for (int c = 0; c < f->nlist; c++) {
         double d2 = qq + f->cnorm[c] - 2.0 * ivf_dotf(qn, f->cent + (size_t)c * dims, dims);
         double e = ivf_d2_error(qq, f->cnorm[c]);
-        double dlo = d2 > e ? sqrt(d2 - e) : 0, dhi = sqrt((d2 > 0 ? d2 : 0) + e), lb = dlo - f->radius[c] * (1 + 1e-6) - 1e-4;
-        if (lb < 0) lb = 0;
+        double dlo = d2 > e ? sqrt(d2 - e) : 0, dhi = sqrt((d2 > 0 ? d2 : 0) + e), lb = ivf_least(f->flat, dlo, f->radius[c]);
         ord[c] = (IvfOrder){f->l2 ? lb : lb * lb / 2, dlo, dhi, c};
     }
     int nord = f->nlist;
@@ -219,9 +220,10 @@ bool ivf_file_search(IvfFile *f, Pager *p, const float *q, uint32_t dims, size_t
         if (!blob_read(p, f->root, f->at_ids + 8 * f->total + 4 * (uint64_t)s, sizeof *r * n, r)) return false;
         uint32_t m0 = 0, m1 = n;
         if (top.n == k) {
-            double kl2 = ivf_reach(f->l2, kth, cur.dhi);
-            while (m0 < m1 && r[m0] < cur.dlo - kl2) m0++;
-            while (m1 > m0 && r[m1 - 1] > cur.dhi + kl2) m1--;
+            double lo, hi;
+            ivf_annulus(f->l2, f->flat, kth, cur.dlo, cur.dhi, &lo, &hi);
+            while (m0 < m1 && r[m0] < lo) m0++;
+            while (m1 > m0 && r[m1 - 1] > hi) m1--;
         }
         if (m0 == m1) continue;
         if (!blob_read(p, f->root, f->at_ids + 8 * ((uint64_t)s + m0), sizeof *ids * (m1 - m0), ids)) return false;

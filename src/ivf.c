@@ -660,10 +660,13 @@ static void finish_centroids(Ivf *ix) {
                        * bound whole groups before scoring their centroids) */
     ix->cnorm = xmalloc(sizeof(float) * (size_t)(ix->nlist + 1));
     cent_norms(ix, ix->cnorm);
+    ix->flat = ivf_flat(ix->l2, ix->cnorm, ix->nlist);
     cent_bf16(ix);
     centre(ix);
     ix->lists = xcalloc((size_t)ix->nlist, sizeof(IvfList));
-    ix->rad = xcalloc((size_t)ix->nlist + 1, sizeof(float));
+    ix->rad = xcalloc((size_t)ix->nlist + 16, sizeof(float)); /* (read by 16) */
+    ix->half = xmalloc(((size_t)ix->nlist + 16) * sizeof(float));
+    for (int c = 0; c < ix->nlist + 16; c++) ix->half[c] = 1;
 }
 
 Ivf *ivf_shell(uint32_t dims, bool l2, int nlist, const float *cent) {
@@ -813,6 +816,7 @@ void ivf_free(Ivf *ix) {
     if (!ix) return;
     ivf_lists_free(ix);
     free(ix->rad);
+    free(ix->half);
     free(ix->cent);
     free(ix->cnorm);
     amx_free(ix->ctiles);

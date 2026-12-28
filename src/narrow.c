@@ -288,12 +288,11 @@ bool narrow_in_values(EvalCtx *ctx, const Expr *w, int caff, size_t max, bool ea
     return true;
 }
 
-size_t narrow_set_size(EvalCtx *ctx, const Expr *w) {
+size_t narrow_set(EvalCtx *ctx, const Expr *w, const Value **vals) {
     DbError *saved = ctx->err, scratch = {0};
     ctx->err = &scratch;
-    const Value *src;
     size_t m = 0;
-    const bool ok = ctx->subquery && (w->sub->ran || check_unrun(ctx, (Expr *)w)) && narrow_sub_fixed(w->sub) && ctx->subquery(ctx, w, 0, &src, &m);
+    const bool ok = ctx->subquery && (w->sub->ran || check_unrun(ctx, (Expr *)w)) && narrow_sub_fixed(w->sub) && ctx->subquery(ctx, w, 0, vals, &m);
     ctx->err = saved;
     return ok ? m : 0;
 }

@@ -51,6 +51,7 @@ void ivf_est_free(IvfEst *e) {
     free(e->mean);
     free(e->mm);
     free(e->apart);
+    free(e->way);
     ivf_bytes_free(e->mean8);
     free(e->stat);
     free(e->vec);
@@ -76,6 +77,19 @@ static void mean_changed(const Ivf *ix, IvfEst *e, int c) {
     }
     e->mm[c] = mm;
     e->apart[c] = apart;
+    if (!e->way) return;
+    const size_t w = (size_t)est_padded(ix->nlist);
+    double from = 0, len = 0, both = 0;
+    for (uint32_t i = 0; i < d; i++) {
+        const double f = ix->from[i], x = m[i] + f, y = cent[i] + f;
+        from += x * f, len += x * x, both += x * y;
+    }
+    len = sqrt(len > 1e-30 ? len : 1e-30);
+    const double cosine = both / (len * sqrt((double)ix->cnorm[c] + 1e-30)), c1 = cosine < 1 ? cosine : 1;
+    e->way[W_FROM * w + (size_t)c] = (float)from;
+    e->way[W_INV * w + (size_t)c] = (float)(1 / len);
+    e->way[W_COS * w + (size_t)c] = (float)c1;
+    e->way[W_SIN * w + (size_t)c] = (float)sqrt(1 - c1 * c1);
 }
 
 typedef struct MeanJob {
@@ -513,6 +527,7 @@ void ivf_est_make(Ivf *ix, int col) {
     e->mean = xmalloc(sizeof(float) * nl * dims + 1);
     e->mm = xcalloc(w, sizeof(float));
     e->apart = xcalloc(w, sizeof(float));
+    if (!ix->l2) e->way = xcalloc(NWAY * w, sizeof(float));
     e->stat = xcalloc(NSTAT * w, sizeof(float));
     make_means(ix, e, col);
     if (ivf_stop_asked()) {

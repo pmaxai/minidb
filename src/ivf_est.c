@@ -12,7 +12,11 @@
  * counted at the build with rows as queries (tail): real embeddings have
  * many more such rows than the normal distribution. It is counted apart
  * by how near the query is to the list: near ones see the shape
- * of the list. */
+ * of the list.
+ *
+ * For cosine the bounds count as well once there are k rows: a list whose
+ * rows all have a larger angle to the query than the k-th is left out for
+ * sure (ivf_est_beyond), of which the statistics only say that it is likely. */
 #include "ivf_est.h"
 
 #include <math.h>
@@ -90,6 +94,7 @@ void ivf_est_begin(IvfEstQuery *s, const IvfEst *e, const float *q, double q2, s
     s->mid = mem, s->isd = mem + w, s->key = mem + 2 * w, s->left = mem + 3 * w;
     s->near = (int *)(void *)(mem + 4 * w), s->read = (int *)(void *)(mem + 5 * w);
     float *qc = mem + 6 * w;
+    s->qc = qc;
     const float qq = (float)q2;
     const uint8_t *q8 = NULL;
     float step = 0;
@@ -175,7 +180,7 @@ int est_least_key(const IvfEstQuery *s) {
 }
 
 int ivf_est_next(IvfEstQuery *s) {
-    int c = s->tree ? est_tree_key(s) : ivf_argmin(s->key, s->nlist);
+    int c = s->tree ? est_tree_key(s) : est_least_key(s);
     if (s->key[c] == INFINITY) return -1;
     s->key[c] = INFINITY;
     s->left[c] = 0;
@@ -237,13 +242,42 @@ static float kin_left(const IvfEstQuery *s, int c, float D) {
     return s->e->kin[u > 0 ? (int)u : 0][z > 0 ? (int)z : 0];
 }
 
+void ivf_est_beyond(IvfEstQuery *s, const Ivf *ix, double qf, double D, Arena *a) {
+    const float *way = s->e->way, SLACK = 0.004f, BLUR = 0.01f; /* (products of 8 bits; a k-th distance by short codes, below 0 even) */
+    const int nl = est_padded(s->nlist);
+    if (!way || ix->flat || s->tree || D > 1.9) return;
+    D = (D > 0 ? D : 0) * 1.01 + BLUR;
+    if (!s->live) {
+        const size_t words = (size_t)(nl / LANES / 64 + 1);
+        s->live = arena_alloc_raw(a, sizeof *s->live * words);
+        memset(s->live, 0xff, sizeof *s->live * words);
+        for (int c = 0; c < s->nlist; c++) s->rows_all += s->rows[c];
+    }
+    /* farther than the angle of D from every row that is within the angle of
+     * the list's radius from its centroid, itself that of W_COS from the mean:
+     * the query's angle with the mean is above the sum of the three */
+    const double cd = 1 - D / 2, sd = sqrt(1 - cd * cd);
+    for (int c = est_block_from(s->live, 0, nl); c < nl; c = est_block_from(s->live, c + LANES, nl)) {
+        const vf r = load(ix->rad + c), cr = 1 - r * r / 2, sr = r * load(ix->half + c), cw = load(way + W_COS * nl + c), sw = load(way + W_SIN * nl + c);
+        const vf c2 = cr * cw - sr * sw, s2 = sr * cw + cr * sw, sum = c2 * (float)cd - s2 * (float)sd;
+        const vf u = (load(s->qc + c) + (float)qf + load(way + W_FROM * nl + c)) * load(way + W_INV * nl + c);
+        const vf none = (vf){0} + INFINITY, key = load(s->key + c);
+        const vi far = (u < sum - SLACK) & (c2 > (float)-cd), some = ~far & (key < none); /* (the sum is an angle below 180°) */
+        *(vf *)(void *)(s->key + c) = (vf)(((vi)none & far) | ((vi)key & ~far));
+        *(vf *)(void *)(s->left + c) = (vf)((vi)load(s->left + c) & ~far);
+        int n = 0;
+        for (int i = 0; i < LANES; i++) n -= some[i];
+        if (!n) s->live[c / LANES / 64] &= ~(1ull << (c / LANES % 64));
+    }
+}
+
 bool ivf_est_enough(IvfEstQuery *s, double D) {
     int next;
     if (s->tree) {
         next = est_tree_near(s);
         if (s->key[next] == INFINITY && !s->tree->closed) return true;
     } else {
-        next = ivf_argmin(s->key, s->nlist);
+        next = est_least_key(s);
         if (s->key[next] == INFINITY) return true;
     }
     double limit = limit_now(s, (float)D);
@@ -289,7 +323,7 @@ size_t ivf_est_rows(IvfEstQuery *s, double D) {
             }
         }
         if (mask) { /* the lists of the other blocks: beyond every table, where the lists of groups not opened stand */
-            const double others = s->e->grp->rows_all - all;
+            const double others = (s->tree ? s->e->grp->rows_all : s->rows_all) - all;
             hits[IVF_TAIL - 1] += others * s->e->tail[0][IVF_TAIL - 1];
             rows[IVF_TAIL - 1] += others;
             all += others;

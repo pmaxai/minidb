@@ -371,6 +371,7 @@ typedef struct Select {
     bool cached;           /* uncorrelated subquery: result kept below */
     Value *cache;          /* first-column values */
     size_t ncache;
+    struct ListedSet *listed; /* … as a list that column copies are tested with (coltree_make.c), or NULL */
     /* EXISTS correlated only through `inner = outer` (select.c
      * exists_by_set): 0 not tried, 1 answered by xset (the inner column's
      * values of the rows that pass the rest of WHERE; NULL: by the inner

@@ -23,6 +23,7 @@ struct IvfEst {
     float *mean;    /* nlist × dims */
     float *mm;      /* |mean|² */
     float *apart;   /* |mean − centroid|² */
+    float *way;     /* cosine: which way a list lies, by W_…, each padded (NULL: L2, or read from the file) */
     IvfBytes *mean8; /* the means in 8 bits (NULL: no such kernel) */
     float *stat;    /* per list numbers, by S_…, each padded */
     /* a sample of rows, for the query's spread */
@@ -47,6 +48,9 @@ struct IvfEst {
 /* Per list: the rows' mean squared length; 2·√E and its inverse; 1 / E;
  * the number of rows. */
 enum { S_OFF, S_SD, S_ISD, S_IE, S_ROWS, NSTAT };
+/* … the mean (as the index sees the rows, not relative to Ivf.from) · from, 1 / its length; cosine
+ * and sine of its angle with the centroid. */
+enum { W_FROM, W_INV, W_COS, W_SIN, NWAY };
 
 /* 16 floats at a time, with whatever registers the processor has. */
 typedef float vf __attribute__((vector_size(64), aligned(4), may_alias));
@@ -132,7 +136,7 @@ typedef struct EstTree {
     bool all;
 } EstTree;
 /* NULL: every block. */
-static inline const uint64_t *est_blocks(const IvfEstQuery *s) { return s->tree && !s->tree->all ? s->tree->mask : NULL; }
+static inline const uint64_t *est_blocks(const IvfEstQuery *s) { return !s->tree ? s->live : !s->tree->all ? s->tree->mask : NULL; }
 /* The first block at or after list c (a multiple of LANES) that the loops
  * go over; n (the lists, padded) or more: none. */
 static inline int est_block_from(const uint64_t *mask, int c, int n) {

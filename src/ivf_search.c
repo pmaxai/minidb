@@ -100,7 +100,8 @@ static void annulus(const Ivf *ix, const IvfOrder *o, double kth, uint32_t *from
     *from = *to = 0;
     if (o->lb > kth + 1e-6 + 1e-6 * kth || o->list < 0) return;
     const IvfList *L = &ix->lists[o->list];
-    const double kl2 = ivf_reach(ix->l2, kth, o->dhi), lo = o->dlo - kl2, hi = o->dhi + kl2;
+    double lo, hi;
+    ivf_annulus(ix->l2, ix->flat, kth, o->dlo, o->dhi, &lo, &hi);
     uint32_t a = 0, b = L->n;
     while (a < b) {
         const uint32_t mid = (a + b) / 2;
@@ -369,8 +370,7 @@ static int center_d2(const Ivf *ix, double qq, const float *restrict qc, const f
  * cosine = |x̂ − q̂|² / 2) and the bounds of its centroid's distance. */
 static IvfOrder list_order(const Ivf *ix, int c, double d2lo, double d2hi) {
     const double dlo = sqrt(d2lo > 0 ? d2lo : 0), dhi = sqrt(d2hi > 0 ? d2hi : 0);
-    double lb = dlo - ix->lists[c].radius * (1 + 1e-6) - 1e-4;
-    if (lb < 0) lb = 0;
+    const double lb = ivf_least(ix->flat, dlo, ix->lists[c].radius);
     return (IvfOrder){ix->l2 ? lb : lb * lb / 2, dlo, dhi, c};
 }
 
@@ -575,9 +575,10 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
              * for cosine): dlo ≤ reach + radius', with some room for rounding */
             const double reach = (ix->l2 ? lim : sqrt(2 * lim)) * (1 + 1e-9) + 1e-12;
             size_t rows = 0;
-            const float *restrict rad = ix->rad;
+            const float *restrict rad = ix->rad, *restrict half = ix->half;
+            const double halfway = ix->flat ? 1 : ivf_half(reach);
             for (int c = 0; c < ix->nlist; c++) {
-                const double w = reach + rad[c] * (1 + 1e-6) + 1e-4;
+                const double r = rad[c] * (1 + 1e-6) + 1e-4, w = ix->flat || r * r + reach * reach > 3.9 ? reach + r : reach * half[c] + r * halfway + 1e-5;
                 if (d2lo[c] <= w * w) ord[nord++] = list_order(ix, c, d2lo[c], d2hi[c]), rows += ix->lists[c].n;
             }
             /* (the annuli hold at most all the rows of these lists) */
@@ -645,8 +646,8 @@ walk:
          * query's can be closer than it */
         uint32_t m0 = 0, m1 = L->n;
         if (top.hn == k) {
-            double kl2 = ivf_reach(ix->l2, kth, cur.dhi);
-            double lo = cur.dlo - kl2, hi = cur.dhi + kl2;
+            double lo, hi;
+            ivf_annulus(ix->l2, ix->flat, kth, cur.dlo, cur.dhi, &lo, &hi);
             uint32_t a0 = 0, b0 = L->n;
             while (a0 < b0) {
                 uint32_t mid = (a0 + b0) / 2;

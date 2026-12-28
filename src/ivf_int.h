@@ -94,6 +94,8 @@ struct Ivf {
     IvfList *lists;
     float *rad;      /* lists[c].radius rounded up to a float, side by side: the
                         exact search's pass over all lists (set with radius: ivf_raise) */
+    float *half;     /* ivf_half of those (cosine) */
+    bool flat;       /* ivf_flat of the centroids */
     /* coarse groups of centroids, to place rows quickly: a row goes to the
      * nearest centroid of its PROBE nearest groups (any list is correct:
      * the radii cover whatever lands in a list) */
@@ -178,6 +180,33 @@ static inline double ivf_reach(bool l2, double kth, double dhi) {
     double d = l2 ? kth : sqrt(2 * (kth + 3e-8));
     return d * (1 + 2e-6) + 1e-6 * dhi + 1e-4;
 }
+/* Cosine: q, a centroid c and the rows x are of unit length, and the angle
+ * between q and x is at least the one between q and c less that between c
+ * and x, at most their sum. As distances, |q − c| = d and |c − x| = r (the
+ * chords 2 sin(angle / 2)): |q − x| is not below ivf_less(d, r) nor above
+ * ivf_more(d, r), which are nearer to one another than d − r and d + r. */
+static inline double ivf_half(double d) { return d < 2 ? sqrt(1 - d * d / 4) : 0; } /* cos(angle / 2) */
+static inline double ivf_less(double d, double r) { return d > r ? d * ivf_half(r) - r * ivf_half(d) : 0; }
+static inline double ivf_more(double d, double r) { return d * d + r * r < 4 ? d * ivf_half(r) + r * ivf_half(d) : 2; }
+/* Are not all centroids of unit length (cnorm: their squares), so that only
+ * the bounds of flat space hold? */
+static inline bool ivf_flat(bool l2, const float *cnorm, int n) {
+    for (int c = 0; c < n && !l2; c++) l2 = !(fabsf(cnorm[c] - 1) < 1e-5f);
+    return l2;
+}
+/* No row of a list with that radius is nearer than this to a query at least
+ * dlo away from its centroid (an L2 distance of the vectors as the index sees them). */
+static inline double ivf_least(bool flat, double dlo, double radius) {
+    const double r = radius * (1 + 1e-6) + 1e-4;
+    return !flat ? ivf_less(dlo, r) : dlo > r ? dlo - r : 0;
+}
+/* A row within kth of a query dlo to dhi away from its centroid is itself
+ * *from to *to away from that. */
+static inline void ivf_annulus(bool l2, bool flat, double kth, double dlo, double dhi, double *from, double *to) {
+    const double d = ivf_reach(l2, kth, dhi);
+    *from = flat ? dlo - d : ivf_less(dlo, d);
+    *to = flat ? dhi + d : ivf_more(dhi, d);
+}
 /* The error of |q|² + |c|² − 2 q·c computed from f32 products. */
 static inline double ivf_d2_error(double qq, double cc) { return 1e-6 * (qq + cc); }
 /* Groups: a level above the lists (ivf_groups.c). Group k has a centre and
@@ -222,6 +251,7 @@ static inline void ivf_raise(Ivf *ix, uint32_t c, double r) {
     ix->lists[c].radius = r;
     float f = (float)r;
     ix->rad[c] = (double)f < r ? nextafterf(f, INFINITY) : f;
+    ix->half[c] = (float)ivf_half(r) + 1e-6f;
     if (ix->groups) ivf_groups_raised(ix, c);
 }
 /* The estimate (method ivf_est, ivf_est.c): how many of the nearest rows
@@ -293,6 +323,9 @@ typedef struct IvfEstQuery {
     const float *rows;
     struct EstTree *tree; /* with groups (ivf_est_groups.c): the lists of the groups not opened yet
                              stand as "read" above; NULL: every list has its numbers */
+    const float *qc; /* the products with the means */
+    uint64_t *live;  /* without groups, after ivf_est_beyond: the blocks of lists that have one left (a bit each) */
+    double rows_all; /* … and the rows of all lists */
 } IvfEstQuery;
 /* q: the query relative to ix->from, qq = |q|². ix (may be NULL: no groups
  * above the lists) with the query qn as the index sees it, nn = |qn|². */
@@ -303,6 +336,10 @@ int ivf_est_next(IvfEstQuery *s);
 /* Whether the lists not read can be left out, when the k-th nearest row so
  * far is at the squared distance D. */
 bool ivf_est_enough(IvfEstQuery *s, double D);
+/* Counts as read the lists none of whose rows is within D, as the angles
+ * between the query (qf: its product with ix->from), a list's mean and its
+ * farthest row say, whatever the statistics expect. Cosine, without groups. */
+void ivf_est_beyond(IvfEstQuery *s, const Ivf *ix, double qf, double D, Arena *a);
 /* How many of the errors they state to allow the estimates from the first
  * short code and (*second) from both. */
 double ivf_est_errors(const IvfEstQuery *s, double *second);

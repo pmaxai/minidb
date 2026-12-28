@@ -562,6 +562,7 @@ static bool select_plain(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t 
     EmitRow em = {ctx, r->rcs, r->ncols, arena_alloc(ctx->arena, sizeof(Value) * (size_t)(r->ncols + 1)), sink};
     offset -= sc.skipped;
     if (offset > 0 && (!s->where || sc.exact)) offset -= scan_skip(&sc, offset);
+    if (limit < 0 && offset <= 0 && !er.on && r->ncols == 1 && scan_column(&sc, r->rcs[0].e, sink)) return true;
     while (limit != 0 && scan_next(&sc, &ok)) {
         if (s->where && !sc.exact) {
             bool yes;

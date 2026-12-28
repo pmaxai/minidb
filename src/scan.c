@@ -311,6 +311,27 @@ static bool memory_left(Scan *sc) {
     return false;
 }
 
+bool scan_column(const Scan *sc, const Expr *e, RowSink *sink) {
+    enum { FAR = 16, NEAR = 8 };
+    const Table *t = sc->sl->n == 1 ? sc->sl->src[0].t : NULL;
+    const Db *db = sc->ctx->db;
+    if (!sink->room || !t || e->kind != EX_COLUMN || e->depth || !sc->ix || !sc->exact || sc->reverse || sc->done || sc->failed || scan_cc_any(sc) || sc->cc_where || t->stream || t->gen || !db || db->plan) return false;
+    const size_t from = sc->next, n = sc->ix_n > from ? sc->ix_n - from : 0;
+    const uint32_t *pos = sc->ix + from;
+    Row *const *rows = t->rows.items;
+    for (size_t i = 0; i < n; i++) {
+        if (pos[i] >= t->rows.len) return false;
+    }
+    Value *v = sink->room(sink, n);
+    for (size_t i = 0; v && i < n; i++) {
+        if (i + FAR < n) __builtin_prefetch(&rows[pos[i + FAR]]);
+        if (i + NEAR < n) __builtin_prefetch(rows[pos[i + NEAR]]);
+        const Row *row = rows[pos[i]];
+        v[i] = e->col < 0 ? v_int(row->rowid) : row->vals[e->col];
+    }
+    return v != NULL;
+}
+
 bool scan_next(Scan *sc, bool *ok) {
     *ok = !sc->failed;
     if (sc->done || sc->failed) return false;

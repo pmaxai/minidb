@@ -243,6 +243,7 @@ static bool make_values(EvalCtx *ctx, const Table *t, Term *x) {
                 if (!n || value_compare(x->list[i], x->list[n - 1]) != 0) x->list[n++] = x->list[i];
             }
             x->nlist = n;
+            x->exact = true;
         }
     } else if (x->like) {
         ok = pattern_bounds(ctx, x);
@@ -490,7 +491,9 @@ bool ix_find(Scan *sc, Table *t, Terms *ts, const Pick *p, Found *f) {
                 if ((p->on_items >> i & 1) && !make_values(ctx, t, &ts->t[i])) return false;
             }
         }
-        return find_rowids(sc, t, ts, p, f);
+        if (!find_rowids(sc, t, ts, p, f)) return false;
+        if (p->in >= 0) ts->t[p->at[0]].exact = true;
+        return true;
     }
     static const uint32_t none = 0;
     *f = (Found){.pos = &none};

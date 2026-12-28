@@ -84,13 +84,29 @@ static int by_real(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
+/* The list of a subquery's values, which stay for the statement: made once,
+ * not for each run of the query around that asks for it. */
+typedef struct ListedSet {
+    const Value *of; /* Select.cache then */
+    int aff;
+    TreeList list;
+} ListedSet;
+
 static const TreeNode *list_term(Build *b, const Expr *w) {
     EvalCtx *ctx = b->ctx;
-    Arena *a = ctx->arena;
     if (!own_column(b, w->a) || w->coll || w->rown) return NULL;
+    Select *sub = w->sub && !w->sub->correlated ? w->sub : NULL;
+    const int aff = column_cmp_aff(b->t, w->a);
+    if (sub && sub->cached && sub->listed && sub->listed->of == sub->cache && sub->listed->aff == aff) {
+        const int slot = slot_of(b, w->a->col);
+        TreeNode *x = slot < 0 ? NULL : node_new(b, TN_LIST);
+        if (x) x->slot = slot, x->list = sub->listed->list;
+        return x;
+    }
+    Arena *a = sub ? eval_kept(ctx) : ctx->arena;
     Value *v;
     int n;
-    if (!narrow_in_list(ctx, w, column_cmp_aff(b->t, w->a), INT32_MAX / 2, &v, &n)) return NULL;
+    if (!narrow_in_list(ctx, w, aff, INT32_MAX / 2, &v, &n)) return NULL;
     const int slot = slot_of(b, w->a->col);
     TreeNode *x = slot < 0 ? NULL : node_new(b, TN_LIST);
     if (!x) return NULL;
@@ -146,6 +162,10 @@ static const TreeNode *list_term(Build *b, const Expr *w) {
         }
     }
     l->none = all == 0;
+    if (sub && sub->cached) {
+        sub->listed = arena_alloc(a, sizeof *sub->listed);
+        *sub->listed = (ListedSet){sub->cache, aff, *l};
+    }
     return x;
 }
 

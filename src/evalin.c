@@ -59,7 +59,9 @@ static bool eval_in_select(EvalCtx *ctx, const Expr *e, Value a, Value *out) {
         return true;
     }
     bool saw_null = false;
+    const bool whole = a.type == VT_INT && expr_affinity_of(e->a) != AFF_TEXT && expr_affinity_of(col) != AFF_TEXT; /* (as most ids are) */
     for (size_t i = 0; i < n; i++) {
+        if (whole && vals[i].type == VT_INT && vals[i].u.i != a.u.i) continue;
         Value r = compare_exprs(ctx, OP_EQ, e->a, a, col, vals[i], coll);
         if (r.type == VT_NULL) saw_null = true;
         else if (r.u.i) {

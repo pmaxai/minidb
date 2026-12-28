@@ -528,7 +528,8 @@ static bool vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int 
                                    : "the filter keeps under 5% of the rows: filtering first is faster";
     }
     /* 1: the rows WHERE keeps (main thread: the evaluator is not
-     * thread-safe) */
+     * thread-safe); an index may have found just these */
+    if (sc->exact && sc->ix) where = NULL;
     uint32_t *pos = arena_alloc_raw(ctx->arena, sizeof *pos * (n + 1));
     size_t m = 0;
     const Value *saved_row = ctx->row;

@@ -46,6 +46,14 @@ static bool list_row(RowSink *k, const Value *vals) {
     return ls->max == 0 || ls->vals.len < ls->max;
 }
 
+static Value *list_room(RowSink *k, size_t n) {
+    ListSink *ls = k->ud;
+    if (ls->want > 1 || ls->max) return NULL;
+    vec_reserve(&ls->vals, ls->vals.len + n);
+    ls->vals.len += n;
+    return ls->vals.items + ls->vals.len - n;
+}
+
 bool sub_local(const Expr *e) {
     if (!e) return true;
     if (e->kind == EX_COLUMN) return e->depth == 0;
@@ -435,7 +443,7 @@ static bool subquery_values(EvalCtx *ctx, const Expr *e, size_t max, const Value
     /* row values: a row subquery's or `(a, b) IN (SELECT …)`'s columns, rows one after another */
     const int want = e->kind == EX_EXISTS ? 0 : e->rown;
     ListSink ls = {.max = max, .one_col = e->kind != EX_EXISTS && want == 0, .want = want, .setrow = e->setrow, .off = e->off};
-    RowSink sink = {.begin = list_begin, .row = list_row, .ud = &ls, .err = ctx->err, .one = e->kind == EX_SUBQUERY, .few = max == 1 && !(sub->ran && sub->correlated), .ends = max == 1};
+    RowSink sink = {.begin = list_begin, .row = list_row, .room = list_room, .ud = &ls, .err = ctx->err, .one = e->kind == EX_SUBQUERY, .few = max == 1 && !(sub->ran && sub->correlated), .ends = max == 1};
     const bool timed = (e->kind == EX_EXISTS && !sub->xstate) || (e->kind == EX_SUBQUERY && sub_groups_wait(sub)) || sub_ranges_wait(sub);
     const int64_t start = timed ? pipeline_now() : 0;
     const uint64_t colds = ((Db *)ctx->db)->cold_uses;

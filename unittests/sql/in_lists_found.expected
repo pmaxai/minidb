@@ -1,0 +1,30 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6000}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 10}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[21, 63801]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[21, 63801]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[20, 57100]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[0, null]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[450, 1347750]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[120, 361140]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[60, 177540]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[2, 10]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[0, null]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[0, null]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[11, 35151]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[5435, 16305535]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[7, 22014]]}
+{"ok": true, "columns": ["count(*)", "sum(a)"], "rows": [[2084, 218616]]}
+{"ok": true, "columns": ["count(*)", "sum(a)"], "rows": [[54, 13346]]}
+{"ok": true, "columns": ["id"], "rows": [[5363], [5220], [4863], [4720]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [601], [1201], [1801], [2401]]}
+{"ok": true, "columns": ["k", "(SELECT count(*) FROM t WHERE t.id IN (SELECT id FROM t WHERE a BETWEEN 10 AND 300) AND t.r < u.k * 4)"], "rows": [[1, 630], [1, 630], [1, 630], [1, 630], [1, 630], [2, 1268], [2, 1268], [3, 1905], [4, 2540], [4, 2540]]}
+{"ok": true, "columns": ["k", "(SELECT count(*) FROM t WHERE t.a IN (SELECT a FROM t WHERE b >= 'k2') AND t.id % 7 = u.k)"], "rows": [[1, 780], [1, 780], [1, 780], [1, 780], [1, 780], [2, 779], [2, 779], [3, 779], [4, 779], [4, 779]]}
+{"ok": true, "columns": ["k", "(SELECT count(*) FROM t WHERE t.a NOT IN (SELECT a FROM t WHERE b >= 'k2' AND a IS NOT NULL) AND t.id % 7 = u.k)"], "rows": [[1, 0], [1, 0], [1, 0], [1, 0], [1, 0], [2, 0], [2, 0], [3, 0], [4, 0], [4, 0]]}
+{"ok": true, "columns": ["k", "(SELECT count(*) FROM t WHERE t.a NOT IN (SELECT a FROM t WHERE b >= 'k2') AND t.id % 7 = u.k)"], "rows": [[1, 0], [1, 0], [1, 0], [1, 0], [1, 0], [2, 0], [2, 0], [3, 0], [4, 0], [4, 0]]}

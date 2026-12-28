@@ -225,10 +225,13 @@ bool ivf_est_walk(const Ivf *ix, int col, const float *q, const float *qn, doubl
     const bool few = few_pass(mode, tests), tables = ivf_by_tables(ix) && !few;
     size_t ask_at = 8; /* lists */
     if (tests && mode->share < 0.02 && scan_better(ix, &e, mode, true, INFINITY)) return false; /* so few rows that the k nearest may be all over the lists */
+    const double qf = ivf_dotf(qn, ix->from, ix->dims);
+    double least = INFINITY;
     size_t look = 1; /* lists to read before the next look at whether that is enough */
     for (;;) {
         if (top->hn == top->k && st->lists_scanned >= look) {
             double D = ix->l2 ? top->h[0] * top->h[0] : 2 * top->h[0];
+            if (D < least) ivf_est_beyond(&e, ix, qf, (least = D), a);
             if (ivf_est_enough(&e, D)) return true;
             if (st->lists_scanned >= ask_at) {
                 ask_at = mode->share < FEW_SHARE ? st->lists_scanned * 2 : SIZE_MAX; /* (they may be far from the query) */
@@ -402,10 +405,13 @@ static bool rank_walk(const Ivf *ix, int col, const float *q, const float *qn, d
     const bool few = few_pass(mode, tests), tables = ivf_by_tables(ix) && !few;
     size_t ask_at = 8;
     if (tests && mode->share < 0.02 && scan_better(ix, &e, mode, true, INFINITY)) return false;
+    const double qf = ivf_dotf(qn, ix->from, ix->dims);
+    double least = INFINITY;
     size_t look = 1;
     for (;;) {
         if (nkth == k && st->lists_scanned >= look) {
             double D = 2.0 * kth[0];
+            if (D < least) ivf_est_beyond(&e, ix, qf, (least = D), a);
             if (ivf_est_enough(&e, D)) break;
             if (st->lists_scanned >= ask_at) {
                 ask_at = mode->share < FEW_SHARE ? st->lists_scanned * 2 : SIZE_MAX; /* (they may be far from the query) */

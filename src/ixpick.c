@@ -192,6 +192,35 @@ static bool ts_or(const Terms *ts, const Pick *p) {
     return false;
 }
 
+/* About how many rows of t a long list of whole numbers finds, w: col IN
+ * (SELECT …), by some of its values; 0: not known. */
+static size_t rows_about(const Scan *sc, Table *t, const Expr *w, int col) {
+    enum { LONG = 512, TRIED = 16 };
+    const Value *v;
+    const size_t n = narrow_set(sc->ctx, w, &v);
+    size_t found = 0;
+    if (n < LONG) return 0;
+    for (size_t i = 0; i < TRIED; i++) {
+        const Value one = v[i * n / TRIED];
+        const uint32_t *pos;
+        size_t m = 0, from, to;
+        if (one.type != VT_INT) return 0;
+        if (col == ROWID ? !colidx_rowid_span(t, &one, false, &one, false, &from, &to) : !colidx_equal(t, col, one, sc->ctx->arena, &pos, &m)) return 0;
+        found += col == ROWID ? to - from : m;
+    }
+    return n * found / TRIED;
+}
+
+/* The nearest rows are looked for among those of a list: is it so long that
+ * the vectors' own lists find them sooner (scan_vec_wide)? Known without
+ * looking all its values up. */
+static bool too_long(Scan *sc, Table *t, const Expr *where, const Terms *ts, const Pick *p) {
+    const Term *x = &ts->t[p->at[p->in]];
+    if (!sc->topk_e || p->in != 0 || p->n != 1 || p->ix.xp) return false;
+    const size_t m = rows_about(sc, t, x->in, p->ix.k ? x->col : ROWID);
+    return m && scan_vec_wide(sc, where, NULL, 0, m, true);
+}
+
 bool scan_pick(Scan *sc, Table *t, const Expr *where) {
     if (!where) return false;
     Db *db = sc->ctx->db;
@@ -225,7 +254,11 @@ bool scan_pick(Scan *sc, Table *t, const Expr *where) {
         if (best >= 0 && (t->origin || f.n <= (wide ? 64 : 16))) break; /* (a stand-in's few rows say nothing about the table: cold.h) */
         if (best >= 0 && f.n <= 4096 && asks_subquery(&ts, &p[at])) continue; /* (which may cost more than all these rows) */
         if (sc->in_order && p[at].ix.k) colidx_make(t, p[at].ix.k);
-        if (best < 0 && asks_subquery(&ts, &p[at]) && scan_vec_first(sc, where, narrow_set_size(sc->ctx, ts.t[p[at].at[p[at].in]].in))) return true;
+        if (best < 0 && asks_subquery(&ts, &p[at])) {
+            const Value *v;
+            if (scan_vec_first(sc, where, narrow_set(sc->ctx, ts.t[p[at].at[p[at].in]].in, &v))) return true;
+            if (too_long(sc, t, where, &ts, &p[at])) return false;
+        }
         if (!ix_find(sc, t, &ts, &p[at], &g)) continue;
         if (p[at].whole && g.n > t->rows.len / 8 && t->rows.len >= LARGE_TABLE_ROWS) continue; /* (rows all over memory: a scan is as fast) */
         const bool ids = best >= 0 && !p[best].ix.k && !p[best].ix.xp; /* (rows one after the other) */

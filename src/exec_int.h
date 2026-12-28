@@ -731,6 +731,10 @@ typedef struct Scan {
 } Scan;
 
 void scan_init(Scan *sc, const SourceList *sl, const FromItem *items, EvalCtx *ctx);
+/* Instead of all of scan_next: the column e of the rows a scan has listed by
+ * their positions, x IN (SELECT id FROM t WHERE k = 5), copied to the sink in
+ * one loop. False: not so. */
+bool scan_column(const Scan *sc, const Expr *e, struct RowSink *sink);
 /* Returns false at the end, or on error with *ok = false. */
 bool scan_next(Scan *sc, bool *ok);
 /* One table and WHERE … rowid (or INTEGER PRIMARY KEY) = integer constant
@@ -1208,6 +1212,8 @@ void distinct_key(StrBuf *sb, const Value *vals, int n);
 struct RowSink {
     bool (*begin)(RowSink *k, int ncols, const char *const *names);
     bool (*row)(RowSink *k, const Value *vals);
+    /* one column: room for the next n rows' values, which the caller fills (NULL: only row() takes them) */
+    Value *(*room)(RowSink *k, size_t n);
     void *ud;
     DbError *err;
     bool one;   /* a scalar subquery: its first row is all that is read */
