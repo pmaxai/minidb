@@ -1,7 +1,7 @@
 -- Conditions with fixed parts: rows without ORDER BY come as SQLite's plan has
 -- them, which takes less apart than wherefix.c does.
 CREATE TABLE t(id INTEGER PRIMARY KEY, a INT, d INT, n INT NOT NULL);
-INSERT INTO t WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<40) SELECT i, (i*17)%23, (i*7)%5, i%3 FROM c;
+INSERT INTO t WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<40) SELECT i, (i*17)%7, (i*7)%5, i%3 FROM c;
 CREATE TABLE u(id INTEGER PRIMARY KEY, a INT, n INT NOT NULL);
 INSERT INTO u SELECT id, id % 6, 1 FROM t WHERE id < 12;
 CREATE INDEX ia ON t(a);
@@ -23,3 +23,27 @@ SELECT t.id, u.id FROM t JOIN u ON u.a = t.a WHERE 0 OR u.a = 1;
 SELECT t.id, u.id FROM t JOIN u ON u.a = t.a WHERE u.a = 1;
 SELECT t.id, u.id FROM t JOIN u ON u.a = t.a WHERE NOT 0;
 SELECT t.id, u.id FROM t JOIN u ON u.a = t.a WHERE 5 IS NULL OR u.a = 1;
+SELECT id, d FROM t WHERE (0 OR a=5) AND d>=0 ORDER BY a DESC, id;
+SELECT id, d FROM t WHERE (0 OR a=5) AND d>=0 ORDER BY a, id DESC;
+SELECT id, d FROM t WHERE (0 OR a=5) AND d>=0 ORDER BY a DESC, d;
+SELECT id, d FROM t WHERE (0 OR a=5) AND d>=0 ORDER BY a DESC, d, id LIMIT 1;
+SELECT id, d FROM t WHERE (0 OR a=5) AND d>=0 ORDER BY id;
+SELECT id, d FROM t WHERE (0 OR a=5) AND d>=0 ORDER BY a DESC;
+SELECT id, d FROM t WHERE (NOT (a<>5)) AND d>=0 ORDER BY a DESC, id;
+SELECT id, d FROM t WHERE (NOT (a<>5)) AND d>=0 ORDER BY a, id DESC;
+SELECT id, d FROM t WHERE (NOT (a<>5)) AND d>=0 ORDER BY a DESC, d;
+SELECT id, d FROM t WHERE (NOT (a<>5)) AND d>=0 ORDER BY a DESC, d, id LIMIT 1;
+SELECT id, d FROM t WHERE (NOT (a<>5)) AND d>=0 ORDER BY id;
+SELECT id, d FROM t WHERE (NOT (a<>5)) AND d>=0 ORDER BY a DESC;
+SELECT id, d FROM t WHERE (a=5) AND d>=0 ORDER BY a DESC, id;
+SELECT id, d FROM t WHERE (a=5) AND d>=0 ORDER BY a, id DESC;
+SELECT id, d FROM t WHERE (a=5) AND d>=0 ORDER BY a DESC, d;
+SELECT id, d FROM t WHERE (a=5) AND d>=0 ORDER BY a DESC, d, id LIMIT 1;
+SELECT id, d FROM t WHERE (a=5) AND d>=0 ORDER BY id;
+SELECT id, d FROM t WHERE (a=5) AND d>=0 ORDER BY a DESC;
+SELECT id, d FROM t WHERE (5 IS NULL OR a=5) AND d>=0 ORDER BY a DESC, id;
+SELECT id, d FROM t WHERE (5 IS NULL OR a=5) AND d>=0 ORDER BY a, id DESC;
+SELECT id, d FROM t WHERE (5 IS NULL OR a=5) AND d>=0 ORDER BY a DESC, d;
+SELECT id, d FROM t WHERE (5 IS NULL OR a=5) AND d>=0 ORDER BY a DESC, d, id LIMIT 1;
+SELECT id, d FROM t WHERE (5 IS NULL OR a=5) AND d>=0 ORDER BY id;
+SELECT id, d FROM t WHERE (5 IS NULL OR a=5) AND d>=0 ORDER BY a DESC;

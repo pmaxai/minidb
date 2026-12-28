@@ -75,6 +75,7 @@ bool presorted_scan(const Select *s, const SourceList *sl, const ResultCol *rcs,
     }
     if (n == 0) return true; /* every term fixed: any order is sorted */
     if (ndesc && ndesc != n) return false;
+    if (!ndesc && sc->reverse) return false; /* (SQLite goes through them backwards: ORDER BY b DESC, id, where b is fixed) */
     sc->one_value = false;
     /* (a DESC walk needs the index now: its tie order is SQLite's) */
     if (!(plain && (sc->narrowed || !sc->only_used) && scan_sorted_by(sc, cols, n))) {
@@ -219,7 +220,7 @@ int sorted_prefix(const Select *s, const SourceList *sl, const ResultCol *rcs, c
         return 1;
     }
     Table *t = sl->src[0].t;
-    if (t->stream || t->gen) return 0;
+    if (t->stream || t->gen || (sc->reverse && !desc)) return 0;
     for (; m < s->norder; m++) {
         const Expr *e = ref[m] >= 0 ? rcs[ref[m]].e : s->order[m].e;
         if (!e || e->kind != EX_COLUMN || e->depth != 0 || e->coll || s->order[m].desc != desc || s->order[m].nulls) break;
