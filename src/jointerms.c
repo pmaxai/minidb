@@ -1,4 +1,5 @@
 /* What WHERE and ON can find rows by, for the planner of loops (joincost.c). */
+#include "functions.h"
 #include "joincost_int.h"
 
 /* Has e, a column, a constant's value by another condition? (side: it is one
@@ -137,6 +138,47 @@ static bool never_null(const Plan *p, const Expr *w) {
     return c == t->ncols || (c >= 0 && t->cols[c].not_null);
 }
 
+/* The same for every row, as SQLite finds before it plans? */
+static bool says_nothing(const Plan *p, const Expr *w) {
+    if (w->konst || never_null(p, w)) return true;
+    if ((w->kind != EX_BINARY && w->kind != EX_UNARY && (w->kind != EX_FUNC || !w->fdef || w->fdef->nondet || w->win || !w->nargs)) || w->sub || w->agg) return false;
+    for (int i = 0; i < w->nargs; i++) {
+        if (!says_nothing(p, w->args[i])) return false;
+    }
+    return (!w->a || says_nothing(p, w->a)) && (!w->b || says_nothing(p, w->b));
+}
+
+static bool is_whole(const Expr *e, bool zero) { return e->kind == EX_LITERAL && e->lit.type == VT_INT && (e->lit.u.i == 0) == zero; }
+
+static bool is_func(const Expr *w, const char *name) { return w->kind == EX_FUNC && w->fdef && w->nargs && !w->win && strcmp(w->fdef->name, name) == 0; }
+
+/* The parser of SQLite 3.55 (not yet that of 3.45) leaves x of 0 OR x, and of
+ * 5 IS NULL OR x; unlikely(x) finds what x does (likely(x) would be too much). */
+const Expr *jc_parsed(Arena *a, const Expr *w) {
+    if (!w) return w;
+    if (is_func(w, "unlikely") || is_func(w, "likelihood")) return jc_parsed(a, w->args[0]);
+    if (w->kind != EX_BINARY) return w;
+    if (jc_is_null(w)) {
+        const Expr *of = w->a;
+        while (of->kind == EX_UNARY && (of->op == OP_NEG || of->op == OP_POS)) of = of->a;
+        if (of->kind != EX_LITERAL || of->lit.type == VT_NULL) return w;
+        Expr *x = arena_alloc(a, sizeof *x);
+        *x = (Expr){.kind = EX_LITERAL, .off = w->off, .end = w->end, .konst = true, .lit = v_int(w->op == OP_ISNOT)};
+        return x;
+    }
+    if (w->op != OP_AND && w->op != OP_OR) return w;
+    const bool or = w->op == OP_OR;
+    const Expr *l = jc_parsed(a, w->a), *r = jc_parsed(a, w->b);
+    if (is_whole(l, or) || is_whole(r, !or)) return r;
+    if (is_whole(r, or) || is_whole(l, !or)) return l;
+    if (l == w->a && r == w->b) return w;
+    Expr *x = arena_alloc(a, sizeof *x);
+    *x = *w;
+    x->a = (Expr *)l;
+    x->b = (Expr *)r;
+    return x;
+}
+
 static bool other_affinity(const Expr *col, const Expr *value) {
     const int aff = access_expr_aff(value);
     return aff >= 0 && aff != access_expr_aff(col);
@@ -216,7 +258,7 @@ void jc_add_terms(Plan *p, const Expr *w, int outer, bool derived) {
         jc_add_terms(p, w->b, outer, derived);
         return;
     }
-    if (p->nt == TERMS || w->konst || w->factored || never_null(p, w)) return; /* (SQLite does not see what the sides of an OR have in common) */
+    if (p->nt == TERMS || w->factored || says_nothing(p, w)) return; /* (SQLite does not see what the sides of an OR have in common) */
     Term *t = &p->t[p->nt++];
     *t = (Term){.w = w, .outer = outer, .derived = derived, .lowers = p->own ? 1 : lowers(w)};
     t->reads = reads(p, t, w) | (outer ? 1u << outer : 0);

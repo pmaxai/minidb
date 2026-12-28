@@ -281,7 +281,9 @@ bool ready_bind(Select *s, EvalCtx *ctx, ReadySelect *r) {
     EvalCtx in = *ctx;
     in.sel = s;
     in.scope = sl;
+    const Expr *was = s->where;
     if (!where_fix(&in, &s->where)) return false;
+    if (s->where != was) s->where_was = was, s->where_now = s->where;
     bool flat = false; /* (columns of a folded subquery show what they cost now) */
     for (int k = 0; k < sl->n; k++) flat = flat || sl->src[k].flat;
     if (flat && !again) s->where = costly_last(a, s->where);

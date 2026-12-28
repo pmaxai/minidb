@@ -326,6 +326,7 @@ static bool drop_last(const JoinTopk *j, Scan *o) {
     ctx->row = row;
     ctx->rowid = rowid;
     if (!ok) return false;
+    if (!o->ix_n || v[worst].type == VT_NULL) return true; /* (none without a distance is left out, nor one before these) */
     uint32_t *ix = arena_alloc_raw(ctx->arena, sizeof *ix * (o->ix_n + 1));
     for (size_t i = 0; i < o->ix_n; i++) {
         if (compare_keys(&by, &v[i], &v[worst]) < 0) ix[n++] = o->ix[i];

@@ -32,9 +32,13 @@ def query(r, tops):
     where = " WHERE " + some if some else ""
     n = r.choice([1, 3, 10, 40])
     k = r.random()
-    if k < 0.35:
+    if k < 0.3:
         more = r.choice(["", "", ", c.id", ", count(*)" if r.random() < 0.3 else ""])
         return "SELECT %s, round(min(%s), 5) AS best%s FROM %s%s GROUP BY %s ORDER BY min(%s), %s LIMIT %d" % (key, d, more, item, where, key, d, key, n)
+    if k < 0.4:  # a score with many ties: the round must not end among them
+        e = r.choice(["round(%s, 1)", "1 - round(%s, 1)", "round(%s, 2) * 2", "round(1 - %s, 1)"]) % d
+        best, order = ("max", " DESC" + r.choice(["", " NULLS FIRST"])) if "1 - " in e else ("min", r.choice(["", " NULLS LAST"]))
+        return "SELECT %s, %s(%s) AS k FROM %s%s GROUP BY %s ORDER BY k%s, %s LIMIT %d" % (key, best, e, item, where, key, order, key, n)
     if k < 0.45:
         return "SELECT %s, round(max(1 - %s), 5) AS s FROM %s%s GROUP BY %s ORDER BY max(1 - %s) DESC, %s LIMIT %d" % (key, d, item, where, key, d, key, n)
     if k < 0.6:

@@ -61,6 +61,7 @@ done << 'LIST'
 ./minidb probe_vec_ranges.py --rounds 20
 ./minidb probe_vec_values.py --rounds 8
 ./minidb probe_vec_groups.py --rounds 5
+./minidb probe_errors.py --rounds 6
 ./minidb probe_tie_rows.py --rounds 40
 ./minidb probe_vec_ranges.py --rounds 3 --rows 30000 --seed 700
 ./minidb probe_join_keys.py --rounds 60
@@ -72,6 +73,7 @@ done << 'LIST'
 ./minidb probe_nested.py --rounds 12 --rows 40
 ./minidb-check probe_nested.py --rounds 4 --rows 40
 ./minidb probe_where_fix.py --rounds 20
+./minidb probe_where_fix.py --rounds 10 --order
 ./minidb-check probe_where_fix.py --rounds 3
 ./minidb probe_union_all.py --rounds 25
 ./minidb-check probe_union_all.py --rounds 3
@@ -86,6 +88,7 @@ done << 'LIST'
 ./minidb-check probe_vec_ranges.py --rounds 3 --seed 50
 ./minidb-check probe_vec_values.py --rounds 2 --seed 50
 ./minidb-check probe_vec_groups.py --rounds 2 --seed 60
+./minidb-check probe_errors.py --rounds 3 --rows 300 --seed 60
 ./minidb-check probe_tie_rows.py --rounds 6 --seed 50
 ./minidb-check probe_join_keys.py --rounds 25 --seed 5000
 ./minidb probe_fold_subs.py --rounds 40

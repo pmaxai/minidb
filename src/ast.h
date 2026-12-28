@@ -312,6 +312,7 @@ typedef struct Select {
     FromItem *from;        /* FROM list (joins in order), nfrom == 0: none */
     int nfrom;
     Expr *where;
+    const Expr *where_was, *where_now; /* … before wherefix.c changed it to where_now (NULL: it did not): SQLite reads small tables by that */
     Expr **group;
     int ngroup;
     Expr *having;

@@ -336,8 +336,8 @@ static void plan_init(Plan *p, const Scan *sc, const Expr *where) {
         jc_find_fixed(p, where);
         for (int j = 1; j < p->n; j++) jc_find_fixed(p, sc->fills[j] ? NULL : sc->items[j].on);
     }
-    jc_add_terms(p, where, 0, false);
-    for (int j = 1; j < p->n; j++) jc_add_terms(p, sc->items[j].on, sc->fills[j] ? j : 0, false);
+    jc_add_terms(p, jc_parsed(sc->ctx->arena, where), 0, false); /* (0 OR a = 1 fixes no column, yet) */
+    for (int j = 1; j < p->n; j++) jc_add_terms(p, jc_parsed(sc->ctx->arena, sc->items[j].on), sc->fills[j] ? j : 0, false);
     jc_add_terms(p, sc->derived, 0, true);
     jc_more_terms(p);
     find_wanted(p);
@@ -401,6 +401,17 @@ static bool but_nulls(const Plan *p, const Loop *l) {
     return l->ranges;
 }
 
+/* WHERE as SQLite plans with it, whose order of rows small tables keep: NOT
+ * (a >= 0) finds nothing in an index there. */
+static const Expr *as_written(const Scan *sc, const Expr *where) {
+    const Select *q = sc->ctx->sel;
+    if (!q || !q->where_was || q->where_now != where || q->from != sc->items) return where;
+    for (int k = 0; k < sc->sl->n; k++) {
+        if (sc->sl->src[k].t->rows.len >= LARGE_TABLE_ROWS) return where;
+    }
+    return q->where_was;
+}
+
 static void plan_order(Scan *sc, const Expr *where) {
     const SourceList *sl = sc->sl;
     const int n = sl->n;
@@ -422,7 +433,7 @@ static void plan_order(Scan *sc, const Expr *where) {
     if (n < 2 || n > PLANNED || sc->rj) return;
     Arena *a = sc->ctx->arena;
     Plan plan, *p = &plan; /* (not in the arena: a subquery is planned in each run) */
-    plan_init(p, sc, where);
+    plan_init(p, sc, as_written(sc, where));
     if (!access_reorders(sc)) {
         for (int i = 0; i < p->nl; i++) p->l[i].need |= (1u << p->l[i].src) - 1;
     }
@@ -497,10 +508,11 @@ static bool has_or(const Expr *w) {
 
 RowOrder access_row_order(Scan *sc, const Expr *where) {
     static bool none[1];
+    const Expr *w = as_written(sc, where);
     RowOrder o = {ROWS_AS_THEY_ARE, NULL, false, false, false, NULL, NULL};
     const Table *t = sc->sl->src[0].t;
     Select *q = sc->ctx->sel;
-    if (!t->indexes.len && !t->keys.len && !t->xindexes.len && !(q && q->ngroup) && !has_or(where)) return o;
+    if (!t->indexes.len && !t->keys.len && !t->xindexes.len && !(q && q->ngroup) && !has_or(w)) return o;
     if (q && q->plan && q->plan->where == where && q->from == sc->items) return q->plan->one;
     if (!bind_subqueries(sc)) return o;
     const bool keep = q && (q->correlated || q->part_again) && q->from == sc->items;
@@ -508,7 +520,7 @@ RowOrder access_row_order(Scan *sc, const Expr *where) {
     sc->fills = none;
     Plan p;
     Path best = {0};
-    plan_init(&p, sc, where);
+    plan_init(&p, sc, w);
     if (plan_best(&p, &best)) {
         const Loop *l = &p.l[best.loop[0]];
         o.how = l->order == BY_INDEX ? ROWS_BY_INDEX : l->order == BY_ROWID ? ROWS_BY_ROWID : l->order == BY_SIDES ? ROWS_BY_SIDES : ROWS_AS_THEY_ARE;

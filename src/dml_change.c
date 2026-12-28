@@ -251,6 +251,7 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     if (exprs) u->where = costly_last(&db->stmt_arena, u->where);
     EvalCtx whole;
     eval_ctx_for(&whole, db, &sl, err);
+    const Expr *written = u->where;
     if (exprs && (!bind_expr(u->where, &sl, err) || !agg_check_where(NULL, u->where, err) || !where_fix(&whole, &u->where))) return false;
     /* UPDATE … FROM: the new values of the rows the join reaches, first */
     HashMap from_vals;
@@ -306,7 +307,7 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         for (int i = 0; i < u->n && t->rows.len < LARGE_TABLE_ROWS && !in_order; i++) in_order = expr_has_subquery(u->exprs[i]);
         in_order = in_order || (t->rows.len < LARGE_TABLE_ROWS && sets_unique(db, t, target, u->n));
         if (!match_rows(&ctx, &sl, u->where, in_order, sel, &n, &order, &key, &nkey, &by_expr) || !check_unrun(&ctx, u->where)) return false;
-        if (in_order && !by_expr) change_order(&ctx, &sl, u->where, order, n, &key, &nkey);
+        if (in_order && !by_expr) change_order(&ctx, &sl, exprs ? written : u->where, order, n, &key, &nkey);
     }
     /* SQLite updates in its scan's order in one pass, but collects the
      * rowids first (and then goes in rowid order) when the scan's index

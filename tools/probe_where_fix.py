@@ -5,7 +5,7 @@ subqueries that read no row of the query, WHERE 1 = 0, LIMIT 0), in queries,
 joins, subqueries, views, WITH tables, UPDATE and DELETE: answers and errors
 as SQLite's (src/wherefix.c, src/norows.c).
 
-    python3 tools/probe_where_fix.py [--bin ./minidb] [--seed 1] [--rounds 20]
+    python3 tools/probe_where_fix.py [--bin ./minidb] [--seed 1] [--rounds 20] [--order]
 """
 import argparse
 import random
@@ -77,6 +77,14 @@ FROMS = ["(SELECT a, count(*) AS b, max(c) AS c, min(d) AS d, max(e) AS e, min(i
          "(SELECT * FROM t WHERE a < 4 UNION ALL SELECT * FROM u)", "(SELECT *, row_number() OVER (ORDER BY id) AS rn FROM t)", "(SELECT * FROM t ORDER BY b, id LIMIT 20)", "w"]
 
 
+def unordered(r):
+    """… whose rows come as SQLite goes through a small table"""
+    lim = r.choice(["", "", " LIMIT 5"])
+    if r.random() < 0.7: return "SELECT %s FROM t WHERE %s%s" % (r.choice(["id", "id", "a", "id, b", "*"]), where(r), lim)
+    if r.random() < 0.5: return "SELECT a, count(*) FROM t WHERE %s GROUP BY a%s" % (where(r), lim)
+    return "SELECT t.id, u.id FROM t JOIN u ON u.a = t.a WHERE %s%s" % (where(r, r.choice(["t.", "u."])), lim)
+
+
 def statement(r):
     k = r.random()
     lim = r.choice(["", "", "", " LIMIT 5", " LIMIT 0"])
@@ -105,6 +113,7 @@ def main():
     ap.add_argument("--rounds", type=int, default=20)
     ap.add_argument("--queries", type=int, default=150)
     ap.add_argument("--show", type=int, default=4)
+    ap.add_argument("--order", action="store_true", help="statements without ORDER BY: the rows as SQLite has them")
     a = ap.parse_args()
     bad = 0
     for i in range(a.rounds):
@@ -116,7 +125,7 @@ def main():
         stmts.append("CREATE VIEW vv AS SELECT a, max(b) AS b, c, d, e, id FROM t GROUP BY id")
         if r.random() < 0.6: stmts.append("CREATE INDEX ix ON t (%s)" % r.choice(["a", "b", "e", "a, b", "d"]))
         for _ in range(a.queries):
-            s = statement(r)
+            s = (unordered if a.order else statement)(r)
             stmts.append(s)
             if s.startswith(("UPDATE", "DELETE")): stmts += ["SELECT changes()", "SELECT * FROM t ORDER BY id"]
         print("round %d: " % i, end="", flush=True)
