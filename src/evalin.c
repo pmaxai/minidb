@@ -115,6 +115,12 @@ static bool row_value(EvalCtx *ctx, const RowSide *s, int i, const Expr **x, Val
     return true;
 }
 
+/* The collation of a pair: columns that a row subquery gives have none (nor
+ * an explicit one), as in SQLite 3.55 (3.45: only for = in WHERE). */
+static int pair_collation(const RowSide *l, const Expr *lx, const RowSide *r, const Expr *rx) {
+    return compare_collation(l->e->kind == EX_ROW ? lx : &no_affinity_expr, !r || r->e->kind == EX_ROW ? rx : &no_affinity_expr);
+}
+
 /* x IN (VALUES …) or a compound: the values of earlier rows or cores need
  * not have the affinities of the last one's expressions, which SQLite gives
  * them (and x) in its ephemeral table; converted once as they are made. */
@@ -150,7 +156,7 @@ bool row_compare(EvalCtx *ctx, OpKind op, const Expr *l, const Expr *r, int n, c
         const Expr *lx, *rx;
         Value a, b;
         if (!row_value(ctx, &ls, i, &lx, &a) || !row_value(ctx, &rs, i, &rx, &b)) return false;
-        const int coll = compare_collation(lx, rx);
+        const int coll = pair_collation(&ls, lx, &rs, rx);
         if (rs.affrow) { /* VALUES rows: both sides take the IN's affinity (SQLite's ephemeral table) */
             int aff = in_affinity(expr_affinity_of(lx), expr_affinity_of(rx));
             if (aff != NO_AFFINITY) {
@@ -299,7 +305,7 @@ static bool eval_in_row(EvalCtx *ctx, const Expr *e, Value *out) {
     RowSet s = {lx, arena_alloc_raw(ctx->arena, sizeof(Expr *) * (size_t)k), arena_alloc_raw(ctx->arena, sizeof(int) * (size_t)k), vals, n, k};
     for (int i = 0; i < k; i++) {
         s.rx[i] = q->res && i < q->nres ? q->res[i] : &no_affinity_expr; /* (VALUES: none) */
-        s.coll[i] = compare_collation(lx[i], s.rx[i]);
+        s.coll[i] = pair_collation(&ls, lx[i], NULL, s.rx[i]);
     }
     int is = -1;
     Arena *keep;

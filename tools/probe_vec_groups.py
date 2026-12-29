@@ -79,6 +79,10 @@ def query(r, tops):
             way = r.choice(["", "", " NULLS LAST"]) if up else " DESC"
             sub = "(SELECT %s FROM chunks c WHERE c.doc = d.id%s ORDER BY 1%s LIMIT 1)" % (
                 d if up else "1 - " + d, r.choice(["", " AND c.v IS NOT NULL", " AND c.v IS NOT NULL", " AND c.pos < 3"]), r.choice(["", "", " NULLS LAST"]) if up else " DESC")
+        if r.random() < 0.2:  # the nearest of a document's own chunks to those of another one
+            way = r.choice([" DESC", " NULLS LAST", ""])
+            f = d[:d.index("(")]
+            sub = "(SELECT %s FROM chunks a%s c.doc = d.id AND a.doc = %d%s)" % (("max(1 - %s(a.v, c.v))" if way == " DESC" else "min(%s(c.v, a.v))") % f, r.choice([", chunks c WHERE", " JOIN chunks c ON"]), r.randrange(1, 60), r.choice(["", " AND c.pos < 3", " AND a.v IS NOT NULL", " AND c.id <> a.id"]))
         where = r.choice(["", "", " WHERE d.cat = 2", " WHERE d.id > 200", " WHERE d.ref IS NOT NULL"])
         if r.random() < 0.3: return "SELECT d.id, d.cat, %s AS s FROM docs d%s ORDER BY s%s, d.cat, d.id LIMIT %d OFFSET %d" % (sub, where, way, n, r.choice([0, 3, 20]))
         return "SELECT d.id, round(%s, 5) FROM docs d%s ORDER BY %s%s, d.id LIMIT %d" % (sub, where, sub, way, n)

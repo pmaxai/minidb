@@ -394,6 +394,11 @@ bool window_leads(const Select *s, EvalCtx *ctx, const WinNeed *need);
  * and satisfies WHERE. */
 struct Nearest *nearest_begin(Select *s, const SourceList *sl, EvalCtx *ctx, const WinNeed *need);
 bool nearest_next(struct Nearest *x, bool *ok);
+/* Every condition reads one of the two tables, but for *out that leave out one
+ * row of source b at most (b.id <> a.id). */
+bool nearest_apart(const Scan *sc, int b, int *out);
+/* The n terms t make each row of source k a partition of its own. */
+bool nearest_one_row_each(const SourceList *sl, int k, const OrderTerm *t, int n);
 void nearest_end(struct Nearest *x);
 /* select.c: the first k rows of s (its FROM and WHERE) by these terms, in
  * that order. */

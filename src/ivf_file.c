@@ -181,6 +181,18 @@ static void near_add(Near *t, double d) {
     }
 }
 
+double ivf_file_within(IvfFile *f, Pager *p, const float *q, uint32_t dims, double below, Arena *a) {
+    float *qn = arena_alloc_raw(a, sizeof(float) * (dims + 1));
+    if (dims != f->dims || !centroids(f, p) || !ivf_query(f->l2, q, dims, qn)) return 0;
+    const double qq = ivf_dotf(qn, qn, dims), r2 = f->l2 ? below * below : 2 * below;
+    double n = 0;
+    for (int c = 0; c < f->nlist; c++) {
+        const double d2 = qq + f->cnorm[c] - 2.0 * ivf_dotf(qn, f->cent + (size_t)c * dims, dims);
+        if (d2 < r2) n += f->start[c + 1] - f->start[c];
+    }
+    return n;
+}
+
 bool ivf_file_search(IvfFile *f, Pager *p, const float *q, uint32_t dims, size_t k, const int64_t *known,
                      size_t nknown, const double *kd, size_t nkd, const IvfRowTest *test, size_t max_rows, Arena *a,
                      IvfStats *st) {

@@ -18,6 +18,9 @@ bool eval_silent(EvalCtx *ctx, const Expr *e, Value *v);
 /* w without its AND terms that hold a distance to q, or a score of it,
  * under a number (w itself if there are none, NULL if nothing else is left). */
 const Expr *without_caps(EvalCtx *ctx, const Source *src, const Expr *w, int metric, int col, Value q);
+/* The distance that a term of where bounds from above, on source src alone;
+ * *below: no row whose distance is larger passes. NULL: there is none. */
+const Expr *cap_term(EvalCtx *ctx, const Source *src, const Expr *where, double *below);
 
 /* A search is about to read m vectors of t's column col from the rows: is it
  * time for the int8 copy (of a smaller table: a larger one has it at once)? */

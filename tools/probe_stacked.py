@@ -27,7 +27,7 @@ def tables(r):
     coll = r.choice(["", "", " COLLATE NOCASE"])
     out = ["CREATE TABLE o (id INTEGER PRIMARY KEY, k %s, a INT, b TEXT%s, x REAL, m)" % (ktype, coll),
            "CREATE TABLE u (id INTEGER PRIMARY KEY, code %s, name TEXT%s, g INT)" % (r.choice(["INT", "TEXT", "INTEGER UNIQUE"]), r.choice(["", "", " COLLATE NOCASE", " UNIQUE"]))]
-    key = lambda: "NULL" if r.random() < 0.05 else str(r.randrange(1, m + 4)) if r.random() < 0.95 else r.choice(["'3'", "2.5", "'x'", "4.0", "'05'"])
+    key = lambda: "NULL" if r.random() < 0.05 else str(r.randrange(1, m + 4)) if r.random() < 0.95 else r.choice(["'3'", "2.5", "'x'", "4.0" if ktype else "4", "'05'"])  # (which of 4 and 4.0 stands for both is left open)
     rows = ["(%d, %s, %s, '%s', %.2f, %s)" % (i, key(), r.choice(["NULL"] + list("012345678")), r.choice("abcABC") + r.choice(["", "", " "]), r.random() * 50, r.choice(["1", "2", "'2'", "'t'", "2.5", "NULL"])) for i in range(1, n + 1)]
     out += ["INSERT INTO o VALUES " + ", ".join(rows[i:i + 1000]) for i in range(0, n, 1000)]
     out.append("INSERT INTO u VALUES " + ", ".join("(%d, %d, '%s%d', %d)" % (i, m + 1 - i, r.choice("nN"), i, r.randrange(6)) for i in range(1, m + 1)))
@@ -122,7 +122,7 @@ def twice(r, w, src, cols):
     form = r.randrange(6)
     if form == 0: return w + " UNION ALL ".join("SELECT count(*), %s FROM %s y WHERE 1%s" % (some("y."), src, where("y.")) for _ in range(r.randint(2, 4)))
     if form == 1: return w + "SELECT " + ", ".join("(SELECT %s FROM %s y WHERE 1%s)" % (some("y."), src, where("y.")) for _ in range(r.randint(2, 4)))
-    if form == 2: return w + r.choice([" UNION ALL ", " UNION ", " EXCEPT "]).join("SELECT * FROM (SELECT * FROM %s WHERE 1%s%s)" % (src, where(""), tail()) for _ in range(2))
+    if form == 2: return w + r.choice([" UNION ALL ", " UNION ", " EXCEPT "][:1 if r.nocase else 3]).join("SELECT * FROM (SELECT * FROM %s WHERE 1%s%s)" % (src, where(""), tail()) for _ in range(2))
     if form == 3: return w + "SELECT count(*), %s, %s FROM %s y %s %s q ON q.%s = y.%s%s WHERE 1%s" % (some("y."), some("q."), src, r.choice(["JOIN", "JOIN", "LEFT JOIN"]), src, key, key, where("q.", (0, 0, 1)), where("y.") + where(r.choice(["y.", "q."]), (0, 1)))
     if form == 4: return w + "SELECT * FROM %s y WHERE y.%s %s (SELECT %s FROM %s q WHERE 1%s)%s" % (src, key, r.choice(["IN", "IN", "NOT IN"]), key, src, where("q."), where("y."))
     return w + "SELECT z.id, (SELECT count(*) FROM %s y WHERE y.%s = z.id%s), (SELECT count(*) FROM %s y WHERE 1%s) FROM u z WHERE z.id < 9" % (src, key, where("y.", (0, 1)), src, where("y."))

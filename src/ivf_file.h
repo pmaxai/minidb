@@ -61,6 +61,9 @@ bool ivf_file_search(IvfFile *f, Pager *p, const float *q, uint32_t dims, size_t
                      size_t nknown, const double *kd, size_t nkd, const IvfRowTest *test, size_t max_rows, Arena *a,
                      IvfStats *st);
 
+/* About how many rows lie within the distance below of q, by the centroids. */
+double ivf_file_within(IvfFile *f, Pager *p, const float *q, uint32_t dims, double below, Arena *a);
+
 /* The same as mode says (ivf.h; its share: before the filter, 1), if the
  * statistics are there (ivf_file_has_est). st->rows_tested: the rows
  * whose distance was computed. */

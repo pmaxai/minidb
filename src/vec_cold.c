@@ -42,6 +42,7 @@ typedef struct Search {
     VEC(Hit) hits;
     VEC(int64_t) known; /* changed rows, tested first … */
     VEC(double) kd;     /* … and the distances of those kept */
+    size_t most;        /* give up when there are more hits */
     size_t none, nzero; /* changed rows without a distance; those with a vector of zeros */
     /* one lookup's result */
     int64_t rowid;
@@ -134,7 +135,9 @@ static bool keep_last(void *ud, double d, bool *stop) {
         *stop = true;
         return false;
     }
-    return keep_hit(s, d, stop);
+    const bool keep = keep_hit(s, d, stop);
+    if (s->hits.len > s->most) *stop = true;
+    return keep;
 }
 
 /* A row that changed since the index was stored (or lies next to one). */
@@ -212,19 +215,26 @@ static bool cold_topk(Scan *sc, Table *t, Table *to, const Expr *where) {
     /* (ivf_rank searches a file's lists as ivf_est does) */
     const bool codes = strcmp(method, "ivf_est") == 0 || strcmp(method, "ivf_rank") == 0;
     const IvfMode mode = {.miss = codes ? ivf_est_miss(vector_recall()) : 0, .share = 1};
-    const bool est = mode.miss > 0 && ivf_file_has_est(f);
-    Search s = {.db = db, .ctx = ctx, .t = t, .to = to, .where = where, .col = col, .l2 = l2, .q = q.u.v, .dims = q.n};
+    const bool est = mode.miss > 0 && ivf_file_has_est(f), within = sc->topk_within;
+    if (within && ivf_file_within(f, db->pager, q.u.v, q.n, sc->topk_below, ctx->arena) > (double)k) return false;
+    Search s = {.db = db, .ctx = ctx, .t = t, .to = to, .where = where, .col = col, .l2 = l2, .q = q.u.v, .dims = q.n,
+                .most = within ? k : SIZE_MAX};
     s.x = arena_alloc_raw(ctx->arena, sizeof(float) * ((size_t)q.n + 1));
     s.vals = arena_alloc(ctx->arena, sizeof(Value) * ((size_t)to->ncols + 1));
     IvfStats st = {0};
     IvfRowTest test = {dist_of, keep_last, &s};
-    ok = store_changed_rows(db, t, e->src_gen, max, on_changed, &s) &&
+    ok = store_changed_rows(db, t, e->src_gen, max, on_changed, &s);
+    if (within) { /* (as if the k nearest were known to be that near: what is farther is not read) */
+        s.kd.len = 0;
+        for (size_t i = 0; i < k; i++) vec_push(&s.kd, sc->topk_below);
+    }
+    ok = ok &&
          (est ? ivf_file_est_search(f, db->pager, q.u.v, q.n, k, s.known.items, s.known.len, s.kd.items, s.kd.len, &test,
                                     max, &mode, ctx->arena, &st)
               : ivf_file_search(f, db->pager, q.u.v, q.n, k, s.known.items, s.known.len, s.kd.items, s.kd.len, &test, max,
                                 ctx->arena, &st));
     row_bulk_end(&s.bulk);
-    if (ok && (none || s.none)) ok = sc->topk_last ? s.hits.len >= k : refused && !nzero && !s.nzero;
+    if (ok && !within && (none || s.none)) ok = sc->topk_last ? s.hits.len >= k : refused && !nzero && !s.nzero;
     if (ok) {
         give(&s, k);
         char rb[32], how[120] = "exact search";
@@ -232,7 +242,10 @@ static bool cold_topk(Scan *sc, Table *t, Table *to, const Expr *where) {
             snprintf(how, sizeof how, "approximate search: at most %.3g of the %zu nearest expected in the lists left out",
                      st.miss, k);
         }
-        plan_note(db,
+        if (within) {
+            plan_note(db, "ROWS OF %s WITHIN %g OF A VECTOR USING VECTOR INDEX %s: %zu of %zu lists, %zu rows",
+                      sc->sl->src[0].name, sc->topk_below, name, st.lists_scanned, st.lists, st.rows_tested + s.known.len);
+        } else plan_note(db,
                   "VECTOR TOP %lld BY %s ON %s.%s USING VECTOR INDEX %s (method %s, recall target %s; %s: "
                   "%zu of %zu lists, %zu rows)",
                   (long long)k, l2 ? "vec_distance_l2" : "vec_distance_cosine", sc->sl->src[0].name, to->cols[col].name,

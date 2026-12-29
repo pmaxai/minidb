@@ -1,0 +1,30 @@
+-- the columns of a row subquery have no collation in a comparison, whatever
+-- side they are on (evalin.c pair_collation), as sqlite 3.55 has it
+CREATE TABLE t(id INTEGER PRIMARY KEY, b, d TEXT COLLATE NOCASE, c TEXT);
+CREATE TABLE s(z TEXT, w TEXT COLLATE NOCASE);
+INSERT INTO s VALUES('A','a');
+INSERT INTO t VALUES(1,1,'a','a'),(2,'A','A','A');
+SELECT id, (c||'', 1) = (SELECT w, 1 FROM s) , (d||'',1) = (SELECT w,1 FROM s), (c||'')=(SELECT w FROM s) FROM t;
+SELECT id, (SELECT w, 1 FROM s) = (c||'', 1), (SELECT w, 1 FROM s) = (c, 1), (SELECT z,1 FROM s) = (d, 1) FROM t;
+SELECT id, (SELECT w, 1 FROM s) = ('A', 1), ('A',1) = (SELECT w, 1 FROM s), ('A',1) >= (SELECT w, 1 FROM s) FROM t;
+SELECT id, (SELECT w COLLATE NOCASE, 1 FROM s) = ('A', 1), ('A',1) = (SELECT w COLLATE NOCASE, 1 FROM s) FROM t;
+SELECT id, (SELECT z COLLATE BINARY, 1 FROM s) = (d, 1), (d,1) = (SELECT z COLLATE BINARY, 1 FROM s) FROM t;
+SELECT id FROM t WHERE (SELECT w, 1 FROM s) = ('A', 1);
+SELECT id FROM t WHERE ('A',1) = (SELECT w, 1 FROM s);
+SELECT id FROM t WHERE (SELECT w COLLATE NOCASE, 1 FROM s) = ('A', 1);
+SELECT id FROM t WHERE (SELECT z COLLATE BINARY, 1 FROM s) = (d, 1);
+SELECT id FROM t WHERE (SELECT w, 1 FROM s) >= ('b', 1);
+SELECT id FROM t WHERE (SELECT w, 1 FROM s) <= ('B', 1);
+SELECT id FROM t WHERE ('B',1) >= (SELECT w, 1 FROM s);
+SELECT id FROM t WHERE (SELECT w, 1 FROM s) BETWEEN ('A', 1) AND ('B', 1);
+SELECT id FROM t WHERE ('B',1) BETWEEN (SELECT w, 1 FROM s) AND (SELECT 'z', 1);
+SELECT id FROM t WHERE (d,1) BETWEEN (SELECT z, 1 FROM s) AND (SELECT z, 1 FROM s);
+SELECT id FROM t WHERE (SELECT z,1 FROM s) BETWEEN (d,1) AND (c,1);
+SELECT CASE (SELECT w,1 FROM s) WHEN ('A', 1) THEN 1 ELSE 0 END, CASE ('A',1) WHEN (SELECT w,1 FROM s) THEN 1 ELSE 0 END, CASE (SELECT z,1 FROM s) WHEN (d,1) THEN 1 ELSE 0 END FROM t;
+SELECT CASE (d,1) WHEN (SELECT w,1 FROM s) THEN 1 ELSE 0 END, CASE (c,1) WHEN (SELECT w,1 FROM s) THEN 1 ELSE 0 END FROM t;
+SELECT (SELECT w,1 FROM s) IN (SELECT c, 1 FROM t WHERE id = 2), (SELECT w,1 FROM s) IN (SELECT 'A', 1), (SELECT z,1 FROM s) IN (SELECT d, 1 FROM t WHERE id=1);
+SELECT (SELECT w,1 FROM s) IS ('A',1), ('A',1) IS (SELECT w,1 FROM s), (SELECT w,1 FROM s) IS NOT ('A',1);
+SELECT (SELECT w,1 FROM s) = (SELECT z,1 FROM s), (SELECT z,1 FROM s) = (SELECT w,1 FROM s);
+SELECT (SELECT max(w),1 FROM s) = ('A',1), (SELECT w,1 FROM s GROUP BY w) = ('A',1), (SELECT w,1 FROM s ORDER BY w LIMIT 1) = ('A',1), (SELECT w, 1 FROM s UNION SELECT 'a', 1) = ('A', 1);
+SELECT (SELECT w,1 FROM (SELECT * FROM s)) = ('A',1), (SELECT w,1 FROM s x JOIN t ON t.id = 1) = ('A',1);
+SELECT (SELECT 1, w FROM s) < (1, 'A'), (SELECT 1, w FROM s) < (1, 'B'), (1, 'A') < (SELECT 1, w FROM s);

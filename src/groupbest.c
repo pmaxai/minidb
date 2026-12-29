@@ -33,7 +33,8 @@ bool best_takes_nearest(EvalCtx *ctx, const SourceList *sl, const Expr *call) {
     for (int i = 0; i < x.in->nargs; i++) {
         const Expr *v = x.in->args[i];
         const int k = v->kind == EX_COLUMN && !v->depth && v->col >= 0 ? access_src_of_col(sl, v->col) : -1;
-        if (k >= 0 && table_rows(sl->src[k].t) >= LARGE) return true;
+        const Table *t = k >= 0 ? sl->src[k].t : NULL;
+        if (t && (table_cold(t) ? t->root_rows : table_rows(t)) >= LARGE) return true;
     }
     return false;
 }

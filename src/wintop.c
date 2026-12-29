@@ -17,6 +17,7 @@
  * All only if every window function of the query shares one window and
  * looks at no later row. The rows left are numbered as all of them would
  * be (window_finish). */
+#include "nearcap.h"
 #include "aggregate.h"
 #include "cold.h"
 #include "colexpr.h"
@@ -449,6 +450,7 @@ static bool first_of_scan(Scan *sc, Select *s, const WinNeed *need, WinRows *row
 
 bool window_first_of_each(Select *s, const SourceList *sl, EvalCtx *ctx, const WinNeed *need, WinRows *rows) {
     const int width = sl->n > 1 ? sl->width : 0;
+    Expr *const where = s->where;
     Parts parts;
     parts_begin(&parts, need, ctx->arena);
     bool got;
@@ -461,6 +463,7 @@ bool window_first_of_each(Select *s, const SourceList *sl, EvalCtx *ctx, const W
         uint32_t *pos = NULL;
         size_t m = 0;
         bool done = false;
+        s->where = near ? s->where : (Expr *)near_partners(s, sl, ctx, need);
         if (!near) scan_to_sort(&sc, s, sl, ctx, need->by, need->nby);
         if (!near && sl->n == 1) ok = first_of_scan(&sc, s, need, rows, &pos, &m, &done);
         for (size_t i = 0; ok && !done && i < m; i++) {
@@ -470,6 +473,7 @@ bool window_first_of_each(Select *s, const SourceList *sl, EvalCtx *ctx, const W
             ok = parts_add(&parts, ctx, width);
         }
         if (done) {
+            s->where = where;
             nearest_end(near);
             parts_end(&parts);
             plan_note(ctx->db, "WINDOW OVER THE FIRST ROW OF EACH PARTITION, BY COLUMN COPIES: %zu partitions", rows->len);
@@ -481,6 +485,7 @@ bool window_first_of_each(Select *s, const SourceList *sl, EvalCtx *ctx, const W
             if (ok && keep) ok = parts_add(&parts, ctx, width);
         }
         nearest_end(near);
+        s->where = where;
     }
     for (size_t i = 0; ok && i < parts.all.len; i++) {
         const Part *p = &parts.all.items[i];

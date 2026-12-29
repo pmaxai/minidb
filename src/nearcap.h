@@ -16,5 +16,10 @@
 /* The rows of s, bound (r), to sink, if it is such a query; *done: it was, and
  * the return value is that of ready_rows. */
 bool near_capped_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t offset, RowSink *sink, bool *done);
+/* The nearest rows of a table in the file for each of a few of another, for
+ * the first rows of a window's partitions: s's WHERE, and that the table's
+ * rows are among those that such a search each finds; just WHERE: it is no
+ * such query, or they were not found so. */
+const Expr *near_partners(Select *s, const SourceList *sl, EvalCtx *ctx, const WinNeed *need);
 
 #endif

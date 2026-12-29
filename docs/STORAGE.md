@@ -130,7 +130,8 @@ with `ORDER BY … LIMIT`, `min()` or `max()` along the index only its first
 or last rows, more and more of them until enough pass the other terms:
 `cold_index.c`; where the 8 bytes stored of a value leave
 many entries alike, a binary search reads a few of their rows:
-`cold_edge.c`), a vector search or a `MATCH`,
+`cold_edge.c`), a vector search, a distance under a number (`cold_near.c`, if
+the centroids say that no more than a 64th of the rows are that near) or a `MATCH`,
 each through the index stored in the file (`colidx_file.c`, `vec_cold.c`,
 `fts_cold.c`), or in a join those that its conditions on this table alone
 find, or that the other side's few rows name (few after the conditions on

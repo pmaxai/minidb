@@ -98,8 +98,33 @@ class Round:
             return r.choice(["BEGIN", "COMMIT", "ROLLBACK"])
         return self.query()[0]
 
+    def within(self):
+        """The rows within a distance: random ones, and that of a row of the table."""
+        r = self.r
+        q = self.vec(False)
+        d = f"vec_distance_{self.metric}(e, {q})"
+        near = self.spread * self.dims ** 0.5 * r.choice([0.3, 1, 1, 2, 4, 20])
+        cap = repr(near if self.metric == "l2" else near * near / 2)
+        if r.random() < 0.4:
+            cap = f"(SELECT max({d}, {d}) FROM t WHERE e IS NOT NULL ORDER BY 1 LIMIT 1 OFFSET {r.choice([0, 3, 30, 100])})"
+        cols = r.choice(["count(*)", "id, c", "c, count(*)", f"id, round({d}, 5)"])
+        test = r.choice(["{} < " + cap, "{} <= " + cap, "{} <= " + cap, cap + " > {}", "1 - {} > 1 - " + cap])
+        more = r.choice(["", "", " AND c < 15", " AND id > 100", " AND e IS NOT NULL", " AND c IN (SELECT 3 UNION SELECT 21)"])
+        tail = " GROUP BY c ORDER BY c" if cols.startswith("c,") else "" if cols[0] == "c" else r.choice([" ORDER BY id", " ORDER BY c, id LIMIT 7"])
+        sql = f"SELECT {cols} FROM t WHERE {{}}{more}{tail}"
+        if r.random() < 0.3:
+            sql = r.choice(["SELECT a.id, b.id, b.c FROM t b JOIN t a ON a.id = b.id + 1 WHERE {} ORDER BY b.id",
+                            "SELECT a.id, b.id FROM t b LEFT JOIN t a ON a.id = b.id - 3 AND a.c > 9 WHERE {} ORDER BY b.id",
+                            "SELECT a.id, b.id, a.c FROM t a LEFT JOIN t b ON a.id = b.id AND {} WHERE a.id BETWEEN 5 AND 900 ORDER BY a.id",
+                            "SELECT a.id FROM t a WHERE a.id < 3000 AND EXISTS (SELECT 1 FROM t b WHERE b.id = a.id + 1 AND {}) ORDER BY a.id",
+                            "SELECT a.id, a.c FROM t a WHERE a.id IN (SELECT b.id + 1 FROM t b WHERE {}) ORDER BY a.id"])
+            test, d = test.replace("(e,", "(b.e,") if "SELECT" not in test else test, d.replace("(e,", "(b.e,")
+        return tuple(sql.format(test.format(x)) for x in (d, f"max({d}, {d})"))
+
     def query(self):
         r = self.r
+        if r.random() < 0.35:
+            return self.within()
         d = f"vec_distance_{self.metric}(e, {self.vec(False)})"
         cols = r.choice(["id", "id, c", "*", f"id, round({d}, 5)"])
         where = r.choice(["", "", "", " WHERE e IS NOT NULL", " WHERE e IS NOT NULL", " WHERE e IS NOT NULL AND c < 15", " WHERE c < 15", " WHERE c = 3", " WHERE id > 100 OR c = 1", " WHERE id < 0"])

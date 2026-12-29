@@ -248,7 +248,7 @@ bool cold_fill(Scan *sc, const Expr *where) {
     if (known && ok && need.n <= t->root_rows / 4 &&
         cold_charge(t, cold_cost(db, t, &need))) {
         ok = cold_read(db, t, to, &need);
-    } else if (ok && vector_search(sc, t, to, where)) {
+    } else if (ok && (vector_search(sc, t, to, where) || (!sc->topk_e && where && cold_near(sc->ctx, &sc->sl->src[0], sc->items, where)))) {
         to->cold_work = 1;
     } else if (ok && sc->topk_only) {
         sc->topk_none = true;

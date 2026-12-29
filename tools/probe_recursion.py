@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 
@@ -78,9 +79,11 @@ def with_(r):
 
 def query(r):
     w = with_(r)
+    # (SQLite counts a column that ORDER BY names as read by the steps before the one that has it: other ties)
+    loose = re.search(r"ORDER BY .*\b(name|id)\b", w) is not None and w.count("SELECT") > 2
     if r.random() < 0.6:
         return w + r.choice(["SELECT * FROM r", "SELECT typeof(k), k, p, n FROM r", "SELECT p, k FROM r LIMIT 5", "SELECT * FROM r WHERE p = 'A'", "SELECT * FROM r WHERE k > 2", "SELECT * FROM r WHERE n = 1 LIMIT 3",
-                             "SELECT * FROM r LIMIT 4 OFFSET 3", "SELECT k FROM r WHERE p LIKE 'a%'"]), True
+                             "SELECT * FROM r LIMIT 4 OFFSET 3", "SELECT k FROM r WHERE p LIKE 'a%'"]), not loose
     return w + r.choice(["SELECT count(*), sum(k), max(p), min(p) FROM r", "SELECT p, count(*) FROM r GROUP BY p", "SELECT DISTINCT p FROM r", "SELECT * FROM r ORDER BY p, k, n", "SELECT x.k, y.k FROM r x JOIN r y ON x.p = y.p",
                          "SELECT t.id, (SELECT count(*) FROM r WHERE r.k = t.id) FROM tree t", "SELECT id FROM tree WHERE name IN (SELECT p FROM r)", "SELECT id, EXISTS (SELECT 1 FROM r WHERE p = name) FROM tree",
                          "SELECT p FROM r UNION SELECT name FROM tree", "SELECT group_concat(p, '/') FROM (SELECT * FROM r ORDER BY k, p, n)", "SELECT n, row_number() OVER (PARTITION BY n ORDER BY k, p) FROM r",

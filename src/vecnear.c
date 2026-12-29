@@ -42,6 +42,18 @@ static bool distance_cap(EvalCtx *ctx, const Source *src, const Expr *w, Distanc
     return out->q.type == VT_VECTOR;
 }
 
+const Expr *cap_term(EvalCtx *ctx, const Source *src, const Expr *where, double *below) {
+    if (where->kind == EX_BINARY && where->op == OP_AND) {
+        const Expr *e = cap_term(ctx, src, where->a, below);
+        return e ? e : cap_term(ctx, src, where->b, below);
+    }
+    DistanceCap c;
+    Score s;
+    if (!distance_cap(ctx, src, where, &c) || !score_of(ctx, where->a->konst ? where->b : where->a, &s)) return NULL;
+    *below = c.below;
+    return s.in;
+}
+
 const Expr *without_caps(EvalCtx *ctx, const Source *src, const Expr *w, int metric, int col, Value q) {
     if (!w) return NULL;
     if (w->kind == EX_BINARY && w->op == OP_AND) {

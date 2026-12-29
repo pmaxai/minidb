@@ -1,0 +1,31 @@
+/* WHERE vec_distance_cosine(v, q) < 0.4 on a table whose rows are still in
+ * the file: the index stored there (vec_cold.c) finds the rows within the
+ * distance; the conditions are tested on them as ever. Not if they are more
+ * than a 64th of the table: then reading it all takes less. */
+#include "cold.h"
+#include "cold_int.h"
+#include "exec_int.h"
+#include "vecscan.h"
+
+bool cold_near(EvalCtx *outside, const Source *src, const FromItem *item, const Expr *where) {
+    Table *to = src->t, *t = to->origin;
+    Source one = *src;
+    one.base = 0;
+    one.join_base = 0;
+    SourceList list = {.src = &one, .n = 1, .width = to->ncols + 1};
+    EvalCtx ctx = *outside;
+    ctx.scope = &list;
+    double below;
+    const Expr *e = cap_term(&ctx, &one, where, &below);
+    if (!e || t->root_rows < ROWS_FROM(4096) || !cold_charge(t, 0)) return false;
+    Scan sc;
+    scan_init(&sc, &list, item, &ctx);
+    sc.topk_e = e;
+    sc.topk_k = (int64_t)(t->root_rows / 64);
+    sc.topk_last = sc.topk_exact = sc.topk_within = true;
+    sc.topk_below = below;
+    const bool ok = vindex_cold_topk(&sc, t, to, NULL);
+    cold_charge(t, sc.rows_read * cold_descent(ctx.db, t));
+    if (ok) to->cold_work = 1; /* filled */
+    return ok;
+}

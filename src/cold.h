@@ -44,6 +44,9 @@ int64_t cold_counted(Scan *sc, const Expr *where);
 /* The stand-ins of sc's tables are empty again: another scan of them wants
  * other rows (no row of theirs is used any more). */
 void cold_unfill(Scan *sc);
+/* cold_near.c: the stand-in src->t gets all rows that where, on this table
+ * alone, lets pass, as it bounds a distance (and others). */
+bool cold_near(EvalCtx *ctx, const Source *src, const FromItem *item, const Expr *where);
 /* … also what passed through them, block by block: a scan of its own follows. */
 void cold_anew(Scan *sc);
 /* About to spend on cold table t what reading this many of its rows in

@@ -717,6 +717,8 @@ typedef struct Scan {
     struct NearPairs *pairs; /* joins: ORDER BY a distance between two tables' vectors LIMIT k (vecnear.c; NULL: not) */
     bool topk_exact;    /* … and not approximately, whatever the recall target: only ORDER BY the distance itself
                            with a LIMIT may be answered so (SPEC stage 3) */
+    bool topk_within;   /* cold_near: all rows with topk_e < topk_below, if they are fewer than topk_k */
+    double topk_below;
     bool topk_only;     /* … of a table in the file by its index there, or not at all: then its stand-in is */
     bool topk_none;     /* … empty, and this is set */
     bool topk_nones;    /* scan_vec_topk: rows without a distance are among those left */

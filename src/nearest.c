@@ -104,6 +104,19 @@ static bool apart(const Scan *sc, int b, struct Nearest *x) {
     return true;
 }
 
+bool nearest_apart(const Scan *sc, int b, int *out) {
+    const Expr *w;
+    int from;
+    *out = 0;
+    if (!sc->terms) return false;
+    for (int i = 0; access_term(sc, i, &w, &from); i++) {
+        if (!w->konst && (access_local_to(sc->sl, 0, w) || access_local_to(sc->sl, 1, w))) continue;
+        if (w->konst || !leaves_one_out(sc->sl, b, w)) return false;
+        ++*out;
+    }
+    return true;
+}
+
 /* near's own conditions and, for the current row of `of`, the ties. False:
  * one is NULL, which equals nothing. */
 static bool own_now(struct Nearest *x, const Expr **own) {
@@ -127,7 +140,7 @@ static bool own_now(struct Nearest *x, const Expr **own) {
 
 /* PARTITION BY's terms make each row of source k a partition: they read no
  * other table, and one is its rowid. */
-static bool one_row_each(const SourceList *sl, int k, const OrderTerm *t, int n) {
+bool nearest_one_row_each(const SourceList *sl, int k, const OrderTerm *t, int n) {
     bool rowid = false;
     for (int i = 0; i < n; i++) {
         if (!access_local_to(sl, k, t[i].e)) return false;
@@ -156,7 +169,7 @@ struct Nearest *nearest_begin(Select *s, const SourceList *sl, EvalCtx *ctx, con
     }
     for (int b = 0; b < 2; b++) {
         const size_t rows = sl->src[b].t->rows.len;
-        if (rows < FEW || (uint64_t)need->each > rows / 32 || !one_row_each(sl, 1 - b, need->by, need->npart)) continue;
+        if (rows < FEW || (uint64_t)need->each > rows / 32 || !nearest_one_row_each(sl, 1 - b, need->by, need->npart)) continue;
         const Expr *d = need->by[need->npart].e;
         int side;
         if (!is_distance(sl, b, d, &side, ctx->arena)) continue;

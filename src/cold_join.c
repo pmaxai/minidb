@@ -585,6 +585,12 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
             if (!cold_read(db, t, to, &need)) return cold_unreadable(sc);
             got = k;
         }
+        for (int k = 0; k < n && got < 0; k++) {
+            const Table *to = sc->sl->src[k].t;
+            const JoinFill f = {sc, where, k, to->origin, open, rows, make};
+            const Expr *own = open[k] && !sc->fills[k] && !to->matched && !to->origin->part ? own_expr(&f) : NULL;
+            if (own && cold_near(sc->ctx, &sc->sl->src[k], &sc->items[k], own)) got = k;
+        }
         for (int k; got < 0 && (k = smallest(sc, open, tried)) >= 0;) {
             Table *to = sc->sl->src[k].t, *t = to->origin;
             const JoinFill f = {sc, where, k, t, open, rows, make};

@@ -88,6 +88,10 @@ def query(r):
     way = " DESC" if turned != (r.random() < 0.06) else ""
     where = " WHERE " + " AND ".join(conds)
     ends = r.choice(["", " NULLS LAST", " NULLS FIRST"]) if r.random() < 0.1 else ""
+    if r.random() < 0.2 and not turned:  # the first of each (which of equally near ones is left open)
+        part, n = r.choice(["a.id", "a.id", "a.id", "a.doc", "a.id, a.doc"]), r.choice([1, 3, 10])
+        return "SELECT x, s, rn FROM (SELECT %s AS x, %s AS s, %s() OVER (PARTITION BY %s ORDER BY %s%s) AS rn FROM %s%s) WHERE rn <= %d ORDER BY x, rn, s" % (
+            "a.id" if part[:4] == "a.id" else "a.doc", s if part[:4] == "a.id" else "0", r.choice(["row_number", "row_number", "row_number", "rank"]) if part[:4] == "a.id" else "row_number", part, s, r.choice(["", "", "", " DESC", " NULLS LAST"]), frm, where, n)
     if r.random() < 0.5:  # pairs
         shown = ["a.id", "b.id", s + " AS s"] + extra
         q = "SELECT %s%s FROM %s%s ORDER BY s%s%s, a.id, b.id%s%s" % ("DISTINCT " if r.random() < 0.05 else "", ", ".join(shown), frm, where, way, ends, ", t.rowid" if " t ON" in frm else "", limit)

@@ -46,8 +46,10 @@ static bool mild(const Expr *w) {
     return w->op == OP_AND ? mild(w->a) && mild(w->b) : w->op == OP_NE || w->op == OP_ISNOT;
 }
 
+/* Values that a query of one column, or two (each: a row's), gave. */
 typedef struct Got {
     VEC(Value) v;
+    int each;
     Arena *a;
 } Got;
 
@@ -58,7 +60,7 @@ static bool got_begin(RowSink *k, int ncols, const char *const *names) {
 
 static bool got_row(RowSink *k, const Value *vals) {
     Got *g = k->ud;
-    vec_push(&g->v, value_copy(g->a, vals[0]));
+    for (int i = 0; i < g->each; i++) vec_push(&g->v, value_copy(g->a, vals[i]));
     return true;
 }
 
@@ -90,13 +92,20 @@ static bool reaches(EvalCtx *ctx, const Expr *dist, Value v) {
     return v.type == VT_VECTOR && eval_quiet(ctx, distance_to(ctx->arena, dist, NULL, v), &d) && d.type == VT_REAL;
 }
 
-/* The first so many values of e, a query of x's table alone. */
-static bool ask(EvalCtx *ctx, const FromItem *items, const End *x, Expr *e, bool sorted, int64_t most, Got *g) {
+/* The first so many values of e, a query of x's table alone; ids: and the
+ * rowids. */
+static bool ask(EvalCtx *ctx, const FromItem *items, const End *x, Expr *e, bool sorted, bool ids, int64_t most, Got *g) {
     Arena *a = ctx->arena;
     Select *q = select_alone(a, &items[x->k], x->own ? ast_copy_expr(a, x->own, NULL, NULL) : NULL);
-    q->cols = arena_alloc(a, sizeof *q->cols);
+    q->cols = arena_alloc(a, sizeof *q->cols * 2);
     q->cols[0] = (ResultCol){e, NULL, "x"};
     q->ncols = 1;
+    if (ids) {
+        Expr *id = arena_alloc(a, sizeof *id);
+        *id = (Expr){.kind = EX_COLUMN, .name = "rowid", .star = -1};
+        q->cols[q->ncols++] = (ResultCol){id, NULL, "id"};
+    }
+    g->each = q->ncols;
     q->limit = number(a, most);
     if (sorted) {
         q->order = arena_alloc(a, sizeof *q->order);
@@ -117,13 +126,62 @@ static double horizon(EvalCtx *ctx, const FromItem *items, const Expr *dist, con
     Got g = {0};
     for (size_t i = 0; i < from->v.len && i < ASKED && least >= 0; i++) {
         Expr *e = distance_to(ctx->arena, dist, vector_of(ctx->arena, to), from->v.items[i]);
-        if (!ask(ctx, items, to, e, true, most, &g) || !g.v.len) least = -1;
+        if (!ask(ctx, items, to, e, true, false, most, &g) || !g.v.len) least = -1;
         else if (nulls && g.v.items[0].type == VT_NULL) least = -1;
         else if ((int64_t)g.v.len < most) continue;
         else if (g.v.items[g.v.len - 1].type == VT_REAL) least = fmin(least, g.v.items[g.v.len - 1].u.r);
     }
     vec_free(&g.v);
     return least;
+}
+
+/* The same where the rows of `to` are in the file: for every one of the few
+ * vectors its nearest rows, so that all pairs below the distance are known,
+ * and *in: `to` is among them. sure > 0: so many of each vector's own nearest
+ * have to be among them instead, whatever comes after. */
+static double known_pairs(EvalCtx *ctx, const SourceList *sl, const FromItem *items, const Expr *dist, const End *to, const Got *from, int64_t most, int64_t sure, bool nulls, Expr **in) {
+    enum { MOST_IDS = 5000 };
+    Arena *a = ctx->arena;
+    double least = INFINITY;
+    Got g = {0}, all = {.a = a};
+    if (from->v.len * (size_t)most > MOST_IDS) return -1;
+    for (size_t i = 0; i < from->v.len && least >= 0; i++) {
+        Expr *e = distance_to(a, dist, vector_of(a, to), from->v.items[i]);
+        if (!ask(ctx, items, to, e, true, true, most, &g) || !g.v.len) least = -1;
+        else if (nulls && g.v.items[0].type == VT_NULL) least = -1;
+        else if (sure && (int64_t)(g.v.len / 2) == most && !(g.v.items[2 * sure - 2].u.r < g.v.items[g.v.len - 2].u.r)) least = -1; /* (others may be as near) */
+        for (size_t j = 0; j < g.v.len; j += 2) {
+            if (g.v.items[j].type != VT_REAL) continue;
+            vec_push(&all.v, g.v.items[j]);
+            vec_push(&all.v, g.v.items[j + 1]);
+            if (j + 2 == g.v.len && (int64_t)(g.v.len / 2) == most) least = fmin(least, g.v.items[j].u.r);
+        }
+    }
+    if (sure && least >= 0) least = INFINITY;
+    if (least >= 0 && (sure || isfinite(least))) {
+        Expr *id = arena_alloc(a, sizeof *id), *x = arena_alloc(a, sizeof *x), *lit = arena_alloc(a, sizeof *lit * (all.v.len / 2 + 1));
+        *id = (Expr){.kind = EX_COLUMN, .name = "rowid", .col = sl->src[to->k].base + to->t->ncols, .aff = AFF_INTEGER, .bound = true, .off = dist->off, .end = dist->end};
+        *x = (Expr){.kind = EX_IN, .a = id, .args = arena_alloc(a, sizeof *x->args * (all.v.len / 2 + 1)), .in = arena_alloc(a, sizeof *x->in), .off = dist->off, .end = dist->end, .bound = true};
+        for (size_t i = 0; i < all.v.len; i += 2) {
+            if (!(all.v.items[i].u.r < least)) continue;
+            lit[x->nargs] = (Expr){.kind = EX_LITERAL, .lit = all.v.items[i + 1], .konst = true, .bound = true, .off = dist->off, .end = dist->end};
+            x->args[x->nargs] = &lit[x->nargs];
+            x->nargs++;
+        }
+        bind_collation(x);
+        *in = x;
+        if (!x->nargs) least = -1;
+    }
+    vec_free(&g.v);
+    vec_free(&all.v);
+    return least;
+}
+
+static Expr *also(Arena *a, const Expr *x, Expr *y) {
+    if (!x) return y;
+    Expr *e = arena_alloc(a, sizeof *e);
+    *e = (Expr){.kind = EX_BINARY, .op = OP_AND, .a = (Expr *)x, .b = y, .off = y->off, .end = y->end};
+    return e;
 }
 
 bool near_capped_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t offset, RowSink *sink, bool *done) {
@@ -148,6 +206,7 @@ bool near_capped_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, in
     }
     End end[2];
     if (!end_of(sl, s->from, score.in->args[0], &end[0]) || !end_of(sl, s->from, score.in->args[1], &end[1]) || end[0].k == end[1].k) return true;
+    const bool cold[2] = {end[0].t->origin && !end[0].t->norowid, end[1].t->origin && !end[1].t->norowid}; /* (stand-ins) */
     const size_t rows[2] = {table_rows(end[0].t), table_rows(end[1].t)};
     if (rows[0] < LARGE && rows[1] < LARGE) return true;
     Scan sc;
@@ -166,7 +225,7 @@ bool near_capped_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, in
     int near = -1;
     for (int i = 0; i < 2 && near < 0; i++) {
         if (rows[1 - i] < LARGE || (!end[i].own && rows[i] > FEW_VECTORS)) continue;
-        if (!ask(ctx, s->from, &end[i], vector_of(ctx->arena, &end[i]), false, FEW_VECTORS + 1, &few) || few.v.len > FEW_VECTORS || !few.v.len) continue;
+        if (!ask(ctx, s->from, &end[i], vector_of(ctx->arena, &end[i]), false, false, FEW_VECTORS + 1, &few) || few.v.len > FEW_VECTORS || !few.v.len) continue;
         near = 1 - i;
         for (size_t j = 0; j < few.v.len; j++) {
             if (nulls && !reaches(ctx, score.in, few.v.items[j])) near = -1;
@@ -180,17 +239,13 @@ bool near_capped_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, in
     RowHold h;
     row_hold(&h, sink, ctx->arena, r->ncols);
     for (int64_t most = 4 * (limit + offset) + 32; near >= 0 && ok && !*done && most < (int64_t)rows[near] / 8; most *= 8) {
-        const double cap = horizon(ctx, s->from, score.in, &end[near], &few, most, nulls);
+        Expr *in = NULL;
+        const double cap = cold[near] ? known_pairs(ctx, sl, s->from, score.in, &end[near], &few, most, 0, nulls, &in) : horizon(ctx, s->from, score.in, &end[near], &few, most, nulls);
         if (cap < 0 || !isfinite(cap)) break;
         Expr *below = arena_alloc(ctx->arena, sizeof *below), *num = arena_alloc(ctx->arena, sizeof *num);
         *num = (Expr){.kind = EX_LITERAL, .lit = v_real(cap), .konst = true, .off = e->off, .end = e->end};
         *below = (Expr){.kind = EX_BINARY, .op = OP_LT, .a = (Expr *)score.in, .b = num, .off = e->off, .end = e->end};
-        if (where) {
-            Expr *both = arena_alloc(ctx->arena, sizeof *both);
-            *both = (Expr){.kind = EX_BINARY, .op = OP_AND, .a = (Expr *)where, .b = below, .off = e->off, .end = e->end};
-            below = both;
-        }
-        s->where = below;
+        s->where = also(ctx->arena, where, in ? also(ctx->arena, in, below) : below);
         s->capped = true;
         h.rows.len = 0;
         ok = ready_rows(s, r, ctx, limit, offset, &h.sink);
@@ -205,4 +260,39 @@ bool near_capped_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, in
     row_hold_free(&h);
     *done = !ok;
     return ok;
+}
+
+const Expr *near_partners(Select *s, const SourceList *sl, EvalCtx *ctx, const WinNeed *need) {
+    enum { SPARE = 8 };
+    const Db *db = ctx->db;
+    const OrderTerm *o = &need->by[need->npart];
+    const Expr *d = o->e;
+    if (sl->n != 2 || need->ties || need->nby != need->npart + 1 || ctx->parent || s->correlated || db->dry || db->plan || o->desc || o->nulls == 2) return s->where;
+    End end[2];
+    if (d->kind != EX_FUNC || d->nargs != 2 || !end_of(sl, s->from, d->args[0], &end[0]) || !end_of(sl, s->from, d->args[1], &end[1]) || end[0].k == end[1].k) return s->where;
+    for (int i = 0; i < 2; i++) {
+        const End *to = &end[i];
+        End *of = &end[1 - i];
+        int out;
+        if (!to->t->origin || to->t->norowid || table_rows(to->t) < LARGE || !nearest_one_row_each(sl, of->k, need->by, need->npart)) continue;
+        Scan sc;
+        scan_init(&sc, sl, s->from, ctx);
+        if (sc.rj || sc.fills[1]) return s->where;
+        access_terms(&sc, s->where);
+        if (!nearest_apart(&sc, to->k, &out)) return s->where;
+        for (int j = 0; j < 2; j++) {
+            end[j].own = select_alone_terms(&sc, end[j].k);
+            if (!end[j].own && access_own_terms(&sc, end[j].k)) return s->where;
+        }
+        Got few = {0};
+        Expr *in = NULL;
+        const int64_t sure = need->each + out, most = sure + SPARE;
+        bool ok = (of->own || table_rows(of->t) <= FEW_VECTORS) && ask(ctx, s->from, of, vector_of(ctx->arena, of), false, false, FEW_VECTORS + 1, &few) && few.v.len && few.v.len <= FEW_VECTORS;
+        for (size_t j = 0; ok && j < few.v.len; j++) ok = reaches(ctx, d, few.v.items[j]);
+        ok = ok && known_pairs(ctx, sl, s->from, d, to, &few, most, sure, true, &in) >= 0;
+        vec_free(&few.v);
+        cold_anew(&sc);
+        return ok ? also(ctx->arena, s->where, in) : s->where;
+    }
+    return s->where;
 }
