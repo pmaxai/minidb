@@ -2,6 +2,24 @@
 
 Older reflections from PROGRESS.md, newest first.
 
+## Reflection 54
+2026-12-28 06:30 UTC, reflection 54 (same run, 10 commits since the last).
+- Deep checks: full checking run 6388/6388; fuzzer 10 min (11,796 scripts, 0 problems); every method, small_limits.sh,
+  arm64.sh clean; every probe with five new seeds, twice on a build with small thresholds.
+- Gains: hybrid scores and searches over joins as queries on one table (9.4 -> 1.7 ms, 16 -> 2.3), best chunk per
+  document with vectors missing (2.7 -> 0.2), searches with joins in a fresh process (50-95 -> 1-5 ms), bounds by angles.
+- What wasted time and hurt: five wrong answers reached main in this stretch, alive for 1 to 20 hours, each in a path
+  that a speed step had touched and each found by a new seed or a new probe, not by the gate (its seeds change, but
+  its rounds are few). Now before the gate: `tools/few_rows.sh --probes` (every probe on small thresholds, 6 min), and
+  for each new path a probe of its own with NULLs, gaps and ties (probe_errors, probe_keyword_star, probe_cold_search).
+- Design: rows come in SQLite's order by a model of its planner; whatever changes WHERE or the direction of a walk
+  has to say so to that model (Select.where_was, Scan.reverse). Two of the five were such.
+- Speed: full benchmarks alternately with 27 Dec, both orders: nothing slower; load_rows, inserts, vector queries equal
+  or a little faster.
+- Next: 1. partitions and frames of windows over star joins; 2. grouped scores of hits in a fresh process (77 ms: the
+  chunks' columns come from an index, their vectors are not needed); 3. window functions by columns; 4. EXCEPT and
+  INTERSECT … LIMIT ended early; 5. WITH tables as partners.
+
 ## Reflection 53
 2026-12-27 12:15 UTC, reflection 53 (same run, 10 commits since the last).
 - Deep checks: full checking run 6388/6388; fuzzer 9 min (8,553 scripts, 0 problems); every method, few_rows.sh,
@@ -1835,6 +1853,7 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 11:17 UTC (28 Dec) fix: `SELECT *` over a view or subquery with a join and a correlated subquery among its columns gave NULL or 0 for that column from 512 rows on (since 25 Dec); a condition below `FULL JOIN … USING`, or one with a column of the query around, got lost before a LIMIT (since 27 Dec); LIKE and `COLLATE BINARY` conditions went below GROUP BY, PARTITION BY and DISTINCT of values that are equal but differ (4 and 4.0, 'a' and 'A'); conditions on renamed or computed columns of a UNION ALL view compare as each arm's own column; collations of view columns, window results and `ORDER BY 2 COLLATE …`; NaN of sum() and avg() is NULL; a recursion in a subquery ends when its reader has enough (next business day per row). Found by the new `tools/wrap_all.sh`, which asks each query of every probe again inside others (CTEs, views, correlated subqueries, 640,000 questions). speed: conditions of any kind go down through views on views and into UNION ALL arms (one customer of a view on a window over 400,000 orders 29 → 0.03 ms, a UNION ALL view joined 125 → 0.04, `cust < 100 OR cust = 500` on such a view 43 → 0.25), results that nobody reads are not worked out (`count(*)` of a view with formatted columns and a lookup 42 → 8.6 ms; unread.c), nor those of EXISTS. Rows of joins and of tables made in subqueries come in SQLite's order (`tools/probe_sub_order.py`: 87 of 2,400 differed, now 1 of 3,000).
 - 06:33 UTC (28 Dec) reflection 54 (below); full benchmarks alternately with 27 Dec, in both orders: nothing slower; README and results.csv updated.
 - 06:16 UTC (28 Dec) fix: `ORDER BY d DESC LIMIT` over a partial index gave the rows upwards after a query that had made an index of our own on d (small tables, since 27 Dec; every probe with a new seed found it); moving sums add only rows that a frame has, and old ones go before new ones come (`1 FOLLOWING AND 1 FOLLOWING`: no overflow, integers stay integers, as SQLite 3.55). speed: a short text is one job for the threads of the text model: one `embed()` 5% sooner, 1.5 → 1.1 ms where four processes share two cores.
 - 05:08 UTC (28 Dec) speed: searches with joins in a fresh process: the best hits of a keyword search come from its postings in the file also before a join, and the nearest rows of a table are looked for with what its partners' conditions say of it (coldsets.c): 96,000 × 64, best 10 of 26,000 hits with their texts 56 → 1.4 ms, nearest 10 of one tenant's documents 95 → 2.9, nearest 10 among 13,700 hits 49 → 5.2. Fixed there, found by the new `tools/probe_cold_search.py`: too few rows (since long) and a crash (since 01:45) of `ORDER BY min(distance)` on tables still in the file.
