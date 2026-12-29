@@ -2,6 +2,26 @@
 
 Older reflections from PROGRESS.md, newest first.
 
+## Reflection 55
+2026-12-29 02:20 UTC, reflection 55 (same run, 10 commits since the last).
+- Deep checks: full checking run 6388/6388; fuzzer 10 min (9,553 scripts, 0 problems); every method, small_limits.sh,
+  arm64.sh; every probe on small thresholds (148 of them; two reports, see below).
+- Gains, 96,000 chunks or 500,000 orders: best chunk per document with thresholds and other aggregates (3-9 -> 0.2 ms),
+  related documents (195 -> 1.3), semi- and anti-joins (12-60 -> 0.2-2), items of one row beside a large table (28-75 ->
+  1-12), WITH tables read several times, searches from the file by a stored row, a distance or several vectors (12-150 ->
+  1-4 ms).
+- What wasted time: rounds of nearest rows, more each time, for "all within a distance" made wide thresholds slower; one
+  search with the distance as its bound from the start, given up when the centroids say there are many, was better at
+  once: ask the index the real question instead of a loop around another one. Two gates failed on the probes' own ties
+  (4 or 4.0 for both, order of equal ORDER BY keys): such are now left out where the probe makes the data.
+- Design: many of the ten were the same step: a query as people write it is turned into one that a fast path knows
+  (onerow, subbest, cteown, wherefix). Each such step needs its own probe against the unchanged form, and the affinity
+  and collation of what it replaces (four of the bugs found before the gate were these).
+- Speed: full benchmarks alternately with 28 Dec (three times each, both orders): nothing slower.
+- Next: 1. `tools/probe_slow.py` with new seeds, search forms first; 2. a wrapped run of every probe on small thresholds;
+  3. GROUP BY over UNION ALL by parts; 4. an automatic index for `column = constant` once scans have cost as much;
+  5. searches from the file where vectors are missing.
+
 ## Reflection 54
 2026-12-28 06:30 UTC, reflection 54 (same run, 10 commits since the last).
 - Deep checks: full checking run 6388/6388; fuzzer 10 min (11,796 scripts, 0 problems); every method, small_limits.sh,

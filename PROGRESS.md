@@ -10,7 +10,7 @@ Last run: unfinished: this run is still working (20:04 UTC 29 Dec); everything s
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
 tools/races.sh (in the gate), tools/small_limits.sh, tools/few_rows.sh and
 tools/arm64.sh ok; no gcc-12 here (tools/warnings.sh and tools/macos.sh instead: ok).
-Benchmarks (02:00 UTC 29 Dec, medians of 3, 2 cores, Intel Xeon @ 2.30GHz,
+Benchmarks (02:00 UTC 29 Dec, medians of 3; at 20:10 UTC equal to an older build in turn, 2 cores, Intel Xeon @ 2.30GHz,
 AVX-512 + AMX), full size, all ok: vec1m_r95 0.005 s (recall 0.972) | r99
 0.004 (0.998) | exact 0.006 | vec_index_query 0.005 (0.979) | keyword 0.014 |
 hybrid 0.010 | embed_docs_minilm 1.9 | embed_docs_potion 0.024 | load_rows 0.31 |
@@ -68,21 +68,22 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions (it k
   follows real SQLite since 2026-12-19, digit for digit since 2026-12-24.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-29 02:20 UTC, reflection 55 (same run, 10 commits since the last).
-- Deep checks: full checking run 6388/6388; fuzzer 10 min (9,553 scripts, 0 problems); every method, small_limits.sh,
-  arm64.sh; every probe on small thresholds (148 of them; two reports, see below).
-- Gains, 96,000 chunks or 500,000 orders: best chunk per document with thresholds and other aggregates (3-9 -> 0.2 ms),
-  related documents (195 -> 1.3), semi- and anti-joins (12-60 -> 0.2-2), items of one row beside a large table (28-75 ->
-  1-12), WITH tables read several times, searches from the file by a stored row, a distance or several vectors (12-150 ->
-  1-4 ms).
-- What wasted time: rounds of nearest rows, more each time, for "all within a distance" made wide thresholds slower; one
-  search with the distance as its bound from the start, given up when the centroids say there are many, was better at
-  once: ask the index the real question instead of a loop around another one. Two gates failed on the probes' own ties
-  (4 or 4.0 for both, order of equal ORDER BY keys): such are now left out where the probe makes the data.
-- Design: many of the ten were the same step: a query as people write it is turned into one that a fast path knows
-  (onerow, subbest, cteown, wherefix). Each such step needs its own probe against the unchanged form, and the affinity
-  and collation of what it replaces (four of the bugs found before the gate were these).
-- Speed: full benchmarks alternately with 28 Dec (three times each, both orders): nothing slower.
-- Next: 1. `tools/probe_slow.py` with new seeds, search forms first; 2. a wrapped run of every probe on small thresholds;
-  3. GROUP BY over UNION ALL by parts; 4. an automatic index for `column = constant` once scans have cost as much;
-  5. searches from the file where vectors are missing.
+2026-12-29 20:40 UTC, reflection 56 (same run, 12 commits since the last).
+- Deep checks: full checking run 6388/6388; fuzzer 10 min (11,236 scripts, 0 problems); every method, small_limits.sh, arm64.sh.
+- Gains, mostly the first query of a process on 200,000 chunks: groups, windows and mixed scores by a search (70-410 ->
+  8-35 ms), exact searches by the short codes in the file (65-220 -> 5-9), keyword searches with ranks and joins (30-330 ->
+  10-60), subqueries bound once (400 -> 86); in memory the first rows per group and mixed scores (11-103 -> 3-10).
+- What keeps coming back: five wrong answers since 05:05, all of tables still in the file (rows of an approximate search
+  taken for all, a second round on half a stand-in, NULLS LAST). Each new way through a stand-in has to know that rows may
+  not be there. What found them: probes that ask the same in a new process for every query (cold_shell.py), a build with
+  low limits, and two that make queries as an application does (probe_search_mix.py, probe_file_exact.py). None is left
+  that a probe knows of.
+- Design: which source of a join is filled first was a fixed order with one limit (1,000 keys); now a frequent word waits
+  for the others. A real estimate per source (rows named, cost of a lookup, of a pass) would replace four such limits.
+- What wasted time: a cap below which later searches look (no gain: the pass costs the same); raising limits one by one
+  where the first estimate was wrong: measure what a phase costs (breakpoints with a clock) before changing a limit.
+- Speed: full benchmarks alternately with 28 Dec (three times each, the million vectors ten times more): nothing slower. The
+  machine is a tenth to a half slower tonight than at 02:00 UTC, for both versions.
+- Next: 1. EXPERIMENTS ideas for the explorer below; 2. an automatic index for `column = constant` once scans have cost as
+  much; 3. GROUP BY over UNION ALL by parts; 4. order of fills by estimates (cold_join.c); 5. everyday statements of an
+  application with many small transactions, from a new process each.

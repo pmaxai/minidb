@@ -9,7 +9,7 @@ text models that turn text into vectors without any outside service,
 branches for trying changes safely, a server for many clients, and error
 messages that say how to fix the problem.
 
-## State (2026-12-29 02:20 UTC)
+## State (2026-12-29 20:40 UTC)
 
 All public tests pass, in the fast build and in the checking build
 (sanitizers), with every switchable method:
@@ -72,7 +72,8 @@ these rules on benchmark results.
 Latest full-size benchmarks (`python3 tests/bench.py`, three runs in turn
 with an older version at 02:00 UTC on 2026-12-29, lowest to highest, 2 cores, Intel Xeon @
 2.30GHz with AVX-512, VNNI and AMX, database file; also in
-`perf/results.csv`). The machine is noisy (±25% between runs and hours);
+`perf/results.csv`). The machine is noisy (±25% between runs and hours;
+in the evening it was a tenth to a half slower, for the older version, too);
 compare only runs made together.
 
 | Benchmark | Time |
@@ -104,7 +105,10 @@ keyword search 5–10 ms and a hybrid search 5 ms in 200,000 documents; the
 first `embed()` of a process 8–14 ms. Searches joined with the documents of the
 chunks, filtered by their columns or by a keyword search, take 1–5 ms there in
 96,000 chunks; scores made of distance and `bm25()` over 26,000 hits 2 ms once
-the tables are in memory.
+the tables are in memory. In 200,000 chunks of 25,000 documents the best chunk per
+document, the nearest few of each language or a score with a bonus for new documents
+take 7-35 ms as a process's first question, 2-10 ms later; the 20 newest of 150,000
+orders with their customers and items 6 ms and 0.6 ms, without an index on the date.
 
 ## Build
 
