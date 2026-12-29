@@ -32,6 +32,7 @@ search_joins 12
 search_filters 4
 vec_groups 4
 near_caps 2
+mix_scores 3
 first_pages 6
 vec_forms 0
 fts_shapes 4

@@ -641,6 +641,16 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   `round(d, 3)`, `-rank`: one distance (or rank) with `+ - * /` and
   constants or `round()` around it. So do `max(1 - d)` and `1 - min(d)`
   with `GROUP BY`.
+- Other terms may be in such a score: `ORDER BY vec_distance_cosine(emb,
+  constant) - created * 1e-10`, `… * CASE lang WHEN 'en' THEN 0.9 ELSE 1 END`,
+  `0.8 * (1 - d) + 0.2 * boost DESC`, also with columns of joined tables. From
+  the least and the largest value of those columns and the scores of the
+  nearest rows follows how far away a row of the first ten can be at most, and
+  only the rows within that distance get a score (200,000 vectors of 256
+  numbers: 4 instead of 15 ms, 7 instead of 75 in a fresh process). For
+  `+ - * /`, `CASE`, `iif()`, `coalesce()`, `min()`, `max()`, `round()` and
+  functions of one table's columns; where a missing score would come first,
+  only if none is missing. Not in what `EXPLAIN QUERY PLAN` shows.
 - The same over joins: `SELECT d.title FROM chunks c JOIN docs d ON d.id =
   c.doc_id ORDER BY vec_distance_cosine(c.emb, constant) LIMIT 10`, also
   with conditions on `docs`, finds the nearest chunks first (through a

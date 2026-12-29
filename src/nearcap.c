@@ -184,8 +184,7 @@ static Expr *also(Arena *a, const Expr *x, Expr *y) {
     return e;
 }
 
-/* The share of the rows of src (in memory) that own lets through, by a look at some. */
-static double share_kept(const EvalCtx *outside, const Source *src, const Expr *own) {
+double share_kept(const EvalCtx *outside, const Source *src, const Expr *own) {
     enum { LOOKS = 128 };
     const Table *t = src->t;
     if (!own || t->origin || t->stream || t->gen || !t->rows.len) return 1;
@@ -204,7 +203,7 @@ bool near_capped_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, in
     const Db *db = ctx->db;
     const SourceList *sl = r->sl;
     *done = false;
-    if (sl->n < 2 || ctx->parent || s->correlated || db->dry || db->plan || limit <= 0 || limit + offset > MOST_ROWS || !s->norder || !r->ref || s->distinct || r->wins.len || r->embeds) return true;
+    if (sl->n < 2 || ctx->parent || s->correlated || db->dry || db->plan || limit <= 0 || limit > MOST_ROWS || offset > MOST_ROWS - limit || !s->norder || !r->ref || s->distinct || r->wins.len || r->embeds) return true;
     const Expr *e = r->ref[0] >= 0 ? r->rcs[r->ref[0]].e : s->order[0].e;
     Score score;
     if (!score_of(ctx, e, &score) || !score.agg != !r->grouped || score.down != s->order[0].desc || score.in->kind != EX_FUNC || score.in->nargs != 2) return true;

@@ -5,17 +5,17 @@ enum { OF_LEFT = 1, OF_RIGHT = 2 };
 
 /* e's columns, of the one table of a subquery, are found by their numbers when
  * it binds (their names may be those of a query that was folded into this one). */
-static void numbered(Expr *e) {
+void columns_numbered(Expr *e) {
     if (!e) return;
     if (e->kind == EX_COLUMN && !e->depth) {
         e->star = e->col < 0 ? -1 : e->col + 1;
         e->star_src = e->star_depth = e->star_out = 0;
         e->as = NULL;
     }
-    numbered(e->a);
-    numbered(e->b);
-    numbered(e->c);
-    for (int i = 0; i < e->nargs; i++) numbered(e->args[i]);
+    columns_numbered(e->a);
+    columns_numbered(e->b);
+    columns_numbered(e->c);
+    for (int i = 0; i < e->nargs; i++) columns_numbered(e->args[i]);
 }
 
 /* Does e read nothing but rows of this query's own tables? (One level further
@@ -33,7 +33,7 @@ static bool own_only(const Expr *e) {
  * the left one's those of the query around it. */
 static Expr *seen_inside(Arena *a, const Expr *w, const Source *right) {
     Expr *e = access_rebased(a, w, right);
-    numbered(e);
+    columns_numbered(e);
     if (w->kind != EX_BINARY) return e;
     for (int side = 0; side < 2; side++) {
         const Expr *was = side ? w->b : w->a;

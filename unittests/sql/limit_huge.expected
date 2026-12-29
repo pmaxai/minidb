@@ -6,3 +6,10 @@
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 3}
 {"ok": true, "columns": ["rowid"], "rows": [[3], [1]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["id", "id"], "rows": [[1, 4], [1, 5]]}
+{"ok": true, "columns": ["doc"], "rows": [[3]]}
+{"ok": true, "columns": ["doc", "count(*)"], "rows": [[2, 2], [3, 1]]}
+{"ok": true, "columns": ["id"], "rows": [[4], [5]]}
+{"ok": true, "columns": ["id"], "rows": [[3], [5]]}

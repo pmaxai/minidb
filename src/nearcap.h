@@ -16,6 +16,9 @@
 /* The rows of s, bound (r), to sink, if it is such a query; *done: it was, and
  * the return value is that of ready_rows. */
 bool near_capped_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t offset, RowSink *sink, bool *done);
+/* The share of the rows of src (in memory; else 1) that own, on that table
+ * alone, lets through, by a look at some. */
+double share_kept(const EvalCtx *outside, const Source *src, const Expr *own);
 /* The nearest rows of a table in the file for each of a few of another, for
  * the first rows of a window's partitions: s's WHERE, and that the table's
  * rows are among those that such a search each finds; just WHERE: it is no

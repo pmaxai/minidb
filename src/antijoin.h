@@ -18,6 +18,10 @@ typedef struct AntiJoin {
     EvalCtx ctx;
 } AntiJoin;
 
+/* e's columns, of the one table of a subquery, are found by their numbers when
+ * it binds. */
+void columns_numbered(Expr *e);
+
 /* Is s, bound (r), such a query? */
 bool anti_join(Select *s, const ReadySelect *r, EvalCtx *ctx, AntiJoin *x);
 

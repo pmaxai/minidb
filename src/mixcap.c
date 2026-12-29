@@ -1,0 +1,478 @@
+#include "mixcap.h"
+#include "aggregate.h"
+#include "antijoin.h"
+#include "astwalk.h"
+#include "colcache.h"
+#include "cold.h"
+#include "functions.h"
+#include "groupbest.h"
+#include "nearcap.h"
+
+#include <math.h>
+#include <string.h>
+
+enum { LARGE = ROWS_FROM(4096), MOST_ROWS = 1000, DEEP = 24, LOOKS = 256 };
+
+/* All values of an expression lie from lo to hi; nulls: but for some NULLs. */
+typedef struct Range {
+    double lo, hi;
+    bool nulls;
+} Range;
+
+/* … of at + by * distance. */
+typedef struct Line {
+    Range at, by;
+} Line;
+
+typedef struct Mix {
+    Select *s;
+    const SourceList *sl;
+    EvalCtx *ctx;
+    const Expr *d, *was; /* the distance, and as the query has it */
+    bool nulls;    /* a row without a score comes first */
+} Mix;
+
+static Range one(double x) { return (Range){x, x, false}; }
+
+static Range sum(Range a, Range b) { return (Range){a.lo + b.lo, a.hi + b.hi, a.nulls || b.nulls}; }
+
+static Range negated(Range a) { return (Range){-a.hi, -a.lo, a.nulls}; }
+
+static Range product(Range a, Range b) {
+    const double x[4] = {a.lo * b.lo, a.lo * b.hi, a.hi * b.lo, a.hi * b.hi};
+    Range p = {x[0], x[0], a.nulls || b.nulls};
+    for (int i = 1; i < 4; i++) {
+        p.lo = x[i] < p.lo ? x[i] : p.lo;
+        p.hi = x[i] > p.hi ? x[i] : p.hi;
+    }
+    return p;
+}
+
+static Range either(Range a, Range b) { return (Range){a.lo < b.lo ? a.lo : b.lo, a.hi > b.hi ? a.hi : b.hi, a.nulls || b.nulls}; }
+
+static bool is_distance(const Expr *e) { return e->kind == EX_FUNC && !e->win && e->fdef && e->nargs == 2 && strncmp(e->fdef->name, "vec_distance_", 13) == 0; }
+
+/* Is e the same for a row whenever it is worked out, and without queries of
+ * its own (but in a distance; *any: there is one)? */
+static bool plain(const Expr *e, bool *any) {
+    if (!e || e->konst) return true;
+    if (is_distance(e)) return *any = true;
+    if (e->sub || e->win || e->agg_out || e->rown || e->kind == EX_STAR || e->kind == EX_MATCH || e->kind == EX_FTS_AUX) return false;
+    if (e->kind == EX_COLUMN) return !e->depth;
+    if (e->kind == EX_FUNC && (!e->fdef || e->fdef->nondet)) return false;
+    if (!plain(e->a, any) || !plain(e->b, any) || !plain(e->c, any)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!plain(e->args[i], any)) return false;
+    }
+    return true;
+}
+
+static bool number_of(Value v, double *x) {
+    if (v.type != VT_INT && v.type != VT_REAL) return false;
+    *x = v.type == VT_INT ? (double)v.u.i : v.u.r;
+    return isfinite(*x);
+}
+
+static bool nothing(RowSink *k, int ncols, const char *const *names) {
+    (void)k, (void)ncols, (void)names;
+    return true;
+}
+
+/* SELECT min(e), max(e), count(e), count(*) FROM the table of source k. */
+static bool ask_range(const Mix *m, const Expr *e, int k, Range *x) {
+    static const char *const name[4] = {"min", "max", "count", "count"};
+    Arena *a = m->ctx->arena;
+    Db *db = m->ctx->db;
+    const Source *src = &m->sl->src[k];
+    const FromItem *it = &m->s->from[k];
+    const Table *t = src->t;
+    if (src->lateral || t->stream || t->gen || t->auto_index || t->fts || !it->name || it->sub || it->is_func || it->names) return false;
+    Select *q = select_alone(a, it, NULL);
+    q->cols = arena_alloc(a, sizeof *q->cols * 4);
+    for (q->ncols = 0; q->ncols < 4; q->ncols++) {
+        Expr *f = arena_alloc(a, sizeof *f);
+        *f = (Expr){.kind = EX_FUNC, .name = name[q->ncols], .star_arg = q->ncols == 3, .nargs = q->ncols < 3};
+        if (f->nargs) {
+            f->args = arena_alloc(a, sizeof *f->args);
+            f->args[0] = access_rebased(a, e, src);
+            columns_numbered(f->args[0]);
+        }
+        q->cols[q->ncols] = (ResultCol){f, NULL, "x"};
+    }
+    RowHold h;
+    DbError scratch = {0};
+    RowSink none = {.err = &scratch};
+    row_hold(&h, &none, a, 4);
+    h.sink.begin = nothing;
+    const uint64_t colds = db->cold_uses;
+    bool ok = run_select(db, q, &h.sink, &scratch, NULL) && !scratch.set && h.rows.len == 1;
+    cold_release(db, colds);
+    if (ok) {
+        const Value *v = h.rows.items[0];
+        x->nulls = v[2].u.i < v[3].u.i;
+        ok = number_of(v[0], &x->lo) && number_of(v[1], &x->hi); /* (a text comes after all numbers) */
+    }
+    row_hold_free(&h);
+    return ok;
+}
+
+/* A column's range. */
+static bool column_range(const Mix *m, const Expr *e, int k, Range *x) {
+    Table *t = m->sl->src[k].t;
+    const int c = access_level_col(m->sl, k, e);
+    ColView v;
+    if (c < 0 || c >= t->ncols || t->origin || t->gen || t->stream || !colcache_view(t, c, &v) || !v.n) return ask_range(m, e, k, x);
+    size_t count[5];
+    colcache_kinds(&v, NULL, 0, v.n, count);
+    x->nulls = count[0] > 0;
+    if (count[3] || count[4] || !(count[1] || count[2])) return false;
+    x->lo = INFINITY, x->hi = -INFINITY;
+    if (count[1] == v.n) {
+        int64_t lo = INT64_MAX, hi = INT64_MIN;
+        for (size_t i = 0; i < v.n; i++) lo = v.iv[i] < lo ? v.iv[i] : lo;
+        for (size_t i = 0; i < v.n; i++) hi = v.iv[i] > hi ? v.iv[i] : hi;
+        x->lo = (double)lo, x->hi = (double)hi;
+    }
+    for (size_t i = 0; i < v.n && count[1] < v.n; i++) {
+        double r;
+        if (!v.kind[i]) continue;
+        memcpy(&r, &v.iv[i], sizeof r);
+        if (v.kind[i] == 1) r = (double)v.iv[i];
+        x->lo = r < x->lo ? r : x->lo;
+        x->hi = r > x->hi ? r : x->hi;
+    }
+    return isfinite(x->lo) && isfinite(x->hi);
+}
+
+/* May a column in e be NULL? */
+static bool any_null(const Mix *m, const Expr *e) {
+    if (!e) return false;
+    if (e->kind == EX_LITERAL) return e->lit.type == VT_NULL;
+    if (e->kind == EX_COLUMN) {
+        const int k = access_src_of_col(m->sl, e->col), c = k < 0 ? -1 : access_level_col(m->sl, k, e);
+        Table *t = k < 0 ? NULL : m->sl->src[k].t;
+        ColView v;
+        size_t count[5];
+        if (!t || c < 0) return true;
+        if (c == t->ncols || c == t->ipk || t->cols[c].not_null) return false;
+        if (t->origin || t->gen || t->stream || !colcache_view(t, c, &v)) return true;
+        colcache_kinds(&v, NULL, 0, v.n, count);
+        return count[0] > 0;
+    }
+    if (is_distance(e)) return false; /* (looked at apart) */
+    if (e->kind != EX_UNARY && e->kind != EX_BINARY && e->kind != EX_IN && e->kind != EX_BETWEEN && e->kind != EX_LIKE) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (any_null(m, e->args[i])) return true;
+    }
+    return any_null(m, e->a) || any_null(m, e->b) || any_null(m, e->c);
+}
+
+static bool is_test(const Expr *e) {
+    if (e->kind == EX_IN || e->kind == EX_BETWEEN || e->kind == EX_LIKE || (e->kind == EX_UNARY && e->op == OP_NOT)) return true;
+    return e->kind == EX_BINARY && (e->op == OP_AND || e->op == OP_OR || e->op == OP_IS || e->op == OP_ISNOT || (e->op >= OP_EQ && e->op <= OP_GE));
+}
+
+static bool is_real(const Expr *e) {
+    return (e->kind == EX_LITERAL && e->lit.type == VT_REAL) || (e->kind == EX_COLUMN && e->aff == AFF_REAL) || (e->kind == EX_CAST && e->cast_aff == AFF_REAL) ||
+           (e->kind == EX_BINARY && e->op >= OP_ADD && e->op <= OP_DIV && (is_real(e->a) || is_real(e->b)));
+}
+
+static bool line_of(Mix *m, const Expr *e, int depth, Line *x);
+
+/* One of the arms of a CASE, or of the arguments of coalesce() and the like. */
+static bool arm_of(Mix *m, const Expr *e, int depth, bool first, Line *x) {
+    Line l;
+    if (!line_of(m, e, depth + 1, &l)) return false;
+    *x = first ? l : (Line){either(x->at, l.at), either(x->by, l.by)};
+    return true;
+}
+
+static bool call_of(Mix *m, const Expr *e, int depth, bool any, Line *x) {
+    const char *f = e->fdef->name;
+    if (strcmp(f, "round") == 0) {
+        Value v = v_int(0);
+        double n = 0;
+        if (!line_of(m, e->args[0], depth + 1, x) || (e->nargs > 1 && (!e->args[1]->konst || !eval_quiet(m->ctx, e->args[1], &v) || !number_of(v, &n)))) return false;
+        const double half = 0.5000001 * pow(10, n < 0 ? 0 : n > 15 ? -15 : -trunc(n));
+        x->at.lo -= half;
+        x->at.hi += half;
+        return true;
+    }
+    const bool iif = (strcmp(f, "iif") == 0 || strcmp(f, "if") == 0) && e->nargs == 3;
+    if (iif || strcmp(f, "coalesce") == 0 || strcmp(f, "ifnull") == 0 || ((strcmp(f, "min") == 0 || strcmp(f, "max") == 0) && e->nargs > 1)) {
+        for (int i = iif; i < e->nargs; i++) {
+            if (!arm_of(m, e->args[i], depth, i == iif, x)) return false;
+        }
+        return true;
+    }
+    const uint32_t reads = access_reads(m->sl, e);
+    x->by = one(0);
+    return !any && !(reads & (reads - 1)) && ask_range(m, e, __builtin_ctz(reads), &x->at);
+}
+
+static bool line_of(Mix *m, const Expr *e, int depth, Line *x) {
+    bool any = false;
+    Line a, b;
+    if (depth > DEEP || !plain(e, &any)) return false;
+    x->by = one(0);
+    if (is_distance(e)) {
+        *x = (Line){one(0), one(1)};
+        return expr_alike(e, m->was);
+    }
+    const uint32_t reads = any ? 1 : access_reads(m->sl, e);
+    if (!reads) {
+        Value v;
+        if (!eval_quiet(m->ctx, e, &v) || !number_of(v, &x->at.lo)) return false;
+        x->at = one(x->at.lo);
+        return true;
+    }
+    if (e->kind == EX_COLUMN) return column_range(m, e, __builtin_ctz(reads), &x->at);
+    if (is_test(e)) {
+        x->at = (Range){0, 1, m->nulls && any_null(m, e)};
+        return true;
+    }
+    if (e->kind == EX_UNARY && e->op == OP_NEG) {
+        if (!line_of(m, e->a, depth + 1, &a)) return false;
+        *x = (Line){negated(a.at), negated(a.by)};
+        return true;
+    }
+    if (e->kind == EX_BINARY && e->op >= OP_ADD && e->op <= OP_DIV) {
+        if (!line_of(m, e->a, depth + 1, &a) || !line_of(m, e->b, depth + 1, &b)) return false;
+        if (e->op == OP_ADD || e->op == OP_SUB) {
+            const bool minus = e->op == OP_SUB;
+            *x = (Line){sum(a.at, minus ? negated(b.at) : b.at), sum(a.by, minus ? negated(b.by) : b.by)};
+            return true;
+        }
+        const bool left = a.by.lo != 0 || a.by.hi != 0, right = b.by.lo != 0 || b.by.hi != 0; /* (where is the distance?) */
+        if ((left && right) || (right && e->op == OP_DIV)) return false;
+        if (e->op == OP_DIV) { /* (1 / b falls on either side of 0) */
+            if (b.at.lo <= 0 && b.at.hi >= 0) return false;
+            b.at = (Range){1 / b.at.hi, 1 / b.at.lo, b.at.nulls};
+        }
+        *x = right ? (Line){product(b.at, a.at), product(b.by, a.at)} : (Line){product(a.at, b.at), product(a.by, b.at)};
+        if (e->op == OP_DIV && !left && !is_real(e)) x->at.lo -= 1, x->at.hi += 1; /* (whole numbers: cut off) */
+        return true;
+    }
+    if (e->kind == EX_CASE && !e->rown) {
+        if (!e->b && m->nulls) return false; /* (no ELSE: NULL) */
+        for (int i = 1; i < e->nargs; i += 2) {
+            if (!arm_of(m, e->args[i], depth, i == 1, x)) return false;
+        }
+        return !e->b || arm_of(m, e->b, depth, e->nargs < 2, x);
+    }
+    return e->kind == EX_FUNC && e->fdef && call_of(m, e, depth, any, x);
+}
+
+static const Expr *first_distance(const Expr *e) {
+    if (!e || is_distance(e)) return e;
+    const Expr *d = first_distance(e->a);
+    if (!d) d = first_distance(e->b);
+    if (!d) d = first_distance(e->c);
+    for (int i = 0; i < e->nargs && !d; i++) d = first_distance(e->args[i]);
+    return d;
+}
+
+/* The source of the vectors, a large table, that the distance to one vector is
+ * of: -1: it is not such a distance. */
+static int vectors_of(Mix *m) {
+    const Expr *d = m->d;
+    if (!check_unrun(m->ctx, (Expr *)d)) return -1; /* (a subquery is bound first: it says what it reads) */
+    for (int i = 0; i < 2; i++) {
+        const Expr *v = d->args[i], *q = d->args[1 - i];
+        const int k = v->kind == EX_COLUMN && !v->depth && v->col >= 0 ? access_src_of_col(m->sl, v->col) : -1;
+        if (k < 0) continue;
+        const Source *src = &m->sl->src[k];
+        const int c = access_level_col(m->sl, k, v);
+        if (c < 0 || c >= src->t->ncols || !src->t->cols[c].vec_dims || src->lateral || src->t->stream || src->t->gen || src->t->auto_index || table_rows(src->t) < LARGE) continue;
+        Value to;
+        if (access_reads(m->sl, q) || !eval_quiet(m->ctx, q, &to) || (to.type != VT_VECTOR && to.type != VT_TEXT)) return -1;
+        Arena *a = m->ctx->arena; /* (with the vector in place of what gives it) */
+        Expr *own = arena_alloc(a, sizeof *own), *lit = arena_alloc(a, sizeof *lit);
+        *lit = (Expr){.kind = EX_LITERAL, .lit = value_copy(a, to), .konst = true, .bound = true, .off = q->off, .end = q->end};
+        *own = *d;
+        own->cache = NULL;
+        own->args = arena_alloc(a, sizeof *own->args * 2);
+        own->args[i] = (Expr *)v;
+        own->args[1 - i] = lit;
+        m->was = d;
+        m->d = own;
+        return k;
+    }
+    return -1;
+}
+
+static Expr *number(Arena *a, const Expr *at, double x) {
+    Expr *e = arena_alloc(a, sizeof *e);
+    *e = (Expr){.kind = EX_LITERAL, .lit = v_real(x), .konst = true, .bound = true, .off = at->off, .end = at->end};
+    return e;
+}
+
+/* The rowid of source k, as the query sees it. */
+static Expr *rowid_of(const Mix *m, int k) {
+    const Source *src = &m->sl->src[k];
+    Expr *id = arena_alloc(m->ctx->arena, sizeof *id);
+    *id = (Expr){.kind = EX_COLUMN, .name = "rowid", .col = m->sl->n > 1 ? src->base + src->t->ncols : -1, .aff = AFF_INTEGER, .bound = true, .off = m->d->off, .end = m->d->end};
+    return id;
+}
+
+/* The nearest rows of s: their scores, distances, and rowids in the table of
+ * source k. */
+static bool nearest(const Mix *m, const Expr *score, int k, int64_t most, RowHold *h, DbError *err) {
+    Arena *a = m->ctx->arena;
+    Select *q = best_copy(a, m->s, m->s->where);
+    ResultCol *rcs = arena_alloc(a, sizeof *rcs * 3);
+    int *ref = arena_alloc(a, sizeof *ref);
+    rcs[0] = (ResultCol){(Expr *)score, NULL, "score"};
+    rcs[1] = (ResultCol){(Expr *)m->d, NULL, "distance"};
+    rcs[2] = (ResultCol){rowid_of(m, k), NULL, "id"};
+    ref[0] = 1;
+    q->order = arena_alloc(a, sizeof *q->order);
+    q->order[0] = (OrderTerm){.e = (Expr *)m->d, .nulls = m->nulls ? 1 : 2};
+    q->norder = 1;
+    ReadySelect r = {.of = q, .sl = m->sl, .rcs = rcs, .ncols = 3, .ref = ref};
+    EvalCtx ctx = *m->ctx;
+    ctx.sel = q;
+    ctx.err = err;
+    RowSink none = {.err = err};
+    row_hold(h, &none, a, 3);
+    h->sink.begin = nothing;
+    return ready_rows(q, &r, &ctx, most, 0, &h->sink) && !err->set;
+}
+
+/* The nth smallest (or largest) of the first column. */
+static bool nth_score(const RowHold *h, size_t n, bool down, Arena *a, double *x) {
+    double *v = arena_alloc_raw(a, sizeof *v * (h->rows.len + 1));
+    if (h->rows.len < n) return false;
+    for (size_t i = 0; i < h->rows.len; i++) {
+        if (!number_of(h->rows.items[i][0], &v[i])) return false;
+        if (down) v[i] = -v[i];
+    }
+    for (size_t i = 0; i < n; i++) {
+        size_t least = i;
+        for (size_t j = i + 1; j < h->rows.len; j++) least = v[j] < v[least] ? j : least;
+        const double t = v[i];
+        v[i] = v[least];
+        v[least] = t;
+    }
+    *x = v[n - 1];
+    return true;
+}
+
+/* About which share of the table of source k is no farther than that. */
+static double share_within(const Mix *m, int k, double far) {
+    const Source *src = &m->sl->src[k];
+    const Table *t = src->t;
+    if (t->origin || !t->rows.len) return 0; /* (a look at some would cost too much there) */
+    Expr *d = access_rebased(m->ctx->arena, m->d, src);
+    EvalCtx ctx = *m->ctx;
+    size_t n = 0, in = 0;
+    for (size_t i = 0; i < t->rows.len; i += t->rows.len / LOOKS + 1, n++) {
+        Value v;
+        ctx.row = t->rows.items[i]->vals;
+        ctx.rowid = t->rows.items[i]->rowid;
+        in += eval_quiet(&ctx, d, &v) && v.type == VT_REAL && v.u.r <= far;
+    }
+    return (double)in / (double)n;
+}
+
+/* rowid IN (those of the rows h that are no farther than that) of source k. */
+static Expr *known_rows(const Mix *m, int k, const RowHold *h, double far) {
+    Arena *a = m->ctx->arena;
+    Expr *x = arena_alloc(a, sizeof *x), *lit = arena_alloc(a, sizeof *lit * (h->rows.len + 1));
+    *x = (Expr){.kind = EX_IN, .a = rowid_of(m, k), .args = arena_alloc(a, sizeof *x->args * (h->rows.len + 1)), .in = arena_alloc(a, sizeof *x->in), .off = m->d->off, .end = m->d->end, .bound = true};
+    for (size_t i = 0; i < h->rows.len; i++) {
+        const Value *v = h->rows.items[i];
+        if (v[1].type != VT_REAL || v[1].u.r > far) continue;
+        lit[x->nargs] = (Expr){.kind = EX_LITERAL, .lit = v[2], .konst = true, .bound = true, .off = m->d->off, .end = m->d->end};
+        x->args[x->nargs] = &lit[x->nargs];
+        x->nargs++;
+    }
+    bind_collation(x);
+    return x;
+}
+
+/* What the rows of the result, the first `first` ones, have in common: a bound
+ * on their distance, or they are among the nearest that a search in the file
+ * finds; NULL: that is not to be said, or no help. */
+static Expr *in_common(const Mix *m, const Line *l, const Expr *score, bool down, size_t first, int k, Scan *sc) {
+    enum { COLD_MOST = 5000 };
+    Arena *a = m->ctx->arena;
+    const Table *t = m->sl->src[k].t;
+    const bool cold = t->origin != NULL;
+    for (int64_t most = 4 * (int64_t)first + 32;;) {
+        RowHold h;
+        DbError scratch = {0};
+        double last = 0;
+        const bool ok = nearest(m, score, k, most, &h, &scratch) && nth_score(&h, first, down, a, &last) && h.rows.items[0][1].type == VT_REAL;
+        const bool all = (int64_t)h.rows.len < most;
+        const double seen = !ok ? 0 : all ? INFINITY : h.rows.items[h.rows.len - 1][1].u.r, near = !ok ? 0 : h.rows.items[h.rows.len / 2][1].u.r;
+        const double over = ok ? last - l->at.lo : 0, exact = over / (over >= 0 ? l->by.lo : l->by.hi), far = exact + 1e-9 * (fabs(exact) + 1);
+        Expr *in = ok && cold && far < seen ? known_rows(m, k, &h, far) : NULL;
+        row_hold_free(&h);
+        cold_unfill(sc);
+        if (in || !ok || !isfinite(far)) return in;
+        if (!cold) {
+            if (far > seen && share_within(m, k, far) > 0.1) return NULL;
+            Expr *cap = arena_alloc(a, sizeof *cap);
+            *cap = (Expr){.kind = EX_BINARY, .op = OP_LE, .a = (Expr *)m->d, .b = number(a, score, far), .bound = true, .off = score->off, .end = score->end};
+            return cap;
+        }
+        /* (as many again lay between those two: how far on is that, if it goes on so?) */
+        const double need = near > 0 && seen > near ? 1.5 * (double)most * pow(far / seen, log(2) / log(seen / near)) : INFINITY, few = fmin(COLD_MOST, (double)table_rows(t) / 64);
+        if (2 * (double)most > few) return NULL;
+        most = (int64_t)fmin(few, fmin(16 * (double)most, fmax(need, 4 * (double)most)));
+    }
+}
+
+/* Is the first search worth it? */
+static bool worth(const Mix *m, const Scan *sc, int k) {
+    enum { NUMBERS = ROWS_FROM(3000000) };
+    const Source *src = &m->sl->src[k];
+    const Table *t = src->t;
+    const Expr *v = m->d->args[0]->kind == EX_COLUMN ? m->d->args[0] : m->d->args[1];
+    const int c = access_level_col(m->sl, k, v);
+    if (t->origin) return !t->norowid && vindex_on_column(m->ctx->db, t->origin->name, c);
+    double some = 1;
+    for (int i = 0; i < m->sl->n && m->sl->n > 1; i++) {
+        if (!i || !sc->fills[i]) some *= share_kept(m->ctx, &m->sl->src[i], access_own_plain(sc, i));
+    }
+    if (m->sl->n == 1 && !expr_has_subquery(m->s->where)) some = share_kept(m->ctx, src, m->s->where);
+    return some * (double)table_rows(t) * (double)t->cols[c].vec_dims >= NUMBERS; /* (else all distances are worked out as soon) */
+}
+
+bool mixed_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t offset, RowSink *sink, bool *done) {
+    const Db *db = ctx->db;
+    const SourceList *sl = r->sl;
+    *done = false;
+    if (!sl->n || s->correlated || db->dry || db->plan || limit <= 0 || limit > MOST_ROWS || offset > MOST_ROWS - limit || !s->norder || !r->ref || s->distinct || r->grouped || r->wins.len || r->embeds) return true;
+    const Expr *e = r->ref[0] >= 0 ? r->rcs[r->ref[0]].e : s->order[0].e;
+    const OrderTerm *o = &s->order[0];
+    bool any = false;
+    if (e->kind == EX_COLUMN || is_distance(e) || !plain(e, &any) || !any) return true;
+    Score known;
+    if (score_of(ctx, e, &known)) return true; /* (the order of the distances) */
+    Mix m = {.s = s, .sl = sl, .ctx = ctx, .d = first_distance(e), .nulls = o->nulls ? o->nulls == 1 : !o->desc};
+    const int k = vectors_of(&m);
+    Scan sc;
+    scan_init(&sc, sl, s->from, ctx);
+    if (k < 0 || sc.rj || (sl->n > 1 && k && sc.fills[k])) return true;
+    if (sl->n > 1) access_terms(&sc, s->where);
+    Line l;
+    if (!worth(&m, &sc, k) || !line_of(&m, e, 0, &l)) return true;
+    for (int i = 1; i < sl->n; i++) l.at.nulls |= sc.fills[i] && (access_reads(sl, e) >> i & 1);
+    if (m.nulls && (l.at.nulls || l.by.nulls)) return true;
+    if (o->desc) l = (Line){negated(l.at), negated(l.by)};
+    if (!(l.by.lo > 0) || !isfinite(l.at.lo) || !isfinite(l.by.hi)) return true;
+    Expr *in = in_common(&m, &l, e, o->desc, (size_t)(limit + offset), k, &sc), *where = s->where;
+    if (!in) return true;
+    RowHold h;
+    row_hold(&h, sink, ctx->arena, r->ncols);
+    s->where = best_also(ctx->arena, where, in);
+    const bool ok = ready_rows(s, r, ctx, limit, offset, &h.sink);
+    s->where = where;
+    *done = !ok || (int64_t)h.rows.len == limit;
+    if (ok && *done) return row_hold_give(&h);
+    row_hold_free(&h);
+    if (ok) cold_unfill(&sc);
+    return ok;
+}
