@@ -14,7 +14,7 @@
 #include "astwalk.h"
 #include "exec_int.h"
 
-enum { MOST_KEYS = 1024, SAMPLE = ROWS_FROM(512), MIN_ROWS = ROWS_FROM(LARGE_TABLE_ROWS) };
+enum { MOST_KEYS = 1024, MOST_ROWS = 16384, SORTED = ROWS_FROM(64), SAMPLE = ROWS_FROM(512), MIN_ROWS = ROWS_FROM(LARGE_TABLE_ROWS) };
 
 typedef struct TopKey {
     uint64_t u;      /* numbers in the order of their values; the first bytes of texts */
@@ -30,8 +30,11 @@ typedef struct TopKeys {
     bool desc;
     bool rows;       /* the k best rows are wanted, not values: of equal ones the first in the scan */
     bool all;        /* the values are all in their u */
+    bool heaped;     /* many rows: best has up to twice k of them, in no order, before the k best stay */
     size_t n, k;
     TopKey *best;    /* the n ≤ k best so far, best first */
+    TopKey cut;      /* there are k rows as good as that, */
+    bool has_cut, strict; /* … if it is known; … each of them before those to come */
 } TopKeys;
 
 /* The value of row p, not NULL; false: of another kind than the others. */
@@ -57,8 +60,9 @@ enum { BLOCK = 64 };
  * k best (the others need no look): their places in the block; how many. */
 static size_t block_good(const TopKeys *w, size_t p, uint8_t *at) {
     const uint64_t *v = (const uint64_t *)(const void *)w->view.iv + p, sign = 1ull << 63, turn = w->desc ? ~0ull : 0;
-    const uint64_t most = w->best[w->n - 1].u ^ turn, limit = w->class == 2 && most == ~sign ? sign : most; /* (-0.0 counts as 0.0) */
-    const uint64_t last = w->rows && w->all && limit ? limit - 1 : limit; /* (an equal one comes later) */
+    const bool full = !w->heaped && w->n == w->k, strict = full || w->strict;
+    const uint64_t most = (full ? w->best[w->n - 1].u : w->cut.u) ^ turn, limit = w->class == 2 && most == ~sign ? sign : most; /* (-0.0 counts as 0.0) */
+    const uint64_t last = strict && w->rows && w->all && limit ? limit - 1 : limit; /* (an equal one comes later) */
     uint64_t u[BLOCK], any = 0;
     if (w->class == 1) {
         for (int i = 0; i < BLOCK; i++) u[i] = v[i] ^ sign ^ turn;
@@ -100,15 +104,55 @@ static size_t place_of(const TopKeys *w, const TopKey *key, bool *found) {
     return lo;
 }
 
+/* a before b, or the same but earlier in the scan. */
+static inline bool goes_first(const TopKeys *w, const TopKey *a, const TopKey *b) {
+    const int c = key_cmp(w, a, b);
+    return c < 0 || (!c && a->x < b->x);
+}
+
+/* Of the rows in best (heaped) the k best stay, the last of them behind the others: the cut. */
+static void only_best(TopKeys *w) {
+    size_t lo = 0, hi = w->n;
+    const size_t at = w->k - 1;
+    if (w->n < w->k) return;
+    while (hi - lo > 1) { /* (the k-th is in lo … hi - 1) */
+        const TopKey mid = w->best[lo + (hi - lo) / 2];
+        size_t i = lo, j = hi - 1;
+        for (;;) {
+            while (goes_first(w, &w->best[i], &mid)) i++;
+            while (goes_first(w, &mid, &w->best[j])) j--;
+            if (i >= j) break;
+            const TopKey t = w->best[i];
+            w->best[i++] = w->best[j];
+            w->best[j--] = t;
+        }
+        if (at < i) hi = i;
+        else if (at > i || i > j) lo = i + (i == j);
+        else break;
+    }
+    w->n = w->k;
+    w->cut = w->best[at];
+    w->has_cut = w->strict = true;
+}
+
 /* Would the row's value be one more of the best (its place in *at)? */
 static inline bool is_better(const TopKeys *w, const TopKey *key, size_t *at) {
-    if (w->n == w->k && key_cmp(w, key, &w->best[w->n - 1]) >= 0) return false;
+    if (w->heaped) {
+        *at = w->n;
+        return !w->has_cut || key_cmp(w, key, &w->cut) < (w->strict ? 0 : 1);
+    }
+    if (w->n == w->k ? key_cmp(w, key, &w->best[w->n - 1]) >= 0 : w->has_cut && key_cmp(w, key, &w->cut) > 0) return false;
     bool found;
     *at = place_of(w, key, &found);
     return !found;
 }
 
 static void put_in(TopKeys *w, const TopKey *key, size_t at) {
+    if (w->heaped) {
+        w->best[w->n++] = *key;
+        if (w->n == 2 * w->k) only_best(w);
+        return;
+    }
     if (w->n < w->k) w->n++;
     memmove(&w->best[at + 1], &w->best[at], sizeof *key * (w->n - 1 - at));
     w->best[at] = *key;
@@ -125,6 +169,26 @@ static bool row_passes(EvalCtx *ctx, const Table *t, Expr *where, size_t p) {
     const bool ok = eval_expr(ctx, where, &v) && value_truth(v) == 1;
     *ctx = was;
     return ok;
+}
+
+/* The best k of the last rows are a bound for all: the newest rows, wanted most
+ * often, come last, and each row before them would be one of the best so far. */
+static void cut_by_last(TopKeys *w, EvalCtx *ctx, Expr *where, const uint32_t *ix, size_t lo, size_t hi) {
+    const size_t some = w->k * 4 > SAMPLE ? w->k * 4 : SAMPLE;
+    if (hi - lo < some * 4) return;
+    TopKeys last = *w;
+    last.best = arena_alloc_raw(ctx->arena, sizeof(TopKey) * (2 * w->k + 1));
+    for (size_t x = hi - some; x < hi; x++) {
+        const size_t p = ix ? ix[x] : x;
+        TopKey key = {0};
+        size_t at;
+        if (!w->view.kind[p] || !key_at(w, p, &key) || !is_better(&last, &key, &at) || (where && !row_passes(ctx, w->t, where, p))) continue;
+        key.x = (uint32_t)(x - lo);
+        put_in(&last, &key, at);
+    }
+    if (last.heaped) only_best(&last);
+    w->has_cut = last.n >= w->k; /* (they come again: not strict) */
+    if (w->has_cut) w->cut = last.best[w->k - 1];
 }
 
 /* The i-th of some places spread over 0 … m - 1 without a period (multiples of the golden ratio). */
@@ -216,7 +280,7 @@ static bool cannot_fail(EvalCtx *ctx, const Expr *w, Table *t) {
 }
 
 bool scan_top_keys(Scan *sc, Expr *where, const Expr *e, const OrderTerm *by, int64_t k, TopWant want) {
-    if (sc->sl->n != 1 || sc->started || sc->done || sc->failed || sc->reverse || sc->covering || k < 1 || k > MOST_KEYS || !colcache_on()) return false;
+    if (sc->sl->n != 1 || sc->started || sc->done || sc->failed || sc->reverse || sc->covering || k < 1 || k > (want == TOP_VALUES ? MOST_KEYS : MOST_ROWS) || !colcache_on()) return false;
     Table *t = sc->sl->src[0].t;
     EvalCtx *ctx = sc->ctx;
     const Db *db = ctx->db;
@@ -251,10 +315,13 @@ bool scan_top_keys(Scan *sc, Expr *where, const Expr *e, const OrderTerm *by, in
     w.class = count[1] == some ? 1 : count[2] == some ? 2 : count[4] == some ? 4 : 0;
     if (!some || !w.class || (w.class == 4 && w.col < 0)) return false; /* (mixed: whoever sorts them) */
     const bool with_nulls = nulls && (by->nulls ? by->nulls == 1 : !by->desc);
-    w.best = arena_alloc_raw(ctx->arena, sizeof(TopKey) * (w.k + 1));
     w.rows = want != TOP_VALUES && !with_nulls;
+    if (!w.rows && w.k > MOST_KEYS) return false;
+    w.heaped = w.rows && w.k > SORTED;
+    w.best = arena_alloc_raw(ctx->arena, sizeof(TopKey) * ((w.heaped ? 2 : 1) * w.k + 1));
     w.all = w.class == 1 || (w.class == 4 && colcache_short_texts(t, w.col));
     if (w.rows ? m / 8 < w.k || (want == TOP_EQUALS && best_is_common(&w, ix, lo, m)) : !sample_varies(&w, ix, lo, hi, ctx->arena)) return false;
+    if (w.rows) cut_by_last(&w, ctx, exact ? NULL : where, ix, lo, hi);
     /* the best values: of a few rows from all over first, then of all */
     size_t tests = 0, passed = 0;
     const size_t trial = expr_has_subquery(where) ? 100 : 1000;
@@ -262,7 +329,7 @@ bool scan_top_keys(Scan *sc, Expr *where, const Expr *e, const OrderTerm *by, in
     for (size_t i = w.rows ? SAMPLE : 0; i < SAMPLE + m;) { /* (a row is there but once) */
         size_t some_good = 1, from = i;
         good[0] = 0;
-        if (i >= SAMPLE && !ix && w.n == w.k && i + BLOCK <= SAMPLE + m) {
+        if (i >= SAMPLE && !ix && ((!w.heaped && w.n == w.k) || w.has_cut) && i + BLOCK <= SAMPLE + m) {
             some_good = block_good(&w, lo + i - SAMPLE, good);
             i += BLOCK;
         } else {
@@ -282,6 +349,7 @@ bool scan_top_keys(Scan *sc, Expr *where, const Expr *e, const OrderTerm *by, in
             put_in(&w, &key, at);
         }
     }
+    if (w.heaped) only_best(&w);
     if (w.n < w.k) return false;
     /* the rows with these values, and the NULLs if they come first (at most one value more) */
     const size_t most = want == TOP_VALUES ? m / 2 : m / 8; /* (one here and there costs more than one after the other) */

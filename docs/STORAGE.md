@@ -155,8 +155,9 @@ and so are many rows that a join looks up by their rowids. The hits of a
 frequent word get rows of their own only where they join those of the other
 tables, if the conditions on these leave fewer. A subquery that runs for each
 row of the query around it fills its stand-in anew each time and lets the
-rows go after the run (`cold_release`; its results are copied first). When this has cost about
-as much as reading the table (`cold_charge`), or the query needs more
+rows go after the run (`cold_release`; its results are copied first). Of a pass for `ORDER BY column DESC LIMIT k` the last rows are looked at first:
+their k best are a bound for all others (`cut_by_last`). When this has cost about
+as much as reading the table (`cold_charge`; a pass that reads less than half of the columns counts half), or the query needs more
 (joins on other columns, windows), the table is read into memory as above,
 from 32,000 rows on by several threads, each a part of the tree
 (`store_load.c`); a join that leaves the vectors of a table alone gets the

@@ -66,7 +66,8 @@ def both(db, sql, order=True):
     checked += 1
     got = mine["rows"]
     if not order:
-        key = lambda r: json.dumps(r, sort_keys=True)
+        # (which of 2 and 2.0 stands for both in a DISTINCT, is the first one's, and the rows come by an index)
+        key = lambda r: json.dumps([float(v) if isinstance(v, int) and abs(v) < 1 << 53 else v for v in r], sort_keys=True)
         got, want = sorted(got, key=key), sorted(want, key=key)
     if not equal(got, want):
         sys.exit(f"{where}: {sql}\n  minidb {str(got)[:400]}\n  sqlite {str(want)[:400]}")

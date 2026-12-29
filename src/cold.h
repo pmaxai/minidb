@@ -55,6 +55,9 @@ double cold_share(const EvalCtx *outside, const Table *to, const Expr *own);
 /* About to spend on cold table t what reading this many of its rows in
  * passing costs (looking one up counts for up to 20): false when reading
  * it whole is the better deal by now. */
+/* Room for n lookups in the table of the stand-in to: what a pass before them is
+ * for (it may have used up what the table may cost before it is read whole). */
+void cold_allow(Db *db, const Table *to, uint64_t n);
 bool cold_charge(Table *t, uint64_t rows);
 /* Table.stream: the next rows of the one source, in place of the last
  * ones; false at the end, or with *ok = false on an error. */

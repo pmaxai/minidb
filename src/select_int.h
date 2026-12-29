@@ -314,7 +314,15 @@ bool grouped_near(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, in
  * aggregates added to calls, which is freed if it fails. */
 bool group_bind(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, const int *ref, EvalCtx *ctx, ExprList *calls);
 
-/* lead.c: the first rows in ORDER BY's order of a join of tables in the
+/* lead.c: what ORDER BY's first term is; NULL: there is none, or one with
+ * NULLS …; the source of the join s that leads for the order of e, *col its
+ * column (-1: none can); and about how many of its rows, the first ones, it
+ * takes until `most` come through the join, as far as the other tables' own
+ * conditions tell (0: too many, or not to be told). */
+const Expr *lead_term(const Select *s, const ResultCol *rcs, const int *ref);
+int lead_source(const Select *s, const SourceList *sl, const Expr *e, const EvalCtx *ctx, int64_t most, int *col);
+int64_t lead_rows_needed(const Select *s, const SourceList *sl, EvalCtx *ctx, int k, int64_t most);
+/* The first rows in ORDER BY's order of a join of tables in the
  * file, into c: 1; 0: not this way (c is empty), -1: an error. */
 int lead_join(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most, Collector *c);
 /* So many rows lead at first (four times as many while too few come through). */

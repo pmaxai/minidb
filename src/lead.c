@@ -8,6 +8,7 @@
  * then, whatever the plan was. */
 #include "cold.h"
 #include "colindex.h"
+#include "nearcap.h"
 #include "select_int.h"
 
 #include <stdlib.h>
@@ -26,7 +27,7 @@ static bool unique(const Table *t, int c) {
 }
 
 /* The source that leads for the order of e, *col its column; -1: none can. */
-static int leader(const Select *s, const SourceList *sl, const Expr *e, const EvalCtx *ctx, int64_t most, int *col) {
+int lead_source(const Select *s, const SourceList *sl, const Expr *e, const EvalCtx *ctx, int64_t most, int *col) {
     if (sl->n < 2 || ((const Db *)ctx->db)->plan || most < 1 || most > MOST) return -1;
     if (e->kind != EX_COLUMN || e->depth) return -1;
     const int k = access_src_of_col(sl, e->col);
@@ -38,7 +39,7 @@ static int leader(const Select *s, const SourceList *sl, const Expr *e, const Ev
 }
 
 /* What ORDER BY's first term is; NULL: there is none, or one with NULLS …. */
-static const Expr *first_term(const Select *s, const ResultCol *rcs, const int *ref) {
+const Expr *lead_term(const Select *s, const ResultCol *rcs, const int *ref) {
     if (!s->norder || s->order[0].nulls) return NULL;
     return ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
 }
@@ -168,6 +169,7 @@ static bool find_first(Scan *sc, int k, const Expr *e, bool desc, int64_t take, 
     bool sorted = presorted_index(&q, o->sl, NULL, &ref, o, o->ctx);
     if (!sorted && !scan_col_topk(o, &q, NULL, &ref, take)) return false;
     sorted = sorted || (!o->ix && presorted_scan(&q, o->sl, NULL, &ref, o, o->ctx));
+    if (!sorted) scan_top_keys(o, (Expr *)f->own, f->e, &f->by, take, TOP_EQUALS); /* (then few are left to be looked at) */
     return sorted ? take_sorted(f, ok) : take_best(f, ok);
 }
 
@@ -282,15 +284,38 @@ static bool collect_led(Scan *sc, Select *s, Collector *c, int64_t most, bool al
     return ok;
 }
 
+/* About so many of k's rows, the first ones, it takes until `most` come through
+ * the join, as far as the other tables' own conditions tell; 0: too many, or
+ * not to be told. */
+int64_t lead_rows_needed(const Select *s, const SourceList *sl, EvalCtx *ctx, int k, int64_t most) {
+    enum { MORE = 2, SHARE = 64 };
+    if (!bind_unrun(ctx)) return 0;
+    Scan sc;
+    scan_init(&sc, sl, s->from, ctx);
+    if (sc.rj) return 0;
+    if (access_reorders(&sc)) access_drop_fills(&sc, s->where);
+    access_terms(&sc, s->where);
+    double share = 1;
+    for (int i = 0; i < sl->n; i++) {
+        const Table *t = sl->src[i].t;
+        if (t->gen || t->stream || t->fts || sl->src[i].lateral) return 0;
+        if (i != k && !sc.fills[i]) share *= share_kept(ctx, &sl->src[i], access_own_plain(&sc, i));
+    }
+    const Table *t = sl->src[k].t;
+    const double need = (double)most * MORE / share, rows = t->origin ? (double)t->origin->root_rows : (double)t->rows.len;
+    return need > rows / SHARE ? 0 : need > (double)lead_take(most) ? (int64_t)need : lead_take(most);
+}
+
 int lead_join(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most, Collector *c) {
     int col = -1;
     const SourceList *sl = r->sl;
-    const Expr *e = first_term(s, r->rcs, r->ref);
-    if (c->keep || r->embeds || !e || !any_cold(sl)) return 0;
-    const int k = leader(s, sl, e, ctx, most, &col);
+    const Expr *e = lead_term(s, r->rcs, r->ref);
+    if (c->keep || r->embeds || !e) return 0;
+    const int k = lead_source(s, sl, e, ctx, most, &col);
     if (k < 0) return 0;
     const bool mixed = !sl->src[k].t->origin, desc = s->order[0].desc;
-    for (int64_t take = lead_take(most);; take *= 4) {
+    const int64_t begin = any_cold(sl) ? lead_take(most) : lead_rows_needed(s, sl, ctx, k, most);
+    for (int64_t take = begin; take; take *= 4) {
         Scan sc;
         bool some = false, all = false;
         scan_init(&sc, sl, s->from, ctx);
@@ -311,6 +336,7 @@ int lead_join(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most, Colle
         cold_unfill(&sc);
         if (!leads) return 0;
     }
+    return 0;
 }
 
 /* So many rows have the first `most` values of column col, which is all that
@@ -323,8 +349,8 @@ static int64_t rows_of_keys(const Table *t, int col, int64_t most, Arena *a) {
 int lead_scan(Scan *sc, Select *s, const ReadySelect *r, int64_t most, Collector *c) {
     int col = -1;
     EvalCtx *ctx = sc->ctx;
-    const Expr *e = first_term(s, r->rcs, r->ref);
-    const int k = c->keep || r->embeds || !e ? -1 : leader(s, r->sl, e, ctx, most, &col);
+    const Expr *e = lead_term(s, r->rcs, r->ref);
+    const int k = c->keep || r->embeds || !e ? -1 : lead_source(s, r->sl, e, ctx, most, &col);
     if (k < 0) return 0;
     const Table *t = r->sl->src[k].t;
     if (t->origin || col < 0) return 0;
@@ -371,9 +397,9 @@ void lead_groups(GroupLead *l, Scan *sc, const Select *s, const ResultCol *rcs, 
     if (l->part) return; /* (grouped once more for another reason: from the rows that are there) */
     /* (without ORDER BY the groups come in the order of their key; of two
      * keys, which is first depends on the loops) */
-    const Expr *e = !l->take ? NULL : s->norder ? first_term(s, rcs, ref) : s->ngroup == 1 ? s->group[0] : NULL;
+    const Expr *e = !l->take ? NULL : s->norder ? lead_term(s, rcs, ref) : s->ngroup == 1 ? s->group[0] : NULL;
     const bool desc = s->norder && s->order[0].desc;
-    const int k = e ? leader(s, sl, e, sc->ctx, most, &col) : -1;
+    const int k = e ? lead_source(s, sl, e, sc->ctx, most, &col) : -1;
     if (k < 0) return;
     const Table *t = sl->src[k].t;
     bool one = false, by = false; /* GROUP BY has k's rowid: a group is of one row of k; … has e: of rows that are all taken */

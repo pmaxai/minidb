@@ -40,6 +40,7 @@ struct ColdStream {
     PayChunk *pay;       /* … of the statement (bigmem.h) */
     size_t at;
     ColdCover *cover;    /* the columns read come from an index */
+    bool light;          /* few columns are read: less than half of what reading the table takes */
     NumTerm term[TERMS]; /* WHERE's first terms, if they are simple: rows that one of them is */
     int nterms;          /* … false for do not come */
     uint8_t *termed;     /* … per column: it is in one */
@@ -287,13 +288,61 @@ static bool stream_block(Db *db, Table *to) {
         if (st->cover) {
             cover_block(st, (size_t)want);
         } else {
-            cold_charge(st->t, want);
+            cold_charge(st->t, st->light ? want / 2 : want);
             if (!bt_slice(db->pager, st->t->root, st->next, want, stream_row, st)) return false;
         }
         st->next += want;
     }
     to->rows.len = st->n;
     return true;
+}
+
+/* ORDER BY column DESC LIMIT k: the k best of the last rows are a bound for all
+ * others, one more term. (The newest rows, wanted most often, come last: each
+ * before them would be one of the best so far.) */
+static bool cut_by_last(Scan *sc, struct ColdStream *st, Table *to, const Expr *where) {
+    enum { MOST = 4096 };
+    const size_t k = sc->first_rows > 0 && sc->first_rows <= MOST ? (size_t)sc->first_rows : 0, blocks = 1 + 4 * k / BLOCK;
+    const uint64_t end = st->end;
+    const int col = sc->order_by;
+    if (!k || !sc->last_rows || sc->order_rowid || sc->order_coll || col < 0 || col >= to->ncols || !st->use[col] || st->nterms == TERMS || st->next || end < 8 * blocks * BLOCK) return true;
+    EvalCtx *ctx = sc->ctx;
+    const EvalCtx was = *ctx;
+    Value *best = arena_alloc_raw(ctx->arena, sizeof *best * (k + 1));
+    size_t have = 0;
+    bool ok = true;
+    for (size_t b = 1; b <= blocks && ok; b++) {
+        st->next = end - b * BLOCK;
+        st->end = st->next + BLOCK;
+        ok = stream_block(ctx->db, to);
+        for (size_t i = ok ? to->rows.len : 0; i-- > 0;) { /* (the last one first: the others are not as good then) */
+            const Row *r = to->rows.items[i];
+            const Value v = r->vals[col];
+            Value yes = v_int(1);
+            if (v.type == VT_NULL || (have == k && value_compare(v, best[k - 1]) <= 0)) continue;
+            size_t at = 0;
+            for (size_t hi = have; at < hi;) {
+                const size_t mid = (at + hi) / 2;
+                if (value_compare(v, best[mid]) > 0) hi = mid;
+                else at = mid + 1;
+            }
+            ctx->row = r->vals;
+            ctx->rowid = r->rowid;
+            if (where && (!eval_quiet(ctx, where, &yes) || value_truth(yes) != 1)) continue;
+            if (have < k) have++;
+            memmove(best + at + 1, best + at, sizeof *best * (have - 1 - at));
+            best[at] = value_copy(ctx->arena, v);
+        }
+    }
+    st->end = end;
+    __atomic_sub_fetch(&st->t->cold_work, blocks * BLOCK, __ATOMIC_RELAXED); /* (they come again) */
+    *ctx = was;
+    if (ok && have == k) {
+        st->term[st->nterms++] = (NumTerm){.col = col, .op = OP_GE, .k = best[k - 1]};
+        st->termed[col] = 1;
+    }
+    st->next = 0;
+    return ok;
 }
 
 bool cold_stream_start(Scan *sc, Table *t, Table *to, uint64_t from, uint64_t n) {
@@ -305,6 +354,9 @@ bool cold_stream_start(Scan *sc, Table *t, Table *to, uint64_t from, uint64_t n)
     st->use = xcalloc((size_t)to->ncols + 1, 1);
     cold_columns_used(sc, st->use, to->ncols);
     simple_terms(st, sc, s->where, to);
+    int used = 0;
+    for (int c = 0; c < to->ncols; c++) used += st->use[c] != 0 && c != to->ipk;
+    st->light = used * 2 <= to->ncols;
     st->row_size = (sizeof(Row) + sizeof(Value) * (size_t)to->ncols + 15) & ~(size_t)15;
     st->rows = xcalloc(BLOCK, st->row_size);
     arena_init(&st->block, 64 * 1024);
@@ -318,6 +370,7 @@ bool cold_stream_start(Scan *sc, Table *t, Table *to, uint64_t from, uint64_t n)
         plan_note(db, "SCAN %s USING COVERING %s", sc->sl->src[0].name, cold_cover_name(st->cover));
     } else {
         sc->nrun = labels_sorted(to, sc->run_cols, 2);
+        if (!cut_by_last(sc, st, to, s->where)) return false;
     }
     return stream_block(db, to);
 }

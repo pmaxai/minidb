@@ -38,6 +38,15 @@ bool cold_charge(Table *t, uint64_t rows) {
     return sum <= t->root_rows + 1024 || preparing(t);
 }
 
+void cold_allow(Db *db, const Table *to, uint64_t n) {
+    Table *t = to->origin;
+    if (!t) return;
+    const uint64_t room = (n + 8) * cold_descent(db, t), used = __atomic_load_n(&t->cold_work, __ATOMIC_RELAXED);
+    if (used > t->root_rows + 1024) return; /* (that was not the first one) */
+    const uint64_t over = used + room > t->root_rows ? used + room - t->root_rows : 0;
+    __atomic_sub_fetch(&t->cold_work, over < used ? over : used, __ATOMIC_RELAXED);
+}
+
 uint64_t cold_descent(Db *db, const Table *t) {
     uint64_t *kept = &((Table *)t)->descent;
     const uint64_t was = __atomic_load_n(kept, __ATOMIC_RELAXED);

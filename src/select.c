@@ -9,6 +9,7 @@
 #include "nearcap.h"
 #include "subbest.h"
 #include "select_int.h"
+#include "laterows.h"
 #include "unread.h"
 #include "cold.h"
 #include "colindex.h"
@@ -852,6 +853,7 @@ bool select_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t
     if (ok && !done) ok = best_by_sub(s, r, ctx, limit, offset, sink, &done);
     if (ok && !done) ok = near_capped_rows(s, r, ctx, limit, offset, sink, &done);
     if (ok && !done) ok = mixed_rows(s, r, ctx, limit, offset, sink, &done);
+    if (ok && !done) ok = late_rows(s, r, ctx, limit, offset, sink, &done);
     if (ok && !done) ok = ready_rows(s, r, ctx, limit, offset, sink);
     unpin_vectors(&pins);
     return ok;
