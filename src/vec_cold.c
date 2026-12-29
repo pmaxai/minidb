@@ -271,6 +271,8 @@ static bool cold_topk(Scan *sc, Table *t, Table *to, const Expr *where) {
         if (s.hits.items[i].row) row_unref(s.hits.items[i].row);
     }
     sc->rows_read = st.rows_tested + s.known.len;
+    /* (the codes of all lists take a 40th of the time that reading the table into memory does) */
+    if (!est && st.lists) cold_charge(t, (uint64_t)((double)t->root_rows / 40 * (double)st.lists_scanned / (double)st.lists));
     vec_free(&s.hits);
     vec_free(&s.known);
     vec_free(&s.kd);
@@ -334,7 +336,7 @@ static bool scan_topk(Scan *sc, Table *t, Table *to, const Expr *where) {
     }
     size_t most = 8 * k > KEEP ? 8 * k : KEEP;
     most = most < rows / 8 ? most : k > rows / 8 ? k : rows / 8;
-    const FileNears *f = file_nears(db, t, col, metric == 1, q.u.v, q.n, within ? 0 : most, within ? sc->topk_below : INFINITY, within ? k : 2 * most, ctx->arena);
+    const FileNears *f = file_nears(db, t, col, metric == 1, q.u.v, q.n, within ? 0 : (size_t)need < most ? (size_t)need : most, within ? 0 : most, within ? sc->topk_below : INFINITY, within ? k : 2 * most, ctx->arena);
     bool refused = false;
     without_not_null(ctx, where, col, &refused);
     ok = f && (within || !f->none || sc->topk_last || (refused && !f->nzero));
@@ -346,7 +348,8 @@ static bool scan_topk(Scan *sc, Table *t, Table *to, const Expr *where) {
         ok = !stop;
     }
     row_bulk_end(&s.bulk);
-    ok = ok && (within || s.hits.len >= k || f->all);
+    /* (fewer than k: then those without a distance follow, if WHERE lets them pass) */
+    ok = ok && (within || s.hits.len >= k || (f->all && (!f->none || (refused && !f->nzero))));
     if (ok) {
         if (!db->nears->charged) cold_charge(t, rows / 3); /* (reading it into memory takes as long as four of these) */
         db->nears->charged = true;

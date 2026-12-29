@@ -101,7 +101,11 @@ class Mix:
             return "SELECT c.id%s, round(%s, 6) AS s FROM %s%s ORDER BY %s%s, c.id LIMIT %d%s" % (", d.title" if docs else "", s, found, match, s, way, lim, off), d
         if form == "keywords":
             if r.random() < 0.5: return "SELECT c.id, snippet(chunks_fts, 0, '[', ']', '…', 8) FROM %s%s ORDER BY %s, c.id LIMIT %d%s" % (found, match, r.choice(["rank", "bm25(chunks_fts)", "c.pos, rank"]), lim, off), None
-            return "SELECT c.doc_id, min(rank) AS best, count(*) FROM %s%s GROUP BY c.doc_id ORDER BY best, 1 LIMIT %d%s" % (found, match, lim, off), None
+            g = r.choice(["d.id", "d.tenant", "c.doc_id"] if docs else ["c.doc_id", "c.doc_id", "c.pos"])
+            best, down = r.choice([("min(rank)", ""), ("min(bm25(chunks_fts))", ""), ("max(-bm25(chunks_fts))", " DESC"), ("min(rank)", " DESC"), ("sum(rank)", "")])
+            more = r.choice(["", ", count(*)", ", count(*)", ", max(c.pos), min(c.id)"] + ([", d.title"] if g == "d.id" else []))
+            having = r.choice(["", "", "", " HAVING count(*) > 1", " HAVING min(rank) < -0.5"])
+            return "SELECT %s, round(%s, 6) AS best%s FROM %s%s GROUP BY %s%s ORDER BY %s%s, 1 LIMIT %d%s" % (g, best, more, found, match, g, having, best, down, lim, off), None
         if form == "fused":
             k = r.choice([20, 50, 100])
             a = "WITH a AS (SELECT c.id, row_number() OVER (ORDER BY {D}, c.id) AS n FROM chunks c%s ORDER BY {D}, c.id LIMIT %d), b AS (SELECT rowid AS id, row_number() OVER (ORDER BY rank, rowid) AS n FROM chunks_fts WHERE chunks_fts MATCH '%s' ORDER BY rank, rowid LIMIT %d) " % (

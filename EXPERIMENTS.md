@@ -431,6 +431,23 @@ block of large pages now, their slot behind them, instead of each in a chunk
 with an entry in a hash table: 168,000 hits counted 10-15 -> 4.2 ms, joined for
 the nearest ones 35 -> 18.
 
+## topk: groups whose key WHERE fixes, vectors from subqueries, groups by a rank (2026-12-29)
+Found by probe_search_mix.py --worst on 200,000 x 256 (in memory / a fresh
+process, ms): `min(distance) … WHERE d.lang = 'en' GROUP BY d.lang` 38 / 410 ->
+8 / 15, the best three of one language by `row_number()` 103 / 310 -> 10 / 45, of
+one position 3 / 90 -> 3 / 8: a group whose key is given needs as many rows as are
+asked for and no count of the others (groupcap.c one_group_cap; before, the
+search wanted 50 groups and went on over the whole table). Query vectors from a
+subquery are pinned before the ways that look for a constant are asked
+(select_rows), in HAVING, too. Conditions on the chunks themselves (`c.id <> 77`)
+hinder the search for few groups in the file only where fewer than 3 of 10 rows
+pass (128 of them are looked at): 140 -> 10. Groups of a column of the large table
+with an index on it: its values come from that index, 66-118 -> 15.
+Documents by their best chunk's rank with other aggregates (`min(rank),
+count(*)`, d.title): the way of the distances (groupbest.c by_keys), 200,000
+texts, two words in 138,000: 8-9 -> 2.5, fresh 130 -> 14-16; the join in the file
+looks rows up by the keys of the source with the fewest rows.
+
 ## text_index: postings kept up to date (2026-12-21 17:00 UTC)
 A keyword search after one UPDATE or DELETE in 200,000 documents took 550
 ms: the posting index was made again. Rows now have slots (their numbers

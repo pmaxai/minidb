@@ -844,12 +844,16 @@ bool select_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t
         r->as = &x->r;
         return ready_rows(x->s, &x->r, &x->ctx, limit, offset, sink);
     }
+    Pins pins = {0};
+    if (r->pins) pin_vectors(ctx, r->sl, s, r->rcs, r->ncols, &pins);
     bool done;
     bool ok = best_groups(s, r, ctx, limit, offset, sink, &done);
     if (ok && !done) ok = best_by_sub(s, r, ctx, limit, offset, sink, &done);
     if (ok && !done) ok = near_capped_rows(s, r, ctx, limit, offset, sink, &done);
     if (ok && !done) ok = mixed_rows(s, r, ctx, limit, offset, sink, &done);
-    return done || !ok ? ok : ready_rows(s, r, ctx, limit, offset, sink);
+    if (ok && !done) ok = ready_rows(s, r, ctx, limit, offset, sink);
+    unpin_vectors(&pins);
+    return ok;
 }
 
 /* Does anything in s still name a WITH table of its own (none that was

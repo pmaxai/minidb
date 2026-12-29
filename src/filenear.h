@@ -32,10 +32,11 @@ typedef struct FileNears {
 } FileNears;
 
 /* The rows of t whose column col is at most `below` from q, but no farther than
- * the k-th of them (k 0: all), by the metric (cosine, or l2). NULL: more than
+ * the k-th of them (k 0: all), by the metric (cosine, or l2); the last result
+ * will do if it has `least` of them (k 0: 0). NULL: more than
  * `most` of them, vectors of other sizes, a damaged file, or the table should
  * rather be read into memory by now (cold_stream_pays). */
-const FileNears *file_nears(Db *db, Table *t, int col, bool l2, const float *q, uint32_t dims, size_t k, double below, size_t most, Arena *a);
+const FileNears *file_nears(Db *db, Table *t, int col, bool l2, const float *q, uint32_t dims, size_t least, size_t k, double below, size_t most, Arena *a);
 void file_nears_free(FileNears *f);
 
 #endif

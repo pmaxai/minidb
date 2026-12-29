@@ -208,7 +208,7 @@ static bool has_distance(const Expr *e) {
 
 bool may_pin(const Select *s, const SourceList *sl, const ResultCol *rcs, int ncols) {
     if (!sl->n) return false;
-    bool any = has_distance(s->where);
+    bool any = has_distance(s->where) || has_distance(s->having);
     for (int i = 0; i < ncols && !any; i++) any = has_distance(rcs[i].e);
     for (int i = 0; i < s->norder && !any; i++) any = has_distance(s->order[i].e);
     return any;
@@ -219,6 +219,7 @@ void pin_vectors(EvalCtx *ctx, const SourceList *sl, const Select *s, const Resu
     const Pinning p = {ctx, sl, s, pins};
     for (int i = 0; i < ncols; i++) pin_in(&p, rcs[i].e);
     pin_in(&p, s->where);
+    pin_in(&p, s->having);
     for (int i = 0; i < s->norder; i++) pin_in(&p, s->order[i].e);
 }
 

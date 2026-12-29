@@ -49,6 +49,9 @@ void cold_unfill(Scan *sc);
  * alone, lets pass, as it bounds a distance (and others). want > 0: the first
  * so many of them would do. */
 bool cold_near(EvalCtx *ctx, const Source *src, const FromItem *item, const Expr *where, int64_t want);
+/* About which share of the rows of a table in the file, whose stand-in is to,
+ * passes own, terms on that table alone, as some rows from all over it say. */
+double cold_share(const EvalCtx *outside, const Table *to, const Expr *own);
 /* About to spend on cold table t what reading this many of its rows in
  * passing costs (looking one up counts for up to 20): false when reading
  * it whole is the better deal by now. */

@@ -73,7 +73,10 @@ class Data:
         lim = r.choice([1, 3, 10, 10, 60, 250])
         where = lambda more=(): " WHERE " + " AND ".join(list(w) + list(more)) if w or more else ""
         size = self.size if self.metric == "l2" else 1
-        kind = r.randint(0, 9)
+        kind = r.randint(0, 10)
+        if kind == 10:  # (rows without a distance last: all of them if the vector has no direction)
+            if r.random() < 0.3: dist = "vec_distance_%s(c.v, vector('[%s]'))" % (self.metric, ",".join("0" * self.dims))
+            return "SELECT c.id FROM c%s%s ORDER BY %s%s NULLS LAST, c.id LIMIT %d" % (join, where(["c.id < %d" % (self.n // 100)] if r.random() < 0.3 else []), dist, " + 0", lim)
         if kind <= 1: return "SELECT c.id, 1 - %s AS s FROM c%s%s ORDER BY s DESC, c.id LIMIT %d" % (dist, join, where(["c.v IS NOT NULL"]), lim)
         if kind == 2: return "SELECT c.id FROM c%s%s ORDER BY round(%s, 3), c.id LIMIT %d" % (join, where(["c.v IS NOT NULL"]), dist, lim)
         if kind == 3: return "SELECT c.id FROM c%s%s ORDER BY %s + %s, c.id LIMIT %d" % (join, where(), dist, "%g * d.made" % (size * 1e-4) if join else "%g * c.pos" % (size * 1e-3), lim)

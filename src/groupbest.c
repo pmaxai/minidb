@@ -19,18 +19,34 @@ bool expr_names_distance(const Expr *e) {
     return false;
 }
 
-static bool asks_distance(const Select *s, const ReadySelect *r) {
-    bool any = expr_names_distance(s->having);
-    for (int i = 0; i < r->ncols && !any; i++) any = expr_names_distance(r->rcs[i].e);
-    for (int i = 0; i < s->norder && !any; i++) any = r->ref[i] < 0 && expr_names_distance(s->order[i].e);
+/* … or the rank of a keyword search, as far as names tell. */
+static bool names_rank(const Expr *e) {
+    if (!e) return false;
+    if (e->kind == EX_FTS_AUX || ((e->kind == EX_COLUMN || e->kind == EX_FUNC) && e->name && ascii_casecmp_n(e->name, strlen(e->name), e->kind == EX_FUNC ? "bm25" : "rank", 4) == 0)) return true;
+    if (names_rank(e->a) || names_rank(e->b) || names_rank(e->c)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (names_rank(e->args[i])) return true;
+    }
+    return false;
+}
+
+static bool asks(const Expr *e) { return expr_names_distance(e) || names_rank(e); }
+
+/* Does it ask for a distance or a rank? */
+static bool asks_nearest(const Select *s, const ReadySelect *r) {
+    bool any = asks(s->having);
+    for (int i = 0; i < r->ncols && !any; i++) any = asks(r->rcs[i].e);
+    for (int i = 0; i < s->norder && !any; i++) any = r->ref[i] < 0 && asks(s->order[i].e);
     return any;
 }
+
+static bool is_rank(const Expr *e) { return e->kind == EX_FTS_AUX && (e->fts_fn == FTS_FN_BM25 || e->fts_fn == FTS_FN_RANK); }
 
 bool best_takes_nearest(EvalCtx *ctx, const SourceList *sl, const Expr *call) {
     Score x;
     const AggKind kind = aggregate_kind(call);
     if ((kind != AGG_MIN && kind != AGG_MAX) || call->nargs != 1 || call->agg_filter || call->distinct || call->nagg_order || call->agg_out) return false;
-    return score_of(ctx, call->args[0], &x) && !x.agg && x.down == (kind == AGG_MAX) && distance_of_large(sl, x.in);
+    return score_of(ctx, call->args[0], &x) && !x.agg && x.down == (kind == AGG_MAX) && (is_rank(x.in) || distance_of_large(sl, x.in));
 }
 
 bool distance_of_large(const SourceList *sl, const Expr *d) {
@@ -226,7 +242,7 @@ static bool by_keys(const Best *b, RowSink *sink, bool *done) {
 bool best_groups(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t offset, RowSink *sink, bool *done) {
     const Db *db = ctx->db;
     *done = false;
-    if (!r->grouped || !s->ngroup || !r->ref || s->outer_aggs || db->dry || db->plan || !asks_distance(s, r)) return true;
+    if (!r->grouped || !s->ngroup || !r->ref || s->outer_aggs || db->dry || db->plan || !asks_nearest(s, r)) return true;
     ExprList calls = {0};
     if (!group_bind(s, r->sl, r->rcs, r->ncols, r->ref, ctx, &calls)) return *done = true, false;
     const Expr *by = !s->norder ? NULL : r->ref[0] >= 0 ? r->rcs[r->ref[0]].e : s->order[0].e, *best = NULL;

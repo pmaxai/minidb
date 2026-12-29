@@ -94,9 +94,10 @@ static bool same_search(const FileNears *f, const FileNears *w) {
            (f->all ? !(f->below < w->below) : w->k ? w->k <= f->k : f->n && w->below < f->at[f->n - 1].d);
 }
 
-const FileNears *file_nears(Db *db, Table *t, int col, bool l2, const float *q, uint32_t dims, size_t k, double below, size_t most, Arena *a) {
-    const FileNears want = {.gen = t->root_gen, .root = t->root, .dims = dims, .col = col, .l2 = l2, .q = (float *)q, .k = k, .below = below};
+const FileNears *file_nears(Db *db, Table *t, int col, bool l2, const float *q, uint32_t dims, size_t least, size_t k, double below, size_t most, Arena *a) {
+    FileNears want = {.gen = t->root_gen, .root = t->root, .dims = dims, .col = col, .l2 = l2, .q = (float *)q, .k = least, .below = below};
     if (same_search(db->nears, &want)) return db->nears;
+    want.k = k;
     if (!cold_stream_pays(db, t)) return NULL;
     const uint64_t rows = t->root_rows, worth = rows * dims / PART_NUMBERS;
     const int cores = threads_alone ? 1 : threads_max(), jobs = worth < 1 ? 1 : worth < (uint64_t)cores ? (int)worth : cores;

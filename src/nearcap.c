@@ -191,6 +191,7 @@ static Expr *also(Arena *a, const Expr *x, Expr *y) {
 double share_kept(const EvalCtx *outside, const Source *src, const Expr *own) {
     enum { LOOKS = 128 };
     const Table *t = src->t;
+    if (own && t->origin && !t->rows.len) return cold_share(outside, t, own);
     if (!own || t->origin || t->stream || t->gen || !t->rows.len) return 1;
     EvalCtx ctx = *outside;
     size_t n = 0, kept = 0;

@@ -282,6 +282,40 @@ bool cold_fill(Scan *sc, const Expr *where) {
     return ok || cold_unreadable(sc);
 }
 
+typedef struct Share {
+    EvalCtx ctx;
+    Arena a;
+    const Table *to;
+    const Expr *own;
+    Value *vals;
+    size_t n, kept;
+} Share;
+
+static bool share_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
+    Share *s = ud;
+    Dec d = {data, data + len, true};
+    for (int c = 0; c < s->to->ncols; c++) s->vals[c] = stored_value(&d, &s->a, &s->to->cols[c]);
+    Value v;
+    s->ctx.rowid = rowid;
+    s->n++;
+    s->kept += eval_quiet(&s->ctx, s->own, &v) && value_truth(v) == 1;
+    arena_reset(&s->a);
+    return d.ok;
+}
+
+double cold_share(const EvalCtx *outside, const Table *to, const Expr *own) {
+    enum { PLACES = 4, EACH = 32 };
+    const Table *t = to->origin;
+    const Db *db = outside->db;
+    Share s = {.ctx = *outside, .to = to, .own = own, .vals = arena_alloc(outside->arena, sizeof(Value) * ((size_t)to->ncols + 1))};
+    arena_init(&s.a, 16 * 1024);
+    s.ctx.row = s.vals;
+    bool ok = !t->part;
+    for (uint64_t i = 0; i < PLACES && ok; i++) ok = bt_slice(db->pager, t->root, t->root_rows / PLACES * i + t->root_rows / PLACES / 2, EACH, share_row, &s);
+    arena_free(&s.a);
+    return ok ? ((double)s.kept + 0.5) / (double)(s.n + 1) : 1;
+}
+
 void cold_unfill(Scan *sc) {
     for (int k = 0; k < sc->sl->n; k++) {
         Table *to = sc->sl->src[k].t;

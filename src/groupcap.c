@@ -6,6 +6,7 @@
 #include "codec.h"
 #include "cold.h"
 #include "groupbest.h"
+#include "nearcap.h"
 #include "rowhold.h"
 #include "vecscan.h"
 
@@ -169,6 +170,31 @@ static Expr *equal(Arena *a, const Expr *key, Value v) {
     return e;
 }
 
+static bool leads_index(const Table *t, int col) {
+    for (size_t i = 0; i < t->indexes.len; i++) {
+        if (t->indexes.items[i].cols[0] == col) return true;
+    }
+    return false;
+}
+
+/* score, no farther than that */
+static Expr *cap_at(Arena *a, const FewGroups *g, double far) {
+    Expr *num = arena_alloc(a, sizeof *num), *cap = arena_alloc(a, sizeof *cap);
+    *num = (Expr){.kind = EX_LITERAL, .lit = v_real(far), .konst = true, .bound = true, .off = g->score->off, .end = g->score->end};
+    *cap = (Expr){.kind = EX_BINARY, .op = g->down ? OP_GE : OP_LE, .a = g->score, .b = num, .bound = true, .off = g->score->off, .end = g->score->end};
+    return cap;
+}
+
+/* The same for the one group there is, WHERE fixes the key: its first rows. */
+static Expr *one_group_cap(Select *s, const SourceList *sl, EvalCtx *ctx, const FewGroups *g) {
+    RowHold h;
+    const bool ok = nearest_rows(s, sl, ctx, g, NULL, g->each, &h);
+    const Value *last = ok && (int64_t)h.rows.len == g->each ? h.rows.items[g->each - 1] : NULL;
+    Expr *cap = last && last[1].type == VT_REAL && h.rows.items[0][1].type == VT_REAL ? cap_at(ctx->arena, g, last[1].u.r) : NULL;
+    row_hold_free(&h);
+    return cap;
+}
+
 Expr *few_groups_cap(Select *s, const SourceList *sl, EvalCtx *ctx, FewGroups *g) {
     const Db *db = ctx->db;
     Arena *a = ctx->arena;
@@ -179,7 +205,7 @@ Expr *few_groups_cap(Select *s, const SourceList *sl, EvalCtx *ctx, FewGroups *g
     g->few = false;
     Score x;
     if (!score_of(ctx, score, &x) || x.in->kind != EX_FUNC || x.in->nargs != 2 || x.in->args[0]->konst == x.in->args[1]->konst) return NULL;
-    int c;
+    int c = -1;
     const int k = key_source(s, sl, key, &c);
     if (k < 0 || ctx->parent || s->correlated || db->dry || db->plan || each < 1 || each > FEW) return NULL;
     const FromItem *it = &s->from[k];
@@ -195,7 +221,12 @@ Expr *few_groups_cap(Select *s, const SourceList *sl, EvalCtx *ctx, FewGroups *g
     for (int i = 0; i < sl->n; i++) cold = cold || sl->src[i].t->origin || table_cold(sl->src[i].t);
     const bool pays = cold || sl->n == 1 || most_rows >= (g->sorts ? SORTED : JOINED); /* (a pass over the copies of a join's columns takes no longer for fewer) */
     if (!pays && g->most == INT64_MAX) return NULL;
-    if (((t->origin || table_cold(t)) && rows_of(t) > most_rows / 4) || !few_groups_there(s, sl, ctx, key, g->most)) return NULL;
+    if (where_fixes(s->where, key->col)) {
+        g->few = g->most > 0;
+        return g->few && pays ? one_group_cap(s, sl, ctx, g) : NULL;
+    }
+    /* (in the file the values of a large table's column take a pass over it, or over an index that begins with it) */
+    if (((t->origin || table_cold(t)) && rows_of(t) > most_rows / 4 && !(sl->n == 1 && !s->where && leads_index(t, c))) || !few_groups_there(s, sl, ctx, key, g->most)) return NULL;
     Scan sc;
     scan_init(&sc, sl, s->from, ctx);
     access_terms(&sc, s->where);
@@ -203,7 +234,8 @@ Expr *few_groups_cap(Select *s, const SourceList *sl, EvalCtx *ctx, FewGroups *g
     if (cold && s->where && expr_has_subquery(s->where)) return NULL;
     RowHold keys, h;
     for (int i = 0; cold && i < sl->n; i++) {
-        if (rows_of(sl->src[i].t) == most_rows && (sl->n == 1 ? s->where : access_own_terms(&sc, i))) return NULL;
+        const Expr *own = sl->n == 1 ? s->where : access_own_plain(&sc, i);
+        if (rows_of(sl->src[i].t) == most_rows && own && !(share_kept(ctx, &sl->src[i], own) > 0.3)) return NULL;
     }
     double total = 0, least = INFINITY;
     bool ok = values_of(ctx, it, t, c, sl->n == 1 ? s->where : access_own_terms(&sc, k), &keys);
@@ -214,7 +246,7 @@ Expr *few_groups_cap(Select *s, const SourceList *sl, EvalCtx *ctx, FewGroups *g
         if (n < least) least = n;
     }
     /* (so many rows have, as a rule, some of each) */
-    const double some = ok ? ((double)each + log((double)keys.rows.len) + 2) * 2 * total / least + 16 : INFINITY;
+    const double some = !ok ? INFINITY : ((double)each + log((double)keys.rows.len) + 2) * 2 * total / least + 16;
     ok = ok && pays && (sl->n == 1 || total * 8 >= (double)rows_of(t)); /* (else the join finds few rows by the group's table) */
     const uint64_t limit = most_rows / (uint64_t)(cold ? ROWS_FROM(512) : 64); /* (a search in the file finds no more: jointopk.c takes four times as many) */
     Expr *cap = NULL;
@@ -236,12 +268,7 @@ Expr *few_groups_cap(Select *s, const SourceList *sl, EvalCtx *ctx, FewGroups *g
             if (ok && (!to.full++ || (down ? last[1].u.r < to.far : last[1].u.r > to.far))) to.far = last[1].u.r;
             row_hold_free(&h);
         }
-        if (ok) {
-            Expr *num = arena_alloc(a, sizeof *num);
-            cap = arena_alloc(a, sizeof *cap);
-            *num = (Expr){.kind = EX_LITERAL, .lit = v_real(to.far), .konst = true, .bound = true, .off = score->off, .end = score->end};
-            *cap = (Expr){.kind = EX_BINARY, .op = down ? OP_GE : OP_LE, .a = score, .b = num, .bound = true, .off = score->off, .end = score->end};
-        }
+        if (ok) cap = cap_at(a, g, to.far);
     }
     row_hold_free(&keys);
     return cap;

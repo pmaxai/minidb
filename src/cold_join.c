@@ -40,6 +40,8 @@ static int one_source(const SourceList *sl, const Expr *e) {
     return one;
 }
 
+enum { FEW_KEYS = 1000 };
+
 typedef struct JoinFill {
     Scan *sc;
     const Expr *where;
@@ -48,6 +50,7 @@ typedef struct JoinFill {
     const bool *open;  /* per source: a stand-in still empty */
     struct KeyRows *rows; /* per source: its rows that a result can have (key_rows) */
     Index *make;       /* … an index whose data is too old: to be made if the table is read whole */
+    bool few; /* only the keys of sources with at most FEW_KEYS rows count */
 } JoinFill;
 
 /* The rows of a source that pass the conditions on it, as far as they can
@@ -424,7 +427,11 @@ static const JoinKey *key_for(const JoinFill *f, const JoinKey *x, int n, const 
 static bool join_term(const JoinFill *f, const Expr *w, Need *need) {
     if (!w) return false;
     JoinKey x[AND_TERMS];
-    const int n = join_keys(f, w, x);
+    int n = join_keys(f, w, x), few = 0;
+    for (int i = 0; i < n && f->few; i++) {
+        if (x[i].j < 0 || passing(f, x[i].j)->n <= FEW_KEYS) x[few++] = x[i];
+    }
+    if (f->few) n = few;
     for (int i = 0; i < n; i++) {
         if ((x[i].col == f->t->ncols || (x[i].col >= 0 && x[i].col == f->t->ipk)) && by_rowid(f, &x[i], need)) return true;
     }
@@ -480,7 +487,7 @@ static bool where_term(const JoinFill *f, const Expr *w, Need *need) {
     return false;
 }
 
-static bool join_need(const JoinFill *f, const Expr *where, Need *need) {
+static bool need_by(const JoinFill *f, const Expr *where, Need *need) {
     memset(need, 0, sizeof *need);
     if (where_term(f, where, need)) return true;
     for (int j = f->k ? f->k : 1; j < f->sc->sl->n; j++) {
@@ -488,6 +495,13 @@ static bool join_need(const JoinFill *f, const Expr *where, Need *need) {
         if ((j == f->k || !f->sc->fills[j]) && join_term(f, it->on, need)) return true;
     }
     return false;
+}
+
+/* … by the keys of a source with few rows, if there is one. */
+static bool join_need(const JoinFill *f, const Expr *where, Need *need) {
+    JoinFill by_few = *f;
+    by_few.few = true;
+    return need_by(&by_few, where, need) || need_by(f, where, need);
 }
 
 /* The smallest of the tables still open; some: of those whose own terms were
@@ -508,7 +522,7 @@ static bool begins_elsewhere(Scan *sc, const Expr *where, int k, const bool *ope
     for (int j = 0; j < sc->sl->n; j++) {
         const Table *to = sc->sl->src[j].t;
         if (j == k || !open[j] || sc->fills[j] || to->matched) continue;
-        const JoinFill f = {sc, where, j, to->origin, open, rows, make};
+        const JoinFill f = {sc, where, j, to->origin, open, rows, make, false};
         Need need = {0};
         bool ok = true;
         if (own_terms(&f, false, &need, &ok) && ok && (need.ids ? (uint64_t)need.nids : need.n) <= FEW) return true;
@@ -577,7 +591,7 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
     if (sc->lead) { /* that one first: the others are looked up for its rows */
         const int k = sc->lead - 1;
         Table *to = sc->sl->src[k].t, *t = to->origin;
-        const JoinFill f = {sc, where, k, t, open, rows, make};
+        const JoinFill f = {sc, where, k, t, open, rows, make, false};
         Need need = {0};
         bool ok = true;
         const bool some = open[k] && !sc->rj && !sc->fills[k] && !to->matched && !(sc->lead_more && begins_elsewhere(sc, where, k, open, rows, make)) &&
@@ -600,8 +614,10 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
     bool *tried = arena_alloc(sc->ctx->arena, sizeof *tried * (size_t)n);
     while (left) {
         int got = -1;
-        const bool none = no_result(&(JoinFill){sc, where, 0, NULL, open, rows, make});
-        for (int k = 0; k < n && got < 0; k++) {
+        const bool none = no_result(&(JoinFill){sc, where, 0, NULL, open, rows, make, false});
+        /* (those with few rows first: the others may be looked up for theirs) */
+        for (int i = 0; i < 2 * n && got < 0; i++) {
+            const int k = i % n;
             if (!open[k]) continue;
             Table *to = sc->sl->src[k].t, *t = to->origin;
             if (none && !to->matched) {
@@ -616,16 +632,17 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
                 got = k;
                 break;
             }
-            const JoinFill f = {sc, where, k, t, open, rows, make};
+            const JoinFill f = {sc, where, k, t, open, rows, make, false};
             Need need = {0}, keys = {0};
             bool ok = true;
             const bool own = own_terms(&f, false, &need, &ok);
             if (!ok) return cold_unreadable(sc);
-            if ((!own || cold_cost(db, t, &need) > 1000) && join_need(&f, where, &keys)) {
+            if ((!own || cold_cost(db, t, &need) > FEW_KEYS) && join_need(&f, where, &keys)) {
                 if (!own || cold_cost(db, t, &keys) < cold_cost(db, t, &need)) need = keys;
             } else if (!own || (!need.ids && need.n > t->root_rows / 4)) {
                 continue;
             }
+            if (i < n && cold_cost(db, t, &need) > FEW_KEYS) continue;
             if (!cold_charge(t, cold_cost(db, t, &need))) continue;
             need.want = columns_read(sc, k);
             if (!cold_read(db, t, to, &need)) return cold_unreadable(sc);
@@ -633,13 +650,13 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
         }
         for (int k = 0; k < n && got < 0; k++) {
             const Table *to = sc->sl->src[k].t;
-            const JoinFill f = {sc, where, k, to->origin, open, rows, make};
+            const JoinFill f = {sc, where, k, to->origin, open, rows, make, false};
             const Expr *own = open[k] && !sc->fills[k] && !to->matched && !to->origin->part ? own_expr(&f) : NULL;
             if (own && cold_near(sc->ctx, &sc->sl->src[k], &sc->items[k], own, 0)) got = k;
         }
         for (int k; got < 0 && (k = smallest(sc, open, tried)) >= 0;) {
             Table *to = sc->sl->src[k].t, *t = to->origin;
-            const JoinFill f = {sc, where, k, t, open, rows, make};
+            const JoinFill f = {sc, where, k, t, open, rows, make, false};
             Need need = {0};
             tried[k] = true;
             if (make[k].k || make[k].xp || !own_scanned(&f, &need)) continue;
@@ -661,7 +678,7 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
         left--;
         for (int k = 0; k < n; k++) { /* (another pass, by its keys?) */
             JoinKey key = {0};
-            if (open[k] && tried[k]) tried[k] = !fewest_keys(&(JoinFill){sc, where, k, sc->sl->src[k].t->origin, open, rows, make}, &key) || key.j != got;
+            if (open[k] && tried[k]) tried[k] = !fewest_keys(&(JoinFill){sc, where, k, sc->sl->src[k].t->origin, open, rows, make, false}, &key) || key.j != got;
         }
     }
     return true;
