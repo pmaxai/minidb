@@ -191,6 +191,18 @@ static bool rejects_null(const Expr *w) {
     return w->op != OP_IS && w->op >= OP_EQ && w->op <= OP_GE && (col || w->b->kind == EX_COLUMN);
 }
 
+/* Does a subquery in e read the row? It knows the columns by their places in
+ * the join's: such an e cannot move to a query of one table. */
+static bool sub_reads_row(const SourceList *sl, const Expr *e) {
+    if (!e || e->konst) return false;
+    if (e->kind == EX_SUBQUERY && e->sub) return access_reads(sl, e) != 0;
+    if (sub_reads_row(sl, e->a) || sub_reads_row(sl, e->b) || sub_reads_row(sl, e->c)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (sub_reads_row(sl, e->args[i])) return true;
+    }
+    return false;
+}
+
 /* The terms on k alone, as a query of that table has them. */
 static Expr *own_expr(const JoinFill *f) {
     Scan *sc = f->sc;
@@ -199,7 +211,7 @@ static Expr *own_expr(const JoinFill *f) {
     const int k = f->k, n = terms_on(f, k, w);
     Expr *own = NULL;
     for (int i = 0; i < n; i++) {
-        if (w[i]->konst || one_source(sc->sl, w[i]) != k || (sc->fills[k] && !rejects_null(w[i]))) continue;
+        if (w[i]->konst || one_source(sc->sl, w[i]) != k || sub_reads_row(sc->sl, w[i]) || (sc->fills[k] && !rejects_null(w[i]))) continue;
         Expr *e = access_rebased(a, w[i], &sc->sl->src[k]), *and = own ? arena_alloc(a, sizeof *and) : e;
         if (own) *and = (Expr){.kind = EX_BINARY, .op = OP_AND, .a = own, .b = e, .off = e->off};
         own = and;
@@ -291,7 +303,7 @@ static bool own_scanned(const JoinFill *f, Need *need) {
     Expr *own = own_expr(f);
     JoinKey key = {0};
     KeyMap keys;
-    const bool keyed = fewest_keys(f, &key);
+    const bool keyed = fewest_keys(f, &key) && !sub_reads_row(sc->sl, key.own);
     if (!own && !keyed) return false;
     keymap_init(&keys);
     const bool known = !keyed || key_values(f, &key, &keys);

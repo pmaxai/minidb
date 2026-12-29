@@ -141,6 +141,8 @@ tools/cold_shell.py probe_one_row.py --rounds 5
 tools/cold_shell.py probe_keyword_star.py --rounds 3
 tools/cold_shell.py probe_fts_shapes.py --rounds 5
 ./minidb probe_first_pages.py --rounds 12
+./minidb probe_search_mix.py --queries 1500
+./minidb-check probe_search_mix.py --queries 150
 ./minidb-check probe_first_pages.py --rounds 2
 ./minidb probe_cold_counts.py --rounds 5
 ./minidb-check probe_cold_counts.py --rounds 1
