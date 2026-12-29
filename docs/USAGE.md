@@ -1162,6 +1162,26 @@ read (200,000 vectors of 256 numbers, where the clusters overlap: 5–9 ms for
 such scores, groups and ranges instead of 65–220). Without an index, or where it
 is no help, the first two searches of a new process take all distances from the
 file on all cores (33 ms on two), further ones read the table into memory.
+Write such questions as they come; these forms go through searches, too, and
+their answers are exact:
+
+```sql
+-- the best chunk of each document
+SELECT doc_id, min(vec_distance_cosine(v, '[1, 0]')) AS d FROM chunks GROUP BY doc_id ORDER BY d LIMIT 10;
+-- the three nearest chunks of each language (a few groups)
+SELECT * FROM (SELECT c.id, d.lang, row_number() OVER (PARTITION BY d.lang ORDER BY vec_distance_cosine(c.v, '[1, 0]')) AS rn
+               FROM chunks c JOIN docs d ON d.id = c.doc_id) WHERE rn <= 3;
+-- newer documents, or those in one language, a little nearer
+SELECT c.id FROM chunks c LEFT JOIN docs d ON d.id = c.doc_id
+ORDER BY vec_distance_cosine(c.v, '[1, 0]') * CASE d.lang WHEN 'en' THEN 0.9 ELSE 1 END LIMIT 10;
+-- documents like number 5
+SELECT b.doc_id, min(vec_distance_cosine(a.v, b.v)) AS d FROM chunks a JOIN chunks b ON b.doc_id <> a.doc_id
+WHERE a.doc_id = 5 GROUP BY b.doc_id ORDER BY d LIMIT 10;
+```
+
+With 200,000 chunks of 256 numbers in 25,000 documents they take 2-10 ms, the
+last one 19 (8 searches), on two cores; as the first query of a process 7-35 ms.
+
 `EXPLAIN QUERY PLAN` shows for example `VECTOR TOP 10: 4-bit bounds
 kept 3415 of 197952 rows, int8 bounds kept 204 of 200000 for exact
 distances` (or `int8 bounds kept m of n rows for exact distances`). Calls with constant arguments (such as

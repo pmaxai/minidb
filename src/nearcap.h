@@ -4,10 +4,12 @@
  *   chunks b ON b.doc <> a.doc WHERE a.doc = 5 GROUP BY b.doc ORDER BY d
  *   LIMIT 10                                             (related documents)
  *
- * How near the tenth will be is guessed from what a search for some of the few
- * finds: the query runs with d < that in its WHERE, where the other table's
- * rows come from such a search each (vecnear.c), and if that leaves fewer rows
- * than the LIMIT, again with a larger distance, and in the end without. */
+ * How near the tenth will be is guessed from what a search for each of the few
+ * finds: the query runs with d < that in its WHERE, for the rows that these
+ * searches found, which are all below it (of many vectors only some are asked,
+ * and the rows come from a search for the distance each: vecnear.c), and if
+ * that leaves fewer rows than the LIMIT, again with a larger distance, and in
+ * the end without. */
 #ifndef MINIDB_NEARCAP_H
 #define MINIDB_NEARCAP_H
 

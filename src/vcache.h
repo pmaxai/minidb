@@ -87,5 +87,7 @@ void vcache_bounds_by(const VcQuery *vq, const uint32_t *pos, size_t m, float *l
  * *kept4 of them went on to the int8 bounds. */
 size_t vcache_candidates(const VCache *vc, const float *q, uint32_t dims, const uint32_t *pos, size_t m, size_t k,
                          uint32_t *out, size_t *n4, size_t *kept4);
+/* The same for the rows that can be as near as below. */
+size_t vcache_below(const VCache *vc, const float *q, uint32_t dims, const uint32_t *pos, size_t m, double below, uint32_t *out);
 
 #endif

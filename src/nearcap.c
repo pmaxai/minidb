@@ -71,6 +71,13 @@ static Expr *number(Arena *a, int64_t n) {
     return e;
 }
 
+static Expr *also(Arena *a, const Expr *x, Expr *y) {
+    if (!x) return y;
+    Expr *e = arena_alloc(a, sizeof *e);
+    *e = (Expr){.kind = EX_BINARY, .op = OP_AND, .a = (Expr *)x, .b = y, .off = y->off, .end = y->end};
+    return e;
+}
+
 static Expr *vector_of(Arena *a, const End *x) {
     Expr *e = arena_alloc(a, sizeof *e);
     *e = (Expr){.kind = EX_COLUMN, .name = x->t->cols[x->col].name, .star = x->col + 1};
@@ -136,9 +143,8 @@ static double horizon(EvalCtx *ctx, const FromItem *items, const Expr *dist, con
     return least;
 }
 
-/* The same where the rows of `to` are in the file: for every one of the few
- * vectors its nearest rows, so that all pairs below the distance are known,
- * and *in: `to` is among them. sure > 0: so many of each vector's own nearest
+/* The same for every one of the few vectors, exactly: its nearest rows, so that
+ * all pairs below the distance are known, and *in: `to` is among them. sure > 0: so many of each vector's own nearest
  * have to be among them instead, whatever comes after. */
 static double known_pairs(EvalCtx *ctx, const SourceList *sl, const FromItem *items, const Expr *dist, const End *to, const Got *from, int64_t most, int64_t sure, bool nulls, Expr **in) {
     enum { MOST_IDS = 5000 };
@@ -179,13 +185,6 @@ static double known_pairs(EvalCtx *ctx, const SourceList *sl, const FromItem *it
     vec_free(&g.v);
     vec_free(&all.v);
     return least;
-}
-
-static Expr *also(Arena *a, const Expr *x, Expr *y) {
-    if (!x) return y;
-    Expr *e = arena_alloc(a, sizeof *e);
-    *e = (Expr){.kind = EX_BINARY, .op = OP_AND, .a = (Expr *)x, .b = y, .off = y->off, .end = y->end};
-    return e;
 }
 
 double share_kept(const EvalCtx *outside, const Source *src, const Expr *own) {
@@ -257,20 +256,23 @@ bool near_capped_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, in
         }
     }
     const Expr *where = s->where;
-    FromItem *outer = near >= 0 ? &s->from[end[1 - near].k] : NULL;
-    const bool was = outer && outer->leads;
+    FromItem *outer = near >= 0 ? &s->from[end[1 - near].k] : NULL, *known = near >= 0 ? &s->from[end[near].k] : NULL;
+    const bool was = outer && outer->leads, led = known && known->leads;
     if (outer) outer->leads = true; /* (the few first, whatever SQLite does) */
     bool ok = true;
     RowHold h;
     row_hold(&h, sink, ctx->arena, r->ncols);
     for (int64_t most = 4 * (limit + offset) + 32; near >= 0 && ok && !*done && most < (int64_t)rows[near] / 8; most *= 8) {
         Expr *in = NULL;
-        const double cap = cold[near] ? known_pairs(ctx, sl, s->from, score.in, &end[near], &few, most, 0, nulls, &in) : horizon(ctx, s->from, score.in, &end[near], &few, most, nulls);
+        double cap = end[near].t->norowid ? -1 : known_pairs(ctx, sl, s->from, score.in, &end[near], &few, most, 0, nulls, &in);
+        if (cap < 0 && !cold[near]) cap = horizon(ctx, s->from, score.in, &end[near], &few, most, nulls);
         if (cap < 0 || !isfinite(cap)) break;
         Expr *below = arena_alloc(ctx->arena, sizeof *below), *num = arena_alloc(ctx->arena, sizeof *num);
         *num = (Expr){.kind = EX_LITERAL, .lit = v_real(cap), .konst = true, .off = e->off, .end = e->end};
         *below = (Expr){.kind = EX_BINARY, .op = OP_LT, .a = (Expr *)score.in, .b = num, .off = e->off, .end = e->end};
         s->where = also(ctx->arena, where, in ? also(ctx->arena, in, below) : below);
+        known->leads = led || (in && !cold[near]); /* (they are looked up, not searched for once more) */
+        outer->leads = !known->leads;
         s->capped = true;
         h.rows.len = 0;
         ok = ready_rows(s, r, ctx, limit, offset, &h.sink);
@@ -279,7 +281,7 @@ bool near_capped_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, in
     }
     s->where = (Expr *)where;
     s->capped = false;
-    if (outer) outer->leads = was;
+    if (outer) outer->leads = was, known->leads = led;
     vec_free(&few.v);
     if (*done) return row_hold_give(&h);
     row_hold_free(&h);

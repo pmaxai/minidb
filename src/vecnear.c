@@ -197,15 +197,39 @@ void vec_searches(Table *t, int col, int metric) {
     else if (vector_scan_codes()) (void)vcache_get(t, col, true);
 }
 
+/* The rows that both have (each ascending), into a: how many. */
+static size_t in_both(uint32_t *a, size_t n, const uint32_t *b, size_t m) {
+    size_t o = 0;
+    for (size_t i = 0, j = 0; i < n && j < m; i++) {
+        size_t step = 1; /* (b's rows lie close to each other, a's do not) */
+        while (j + step < m && b[j + step] <= a[i]) j += step, step *= 2;
+        for (; step; step /= 2) {
+            if (j + step < m && b[j + step] <= a[i]) j += step;
+        }
+        if (b[j] == a[i]) a[o++] = a[i];
+    }
+    return o;
+}
+
+static bool ascends(const uint32_t *v, size_t n) {
+    bool yes = true;
+    for (size_t i = 1; i < n; i++) yes &= v[i - 1] < v[i];
+    return yes;
+}
+
 /* Of t's rows some[0 .. m) (NULL: all), those that can be under c, in their
  * order; false: not known (an error the usual scan reports). */
 static bool rows_below(Db *db, Arena *a, Table *t, const DistanceCap *c, const VcQuery *ready, const uint32_t *some, size_t m, uint32_t **out,
                        size_t *n, const char **how) {
-    if (!some) {
+    enum { MANY = ROWS_FROM(4096) };
+    if (!some || (m >= MANY && m >= t->rows.len / 4 && ascends(some, m))) { /* (few of a table are looked at one by one) */
         *how = "the index or clusters";
-        if (vindex_within(db, t, c->col, c->metric == 1, c->q.u.v, c->q.n, c->below, a, out, n)) return true;
-        m = t->rows.len;
+        if (vindex_within(db, t, c->col, c->metric == 1, c->q.u.v, c->q.n, c->below, a, out, n)) {
+            if (some) *n = in_both(*out, *n, some, m);
+            return true;
+        }
     }
+    if (!some) m = t->rows.len;
     uint32_t *pos = arena_alloc_raw(a, sizeof *pos * (m + 1));
     if (some) memcpy(pos, some, sizeof *pos * m);
     else for (size_t i = 0; i < m; i++) pos[i] = (uint32_t)i;
@@ -213,13 +237,19 @@ static bool rows_below(Db *db, Arena *a, Table *t, const DistanceCap *c, const V
     VCache *vc = !vector_scan_codes() || (m < AT_ONCE && !ready) ? NULL : vec_copy_pays(t, c->col, m) ? vcache_get(t, c->col, c->metric == 1) : vcache_peek(t, c->col, c->metric == 1);
     size_t o = 0;
     if (vc) {
-        *how = "int8 bounds";
+        *how = "bounds from the copies";
         if (vcache_none(vc)) m = vcache_split(vc, pos, m, arena_alloc_raw(a, sizeof *pos * (m + 1)));
-        float *lb = arena_alloc_raw(a, sizeof *lb * (m + 1)), *ub = arena_alloc_raw(a, sizeof *ub * (m + 1));
-        if (ready && ready->vc == vc) vcache_bounds_by(ready, pos, m, lb, ub);
-        else if (!vcache_bounds(vc, c->q.u.v, c->q.n, pos, m, lb, ub)) return false;
-        for (size_t i = 0; i < m; i++) {
-            if (lb[i] <= c->below) pos[o++] = pos[i];
+        if (ready && ready->vc == vc) {
+            float *lb = arena_alloc_raw(a, sizeof *lb * (m + 1)), *ub = arena_alloc_raw(a, sizeof *ub * (m + 1));
+            vcache_bounds_by(ready, pos, m, lb, ub);
+            for (size_t i = 0; i < m; i++) {
+                if (lb[i] <= c->below) pos[o++] = pos[i];
+            }
+        } else {
+            uint32_t *near = arena_alloc_raw(a, sizeof *near * (m + 1));
+            o = vcache_below(vc, c->q.u.v, c->q.n, pos, m, c->below, near);
+            if (o == (size_t)-1) return false;
+            pos = near;
         }
     } else {
         *how = "their distances";

@@ -311,7 +311,7 @@ typedef struct CandJob {
     const VcQuery *vq;
     const uint32_t *pos;
     size_t lo, hi, k;
-    bool four;
+    bool four, fixed; /* fixed: the cut is given (k is 1), not the least that the rows give */
     float *heap;
     size_t nh;
     uint32_t *ci; /* candidates: indexes into pos, with their lower bounds */
@@ -321,7 +321,9 @@ typedef struct CandJob {
 } CandJob;
 
 static inline void cand_add(CandJob *j, size_t i, float lb, float ub) {
-    if (j->nh < j->k) {
+    if (j->fixed) {
+        /* (nothing nearer to be learned) */
+    } else if (j->nh < j->k) {
         j->heap[j->nh] = ub;
         fheap_up(j->heap, j->nh++);
     } else if (ub < j->heap[0]) {
@@ -472,8 +474,9 @@ static int cmp_float(const void *a, const void *b) {
 }
 
 /* The pass over pos[0 … m): the indexes i whose lower bound is at most
- * the k-th smallest upper bound, in order, into out (returns how many). */
-static size_t cand_pass(const VcQuery *vq, const uint32_t *pos, size_t m, size_t k, bool four, uint32_t *out,
+ * the k-th smallest upper bound (below, if not NULL), in order, into out
+ * (returns how many). */
+static size_t cand_pass(const VcQuery *vq, const uint32_t *pos, size_t m, size_t k, const float *below, bool four, uint32_t *out,
                         size_t *n4, size_t *kept4) {
     int nt = vc_ncpu();
     if ((size_t)nt > m / 16384) nt = (int)(m / 16384);
@@ -481,8 +484,9 @@ static size_t cand_pass(const VcQuery *vq, const uint32_t *pos, size_t m, size_t
     CandJob *jobs = xmalloc(sizeof *jobs * (size_t)nt);
     float *heaps = xmalloc(sizeof(float) * k * (size_t)nt);
     for (int t = 0; t < nt; t++) {
-        jobs[t] = (CandJob){vq, pos, m * (size_t)t / (size_t)nt, m * (size_t)(t + 1) / (size_t)nt, k, four,
+        jobs[t] = (CandJob){vq, pos, m * (size_t)t / (size_t)nt, m * (size_t)(t + 1) / (size_t)nt, k, four, below != NULL,
                             heaps + k * (size_t)t, 0, NULL, NULL, 0, 0, 0, 0};
+        if (below) jobs[t].heap[jobs[t].nh++] = *below;
     }
     threads_run(jobs, sizeof *jobs, nt, cand_run);
     /* the k-th smallest upper bound of all: the k smallest of each share
@@ -517,7 +521,7 @@ size_t vcache_candidates(const VCache *vc, const float *q, uint32_t dims, const 
     if (k == 0 || k >= m || !prep_query(vc, q, dims, &vq)) return (size_t)-1;
     uint32_t *idx = xmalloc(sizeof(uint32_t) * (m + 1)), *mem;
     /* (a few thousand rows: the 4-bit pass cannot cut deep before its cut is set) */
-    size_t n = cand_pass(&vq, in_slots(vc, pos, m, &mem), m, k, vq.q4 != NULL && m >= 8192, idx, n4, kept4);
+    size_t n = cand_pass(&vq, in_slots(vc, pos, m, &mem), m, k, NULL, vq.q4 != NULL && m >= 8192, idx, n4, kept4);
     for (size_t i = 0; i < n; i++) out[i] = pos[idx[i]];
     free(idx);
     free(mem);
@@ -525,3 +529,17 @@ size_t vcache_candidates(const VCache *vc, const float *q, uint32_t dims, const 
     return n;
 }
 
+size_t vcache_below(const VCache *vc, const float *q, uint32_t dims, const uint32_t *pos, size_t m, double below, uint32_t *out) {
+    VcQuery vq;
+    if (!prep_query(vc, q, dims, &vq)) return (size_t)-1;
+    float cut = (float)below;
+    if ((double)cut < below) cut = nextafterf(cut, INFINITY);
+    size_t n4, kept4;
+    uint32_t *mem;
+    const uint32_t *slot = in_slots(vc, pos, m, &mem);
+    size_t n = cand_pass(&vq, slot, m, 1, &cut, vq.q4 != NULL && m >= 1024, out, &n4, &kept4);
+    for (size_t i = 0; i < n; i++) out[i] = pos[out[i]];
+    free(mem);
+    vcache_query_free(&vq);
+    return n;
+}
