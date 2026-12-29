@@ -34,6 +34,13 @@ int colexpr_column(const ColExpr *x);
  * the others means nothing then. */
 bool colexpr_view(EvalCtx *ctx, const ColExpr *x, Table *t, const uint32_t *ix, size_t m, ColView *out);
 
+/* Is every row's value a + b * distance, with a and b the row's own? Then *col,
+ * *l2 and *q say of what, and it lies between the values that a lower and an
+ * upper bound of the distance give. *strict: it is NULL without the distance. */
+bool colexpr_linear(const ColExpr *x, int *col, bool *l2, Value *q, bool *strict);
+/* colexpr_view with these in the place of the distances: by position, kinds 2 (0: NULL). */
+bool colexpr_view_with(EvalCtx *ctx, const ColExpr *x, Table *t, const uint32_t *ix, size_t m, uint8_t *kinds, int64_t *distances, ColView *out);
+
 /* x as a condition, block by block. NULL: it cannot be had. */
 typedef struct ColCond ColCond;
 ColCond *colexpr_cond(EvalCtx *ctx, const ColExpr *x, Table *t);

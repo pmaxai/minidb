@@ -47,8 +47,9 @@ FtsIndex *fts_index_get(const Table *t, Arena *a) {
 }
 
 long fts_index_row_of(const FtsIndex *ix, const Value *vals) {
-    if (!ix->mcap) return -1;
     uintptr_t key = (uintptr_t)vals;
+    if (key - (uintptr_t)ix->block < ix->block_len) return (long)vals[ix->block_cols].u.i;
+    if (!ix->mcap) return -1;
     for (size_t i = fts_map_slot(ix, key); ix->mkey[i]; i = (i + 1) & (ix->mcap - 1)) {
         if (ix->mkey[i] == key) return (long)ix->mval[i];
     }

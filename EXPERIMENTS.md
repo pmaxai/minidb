@@ -411,6 +411,26 @@ table, so the third such search reads it into memory (125 ms, later ones 1 ms).
 (more than an index search is good for) 64 -> 34; two searches in one process
 195 -> 70.
 
+## topk: scores with a keyword rank in them, and with wide other terms (2026-12-29)
+`0.7 * (1 - distance) - 0.3 * bm25(f)` over a frequent word: mixcap.c bounds the
+distance of the first rows by the range of the other terms; that of a rank is
+known, too: 0 at the most, and at least the best row's (which the postings give
+in 1-4 ms). It pays from 12 M numbers in the found rows' vectors on (65,000 x
+384), or, in a fresh process, when more than a quarter of the table is found
+(else its rows are looked up as soon); a count of the hits decides (0.1 ms).
+200,000 x 384, words in 168,000 / 65,000 / 27,000 / 11,000 rows, in memory:
+23 / 10 / 5.4 / 6.9 -> 1.4 / 1.6 / 4.2 / 5.2 ms; fresh: 330 / 140 -> 60 / 110.
+Where the other terms tell more than the distance (`+ 0.5 * boost`) no bound
+helps; colbounds.c takes the distances' bounds from the int8 copies, computes
+the score's expression with the lower and with the upper one (each row's score
+is a + b * distance, so it lies between), and leaves the rows that can reach the
+k-th best to the scan: 200,000 x 256, 16-17 -> 8-9 ms. Expressions of a few
+listed rows are worked out for these alone (view_of_some).
+Rows of a keyword search in the file whose values nobody asks for lie in one
+block of large pages now, their slot behind them, instead of each in a chunk
+with an entry in a hash table: 168,000 hits counted 10-15 -> 4.2 ms, joined for
+the nearest ones 35 -> 18.
+
 ## text_index: postings kept up to date (2026-12-21 17:00 UTC)
 A keyword search after one UPDATE or DELETE in 200,000 documents took 550
 ms: the posting index was made again. Rows now have slots (their numbers

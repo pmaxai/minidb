@@ -30,6 +30,7 @@ typedef struct Mix {
     const SourceList *sl;
     EvalCtx *ctx;
     const Expr *d, *was; /* the distance, and as the query has it */
+    int k;         /* the source of the vectors */
     bool nulls;    /* a row without a score comes first */
 } Mix;
 
@@ -53,11 +54,29 @@ static Range either(Range a, Range b) { return (Range){a.lo < b.lo ? a.lo : b.lo
 
 static bool is_distance(const Expr *e) { return e->kind == EX_FUNC && !e->win && e->fdef && e->nargs == 2 && strncmp(e->fdef->name, "vec_distance_", 13) == 0; }
 
+static bool number_of(Value v, double *x) {
+    if (v.type != VT_INT && v.type != VT_REAL) return false;
+    *x = v.type == VT_INT ? (double)v.u.i : v.u.r;
+    return isfinite(*x);
+}
+
+/* Is e the rank of a keyword search, in which no word counts against a row? */
+static bool is_rank(const Expr *e) {
+    if (e->kind != EX_FTS_AUX || (e->fts_fn != FTS_FN_BM25 && e->fts_fn != FTS_FN_RANK)) return false;
+    for (int i = 1; i < e->nargs; i++) {
+        const Expr *w = e->args[i];
+        double x;
+        if (w->kind != EX_LITERAL || !number_of(w->lit, &x) || x < 0) return false;
+    }
+    return true;
+}
+
 /* Is e the same for a row whenever it is worked out, and without queries of
  * its own (but in a distance; *any: there is one)? */
 static bool plain(const Expr *e, bool *any) {
     if (!e || e->konst) return true;
     if (is_distance(e)) return *any = true;
+    if (is_rank(e)) return true;
     if (e->sub || e->win || e->agg_out || e->rown || e->kind == EX_STAR || e->kind == EX_MATCH || e->kind == EX_FTS_AUX) return false;
     if (e->kind == EX_COLUMN) return !e->depth;
     if (e->kind == EX_FUNC && (!e->fdef || e->fdef->nondet)) return false;
@@ -68,15 +87,70 @@ static bool plain(const Expr *e, bool *any) {
     return true;
 }
 
-static bool number_of(Value v, double *x) {
-    if (v.type != VT_INT && v.type != VT_REAL) return false;
-    *x = v.type == VT_INT ? (double)v.u.i : v.u.r;
-    return isfinite(*x);
-}
-
 static bool nothing(RowSink *k, int ncols, const char *const *names) {
     (void)k, (void)ncols, (void)names;
     return true;
+}
+
+/* The rowid of source k, as the query sees it. */
+static Expr *rowid_of(const Mix *m, int k) {
+    const Source *src = &m->sl->src[k];
+    Expr *id = arena_alloc(m->ctx->arena, sizeof *id);
+    *id = (Expr){.kind = EX_COLUMN, .name = "rowid", .col = m->sl->n > 1 ? src->base + src->t->ncols : -1, .aff = AFF_INTEGER, .bound = true, .off = m->d->off, .end = m->d->end};
+    return id;
+}
+
+/* The first rows of s in the order of `by` (the distance, or a rank), those with
+ * the least first: their scores, that, and rowids in the table of source k. */
+static bool first_rows(const Mix *m, const Expr *score, const Expr *by, int k, int64_t most, RowHold *h, DbError *err) {
+    Arena *a = m->ctx->arena;
+    Select *q = best_copy(a, m->s, m->s->where);
+    ResultCol *rcs = arena_alloc(a, sizeof *rcs * 3);
+    int *ref = arena_alloc(a, sizeof *ref);
+    rcs[0] = (ResultCol){(Expr *)score, NULL, "score"};
+    rcs[1] = (ResultCol){(Expr *)by, NULL, "by"};
+    rcs[2] = (ResultCol){rowid_of(m, k), NULL, "id"};
+    ref[0] = 1;
+    q->order = arena_alloc(a, sizeof *q->order);
+    q->order[0] = (OrderTerm){.e = (Expr *)by, .nulls = m->nulls ? 1 : 2};
+    q->norder = 1;
+    q->best_only = by == m->d && m->sl->src[k].t->origin;
+    ReadySelect r = {.of = q, .sl = m->sl, .rcs = rcs, .ncols = 3, .ref = ref};
+    EvalCtx ctx = *m->ctx;
+    ctx.sel = q;
+    ctx.err = err;
+    RowSink none = {.err = err};
+    row_hold(h, &none, a, 3);
+    h->sink.begin = nothing;
+    /* (rows in the file: what counts is which ones are found, so a search that may miss some is none) */
+    const double target = vector_recall();
+    if (m->sl->src[k].t->origin) vector_recall_set(1);
+    const bool ok = ready_rows(q, &r, &ctx, most, 0, &h->sink) && !err->set;
+    vector_recall_set(target);
+    return ok;
+}
+
+static bool ranked(const Expr *e) {
+    if (!e || is_distance(e)) return false;
+    if (is_rank(e) || ranked(e->a) || ranked(e->b) || ranked(e->c)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (ranked(e->args[i])) return true;
+    }
+    return false;
+}
+
+/* … then it is 0 at the most, and at least that of the best row. */
+static bool rank_range(Mix *m, const Expr *e, Range *x) {
+    RowHold h;
+    DbError scratch = {0};
+    Scan sc;
+    scan_init(&sc, m->sl, m->s->from, m->ctx);
+    bool ok = first_rows(m, e, e, m->k, 1, &h, &scratch) && h.rows.len == 1 && number_of(h.rows.items[0][0], &x->lo) && x->lo <= 0;
+    x->hi = 0;
+    x->nulls = false;
+    row_hold_free(&h);
+    cold_unfill(&sc);
+    return ok;
 }
 
 /* SELECT min(e), max(e), count(e), count(*) FROM the table of source k. */
@@ -220,6 +294,7 @@ static bool line_of(Mix *m, const Expr *e, int depth, Line *x) {
         *x = (Line){one(0), one(1)};
         return expr_alike(e, m->was);
     }
+    if (is_rank(e)) return rank_range(m, e, &x->at);
     const uint32_t reads = any ? 1 : access_reads(m->sl, e);
     if (!reads) {
         Value v;
@@ -308,44 +383,6 @@ static Expr *number(Arena *a, const Expr *at, double x) {
     return e;
 }
 
-/* The rowid of source k, as the query sees it. */
-static Expr *rowid_of(const Mix *m, int k) {
-    const Source *src = &m->sl->src[k];
-    Expr *id = arena_alloc(m->ctx->arena, sizeof *id);
-    *id = (Expr){.kind = EX_COLUMN, .name = "rowid", .col = m->sl->n > 1 ? src->base + src->t->ncols : -1, .aff = AFF_INTEGER, .bound = true, .off = m->d->off, .end = m->d->end};
-    return id;
-}
-
-/* The nearest rows of s: their scores, distances, and rowids in the table of
- * source k. */
-static bool nearest(const Mix *m, const Expr *score, int k, int64_t most, RowHold *h, DbError *err) {
-    Arena *a = m->ctx->arena;
-    Select *q = best_copy(a, m->s, m->s->where);
-    ResultCol *rcs = arena_alloc(a, sizeof *rcs * 3);
-    int *ref = arena_alloc(a, sizeof *ref);
-    rcs[0] = (ResultCol){(Expr *)score, NULL, "score"};
-    rcs[1] = (ResultCol){(Expr *)m->d, NULL, "distance"};
-    rcs[2] = (ResultCol){rowid_of(m, k), NULL, "id"};
-    ref[0] = 1;
-    q->order = arena_alloc(a, sizeof *q->order);
-    q->order[0] = (OrderTerm){.e = (Expr *)m->d, .nulls = m->nulls ? 1 : 2};
-    q->norder = 1;
-    q->best_only = m->sl->src[k].t->origin != NULL;
-    ReadySelect r = {.of = q, .sl = m->sl, .rcs = rcs, .ncols = 3, .ref = ref};
-    EvalCtx ctx = *m->ctx;
-    ctx.sel = q;
-    ctx.err = err;
-    RowSink none = {.err = err};
-    row_hold(h, &none, a, 3);
-    h->sink.begin = nothing;
-    /* (rows in the file: what counts is which ones are found, so a search that may miss some is none) */
-    const double target = vector_recall();
-    if (m->sl->src[k].t->origin) vector_recall_set(1);
-    const bool ok = ready_rows(q, &r, &ctx, most, 0, &h->sink) && !err->set;
-    vector_recall_set(target);
-    return ok;
-}
-
 /* The nth smallest (or largest) of the first column. */
 static bool nth_score(const RowHold *h, size_t n, bool down, Arena *a, double *x) {
     double *v = arena_alloc_raw(a, sizeof *v * (h->rows.len + 1));
@@ -408,7 +445,7 @@ static Expr *in_common(const Mix *m, const Line *l, const Expr *score, bool down
     RowHold h;
     DbError scratch = {0};
     double last = 0;
-    const bool ok = nearest(m, score, k, most, &h, &scratch) && nth_score(&h, first, down, a, &last) && h.rows.items[0][1].type == VT_REAL;
+    const bool ok = first_rows(m, score, m->d, k, most, &h, &scratch) && nth_score(&h, first, down, a, &last) && h.rows.items[0][1].type == VT_REAL;
     const double seen = !ok ? 0 : (int64_t)h.rows.len < most ? INFINITY : h.rows.items[h.rows.len - 1][1].u.r;
     const double over = ok ? last - l->at.lo : 0, exact = over / (over >= 0 ? l->by.lo : l->by.hi), far = exact + 1e-9 * (fabs(exact) + 1);
     Expr *in = ok && cold && far < seen ? known_rows(m, k, &h, far) : NULL;
@@ -420,14 +457,46 @@ static Expr *in_common(const Mix *m, const Line *l, const Expr *score, bool down
     return cap;
 }
 
+/* How many rows the keyword searches among the sources find, the fewest of
+ * them; INFINITY: there is none. */
+static double rows_found(const Mix *m, Scan *sc) {
+    Arena *a = m->ctx->arena;
+    Db *db = m->ctx->db;
+    double least = INFINITY;
+    for (int d = 0; d < m->sl->n && m->sl->n > 1; d++) {
+        if (!m->sl->src[d].t->fts) continue;
+        Expr *own = select_alone_terms(sc, d), *f = arena_alloc(a, sizeof *f);
+        if (!own) return 0;
+        Select *q = select_alone(a, &m->s->from[d], own);
+        *f = (Expr){.kind = EX_FUNC, .name = "count", .star_arg = true};
+        q->cols = arena_alloc(a, sizeof *q->cols);
+        q->cols[0] = (ResultCol){f, NULL, "n"};
+        q->ncols = 1;
+        RowHold h;
+        DbError scratch = {0};
+        RowSink none = {.err = &scratch};
+        row_hold(&h, &none, a, 1);
+        h.sink.begin = nothing;
+        const uint64_t colds = db->cold_uses;
+        const bool ok = run_select(db, q, &h.sink, &scratch, NULL) && !scratch.set && h.rows.len == 1;
+        cold_release(db, colds);
+        const double n = ok ? (double)h.rows.items[0][0].u.i : 0;
+        row_hold_free(&h);
+        least = n < least ? n : least;
+    }
+    return least;
+}
+
 /* Is the first search worth it? */
-static bool worth(const Mix *m, const Scan *sc, int k) {
-    enum { NUMBERS = ROWS_FROM(3000000) };
+static bool worth(const Mix *m, Scan *sc, int k, const Expr *e) {
+    enum { NUMBERS = ROWS_FROM(3000000), RANKED = ROWS_FROM(12000000) };
     const Source *src = &m->sl->src[k];
     const Table *t = src->t;
     const Expr *v = m->d->args[0]->kind == EX_COLUMN ? m->d->args[0] : m->d->args[1];
     const int c = access_level_col(m->sl, k, v);
-    if (t->origin) return !t->norowid && vindex_on_column(m->ctx->db, t->origin->name, c);
+    const double found = rows_found(m, sc); /* (their distances are worked out one by one, or, with some of them in the file, looked up) */
+    if (t->origin) return !t->norowid && found > (double)table_rows(t) / 4 && (vindex_on_column(m->ctx->db, t->origin->name, c) || (double)table_rows(t) * (double)t->cols[c].vec_dims >= NUMBERS);
+    if (found * (double)t->cols[c].vec_dims < (ranked(e) ? RANKED : NUMBERS)) return false;
     double some = 1;
     for (int i = 0; i < m->sl->n && m->sl->n > 1; i++) {
         if (!i || !sc->fills[i]) some *= share_kept(m->ctx, &m->sl->src[i], access_own_plain(sc, i));
@@ -448,13 +517,13 @@ bool mixed_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t 
     Score known;
     if (score_of(ctx, e, &known)) return true; /* (the order of the distances) */
     Mix m = {.s = s, .sl = sl, .ctx = ctx, .d = first_distance(e), .nulls = o->nulls ? o->nulls == 1 : !o->desc};
-    const int k = vectors_of(&m);
+    const int k = m.k = vectors_of(&m);
     Scan sc;
     scan_init(&sc, sl, s->from, ctx);
     if (k < 0 || sc.rj || (sl->n > 1 && k && sc.fills[k])) return true;
     if (sl->n > 1) access_terms(&sc, s->where);
     Line l;
-    if (!worth(&m, &sc, k) || !line_of(&m, e, 0, &l)) return true;
+    if (!worth(&m, &sc, k, e) || !line_of(&m, e, 0, &l)) return true;
     for (int i = 1; i < sl->n; i++) l.at.nulls |= sc.fills[i] && (access_reads(sl, e) >> i & 1);
     if (m.nulls && (l.at.nulls || l.by.nulls)) return true;
     if (o->desc) l = (Line){negated(l.at), negated(l.by)};

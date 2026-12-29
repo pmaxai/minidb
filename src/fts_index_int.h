@@ -77,6 +77,11 @@ struct FtsIndex {
     VEC(uint16_t) len; /* a slot's words in all columns (at most 65535 noted; 0: dead) */
     uint16_t longest;  /* the largest of them there ever was */
     /* row values pointer → slot (open addressing, 0 = empty) */
+    /* the rows of a stand-in that have no values (fts_cold.c): one after the
+     * other, the slot behind each one's block_cols values */
+    char *block;
+    size_t block_len;
+    int block_cols;
     uintptr_t *mkey;
     uint32_t *mval;
     size_t mcap;

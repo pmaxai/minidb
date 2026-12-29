@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "bigmem.h"
 #include "fts.h"
 #include "fts_cold.h"
 #include "fts_file.h"
@@ -178,6 +179,9 @@ static void clear(FtsIndex *ix) {
     vec_free(&ix->cs);
     vec_free(&ix->len);
     slots_free(&ix->slots);
+    if (ix->block) big_free(ix->block, ix->block_len + 1);
+    ix->block = NULL;
+    ix->block_len = 0;
     free(ix->mkey);
     free(ix->mval);
     ix->mkey = NULL;

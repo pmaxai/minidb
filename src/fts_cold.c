@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "bigmem.h"
 #include "btree.h"
 #include "catrec.h"
 #include "cold_int.h"
@@ -426,6 +427,7 @@ void fts_index_offer(Db *db, Table *t) {
 void fts_cold_end(Table *to) {
     CacheSet *cs = to->fts ? cache_peek(to) : NULL;
     if (!cs || !cs->fts || !cs->fts->cold) return;
+    if (cs->fts->block) to->rows.len = 0; /* (they are not rows of its own) */
     fts_index_free(cs->fts);
     cs->fts = NULL;
 }
@@ -539,14 +541,22 @@ static bool read_rows(Db *db, FtsIndex *ix, const Table *t, Table *to, const uin
         const Need need = {.n = n, .ids = ids, .nids = (int)n};
         if (!cold_read(db, t, to, &need) || to->rows.len != n) return false;
     } else {
-        Fill fill;
-        cold_fill_begin(&fill, to);
+        const size_t each = sizeof(Row) + sizeof(Value) * (size_t)(to->ncols + 1);
+        ix->block_len = n * each;
+        ix->block = big_alloc(ix->block_len + 1, 1 << 21); /* (zeros, on large pages) */
+        ix->block_cols = to->ncols;
         rows_reserve(to, n);
-        for (size_t i = 0; i < n; i++) rows_push(to, row_new_bulk(&fill.bulk, to, fill.vals, ids[i]));
-        cold_fill_end(&fill);
+        for (size_t i = 0; i < n; i++) {
+            Row *r = to->rows.items[i] = (Row *)(void *)(ix->block + i * each);
+            r->rowid = ids[i];
+            r->refs = 1;
+            r->vals[to->ncols].u.i = f[i].slot;
+        }
+        to->rows.len = n;
         to->cold_work = 1; /* filled */
         table_touch(to);
         to->last_rowid = t->last_rowid;
+        return true;
     }
     fts_map_reserve(ix, n);
     for (size_t i = 0; i < n; i++) fts_map_put(ix, (uintptr_t)to->rows.items[i]->vals, f[i].slot);

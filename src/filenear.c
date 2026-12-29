@@ -91,7 +91,7 @@ void file_nears_free(FileNears *f) {
 
 static bool same_search(const FileNears *f, const FileNears *w) {
     return f && f->gen == w->gen && f->root == w->root && f->dims == w->dims && f->col == w->col && f->l2 == w->l2 && memcmp(f->q, w->q, sizeof(float) * w->dims) == 0 &&
-           (f->all ? !(f->below < w->below) : w->k && w->k <= f->k);
+           (f->all ? !(f->below < w->below) : w->k ? w->k <= f->k : f->n && w->below < f->at[f->n - 1].d);
 }
 
 const FileNears *file_nears(Db *db, Table *t, int col, bool l2, const float *q, uint32_t dims, size_t k, double below, size_t most, Arena *a) {

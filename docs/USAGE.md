@@ -650,7 +650,13 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   numbers: 4 instead of 15 ms, 6 to 16 instead of 68 to 130 in a fresh process). For
   `+ - * /`, `CASE`, `iif()`, `coalesce()`, `min()`, `max()`, `round()` and
   functions of one table's columns; where a missing score would come first,
-  only if none is missing. Not in what `EXPLAIN QUERY PLAN` shows.
+  only if none is missing. Not in what `EXPLAIN QUERY PLAN` shows. The rank of
+  a keyword search may be one of the terms, `… FROM chunks_fts f JOIN chunks c ON
+  c.id = f.rowid WHERE f MATCH 'word' ORDER BY 0.7 * (1 - d) - 0.3 * bm25(f) DESC
+  LIMIT 10` (a word in 170,000 of 200,000 texts, vectors of 384 numbers: 1.5
+  instead of 23 ms, 60 instead of 330 in a fresh process). Where the other terms
+  tell more than the distance, each row's score gets bounds from the vectors'
+  8-bit copies first.
 - The same over joins: `SELECT d.title FROM chunks c JOIN docs d ON d.id =
   c.doc_id ORDER BY vec_distance_cosine(c.emb, constant) LIMIT 10`, also
   with conditions on `docs`, finds the nearest chunks first (through a

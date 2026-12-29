@@ -29,6 +29,7 @@ def distance(r, dims, centers, rows, v="c.v"):
 
 def small(r, joined):
     """A term that is a small number."""
+    if joined == "hits" and r.random() < 0.7: return r.choice(["bm25(f)", "rank * 0.1", "f.rank", "bm25(f, 2.0)", "-0.3 * bm25(f)", "rank * c.pos * 0.01"])
     own = ["c.pos * 0.01", "c.w", "abs(c.w) * 0.1", "c.pos / 3 * 0.01", "c.pos % 4 * 0.01", "(c.w > 0.5) * 0.1", "coalesce(c.w, 0.3)", "c.nw * 0.05", "0.02", "(c.pos IN (1, 2)) * 0.1",
            "min(c.nw, 0.3)", "CASE WHEN c.pos = 1 THEN 0.1 WHEN c.pos = 2 THEN 0.05 ELSE 0 END", "CASE WHEN c.pos = 1 THEN 0.1 END", "round(c.nw, 1)", "-c.nw", "c.id * 1e-6"]
     if not joined: return r.choice(own)
@@ -42,7 +43,23 @@ def factor(r, joined):
     return r.choice(own[:6] + ["CASE d.lang WHEN 'en' THEN 0.9 ELSE 1.1 END", "CASE WHEN d.lang = 'en' AND c.pos < 3 THEN 0.7 ELSE 1 END", "(d.nb + 1)", "d.boost", "(1.0 + d.nb * c.nw)"])
 
 
+def wide(r, d, joined):
+    """A score whose other terms tell more than the distance: no bound on it, but bounds of each row's score."""
+    x = r.choice(["c.nw", "c.w", "(c.pos - 5) * 0.4", "c.id % 7", "abs(c.nw - 0.5) * 3", "coalesce(c.w, 2)"] + (["d.nb * 2", "d.boost", "d.created / 1e8"] if joined else []))
+    y = r.choice(["2", "-1", "c.nw", "(c.pos - 4)", "0.3", "c.w"])
+    k = r.randint(0, 7)
+    if k == 0: return f"{d} - 2 * {x}"
+    if k == 1: return f"{y} * {d} + {x}"
+    if k == 2: return f"0.4 * (1 - {d}) + 0.6 * {x}"
+    if k == 3: return f"round({d} * {y}, 2) + {x}"
+    if k == 4: return f"CASE WHEN c.pos < 5 THEN {d} * {y} ELSE {x} - {d} END"
+    if k == 5: return f"coalesce({d}, 0.5) * {y} - {x}"
+    if k == 6: return f"{d} * {y} + {d} * {x}"
+    return f"({x} - {d}) / (1 + c.nw)"
+
+
 def score(r, d, joined, depth=0):
+    if r.random() < 0.25: return wide(r, d, joined)
     k = r.randint(0, 13)
     t, p = small(r, joined), factor(r, joined)
     if k < 3: return f"{d} + {t}"
@@ -59,11 +76,14 @@ def score(r, d, joined, depth=0):
 
 
 def statement(r, dims, centers, rows):
-    joined = r.random() < 0.55
+    joined = r.choice([True, True, True, "hits", "hits", False, False, False])
     d = distance(r, dims, centers, rows)
     s = score(r, d, joined)
     frm = r.choice(["c JOIN d ON d.id = c.doc", "d JOIN c ON c.doc = d.id", "c, d", "c LEFT JOIN d ON d.id = c.doc"]) if joined else "c"
     w = ["c.doc = d.id"] if frm == "c, d" else []
+    if joined == "hits":  # (the rows that a keyword search finds, most of them or few)
+        frm = r.choice(["f JOIN c ON c.id = f.rowid JOIN d ON d.id = c.doc", "c JOIN f ON f.rowid = c.id JOIN d ON d.id = c.doc", "d JOIN c ON c.doc = d.id JOIN f ON f.rowid = c.id"])
+        w = ["f MATCH '%s'" % r.choice(["often", "often", "half", "half OR rare", "rare", "often NOT half", "seldom OR rare"])]
     for x in ["c.pos < 5", "c.v IS NOT NULL", "c.id > %d" % r.randint(1, rows), "c.doc IN (1, 2, 3, 5, 8, 13, 21)", "c.w IS NOT NULL", "EXISTS (SELECT 1 FROM t WHERE t.doc = c.doc AND t.tag = 'a')"] + (["d.lang = 'en'", "d.nb > 0.3", "d.boost IS NOT NULL"] if joined else []):
         if r.random() < 0.13: w.append(x)
     falls = "1 - vec" in s or f"- {d}" in s or "-1.5" in s
@@ -96,7 +116,7 @@ def main():
     asked = bad = 0
     for i in range(a.rounds):
         r = random.Random(a.seed * 1000 + i)
-        rows, dims = a.rows or r.choice([300, 2000, 6000, 6000, 9000]), r.choice([4, 8, 24, 64])
+        rows, dims = a.rows or r.choice([300, 2000, 6000, 9000, 18000, 18000]), r.choice([4, 8, 24, 64])
         centers = [[r.gauss(0, 1) for _ in range(dims)] for _ in range(r.choice([3, 20, 60]))]
         docs = max(5, rows // 5)
         none = r.choice([0, 0, 0.01])
@@ -109,6 +129,10 @@ def main():
         for at in range(1, rows + 1, 1000):
             setup.append("INSERT INTO c VALUES " + ", ".join(f"({x}, {r.randint(1, docs + 2)}, {r.randint(0, 9)}, {num(nulls)}, {num(0)}, {'NULL' if r.random() < none else vec(r, dims, centers)})" for x in range(at, min(at + 1000, rows + 1))))
         if r.random() < 0.7: setup.append("CREATE INDEX c_doc ON c(doc)")
+        setup += ["CREATE VIRTUAL TABLE f USING fts5(body)"]
+        words = lambda: " ".join(w for w, p in (("often", 0.95), ("often", 0.2), ("half", 0.5), ("seldom", 0.05), ("rare", 0.004), ("rest", 0.7)) if r.random() < p)
+        for at in range(1, rows + 1, 1000):
+            setup.append("INSERT INTO f(rowid, body) VALUES " + ", ".join(f"({x}, '{words()}')" for x in range(at, min(at + 1000, rows + 1))))
         if r.random() < 0.7: setup.append(f"CREATE VECTOR INDEX c_v ON c(v) METRIC {r.choice(['cosine', 'cosine', 'l2'])}{r.choice([' USING ivf_rank', ' USING ivf_est', ''])}")
         qs = [statement(r, dims, centers, rows) for _ in range(a.queries)]
         exact = "PRAGMA vector_recall = %s" % r.choice([0.95, 1])  # (scores are exact whatever the target is)

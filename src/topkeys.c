@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "colbounds.h"
 #include "colcache.h"
 #include "colexpr.h"
 #include "computed.h"
@@ -236,6 +237,10 @@ bool scan_top_keys(Scan *sc, Expr *where, const Expr *e, const OrderTerm *by, in
     }
     for (size_t x = lo; x < hi && ix; x++) {
         if (ix[x] >= n) return false;
+    }
+    if (!plain && exact && want != TOP_VALUES && scan_by_bounds(sc, e, by, ix ? ix + lo : NULL, lo, hi - lo, (size_t)k)) {
+        sc->exact = where != NULL;
+        return true;
     }
     if (!plain && !keys_view(sc, e, t, ix ? ix + lo : NULL, hi - lo, &w)) return false; /* (distances only of these) */
     /* the kind of the values, and whether there are NULLs */
