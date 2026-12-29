@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exact searches in a fresh process on a table in the file, by the short codes
-of its index (ivf_file_sure.c): every form whose answer must not miss a row
+of its index (ivf_file_sure.c), or where there is none or it is no help by all
+distances (filenear.c): every form whose answer must not miss a row
 (1 - distance, a rounded one, other scores with it, ranges, groups, windows,
 joins, filters) at the default recall target, on data whose clusters overlap
 or not, of 64 to 200 dimensions, both metrics, with equal vectors, rows without
@@ -47,7 +48,8 @@ class Data:
             out.append("INSERT INTO c VALUES " + ",".join("(%d,%d,%d,'b%d',%s)" % (i, r.randint(1, self.docs), r.randint(0, 9), i % 90,
                        "NULL" if r.random() < self.none else "'%s'" % self.vec()) for i in range(k, min(self.n + 1, k + 500))))
         if r.random() < 0.5: out.append("CREATE INDEX c_doc ON c(doc)")
-        out.append("CREATE VECTOR INDEX c_v ON c(v) METRIC %s%s" % (self.metric, r.choice(["", "", " USING ivf_est"])))
+        self.index = r.random() < 0.65
+        if self.index: out.append("CREATE VECTOR INDEX c_v ON c(v) METRIC %s%s" % (self.metric, r.choice(["", "", " USING ivf_est"])))
         return out
 
     def later(self):
@@ -109,7 +111,7 @@ def main():
     ap.add_argument("--rows", type=int, default=14000)
     ap.add_argument("--show", action="store_true", help="the plans")
     a = ap.parse_args()
-    bad = asked = through = 0
+    bad = asked = through = passes = 0
     for k in range(a.rounds):
         r = random.Random("%d/%d" % (a.seed, k))
         d = Data(r, a.rows)
@@ -123,17 +125,19 @@ def main():
             qs = [d.query(r.choice(fars)) for _ in range(a.queries)]
             flat = os.path.join(tmp, "flat.db")
             with open(db, "rb") as f, open(flat, "wb") as g: g.write(f.read())
-            want = run(a.bin, flat, ["DROP INDEX c_v"] + qs)[1:]
+            warm = ["BEGIN"] + ["DELETE FROM %s WHERE EXISTS (SELECT 1 FROM sqlite_master WHERE 0)" % t for t in "cd"] + ["COMMIT"]  # (all rows into memory)
+            want = run(a.bin, flat, ["DROP INDEX IF EXISTS c_v"] + warm + qs)[1 + len(warm):]
             for q, w in zip(qs, want):
                 got = run(a.bin, db, [q])[0]
                 asked += 1
                 note = run(a.bin, db, ["EXPLAIN QUERY PLAN " + q])[0]
                 if a.show: print(note["rows"][-3:], q[:60], q[-90:])
                 through += "USING VECTOR INDEX" in json.dumps(note)
+                passes += "exact distances of all rows" in json.dumps(note) or "OF A VECTOR: all distances" in json.dumps(note)
                 if not close(got, w):
                     bad += 1
                     print("DIFFERENT (seed %d round %d, %d rows, %d dims, %s): %s\n  want %s\n  got  %s" % (a.seed, k, d.n, d.dims, d.metric, q[:200] + " ... " + q[-160:], str(w)[:300], str(got)[:300]))
-    print("%d queries, %d through the stored index, %d differ" % (asked, through, bad))
+    print("%d queries, %d through the stored index, %d by a pass over the file, %d differ" % (asked, through, passes, bad))
     raise SystemExit(bad > 0)
 
 

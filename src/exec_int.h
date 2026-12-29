@@ -135,6 +135,7 @@ struct Db {
     int64_t copies_at;            /* total_changes when the column copies were last made ahead (db_idle) */
     struct IvfFile *ivf_file;     /* what searches of cold tables read last (vec_cold.c), … */
     uint64_t ivf_file_uid;        /* … of the index data with this uid */
+    struct FileNears *nears;      /* the nearest rows that the last search without an index found there (filenear.h) */
     uint64_t new_defs;            /* table_for_def */
     bool parts;                   /* the catalog has stand-ins that a transaction keeps, maybe (cold_txn.c) */
     Table *part_file;             /* … the table in the file, for one that is written to now */

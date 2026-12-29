@@ -396,6 +396,21 @@ the first ones leave now: 6.7 -> 4 ms there.
 What it uncovered: two paths of the days before (mixcap.c, nearcap.c) took the
 rows of an approximate search in the file for all nearest ones.
 
+## vector_scan: a table in the file without an index (2026-12-29)
+The first search of a process on a table without a vector index went through the
+executor row by row (65 ms for 200,000 x 256), or, for scores, joins and groups,
+read the table into memory first (140-250 ms). Now (filenear.c) every thread
+takes a part of the table's pages, computes the distances where the vectors lie
+and keeps the nearest 4,096 or 8 k rows (ties too); the rows wanted are looked up
+afterwards, and the list stays for the next round of a join's search and for the
+same vector asked again. A filter is tested on 128 rows first: only where one of
+some hundred passes is it done this way. A third of the pass is charged to the
+table, so the third such search reads it into memory (125 ms, later ones 1 ms).
+200,000 x 256, 2 cores: `ORDER BY distance LIMIT 5` 65 -> 33 ms, `1 - distance`
+139-241 -> 35, joined with its documents 168-236 -> 36, `WHERE distance < 0.8`
+(more than an index search is good for) 64 -> 34; two searches in one process
+195 -> 70.
+
 ## text_index: postings kept up to date (2026-12-21 17:00 UTC)
 A keyword search after one UPDATE or DELETE in 200,000 documents took 550
 ms: the posting index was made again. Rows now have slots (their numbers

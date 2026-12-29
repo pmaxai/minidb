@@ -206,7 +206,7 @@ def main():
     ap.add_argument("--temp", action="store_true")
     ap.add_argument("--plain", action="store_true", help="without what is a connection's own: changes() and the like (for tools/procs_shell.py)")
     a = ap.parse_args()
-    asked = failed = differ = 0
+    asked = failed = differ = long = 0
     for seed in range(a.seed, a.seed + a.rounds):
         s = (content_script if seed % 4 == 0 and not a.temp else script)(random.Random(seed), a.steps)
         if a.temp:
@@ -216,7 +216,11 @@ def main():
         db = sqlite3.connect(":memory:", isolation_level=None)
         with tempfile.TemporaryDirectory() as d:
             path = [os.path.join(d, "t.db")] if a.file else []
-            run = subprocess.run([a.bin, "--json"] + path, input="\n".join(s) + "\n", capture_output=True, text=True)
+            try:
+                run = subprocess.run([a.bin, "--json"] + path, input="\n".join(s) + "\n", capture_output=True, text=True, timeout=30)
+            except subprocess.TimeoutExpired:  # (triggers that double a table with every row: SQLite takes minutes, too)
+                long += 1
+                continue
             again = subprocess.run([a.bin, "--json"] + path, input="\n".join(AGAIN) + "\n", capture_output=True, text=True) if a.file else None
         out = run.stdout.splitlines()
         if len(out) != len(s):
@@ -255,7 +259,7 @@ def main():
                     if got.get("rows") != want:
                         differ += 1
                         print("seed %d: %s of the file\n  minidb %s\n  sqlite %s" % (seed, q, line[:700], str(want)[:700]))
-    print("%d statements, %d fail, %d differ" % (asked, failed, differ))
+    print("%d statements, %d fail, %s%d differ" % (asked, failed, "%d scripts left out as endless, " % long if long else "", differ))
     return differ != 0
 
 

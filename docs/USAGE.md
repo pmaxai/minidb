@@ -1153,7 +1153,9 @@ by groups use the index for an exact answer. So does `WHERE distance < 0.3`
 has the index but not the rows, the short codes stored with it say between
 which two numbers each distance lies, and only the rows that may count are
 read (200,000 vectors of 256 numbers, where the clusters overlap: 5–9 ms for
-such scores, groups and ranges instead of 65–220).
+such scores, groups and ranges instead of 65–220). Without an index, or where it
+is no help, the first two searches of a new process take all distances from the
+file on all cores (33 ms on two), further ones read the table into memory.
 `EXPLAIN QUERY PLAN` shows for example `VECTOR TOP 10: 4-bit bounds
 kept 3415 of 197952 rows, int8 bounds kept 204 of 200000 for exact
 distances` (or `int8 bounds kept m of n rows for exact distances`). Calls with constant arguments (such as

@@ -12,6 +12,7 @@
 #include "hub.h"
 #include "fts_file.h"
 #include "fts_index.h"
+#include "filenear.h"
 #include "ivf_file.h"
 #include "pager.h"
 #include "parser.h"
@@ -251,6 +252,7 @@ void db_close(Db *db) {
     if (db->point) table_free(db->point);
     cold_free(db);
     ivf_file_free(db->ivf_file);
+    file_nears_free(db->nears);
     fts_file_free(db->fts_file);
     row_bulk_end(&db->bulk);
     flags_free(&db->flags);

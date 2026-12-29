@@ -6,10 +6,12 @@
  * is the one a scan of the whole table gives. */
 #include "btree.h"
 #include "cacheset.h"
+#include "cold.h"
 #include "catrec.h"
 #include "codec.h"
 #include "distance.h"
 #include "exec_int.h"
+#include "filenear.h"
 #include "functions.h"
 #include "ivf_file.h"
 #include "pragma.h"
@@ -17,7 +19,9 @@
 #include "rows.h"
 #include "store.h"
 #include "vector.h"
+#include "vecscan.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -273,10 +277,107 @@ static bool cold_topk(Scan *sc, Table *t, Table *to, const Expr *where) {
     return ok;
 }
 
+typedef struct Sample {
+    Search *s;
+    size_t n, passed;
+} Sample;
+
+static bool sample_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
+    Sample *a = ud;
+    bool stop = false;
+    if (!on_row(a->s, rowid, data, len)) return false;
+    const size_t had = a->s->hits.len;
+    keep_hit(a->s, 0, &stop);
+    a->n++;
+    if (a->s->hits.len > had) row_unref(vec_pop(&a->s->hits).row), a->passed++;
+    return !stop;
+}
+
+/* About which share of the rows passes s->where, as some of them say; -1: that
+ * cannot be told. */
+static double filter_share(Search *s) {
+    enum { PLACES = 4, EACH = 32 };
+    Sample a = {.s = s};
+    for (uint64_t i = 0; i < PLACES; i++) {
+        if (!bt_slice(s->db->pager, s->t->root, s->t->root_rows / PLACES * i + s->t->root_rows / PLACES / 2, EACH, sample_row, &a)) return -1;
+    }
+    return ((double)a.passed + 0.5) / (double)(a.n + 1);
+}
+
+/* The same without an index, or where it was no help: by all distances
+ * (filenear.h). */
+static bool scan_topk(Scan *sc, Table *t, Table *to, const Expr *where) {
+    enum { LEAST = ROWS_FROM(1 << 20) /* numbers: fewer are read as soon */, KEEP = 4096 };
+    Db *db = sc->ctx->db;
+    EvalCtx *ctx = sc->ctx;
+    const Expr *qe;
+    int metric, col;
+    const bool within = sc->topk_within;
+    if (sc->topk_k <= 0 || !sc->topk_e || !vec_distance_term(sc->topk_e, &sc->sl->src[0], &metric, &col, &qe) || t->cols[col].vec_dims <= 0) return false;
+    const size_t dims = (size_t)t->cols[col].vec_dims, k = (size_t)sc->topk_k, rows = (size_t)t->root_rows;
+    if (rows * dims < LEAST || k > rows / 16) return false;
+    Value q;
+    DbError *saved = ctx->err, scratch = {0};
+    ctx->err = &scratch;
+    bool ok = eval_expr(ctx, qe, &q);
+    if (ok && q.type == VT_TEXT) ok = vector_of_text(ctx, (Expr *)qe, q, &q, &scratch);
+    ctx->err = saved;
+    if (!ok || q.type != VT_VECTOR || q.n != dims) return false;
+    Search s = {.db = db, .ctx = ctx, .t = t, .to = to, .where = where, .col = col, .l2 = metric == 1, .q = q.u.v, .dims = q.n, .most = SIZE_MAX};
+    s.vals = arena_alloc(ctx->arena, sizeof(Value) * ((size_t)to->ncols + 1));
+    /* (more than are wanted: a filter may drop some, a join, the next round of its search) */
+    const double share = where && !within ? filter_share(&s) : 1, need = share > 0 ? 2 * (double)k / share : INFINITY;
+    if (!(need < 4 * (double)k + KEEP / 2)) { /* (each costs a look into the table) */
+        row_bulk_end(&s.bulk);
+        vec_free(&s.hits);
+        return false;
+    }
+    size_t most = 8 * k > KEEP ? 8 * k : KEEP;
+    most = most < rows / 8 ? most : k > rows / 8 ? k : rows / 8;
+    const FileNears *f = file_nears(db, t, col, metric == 1, q.u.v, q.n, within ? 0 : most, within ? sc->topk_below : INFINITY, within ? k : 2 * most, ctx->arena);
+    bool refused = false;
+    without_not_null(ctx, where, col, &refused);
+    ok = f && (within || !f->none || sc->topk_last || (refused && !f->nzero));
+    size_t i = 0;
+    for (bool stop = false; ok && i < f->n && (within || s.hits.len < k || f->at[i].d <= s.hits.items[k - 1].d); i++) {
+        if (within && f->at[i].d > sc->topk_below) break; /* (of a wider search) */
+        s.rowid = f->at[i].id;
+        keep_last(&s, f->at[i].d, &stop);
+        ok = !stop;
+    }
+    row_bulk_end(&s.bulk);
+    ok = ok && (within || s.hits.len >= k || f->all);
+    if (ok) {
+        if (!db->nears->charged) cold_charge(t, rows / 3); /* (reading it into memory takes as long as four of these) */
+        db->nears->charged = true;
+        give(&s, within ? s.hits.len : k);
+        const char *name = metric ? "vec_distance_l2" : "vec_distance_cosine", *src = sc->sl->src[0].name;
+        if (within) plan_note(db, "ROWS OF %s WITHIN %g OF A VECTOR: all distances", src, sc->topk_below);
+        else plan_note(db, "VECTOR TOP %zu BY %s ON %s.%s: exact distances of all rows (distance method %s), no use of an index", k, name, src, to->cols[col].name, distance_method()->name);
+    }
+    for (size_t h = 0; h < s.hits.len; h++) {
+        if (s.hits.items[h].row) row_unref(s.hits.items[h].row);
+    }
+    sc->rows_read = i + 1;
+    vec_free(&s.hits);
+    return ok;
+}
+
+/* Is there an index for it whose data is not in the file yet? */
+static bool index_to_make(Scan *sc, const Table *t) {
+    int col;
+    bool l2;
+    const Expr *q;
+    uint64_t seq;
+    const DirEntry *e;
+    const char *name, *method;
+    return vindex_for_topk(sc, t, &col, &l2, &q, &seq, &e, &name, &method) && (!e || store_index_old(sc->ctx->db, t, e));
+}
+
 bool vindex_cold_topk(Scan *sc, Table *t, Table *to, const Expr *where) {
     const double target = vector_recall();
     if (sc->topk_exact) vector_recall_set(1);
-    const bool ok = cold_topk(sc, t, to, where);
+    const bool ok = cold_topk(sc, t, to, where) || (!index_to_make(sc, t) && scan_topk(sc, t, to, where));
     vector_recall_set(target);
     if (ok && ((Db *)sc->ctx->db)->hub) cache_searched(t);
     return ok;
