@@ -42,7 +42,7 @@ static bool nth_value(Select *s, const SourceList *sl, EvalCtx *outside, const O
     *ok = ready_rows(q, &r, &ctx, n, 0, &h.sink);
     Scan sc;
     scan_init(&sc, sl, s->from, &ctx);
-    cold_anew(&sc);
+    cold_unfill(&sc);
     const bool there = *ok && (int64_t)h.rows.len == n;
     if (there) v[0] = h.rows.items[0][0], v[1] = h.rows.items[n - 1][0];
     row_hold_free(&h);

@@ -35,7 +35,7 @@ static bool nothing(RowSink *k, int ncols, const char *const *names) {
 static void anew(const ByBest *b, EvalCtx *ctx) {
     Scan sc;
     scan_init(&sc, b->r->sl, b->s->from, ctx);
-    cold_anew(&sc);
+    cold_unfill(&sc);
 }
 
 /* The keys of the rows of s for which the subquery finds none, up to MOST + 1. */

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Before a commit: fast build and the full tests, then the checking build,
 # the unit tests, the SQL regressions (unittests/sql), short runs of probes
-# (gate_probes.sh) and the quick checking run; exits 1
+# (gate_probes.sh, cold_probes.sh) and the quick checking run; exits 1
 # at the first failure, so `tools/gate.sh && git commit …` commits only
 # what passed. Leaves the fast build in ./minidb.
 cd "$(dirname "$0")/.." || exit 1
@@ -29,6 +29,8 @@ python3 tools/statements_batches.py > /tmp/gate.sb 2>&1 || { echo "gate: stateme
 tools/unit_tests.sh > /tmp/gate.ut 2>&1 || { echo "gate: unit tests failed:"; tail -n 8 /tmp/gate.ut; exit 1; }
 sh tools/sql_regress.sh > /tmp/gate.sr 2>&1 || { echo "gate: sql_regress failed:"; grep FAIL /tmp/gate.sr; exit 1; }
 tools/gate_probes.sh || { echo "gate: probes failed"; exit 1; }
+# a process for each query, tables of 40 rows counted as large: what is read of a file only in part
+tools/cold_probes.sh > /tmp/gate.cold 2>&1 || { echo "gate: cold_probes failed:"; tail -n 12 /tmp/gate.cold | cut -c1-600; exit 1; }
 tools/races.sh > /tmp/gate.races 2>&1 || { echo "gate: races.sh failed:"; tail -n 25 /tmp/gate.races; exit 1; }
 tools/few_rows.sh --short > /tmp/gate.few 2>&1 || { echo "gate: few_rows --short failed:"; cat /tmp/gate.few; exit 1; }
 python3 tests/run.py --check --quick > /tmp/gate.rc 2>&1

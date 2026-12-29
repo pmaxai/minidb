@@ -331,6 +331,7 @@ static void plan_init(Plan *p, const Scan *sc, const Expr *where) {
         const Table *t = sc->sl->src[k].t;
         p->rows[k] = t->auto_index && t->expected ? t->expected - ZERO : N_ROWS;
     }
+    p->fixed.sc = sc;
     p->fixed.n = 0;
     p->fixed.blob = false;
     if (p->n > 1) {

@@ -14,11 +14,28 @@ static bool is_fixed(const FixedCols *f, const Expr *e, bool side) {
 
 static bool is_comparison(const Expr *e) { return e->kind == EX_BINARY && (e->op == OP_IS || e->op == OP_EQ || e->op == OP_NE || (e->op >= OP_LT && e->op <= OP_GE)); }
 
-/* The tables whose columns e names (but those that are fixed; NULL: none);
- * with a subquery that is not bound yet or reads too much to have it listed
- * (Select.outer), all. */
+/* x IS NULL, x IS NOT NULL. */
+bool jc_is_null(const Expr *w) {
+    return w->kind == EX_BINARY && (w->op == OP_IS || w->op == OP_ISNOT) && w->b->kind == EX_LITERAL && w->b->lit.type == VT_NULL && !w->b->bound;
+}
+
+/* … of a column that cannot be: SQLite drops such a condition (or knows
+ * that it holds for no row). Not of one that comes from outside a folded
+ * subquery: there it was not known to be such a column. */
+static bool never_null(const Scan *sc, const Expr *w) {
+    if (!jc_is_null(w) || w->a->kind != EX_COLUMN || w->a->depth || w->a->as) return false;
+    const int s = access_src_of_col(sc->sl, w->a->col);
+    if (s < 0 || (sc->fills && sc->fills[s])) return false;
+    const Table *t = sc->sl->src[s].t;
+    const int c = jc_column(sc->sl, s, w->a);
+    return c == t->ncols || (c >= 0 && t->cols[c].not_null);
+}
+
+/* The tables whose columns e names (but those that are fixed, and those of
+ * `id IS NOT NULL`; f NULL: none); with a subquery that is not bound yet or
+ * reads too much to have it listed (Select.outer), all. */
 static uint32_t reads_but(const SourceList *sl, const Expr *e, const FixedCols *f) {
-    if (!e || e->konst || (f && is_fixed(f, e, false))) return 0;
+    if (!e || e->konst || (f && (is_fixed(f, e, false) || never_null(f->sc, e)))) return 0;
     if (e->kind == EX_COLUMN) {
         if (e->depth) return 0;
         const int s = e->col < 0 ? 0 : access_src_of_col(sl, e->col); /* (-1: the rowid of the only table) */
@@ -80,11 +97,14 @@ int jc_column(const SourceList *sl, int s, const Expr *e) {
     return c >= 0 && c == sl->src[s].t->ipk ? sl->src[s].t->ncols : c;
 }
 
+/* Is e a subquery that is not the same value all the time? */
+static bool reads_rows(const Expr *e) { return e && e->sub && (e->rown || e->kind != EX_SUBQUERY || !e->sub->ran || e->sub->correlated || e->sub->no_memo); }
+
 /* Are there subqueries in e other than e itself, one that gives a value? (A
  * lookup's key is evaluated for each round.) */
 static bool has_sub(const Expr *e) {
     if (!e || (e->kind == EX_SUBQUERY && !e->rown)) return false;
-    if (e->sub || (e->a && e->a->sub) || (e->b && e->b->sub) || has_sub(e->a) || has_sub(e->b) || has_sub(e->c)) return true;
+    if (e->sub || reads_rows(e->a) || reads_rows(e->b) || has_sub(e->a) || has_sub(e->b) || has_sub(e->c)) return true;
     for (int i = 0; i < e->nargs; i++) {
         if (has_sub(e->args[i])) return true;
     }
@@ -121,26 +141,9 @@ static void add_handle(const Plan *p, Term *t, Handle *h, const Expr *e, int how
                    .autos = how == H_EQ && !rowid && !conv && !t->derived && !sl->src[s].t->of_step && !leads(sl->src[s].t, c)};
 }
 
-/* x IS NULL, x IS NOT NULL. */
-bool jc_is_null(const Expr *w) {
-    return w->kind == EX_BINARY && (w->op == OP_IS || w->op == OP_ISNOT) && w->b->kind == EX_LITERAL && w->b->lit.type == VT_NULL && !w->b->bound;
-}
-
-/* … of a column that cannot be: SQLite drops such a condition (or knows
- * that it holds for no row). Not of one that comes from outside a folded
- * subquery: there it was not known to be such a column. */
-static bool never_null(const Plan *p, const Expr *w) {
-    if (!jc_is_null(w) || w->a->kind != EX_COLUMN || w->a->depth || w->a->as) return false;
-    const int s = access_src_of_col(p->sc->sl, w->a->col);
-    if (s < 0 || (p->sc->fills && p->sc->fills[s])) return false;
-    const Table *t = p->sc->sl->src[s].t;
-    const int c = jc_column(p->sc->sl, s, w->a);
-    return c == t->ncols || (c >= 0 && t->cols[c].not_null);
-}
-
 /* The same for every row, as SQLite finds before it plans? */
 static bool says_nothing(const Plan *p, const Expr *w) {
-    if (w->konst || never_null(p, w)) return true;
+    if (w->konst || never_null(p->sc, w)) return true;
     if ((w->kind != EX_BINARY && w->kind != EX_UNARY && (w->kind != EX_FUNC || !w->fdef || w->fdef->nondet || w->win || !w->nargs)) || w->sub || w->agg) return false;
     for (int i = 0; i < w->nargs; i++) {
         if (!says_nothing(p, w->args[i])) return false;

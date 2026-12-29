@@ -271,7 +271,7 @@ bool near_capped_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, in
         h.rows.len = 0;
         ok = ready_rows(s, r, ctx, limit, offset, &h.sink);
         *done = ok && (int64_t)h.rows.len == limit;
-        if (ok && !*done) cold_anew(&sc); /* (another cap, other rows) */
+        if (ok && !*done) cold_unfill(&sc); /* (another cap, other rows) */
     }
     s->where = (Expr *)where;
     s->capped = false;
@@ -312,7 +312,7 @@ const Expr *near_partners(Select *s, const SourceList *sl, EvalCtx *ctx, const W
         for (size_t j = 0; ok && j < few.v.len; j++) ok = reaches(ctx, d, few.v.items[j]);
         ok = ok && known_pairs(ctx, sl, s->from, d, to, &few, most, sure, true, &in) >= 0;
         vec_free(&few.v);
-        cold_anew(&sc);
+        cold_unfill(&sc);
         return ok ? also(ctx->arena, s->where, in) : s->where;
     }
     return s->where;

@@ -43,7 +43,7 @@ python3 tests/run.py --check          # against ./minidb-check
 python3 tests/run.py tests/stage2/order_by_01.test -v
 tools/sql_regress.sh [BIN]            # unittests/sql/*.sql vs .expected (default ./minidb-check)
 tools/test_all_methods.sh [--check]   # quick tests once per method in minidb_methods
-tools/gate.sh && git commit …         # before a commit: all tests, checking build, short probes (gate_probes.sh), sql_regress, stops at a failure
+tools/gate.sh && git commit …         # before a commit: all tests, checking build, short probes (gate_probes.sh, cold_probes.sh), sql_regress, stops at a failure
 ```
 
 Every fixed crash or subtle behaviour gets a file in `unittests/sql/` with
@@ -216,6 +216,7 @@ probe_json, probe_dates) ask both through `tools/two_sqlites.py` and compare wha
 | `tools/all_probes.sh [SEED] [BIN]` | every probe that takes a seed, once with a new one (15 minutes): before a change in a path that many queries share is pushed; the gate runs fewer rounds |
 | `tools/wrap_all.sh SEED BIN [PROBE …]` | every probe that writes plain SQL, each of its queries asked again in other places by `tools/wrap_shell.py`: once per row of an outer query that brings one of its constants, below conditions, groups, joins and set operations, as a view; vs sqlite3 (half a minute per probe; leaves scripts that show each difference in `/tmp/wrap_all`) |
 | `tools/few_rows.sh [--short | --probes] [SEED]` | the tests, around probes and gate probes on programs that do from 4 rows on what others do from hundreds or thousands (`ROWS_FROM(n)` in `util.h`: write new thresholds so): finds in small tables what would only go wrong in large ones; 25 minutes, `--short` (in the gate) one, `--probes` runs every probe on the fast one, 7 minutes: before the gate, for changes to a path that large tables take |
+| `tools/cold_probes.sh [SEED] [TIMES]` | forty probes with a process for each query and tables of 40 rows counted as large: finds what goes wrong while a table is still in the file (its stand-in lacks rows, a second round over a half-read one); in the gate, 2.5 minutes |
 | `tools/probe_index_pick.py [--bin B] [--seed S] [--rounds N] [--rows N] [--file] [--script FILE]` | random indexes of one to four columns, queries with equalities, IN lists, bounds and IS NULL on some of them, bounds on the rowid, ORDER BY and LIMIT, correlated subqueries, joins, UPDATEs and DELETEs by such conditions, changes in between; every answer against sqlite3 (`--file`: each statement in a process of its own on a database file; `--script`: the statements up to the first difference) |
 | `tools/probe_index_values.py [--bin B] [--seed S] [--rounds N] [--rows N] [--file] [--order] [--script FILE]` | random indexes on expressions, with NOCASE or RTRIM, partial and unique ones; queries that name the same expressions, correlated subqueries, joins, changes, transactions rolled back; every answer against sqlite3 (`--file`, `--script` as above; `--order`: how often rows without ORDER BY come in its order) |
 | `tools/probe_changes.py [--bin B] [--seed S] [--steps N] [--rows N]` | random single and bulk changes, transactions and rollbacks between filters, vector searches (with and without an index, a filter) and MATCH on tables of thousands of rows, against sqlite3: what is made from rows and kept follows them (rownotes.h) |

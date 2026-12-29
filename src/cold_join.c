@@ -263,7 +263,7 @@ static bool fewest_keys(const JoinFill *f, JoinKey *key) {
     const Scan *sc = f->sc;
     size_t least = MOST + 1;
     for (int i = 0; i < sc->sl->n; i++) { /* (0: WHERE; else as join_need) */
-        if (i && (i < f->k || (i != f->k && sc->items[i].join == JOIN_LEFT))) continue;
+        if (i && (i < f->k || (i != f->k && sc->fills[i]))) continue;
         const Expr *w = i ? sc->items[i].on : f->where;
         JoinKey x[AND_TERMS];
         const int n = w ? join_keys(f, w, x) : 0;
@@ -485,7 +485,7 @@ static bool join_need(const JoinFill *f, const Expr *where, Need *need) {
     if (where_term(f, where, need)) return true;
     for (int j = f->k ? f->k : 1; j < f->sc->sl->n; j++) {
         const FromItem *it = &f->sc->items[j];
-        if ((j == f->k || it->join != JOIN_LEFT) && join_term(f, it->on, need)) return true;
+        if ((j == f->k || !f->sc->fills[j]) && join_term(f, it->on, need)) return true;
     }
     return false;
 }

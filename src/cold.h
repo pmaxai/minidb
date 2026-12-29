@@ -41,14 +41,13 @@ bool cold_fill(Scan *sc, const Expr *where);
 /* How many rows of its one table in the file pass WHERE, if an index there
  * tells it without a look at them (before scan_narrow); -1: not so. */
 int64_t cold_counted(Scan *sc, const Expr *where);
-/* The stand-ins of sc's tables are empty again: another scan of them wants
- * other rows (no row of theirs is used any more). */
+/* The stand-ins of sc's tables are empty again, also those that rows pass
+ * through block by block: another scan of them wants other rows, or all once
+ * more (no row of theirs is used any more). */
 void cold_unfill(Scan *sc);
 /* cold_near.c: the stand-in src->t gets all rows that where, on this table
  * alone, lets pass, as it bounds a distance (and others). */
 bool cold_near(EvalCtx *ctx, const Source *src, const FromItem *item, const Expr *where);
-/* … also what passed through them, block by block: a scan of its own follows. */
-void cold_anew(Scan *sc);
 /* About to spend on cold table t what reading this many of its rows in
  * passing costs (looking one up counts for up to 20): false when reading
  * it whole is the better deal by now. */

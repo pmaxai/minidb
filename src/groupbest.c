@@ -149,7 +149,7 @@ static bool first_keys(const Best *b, int64_t most, RowHold *h, bool *ok) {
     }
     Scan sc;
     scan_init(&sc, r.sl, q->from, &ctx);
-    cold_anew(&sc); /* (the next run wants other rows) */
+    cold_unfill(&sc); /* (the next run wants other rows) */
     return *ok && done;
 }
 
@@ -190,7 +190,7 @@ static bool of_keys(const Best *b, const RowHold *keys, size_t n, bool all, RowS
     row_hold_free(&h);
     Scan sc;
     scan_init(&sc, r.sl, q->from, &ctx);
-    cold_anew(&sc);
+    cold_unfill(&sc);
     *done = !ok;
     return ok;
 }

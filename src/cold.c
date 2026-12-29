@@ -278,20 +278,13 @@ bool cold_fill(Scan *sc, const Expr *where) {
 void cold_unfill(Scan *sc) {
     for (int k = 0; k < sc->sl->n; k++) {
         Table *to = sc->sl->src[k].t;
-        if (!to->origin || !to->cold_work || (to->fts && sc->sl->n > 1 && to->cold_work != COLD_BEST) || to->stream) continue; /* (in a join: all rows that match) */
+        if (to->origin) cold_stream_end(to); /* (what is left of it would be taken for all) */
+        if (!to->origin || !to->cold_work || (to->fts && sc->sl->n > 1 && to->cold_work != COLD_BEST)) continue; /* (in a join: all rows that match) */
         if (to->fts) fts_cold_end(to);
         to->cold_work = 0;
         rows_free(to);
         table_touch(to);
     }
-}
-
-void cold_anew(Scan *sc) {
-    for (int k = 0; k < sc->sl->n; k++) {
-        Table *to = sc->sl->src[k].t;
-        if (to->origin) cold_stream_end(to);
-    }
-    cold_unfill(sc);
 }
 
 static void stand_in_end(struct ColdTable *c) {

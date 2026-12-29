@@ -286,7 +286,10 @@ Expr *access_rebased(Arena *a, const Expr *w, const Source *s) {
         e->col -= s->base;
         if (e->col == s->t->ncols) e->col = -1;
     }
-    if (e->kind == EX_FTS_AUX) e->col -= s->base; /* (where the table's columns start) */
+    if (e->kind == EX_FTS_AUX) {
+        e->col -= s->base;   /* (where the table's columns start) */
+        e->fts_join = false; /* (a row of its own ends with them) */
+    }
     e->a = access_rebased(a, w->a, s);
     e->b = access_rebased(a, w->b, s);
     e->c = access_rebased(a, w->c, s);

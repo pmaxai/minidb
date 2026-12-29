@@ -11,9 +11,12 @@ try the paths that read parts of a file:
 (best with a build with small limits, see tools/small_limits.sh: tables of
 40 rows then count as large). With MINIDB_COLD_WRITES=1 statements that change
 something have a process of their own, too, and a transaction has one from BEGIN
-to its end. MINIDB_COLD_LOG=FILE notes what died.
+to its end. With MINIDB_COLD_DIRTY=1 the process of a query first begins a
+transaction that changes a few rows of each table to what they were, so that
+part of it is in memory and part in the file. MINIDB_COLD_LOG=FILE notes what died.
 Other modes than --json run the program itself.
 """
+import json
 import os
 import re
 import select
@@ -121,6 +124,7 @@ class Shell:
         self.stay = False
         self.writes = bool(os.environ.get("MINIDB_COLD_WRITES"))
         self.settings, self.txn = "", None  # (PRAGMAs for each process; the process of the open transaction)
+        self.dirt = None if os.environ.get("MINIDB_COLD_DIRTY") else ""  # (None: not known since the last change)
 
     def own(self, sql, word):
         if self.depth or self.stay or SESSION.search(sql):
@@ -139,18 +143,43 @@ class Shell:
         elif self.own(sql, word):
             self.feed(blank(sql))
             args = self.arguments()
-            p = subprocess.run([BIN, *args, self.path], input=(self.done + sql).encode("utf-8", "surrogateescape"), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if self.dirt is None:
+                self.dirt = self.changes()
+            p = subprocess.run([BIN, *args, self.path], input=(self.dirt + self.done + sql).encode("utf-8", "surrogateescape"), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             sys.stderr.buffer.write(p.stderr)
-            if p.returncode or p.stdout.count(b"\n") != 1:
+            if p.returncode or p.stdout.count(b"\n") != 1 + self.dirt.count(";"):
                 self.died(sql, p)
-            sys.stdout.buffer.write(p.stdout)
+            sys.stdout.buffer.write(p.stdout.splitlines(keepends=True)[-1])
         else:
             self.feed(sql)
             line = self.session.stdout.readline()
             sys.stdout.buffer.write(line)
             self.follow(sql, word, line.startswith(b'{"ok": true'))
+            if self.dirt:
+                self.dirt = None
         sys.stdout.buffer.flush()
         self.done += blank(sql)
+
+    def changes(self):
+        """BEGIN and statements that change something of each table and leave it as it was."""
+        out = "BEGIN; "
+        p = subprocess.run([BIN, *self.arguments(), self.path], input=b"SELECT type, name, tbl_name, sql FROM sqlite_schema;", stdout=subprocess.PIPE)
+        d = json.loads(p.stdout)
+        rows = d.get("rows", [])
+        fired = {r[2] for r in rows if r[0] == "trigger"}
+        for kind, name, _, sql in rows:
+            if kind != "table" or not sql or name in fired or re.search(r"[;\n]", name) or name.startswith("sqlite_"):
+                continue
+            p = subprocess.run([BIN, *self.arguments(), self.path], input=f"SELECT name FROM pragma_table_info('{name}') WHERE type NOT LIKE 'INTEGER' LIMIT 1;".encode(), stdout=subprocess.PIPE)
+            cols = json.loads(p.stdout).get("rows", [])
+            t = '"' + name + '"'
+            if cols:
+                c = '"' + cols[0][0] + '"'
+                by = c if re.search(r"WITHOUT\s+ROWID", sql, re.I) else "rowid"
+                out += f"UPDATE {t} SET {c} = {c} WHERE {by} = (SELECT max({by}) FROM {t}); "
+                out += f"UPDATE {t} SET {c} = {c} WHERE {by} = (SELECT min({by}) FROM {t}); "
+            out += f"INSERT INTO {t}(rowid) VALUES (4611686018427387905); DELETE FROM {t} WHERE rowid = 4611686018427387905; "
+        return out
 
     def arguments(self):
         args = [a for i, a in enumerate(self.args) if a != "--branch" and (i == 0 or self.args[i - 1] != "--branch")]

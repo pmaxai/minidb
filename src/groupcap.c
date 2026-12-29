@@ -139,7 +139,7 @@ static bool nearest_rows(Select *s, const SourceList *sl, EvalCtx *outside, cons
     const bool ok = ready_rows(q, &r, &ctx, most, 0, &h->sink); /* (one farther than need be is a bound as well) */
     Scan sc;
     scan_init(&sc, sl, s->from, &ctx);
-    cold_anew(&sc);
+    cold_unfill(&sc);
     return ok;
 }
 

@@ -7,8 +7,8 @@ fused scores, first rows of windows, thresholds, related documents, averages.
 Each is asked four times in one process that has the tables in memory, once in
 a process of its own on the file, and once with every distance d written
 max(d, d), which nothing recognises: all have to agree (recall target 1). Then
-the slowest are listed, by the time in memory and in a fresh process: those are
-the forms worth a look.
+the slowest are listed, by the time in memory and in a fresh process with the
+recall target of every day (--worst N): those are the forms worth a look.
 
     python3 tools/probe_search_mix.py [--bin ./minidb] [--seed 1] [--queries 120]
         [--rows 20000] [--dims 32] [--worst 0] [--db FILE (made if it is not there)]
@@ -180,12 +180,20 @@ def main():
             runs = [ask(warm, s) for _ in range(4)]
             fresh = start()
             ask(fresh, "PRAGMA vector_recall = 1")
-            cold, cold_ms = ask(fresh, s)
+            cold = ask(fresh, s)[0]
             fresh.stdin.close()
             fresh.wait()
             truth = ask(plain, q.replace("{D}", "max(%s, %s)" % (d, d)))[0] if d else runs[0][0]
             failed += not truth["ok"]
-            times.append((min(t for _, t in runs[1:]), cold_ms, s))
+            if a.worst:
+                ask(warm, "PRAGMA vector_recall = 0.95")
+                hot_ms = min(ask(warm, s)[1] for _ in range(3))
+                ask(warm, "PRAGMA vector_recall = 1")
+                fresh = start()
+                ask(fresh, "SELECT 1")
+                times.append((hot_ms, ask(fresh, s)[1], s))
+                fresh.stdin.close()
+                fresh.wait()
             for name, got in (("in memory", runs[0][0]), ("again", runs[3][0]), ("fresh process", cold)):
                 if same(got, truth): continue
                 wrong += 1

@@ -119,6 +119,7 @@ void jc_cost_add(Costs *c, uint32_t need, int run, int out);
 /* Columns that WHERE or an inner join's ON says equal a constant: SQLite puts
  * the constant in their place wherever else these name them. */
 typedef struct FixedCols {
+    const Scan *sc;
     const Expr *at[16]; /* where it says so */
     int n;
     bool blob;          /* one has no affinity: such columns only as a side of a comparison */

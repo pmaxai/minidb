@@ -1,0 +1,17 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5000}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 9000}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5000}
+{"ok": true, "columns": ["day", "count(*)"], "rows": [[3, 100], [33, 100], [63, 100]]}
+{"ok": true, "columns": ["day", "count(*)"], "rows": [[3, 100], [10, 100], [17, 100], [24, 100]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[1, null], [4, null], [7, null], [10, null], [13, null]]}
+{"ok": true, "columns": ["count(*)", "count(d.id)", "count(c.id)"], "rows": [[33, 33, 0]]}
+{"ok": true, "columns": ["id", "title"], "rows": [[3429, "title 3"], [858, "title 6"], [6858, "title 6"], [4287, "title 9"]]}
+{"ok": true, "columns": ["rowid", "title"], "rows": [[10, "title 10"], [1004, "title 1004"], [101, "title 101"], [1011, "title 1011"]]}
+{"ok": true, "columns": ["title"], "rows": [["title 3"], ["title 10"], ["title 17"], ["title 24"]]}
+{"ok": true, "columns": ["lang", "min(vec_distance_l2(c.v, '[3,4,5,1]'))"], "rows": [[null, 1.0], ["de", 1.0], ["en", 1.0]]}
+{"ok": true, "columns": ["kind", "m"], "rows": [[6, 0.0], [0, 1.0], [2, 1.0]]}
