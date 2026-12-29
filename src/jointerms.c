@@ -41,7 +41,7 @@ static uint32_t reads_but(const SourceList *sl, const Expr *e, const FixedCols *
         const int s = e->col < 0 ? 0 : access_src_of_col(sl, e->col); /* (-1: the rowid of the only table) */
         return s < 0 ? 0 : 1u << s;
     }
-    if (e->kind == EX_MATCH && e->a && e->b && e->b->konst) return reads_but(sl, e->a, NULL);
+    if (e->kind == EX_MATCH && e->a && e->b && expr_fixed(e->b)) return reads_but(sl, e->a, NULL);
     if ((e->sub && (!e->sub->ran || e->sub->no_memo)) || e->win || e->kind == EX_MATCH || e->kind == EX_FTS_AUX) return UINT32_MAX;
     const bool sides = f && is_comparison(e);
     uint32_t r = (sides && is_fixed(f, e->a, true) ? 0 : reads_but(sl, e->a, f)) | reads_but(sl, e->c, f);

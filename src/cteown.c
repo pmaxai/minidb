@@ -173,3 +173,17 @@ bool cte_own_query(EvalCtx *ctx, FromItem *it, const Cte *c) {
     read_more(db, q, c->scope);
     return true;
 }
+
+bool cte_only_reader(EvalCtx *ctx, FromItem *it, const Cte *c) {
+    Db *db = ctx->db;
+    Select *q = c->sel;
+    if (!ctx->sel || !ctx->parent || c->outer != ctx->parent || c->reads != 1 || c->stored || c->table || c->busy || c->working || name_probe) return false;
+    if (db->plan || db->changing || cte_is_recursive(c) || q->ran || q->pushed || q->fold_tried || !fold_same_names(db, q, c->scope)) return false;
+    Fold f = {.db = db, .a = ctx->arena};
+    const Named as = {.cols = c->cols, .ncols = c->cols ? c->ncols : 0};
+    const FromItem *now = fold_read_as(&f, it, &as, q);
+    it->sub = q;
+    it->alias = now->alias;
+    it->names = now->names;
+    return true;
+}

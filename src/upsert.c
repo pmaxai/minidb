@@ -114,6 +114,8 @@ bool returning_emit(Db *db, const Stmt *st, const char *table, RetRows *rr, Outp
         eval_ctx_for(&ctx, db, &sl, err);
         Value *vals = arena_alloc(a, sizeof(Value) * (exprs.len + 1));
         out_begin_rows(out, (int)exprs.len, names.items);
+        const bool memo = db->memo;
+        db->memo = true; /* (nothing changes any more) */
         for (size_t r = 0; r < rr->rows.len && ok; r++) {
             const Row *row = rr->rows.items[r];
             ctx.row = row->vals;
@@ -121,6 +123,7 @@ bool returning_emit(Db *db, const Stmt *st, const char *table, RetRows *rr, Outp
             for (size_t i = 0; i < exprs.len && ok; i++) ok = eval_expr(&ctx, exprs.items[i], &vals[i]);
             if (ok) out_row(out, vals);
         }
+        db->memo = memo;
         if (ok) out_end_rows(out);
     }
     vec_free(&exprs);
@@ -349,7 +352,19 @@ struct UpsertRun {
     EvalCtx ctx;
     Value *wide;  /* the row met, then the proposed one, each with its rowid */
     bool each;    /* bound again for each row: a subquery in it looks at them */
+    bool memo;    /* … or at tables that stay as they are: it is bound once, as in a SELECT */
 };
+
+bool upsert_reads_changing(const Db *db, const Table *t, const Expr *e) {
+    if (!expr_has_subquery(e)) return false;
+    if (t->triggers.len || db->temp_triggers || (fk_on(db) && fk_matters((Db *)db, t)) || expr_reads_table(e, t->name)) return true;
+    size_t it = 0;
+    for (const HmEntry *x; hm_next(&db->catalog.tables, &it, &x);) {
+        const Table *v = x->value;
+        if (v->view_sql && expr_reads_table(e, v->name)) return true;
+    }
+    return false;
+}
 
 static bool run_bind(UpsertRun *x, DbError *err) {
     if (!bind_do_update(x->db, x->t, x->u, x->src, &x->sl, err)) return false;
@@ -360,8 +375,9 @@ static bool run_bind(UpsertRun *x, DbError *err) {
 
 UpsertRun *upsert_run(Db *db, Table *t, const Upsert *u, DbError *err) {
     UpsertRun *x = arena_alloc(&db->stmt_arena, sizeof *x);
-    *x = (UpsertRun){.db = db, .t = t, .u = u, .each = expr_has_subquery(u->where)};
-    for (int i = 0; i < u->n; i++) x->each = x->each || expr_has_subquery(u->exprs[i]);
+    *x = (UpsertRun){.db = db, .t = t, .u = u, .each = upsert_reads_changing(db, t, u->where), .memo = db->memo};
+    for (int i = 0; i < u->n; i++) x->each = x->each || upsert_reads_changing(db, t, u->exprs[i]);
+    x->memo = x->memo || !x->each;
     x->wide = arena_alloc(&db->stmt_arena, sizeof(Value) * (size_t)(2 * (t->ncols + 1) + 1));
     return x->each || run_bind(x, err) ? x : NULL;
 }
@@ -376,14 +392,14 @@ bool upsert_values(UpsertRun *x, const Value *old, int64_t old_rowid, const Valu
     x->wide[2 * t->ncols + 1] = v_int(prowid);
     x->ctx.err = err;
     x->ctx.rowid = old_rowid;
+    const bool memo = x->db->memo;
+    x->db->memo = x->memo;
     *apply = true;
-    if (u->where) {
-        if (!eval_test(&x->ctx, u->where, false, apply)) return false;
-        if (!*apply) return true;
+    bool ok = !u->where || eval_test(&x->ctx, u->where, false, apply);
+    for (int i = 0; i < u->n && ok && *apply; i++) {
+        ok = eval_expr(&x->ctx, u->exprs[i], &out[i]);
+        if (ok) out[i] = value_copy(&x->db->stmt_arena, out[i]);
     }
-    for (int i = 0; i < u->n; i++) {
-        if (!eval_expr(&x->ctx, u->exprs[i], &out[i])) return false;
-        out[i] = value_copy(&x->db->stmt_arena, out[i]);
-    }
-    return true;
+    x->db->memo = memo;
+    return ok;
 }

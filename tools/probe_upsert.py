@@ -82,6 +82,7 @@ def main():
             sts.append(r.choice(["CREATE UNIQUE INDEX t_ka ON t (k, a)", "CREATE UNIQUE INDEX t_k ON t (k)"]))
         if r.random() < 0.3:
             sts.append(r.choice(["CREATE INDEX t_n ON t (n)", "CREATE INDEX t_a ON t (a, n)", "CREATE UNIQUE INDEX t_n1 ON t (n + 1)"]))
+        sts += ["CREATE TABLE w (x INTEGER PRIMARY KEY, y INT, z TEXT)", "INSERT INTO w VALUES " + ", ".join(f"({x}, {r.randint(0, 5)}, 'k{r.randint(0, 9)}')" for x in range(1, 13)), "CREATE VIEW vt AS SELECT count(*) AS c, sum(n) AS s FROM t"]
         two = any("(k, a)" in s for s in sts)
         key = "(k, a)" if two else "(k)"
         for _ in range(a.steps):
@@ -92,8 +93,10 @@ def main():
             tgt = r.choice([key, key, key, "(id)" if "PRIMARY" in idc else key, ""])
             acts = ["n = excluded.n", "n = n + excluded.n", "n = t.n + 1, b = excluded.a", "b = excluded.n || 'b'", "a = excluded.a" if not two else "b = 1",
                     "b = excluded.id", "b = excluded.b, n = 5", "n = 'x'", "n = NULL", "k = excluded.k || '+'", "b = b || k", "n = coalesce(excluded.n, 0) + coalesce(n, 0)",
-                    "n = (SELECT count(*) FROM t)", "b = random() * 0", "a = 3", "n = n + 20", "b = excluded.rowid", "b = rowid"]
-            act = "NOTHING" if not tgt or r.random() < 0.2 else "UPDATE SET " + r.choice(acts) + r.choice(["", "", "", " WHERE excluded.n > n", " WHERE n < 10", " WHERE t.id % 2"])
+                    "n = (SELECT count(*) FROM t)", "b = random() * 0", "a = 3", "n = n + 20", "b = excluded.rowid", "b = rowid",
+                    "n = (SELECT count(*) FROM w WHERE y = excluded.n)", "b = coalesce((SELECT max(z) FROM w WHERE x < t.n), b), n = n + 1", "n = (SELECT c FROM vt)", "n = n + (SELECT s % 7 FROM vt)",
+                    "n = (SELECT y FROM w WHERE x = t.rowid) + (SELECT count(*) FROM t)", "b = (WITH q AS (SELECT y FROM w WHERE x > excluded.n) SELECT sum(y) FROM q)"]
+            act = "NOTHING" if not tgt or r.random() < 0.2 else "UPDATE SET " + r.choice(acts) + r.choice(["", "", "", " WHERE excluded.n > n", " WHERE n < 10", " WHERE t.id % 2", " WHERE EXISTS (SELECT 1 FROM w WHERE y = excluded.n AND x > 3)", " WHERE (SELECT count(*) FROM t) > 3"])
             src = f"VALUES {vals}" if r.random() < 0.7 else f"SELECT {', '.join(cols)} FROM (SELECT {', '.join('column%d AS %s' % (i + 1, c) for i, c in enumerate(cols))} FROM (VALUES {vals})) WHERE true"
             sts.append(f"INSERT INTO t ({', '.join(cols)}) {src} ON CONFLICT {tgt} DO {act}")
             sts.append("SELECT rowid, * FROM t ORDER BY rowid")

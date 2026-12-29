@@ -310,7 +310,7 @@ static bool finds(const SourceList *sl, const Expr *w) {
 
 /* `t MATCH constant` on source k, an fts5 table. */
 static bool match_term(const SourceList *sl, int k, const Expr *w) {
-    return w->kind == EX_MATCH && w->fts && w->b && w->b->konst && w->a && access_src_of_col(sl, w->a->col) == k;
+    return w->kind == EX_MATCH && w->fts && w->b && expr_fixed(w->b) && w->a && access_src_of_col(sl, w->a->col) == k;
 }
 
 bool access_alone_term(const SourceList *sl, int k, const Expr *w) {

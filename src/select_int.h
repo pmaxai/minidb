@@ -33,6 +33,7 @@ typedef struct ReadySelect {
     ExprList wins;        /* the window functions */
     bool embeds;          /* a result or an ORDER BY term calls embed() */
     bool pins;            /* there may be something for pin_vectors to do */
+    struct ReadySelect *as; /* it runs as this one, of another Select (antijoin.h) */
     bool made;            /* it reads json_each and the like, or a correlated subquery in FROM: rows made in each run */
 } ReadySelect;
 /* select.c: may s (a compound: all its cores) run again as it is bound? */
@@ -40,6 +41,9 @@ bool select_ready(const Select *s);
 /* It reads rows that are made in each run; those of this run go. */
 bool ready_makes_rows(const Select *s);
 void ready_put_away(const Select *s);
+/* subquery.c: run_select, and what the run took goes with it if s is ready
+ * (the sink copies what it keeps). */
+bool select_run(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer);
 /* compound.c: run_compound for a wrapper that is ready. */
 bool compound_again(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer);
 /* ready.c, in this order: the result columns and WHERE bound (r has of and

@@ -59,6 +59,7 @@ static bool same_text(const char *a, const char *b) { return ascii_casecmp_n(a, 
 
 static Table *cte_table(Db *db, Cte *c, const FromItem *it, EvalCtx *ctx, bool lazy) {
     if (c->working) return c->working;
+    if (c->table) cte_gen_reader(c->table, ctx);
     if (c->table && c->table->gen && !lazy) { /* read again: the rows the first reader has not asked for yet too */
         bool ok = true;
         while (cte_gen_more(c->table, &ok)) {
@@ -161,6 +162,7 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
         TableSink ts = {.db = db, .cte = it->names, .same_names = it->sub->nested};
         RowSink sink = {.begin = table_sink_begin, .row = table_sink_row, .ud = &ts, .err = ctx->err, .typed = true};
         /* a FROM subquery sees the enclosing queries, not its siblings */
+        it->sub->reader = ctx->sel;
         const bool ok = run_select(db, it->sub, &sink, ctx->err, ctx->parent);
         row_bulk_end(&ts.rows);
         if (ts.t) ts.t->expected = it->sub->expected, note_kept(ts.t, it->sub);
@@ -183,7 +185,7 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
     for (size_t i = it->schema || it->real ? 0 : db->ctes.len; i-- > 0;) { /* (main.x / temp.x is never a CTE) */
         Cte *c = db->ctes.items[i];
         if (ascii_casecmp_n(c->name, strlen(c->name), it->name, strlen(it->name)) == 0) {
-            if (cte_own_query(ctx, it, c)) return open_source(db, it, ctx);
+            if (cte_only_reader(ctx, it, c) || cte_own_query(ctx, it, c)) return open_source(db, it, ctx);
             return cte_open(db, c, it, ctx, streams_alone(ctx->sel, it));
         }
     }

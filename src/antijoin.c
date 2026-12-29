@@ -18,6 +18,17 @@ static void numbered(Expr *e) {
     for (int i = 0; i < e->nargs; i++) numbered(e->args[i]);
 }
 
+/* Does e read nothing but rows of this query's own tables? (One level further
+ * down a column of a query around it would be another.) */
+static bool own_only(const Expr *e) {
+    if (!e || e->konst) return true;
+    if (e->sub || (e->kind == EX_COLUMN && e->depth)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!own_only(e->args[i])) return false;
+    }
+    return own_only(e->a) && own_only(e->b) && own_only(e->c);
+}
+
 /* The ON term w as the subquery sees it: the right table's columns are its own,
  * the left one's those of the query around it. */
 static Expr *seen_inside(Arena *a, const Expr *w, const Source *right) {
@@ -141,7 +152,7 @@ bool anti_join(Select *s, const ReadySelect *r, EvalCtx *ctx, AntiJoin *x) {
         if (from != 1) continue;
         const Expr *one, *other;
         const bool link = links(sl, w, &one, &other);
-        if (link && in) return false;
+        if ((link && in) || !own_only(w)) return false;
         if (link) in = one, out = other;
         else if (access_reads(sl, w) & ~(uint32_t)OF_RIGHT) return false;
         inside = also(a, inside, seen_inside(a, w, &sl->src[1]));

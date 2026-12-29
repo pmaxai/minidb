@@ -432,7 +432,7 @@ static bool run_cores(Db *db, Select *w, size_t need, bool again, RowSink *sink,
 static void cores_later(Db *db, Select *w) {
     if (!w->correlated || w->nctes || db->dry || db->plan) return;
     for (const Select *c = w->compound; c; c = c->next) {
-        if (c->part_again || c->values || c->compound) return;
+        if (c->part_again || c->compound) return;
     }
     for (Select *c = w->compound; c; c = c->next) {
         c->part_again = true;

@@ -387,6 +387,14 @@ static void run_end(EvalCtx *ctx, SubRun *r, Value *v, size_t n) {
     arena_release(r->a, r->m);
 }
 
+bool select_run(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) {
+    EvalCtx ctx = {.arena = &db->stmt_arena};
+    SubRun r = run_begin(db, s);
+    const bool ok = run_select(db, s, sink, err, outer);
+    run_end(&ctx, &r, NULL, 0);
+    return ok;
+}
+
 /* EXISTS (SELECT DISTINCT … ORDER BY … LIMIT 1) asks for no less than
  * without all that. */
 static void limit_of_none(const Expr *e) {

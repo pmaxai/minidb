@@ -1,7 +1,9 @@
 /* SELECT pipeline: see exec_int.h. */
 #include <stdlib.h>
+#include "fts_match.h"
 #include "guess.h"
 #include "antijoin.h"
+#include "astwalk.h"
 #include "groupbest.h"
 #include "nearcap.h"
 #include "subbest.h"
@@ -416,7 +418,28 @@ bool eval_limit(EvalCtx *ctx, Expr *e, int64_t *out) {
     return true;
 }
 
+static bool can_run_again(Db *db, const Select *s, ReadySelect *r);
 static bool run_again(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer);
+
+/* The rows of VALUES, bound as they come the first time (bind); *more: the
+ * sink wants all of them. */
+static bool values_rows(Select *s, EvalCtx *ctx, const ReadySelect *r, RowSink *sink, bool bind, bool *more) {
+    sink->aff = r->affs;
+    const bool begun = sink->begin(sink, r->ncols, r->names);
+    sink->aff = NULL;
+    if (!begun) return false;
+    Value *row = arena_alloc(ctx->arena, sizeof(Value) * (size_t)(r->ncols + 1));
+    BindScope sc = {NULL, NULL, 0, ctx->parent, s};
+    *more = !((const Db *)ctx->db)->dry; /* (a dry run only binds) */
+    for (int k = 0; k < s->nvalues && (bind || *more); k++) {
+        for (int i = 0; i < r->ncols; i++) {
+            if (bind && !bind_scoped(s->values[k][i], &sc, ctx->err)) return false;
+            if (*more && !eval_expr(ctx, s->values[k][i], &row[i])) return false;
+        }
+        if (*more) *more = sink->row(sink, row);
+    }
+    return true;
+}
 
 /* VALUES (…), …: columns column1, column2, … */
 static bool run_values(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) {
@@ -433,29 +456,23 @@ static bool run_values(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *
     }
     int *affs = arena_alloc(a, sizeof(int) * (size_t)(n + 1));
     for (int i = 0; i < n; i++) affs[i] = -1; /* SQLite: VALUES columns have none */
-    sink->aff = affs;
-    bool begun = sink->begin(sink, n, names);
-    sink->aff = NULL;
-    if (!begun) return false;
-    Value *row = arena_alloc(a, sizeof(Value) * (size_t)(n + 1));
-    BindScope sc = {NULL, NULL, 0, outer, s};
-    bool more = !db->dry; /* a dry run only binds */
-    for (int r = 0; r < s->nvalues; r++) {
+    static const SourceList none = {0};
+    ReadySelect r = {.of = s, .sl = &none, .ncols = n, .names = names, .affs = affs};
+    bool more;
+    if (!values_rows(s, &ctx, &r, sink, true, &more)) return false;
+    for (int k = 0; k < s->nvalues; k++) {
         for (int i = 0; i < n; i++) {
-            if (!bind_scoped(s->values[r][i], &sc, err)) return false;
-            if (more && !eval_expr(&ctx, s->values[r][i], &row[i])) return false;
-        }
-        if (more) more = sink->row(sink, row); /* false: the sink stopped */
-    }
-    for (int r = 0; r < s->nvalues; r++) {
-        for (int i = 0; i < n; i++) {
-            if (!check_unrun(&ctx, s->values[r][i])) return false;
+            if (!check_unrun(&ctx, s->values[k][i])) return false;
         }
     }
     if (s->nvalues) { /* SQLite: the columns' affinities are the last row's (as a compound's last core) */
         s->res0 = s->values[s->nvalues - 1][0];
         s->res = (const Expr *const *)s->values[s->nvalues - 1];
         s->nres = n;
+    }
+    if (can_run_again(db, s, &r)) {
+        s->ready = arena_alloc(a, sizeof r);
+        *s->ready = r;
     }
     return db->dry || more;
 }
@@ -652,12 +669,27 @@ bool select_ready(const Select *s) {
     return true;
 }
 
+/* The WITH table whose rows t has, of s or of a query that runs it as an item
+ * of its FROM. */
+static Cte *own_with(const Select *s, const Table *t) {
+    for (; s; s = s->reader) {
+        for (int i = 0; i < s->nctes; i++) {
+            if (s->ctes[i].table == t) return &s->ctes[i];
+        }
+    }
+    return NULL;
+}
+
 /* Every run after the first of a correlated subquery that reads tables in
  * memory: what the first one bound and looked up holds for all of them
  * (nothing changes while the statement runs), and what a run allocates goes
  * with it (Db.run_arena; subquery.c run_sub). */
 static bool can_run_again(Db *db, const Select *s, ReadySelect *r) {
-    if (s->ready || !(db->memo || db->steady) || db->dry || db->plan || s->nested || s->nctes) return false;
+    if (r->as) {
+        ReadySelect as = *r->as;
+        return !s->ready && can_run_again(db, as.of, &as);
+    }
+    if (s->ready || !(db->memo || db->steady) || db->dry || db->plan || s->nested) return false;
     if (!s->part_again && (!s->correlated || s->next)) return false;
     if (r->sl->n > 1 && !s->plan) return false;
     for (int k = 0; k < r->sl->n; k++) {
@@ -673,14 +705,20 @@ static bool can_run_again(Db *db, const Select *s, ReadySelect *r) {
             r->made = true;
             continue;
         }
-        if (src->lateral || t->fts || table_cold(t) || t->stream || t->origin || t->partial || t->view_sql) return false;
-        if (t != s->from[k].kept && catalog_find(&db->catalog, t->name) != t) return false;
+        Cte *own = t != s->from[k].kept && (t->gen || t->again) ? own_with(s, t) : NULL;
+        if (own && cte_can_again(own, t)) {
+            s->from[k].recurs = own;
+            r->made = true;
+            continue;
+        }
+        if (src->lateral || t->gen || table_cold(t) || t->stream || t->origin || t->partial || t->view_sql) return false;
+        if (t != s->from[k].kept && !t->of_step && catalog_find(&db->catalog, t->name) != t) return false;
     }
     return true;
 }
 
 /* Item it's rows for this run: is it such an item? */
-static bool made_item(const FromItem *it) { return (it->is_func && it->lateral) || (it->sub && !it->kept); }
+static bool made_item(const FromItem *it) { return (it->is_func && it->lateral) || (it->sub && !it->kept) || it->recurs; }
 
 static void put_away(Table *t);
 
@@ -705,21 +743,45 @@ static bool subquery_again(FromItem *it, EvalCtx *ctx, Table *t) {
     return ok;
 }
 
-static bool run_again(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) {
+/* What its MATCHes know is this run's (of a keyword table). */
+static void forget_matches(const SourceList *sl) {
+    for (int k = 0; k < sl->n; k++) {
+        if (sl->src[k].t->fts) fts_match_forget(sl->src[k].match);
+    }
+}
+
+static bool ready_run(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) {
     ReadySelect *r = s->ready;
     db->rerun = NULL;
     EvalCtx ctx = {.arena = &db->run_arena, .keep = &db->stmt_arena, .err = err, .subquery = subquery_hook, .db = db,
                    .parent = outer, .sel = s, .scope = r->sl};
+    bool more;
+    if (s->values) return values_rows(s, &ctx, r, sink, false, &more) && more;
     for (int k = 0; k < r->sl->n && r->made; k++) {
         bool ok = true;
         FromItem *it = &s->from[k];
         if (!made_item(it) || r->sl->src[k].lateral) continue; /* (that one runs for each row: scan.c) */
-        if (it->sub) ok = subquery_again(it, &ctx, r->sl->src[k].t);
+        if (it->recurs) ok = cte_again(it->recurs, r->sl->src[k].t, &ctx);
+        else if (it->sub) ok = subquery_again(it, &ctx, r->sl->src[k].t);
         else table_function_again(it, &ctx, r->sl->src[k].t, &ok);
         if (!ok) return false;
     }
     int64_t limit, offset;
-    return ready_limits(s, &ctx, &limit, &offset) && ready_begin(r, sink) && ready_rows(s, r, &ctx, limit, offset, sink);
+    if (!ready_limits(s, &ctx, &limit, &offset) || !ready_begin(r, sink)) return false;
+    if (r->as) {
+        r = r->as;
+        s = (Select *)r->of;
+        ctx.sel = s;
+        ctx.scope = r->sl;
+    }
+    return ready_rows(s, r, &ctx, limit, offset, sink);
+}
+
+static bool run_again(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) {
+    forget_matches(s->ready->sl);
+    const bool ok = ready_run(db, s, sink, err, outer);
+    forget_matches(s->ready->sl);
+    return ok;
 }
 
 static void put_away(Table *t) {
@@ -770,13 +832,28 @@ void ready_put_away(const Select *s) {
 }
 
 bool select_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t offset, RowSink *sink) {
-    AntiJoin x;
-    if (anti_join(s, r, ctx, &x)) return ready_rows(x.s, &x.r, &x.ctx, limit, offset, sink);
+    AntiJoin *x = arena_alloc(ctx->arena, sizeof *x);
+    if (anti_join(s, r, ctx, x)) {
+        r->as = &x->r;
+        return ready_rows(x->s, &x->r, &x->ctx, limit, offset, sink);
+    }
     bool done;
     bool ok = best_groups(s, r, ctx, limit, offset, sink, &done);
     if (ok && !done) ok = best_by_sub(s, r, ctx, limit, offset, sink, &done);
     if (ok && !done) ok = near_capped_rows(s, r, ctx, limit, offset, sink, &done);
     return done || !ok ? ok : ready_rows(s, r, ctx, limit, offset, sink);
+}
+
+/* Does anything in s still name a WITH table of its own (none that was
+ * folded into it)? */
+static bool names_with(const Select *s) {
+    Select one = *s;
+    one.nctes = 0;
+    one.next = NULL;
+    for (int i = 0; i < s->nctes; i++) {
+        if (select_reads_table(&one, s->ctes[i].name)) return true;
+    }
+    return false;
 }
 
 bool select_on(Db *db, Select *s, SourceList *sl, RowSink *sink, EvalCtx *ctxp) {
@@ -800,6 +877,7 @@ bool select_on(Db *db, Select *s, SourceList *sl, RowSink *sink, EvalCtx *ctxp) 
         s->ready = arena_alloc(ctx.arena, sizeof r);
         *s->ready = r;
         s->ready->sl = list;
+        if (s->nctes && !names_with(s)) s->nctes = 0;
         if (r.made) keep_first(db, s);
     }
     return ok;

@@ -59,7 +59,7 @@ def limit(r):
 
 def shape(r):
     lit = "'%s'" % match(r).replace("'", "''")
-    k = r.randint(0, 17)
+    k = r.randint(0, 20)
     f = Query(r, lit)
     s, n = f.score(), f.n
     by = r.choice([f"{s}, {n}.rowid", f"{n}.rowid", f"{s} DESC, {n}.rowid", f"{s}, {n}.title, {n}.rowid DESC", f"-({s}) DESC, {n}.rowid"])
@@ -110,6 +110,27 @@ def shape(r):
                 "SELECT id, round(sum(1.0 / (60 + rn)), 9) AS s FROM (SELECT id, rn FROM kw UNION ALL SELECT id, rn FROM nn) GROUP BY id ORDER BY s DESC, id LIMIT 8")
     if k == 16:
         return f"SELECT count(*), round(max({s}), 9), sum({n}.rowid) FROM {f.item} WHERE {f.cond()}{low}"
+    if k > 17:  # (a query per row of qs: joins, groups, the text from the row or the same for all)
+        c = Query(r, "qs.q" if r.random() < 0.7 else lit)
+        cn, cs = c.n, c.score()
+        frm = r.choice([f"{c.item} JOIN docs d ON d.id = {cn}.rowid", f"docs d JOIN {c.item} ON {cn}.rowid = d.id", f"docs d JOIN {c.item} ON {cn}.rowid = d.id JOIN docs e ON e.id = d.n"])
+        w = f"{c.cond()}{r.choice(['', ' AND d.cat <> qs.id % 5', ' AND d.cat < 3', f' AND d.n > qs.id', f' AND {cn}.rowid > qs.id * 5', f' AND {cs} < -0.2'])}"
+        what = r.choice(["d.id", f"round({cs}, 9)", "d.title", "highlight(f, 1, '<', '>')", f"d.cat || ' ' || {cn}.title"])
+        inner = r.choice([f"SELECT {what} FROM {frm} WHERE {w} ORDER BY {cs}, d.id LIMIT 1{r.choice(['', '', ' OFFSET 1'])}",
+                          f"SELECT count(*) || ' ' || coalesce(sum(d.n), '-') FROM {frm} WHERE {w}",
+                          f"SELECT round({r.choice(['min', 'max', 'avg'])}({cs}), 9) FROM {frm} WHERE {w}",
+                          f"SELECT group_concat(id) FROM (SELECT d.id FROM {frm} WHERE {w} ORDER BY {cs}, d.id LIMIT 4)",
+                          f"SELECT max(n) FROM (SELECT d.cat, count(*) AS n FROM {frm} WHERE {w} GROUP BY d.cat)",
+                          f"SELECT d.cat FROM {frm} WHERE {w} GROUP BY d.cat ORDER BY min({cs}), 1 LIMIT 1",
+                          f"SELECT count(*) FROM (SELECT DISTINCT d.cat, d.n % 3 FROM {frm} WHERE {w})",
+                          f"SELECT id FROM (SELECT d.id AS id, row_number() OVER (ORDER BY {cs}, d.id) AS rn FROM {frm} WHERE {w}) WHERE rn = 2",
+                          f"SELECT count(*) FROM (SELECT d.id FROM {frm} WHERE {w} {r.choice(['UNION', 'EXCEPT', 'INTERSECT', 'UNION ALL'])} SELECT rowid FROM f WHERE f MATCH qs.q AND rowid < 50)",
+                          f"SELECT count({cn}.rowid) FROM docs d LEFT JOIN {c.item} ON {cn}.rowid = d.id AND {c.cond()} WHERE d.cat = qs.id % 5"])
+        if r.random() < 0.25:
+            return f"SELECT qs.id FROM qs WHERE {r.choice(['EXISTS', 'NOT EXISTS'])} (SELECT 1 FROM {frm} WHERE {w}) ORDER BY 1"
+        if r.random() < 0.15:
+            return f"SELECT qs.id FROM qs WHERE qs.id {r.choice(['IN', 'NOT IN'])} (SELECT d.{r.choice(['id', 'n', 'cat'])} FROM {frm} WHERE {w}) ORDER BY 1"
+        return f"SELECT qs.id, ({inner}) FROM qs ORDER BY 1"
     a, b = Query(r, lit, "x"), Query(r, "'%s'" % match(r), "y")
     return f"SELECT x.rowid, y.rowid FROM f x JOIN f y ON y.rowid = x.rowid + 1 WHERE x.f MATCH {a.q} AND y.f MATCH {b.q} ORDER BY 1, 2{limit(r)}"
 

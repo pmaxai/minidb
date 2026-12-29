@@ -57,6 +57,7 @@ bool rows_threaded;
 void table_free(Table *t) {
     if (__atomic_sub_fetch(&t->refs, 1, __ATOMIC_ACQ_REL) > 0) return;
     cte_gen_free(t->gen);
+    cte_gen_free(t->again);
     free(t->view_sql);
     free(t->sql);
     rows_free(t);

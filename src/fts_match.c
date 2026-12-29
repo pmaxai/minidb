@@ -154,6 +154,12 @@ FqNode *fts_match_query(EvalCtx *ctx, FtsMatchCache *fc, Value q) {
     return fts_ensure_query(ctx, fc, q) ? fc->q : NULL;
 }
 
+void fts_match_forget(FtsMatchCache *fc) {
+    for (; fc; fc = fc->and_prev) {
+        *fc = (FtsMatchCache){.t = fc->t, .off = fc->off, .only_col = fc->only_col, .joined = fc->joined, .and_prev = fc->and_prev};
+    }
+}
+
 /* Tokenizes the row's indexed columns into fc's scratch; fc->cols[c]
  * then holds column c's tokens and fc->ntok their total. */
 ColToks *fts_tokenize_row(EvalCtx *ctx, FtsMatchCache *fc, const Value *row) {

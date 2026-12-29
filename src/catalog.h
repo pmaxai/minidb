@@ -273,6 +273,7 @@ typedef struct Table {
     /* a WITH RECURSIVE result whose rows come as a scan asks for them
      * (cte.c cte_gen_more); owned, freed with the table */
     struct CteGen *gen;
+    struct CteGen *again; /* … how a recursion whose rows are all here makes them again (cte_again) */
 } Table;
 
 /* The table's row tree as of the last commit this process made or read,

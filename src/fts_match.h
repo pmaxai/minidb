@@ -20,6 +20,9 @@ static inline const Table *fts_match_table(const FtsMatchCache *fc) { return fc-
  * scan's narrowing and the scoring share its remembered phrase rows);
  * NULL with ctx->err set if q does not parse. */
 struct FqNode *fts_match_query(EvalCtx *ctx, FtsMatchCache *fc, Value q);
+/* fc (NULL: none) and the MATCHes before it on the table are as they were
+ * bound: the memory of what they know now goes. */
+void fts_match_forget(FtsMatchCache *fc);
 
 /* row: the table's column values; q: the query. out = 1 / 0. */
 bool fts_match_row(EvalCtx *ctx, FtsMatchCache *fc, const Value *row, Value q, Value *out);

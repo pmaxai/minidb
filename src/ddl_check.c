@@ -52,7 +52,7 @@ bool table_not_there(Db *db, char schema, const char *name, uint32_t off, DbErro
 
 bool expr_restricted_ok(const Expr *e, const char *what, int refuse, DbError *err) {
     if (!e) return true;
-    if (e->sub) return db_error(err, "syntax_error", e->off, "subqueries prohibited in %s", what);
+    if (e->sub && !(refuse & SUBS_ARE_FINE)) return db_error(err, "syntax_error", e->off, "subqueries prohibited in %s", what);
     if (e->kind == EX_FUNC && (e->win || aggregate_kind(e) != AGG_NONE)) {
         return db_error(err, "misuse_of_aggregate", e->off, "misuse of %s function %s()", e->win ? "window" : "aggregate", e->name);
     }

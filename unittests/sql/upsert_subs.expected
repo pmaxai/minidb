@@ -1,0 +1,12 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "v", "(SELECT sum(w) FROM b WHERE b.id <= a.id)"], "rows": [[1, 16, 10], [2, 28, 30], [3, 7, 60], [3, 45, 60]]}
+{"ok": true, "columns": ["id", "v"], "rows": [[1, 89], [2, 89], [3, 89]]}
+{"ok": true, "columns": ["id", "v"], "rows": [[2, 178], [3, 267]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "v"], "rows": [[1, 60], [2, 52], [3, 32]]}
+{"ok": true, "columns": ["id", "v", "u"], "rows": [[1, 60, 1], [2, 52, 2], [3, 32, 9]]}
+{"ok": true, "columns": ["id", "w"], "rows": [[1, 13], [2, 23], [3, 33]]}

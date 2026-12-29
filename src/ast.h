@@ -273,6 +273,7 @@ typedef struct FromItem {
     bool real;             /* name is a stored table's, whatever WITH has */
     bool own_tried;        /* it names a WITH table read elsewhere, too: cteown.c has looked whether it should read a copy of its own */
     bool leads;            /* its loop is the outermost: a recursion's step over many rows at once (cte.c) */
+    struct Cte *recurs;    /* a recursion that depends on the row of the query around: filled again for each run (select.c) */
     struct Table *past;    /* a function run again for each row of other items: the rows it had (scan.c lateral_run) */
     struct Table *kept;    /* what it reads is stored once for every run of the query: a view's, WITH table's or subquery's rows that depend on none (sources.c open_item) */
     bool *used;            /* per column of the table: named somewhere in the query (set by binding; Source.used) */
@@ -421,6 +422,7 @@ typedef struct Select {
     unsigned out_run;      /* (which run) */
     bool of_star;          /* a join as a query on its large table (starjoin.c): */
     const struct GroupOrder *star_groups; /* … the order its groups have as the join is planned (Scan.groups) */
+    struct Select *reader; /* a subquery in FROM: the query that runs it, once for each run of its own (NULL: not known) */
     bool part_again;       /* a core of a correlated compound: it may be ready, too, whether it is correlated or not */
     struct ReadySelect *ready; /* a correlated one: bound, for its next runs (select.c run_again); NULL: not */
 } Select;

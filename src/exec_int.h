@@ -334,7 +334,7 @@ bool views_drop_ok(Db *db, const Table *t, int col, uint32_t off, DbError *err);
  * `what`, e.g. "index expressions": subqueries and aggregates, also
  * NO_NONDET functions that are not deterministic, NO_ROWS row values,
  * NO_ROWID the rowid by that name, NO_CLOCK CURRENT_DATE …, NO_QUALIFIER t.a. */
-enum { NO_NONDET = 1, NO_ROWS = 2, NO_ROWID = 4, NO_CLOCK = 8, NO_QUALIFIER = 16 };
+enum { NO_NONDET = 1, NO_ROWS = 2, NO_ROWID = 4, NO_CLOCK = 8, NO_QUALIFIER = 16, SUBS_ARE_FINE = 32 };
 bool expr_restricted_ok(const Expr *e, const char *what, int refuse, DbError *err);
 /* Marks e's functions: reading the clock ('now', 'localtime') is an error
  * when they run ("non-deterministic use of date() in an index"). */
@@ -1400,6 +1400,9 @@ Row *row_with_rowid(const Table *t, int64_t rowid);
 /* DO UPDATE, bound for any number of rows; NULL with an error. */
 typedef struct UpsertRun UpsertRun;
 UpsertRun *upsert_run(Db *db, Table *t, const struct Upsert *u, DbError *err);
+/* Do the subqueries in e read tables that the statement changes, t or, by a
+ * view, perhaps one? */
+bool upsert_reads_changing(const Db *db, const Table *t, const Expr *e);
 /* The SET values for row old (excluded = proposed) into out[u->n]; *apply
  * false when the clause's WHERE rejects it. */
 bool upsert_values(UpsertRun *x, const Value *old, int64_t old_rowid, const Value *proposed, int64_t prowid, Value *out, bool *apply, DbError *err);
@@ -1616,8 +1619,14 @@ void ctes_show(Db *db, CtesHidden h);
 bool cte_correlated(const Cte *c);
 void cte_reader_correlated(const Cte *c, const EvalCtx *reader);
 Table *cte_recursive(Db *db, Cte *c, EvalCtx *ctx, bool lazy);
+/* The table t (empty) that a query's only reader of its recursion c has: may it
+ * get c's rows for another run of the query, all bound; it gets them. */
+bool cte_can_again(const Cte *c, const Table *t);
+bool cte_again(Cte *c, Table *t, EvalCtx *ctx);
 /* More rows for t (a lazy recursive CTE result): true if at least one
  * was added; false at its end or on an error (*ok = false). */
 bool cte_gen_more(Table *t, bool *ok);
+/* The query that asks for them from now on. */
+void cte_gen_reader(Table *t, EvalCtx *reader);
 
 #endif

@@ -45,6 +45,11 @@ typedef struct Bulk {
     uint32_t *slot;      /* 1 + number in met, by the row's address */
 } Bulk;
 
+/* May e of the clause be worked out before the rows are stored? */
+static bool early(Bulk *k, const Expr *e) {
+    return !e || expr_restricted_ok(e, "", NO_NONDET | (upsert_reads_changing(k->db, k->t, e) ? 0 : SUBS_ARE_FINE), &k->err);
+}
+
 /* Is the table, the clause and what it sets something this can do? */
 static bool fits(Bulk *k) {
     const Table *t = k->t;
@@ -61,10 +66,10 @@ static bool fits(Bulk *k) {
     k->changed = arena_alloc(a, (size_t)t->ncols + 1);
     for (int i = 0; i < (u->do_update ? u->n : 0); i++) {
         const int c = k->target[i] = table_find_column(t, u->cols[i]);
-        if (c < 0 || c == t->ipk || t->cols[c].gen_sql || !expr_restricted_ok(u->exprs[i], "", NO_NONDET, &k->err)) return false;
+        if (c < 0 || c == t->ipk || t->cols[c].gen_sql || !early(k, u->exprs[i])) return false;
         k->changed[c] = true;
     }
-    if (u->do_update && u->where && !expr_restricted_ok(u->where, "", NO_NONDET, &k->err)) return false;
+    if (u->do_update && !early(k, u->where)) return false;
     for (size_t x = 0; x < t->keys.len; x++) { /* (the keys of rows have to stay) */
         for (int j = 0; j < t->keys.items[x].n; j++) {
             const int c = t->keys.items[x].cols[j];

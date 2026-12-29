@@ -25,3 +25,7 @@ SELECT d.title FROM d JOIN f ON d.id = f.rowid WHERE f MATCH 'word3' ORDER BY ro
 SELECT d.lang, min(vec_distance_l2(c.v, '[3,4,5,1]')) FROM c JOIN d ON d.id = c.doc GROUP BY d.lang ORDER BY 2, 1 LIMIT 3;
 -- process
 SELECT kind, round(min(vec_distance_l2(v, '[3,4,5,1]')), 4) AS m FROM c GROUP BY kind ORDER BY m, kind LIMIT 3;
+-- process: rows without a partner by a condition with the row of a query around it
+SELECT d.id, (SELECT c.id FROM c LEFT JOIN d AS x ON x.id = c.doc AND x.id > (SELECT d.id) * 7 WHERE x.id IS NULL ORDER BY c.id LIMIT 1) FROM d WHERE d.id < 4;
+-- process
+SELECT d.id, (SELECT count(*) FROM c LEFT JOIN d AS x ON x.id = c.doc AND x.id > d.id * 1000 WHERE x.id IS NULL) FROM d WHERE d.id < 4;

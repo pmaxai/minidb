@@ -1,0 +1,17 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 7}
+{"ok": true, "columns": ["id", "(SELECT d.id || ' ' || round(rank, 6) FROM f JOIN docs d ON d.id = f.rowid WHERE f MATCH qs.q ORDER BY rank LIMIT 1)"], "rows": [[1, "1 -1.0e-06"], [2, "6 -2.0e-06"], [3, "2 -1.429038"], [4, "4 -1.320898"], [5, null], [6, "6 -2.0e-06"], [7, "1 -1.0e-06"]]}
+{"ok": true, "columns": ["id", "(SELECT group_concat(d.title) FROM docs d JOIN f ON d.id = f.rowid WHERE f MATCH qs.q AND d.cat = qs.c)"], "rows": [[1, "moon"], [2, "moon,beta"], [3, "sun,delta"], [4, "stone"], [5, null], [6, "sun"], [7, "delta"]]}
+{"ok": true, "columns": ["id", "(SELECT highlight(f, 1, '<', '>') FROM docs d JOIN f ON d.id = f.rowid WHERE f MATCH qs.q AND d.cat <> qs.c ORDER BY bm25(f, 2.0, 1.0), d.id LIMIT 1)"], "rows": [[1, "<moon> <moon> river"], [2, "moon moon <river>"], [3, null], [4, null], [5, null], [6, "<river> <river> <river> stone"], [7, "stone river <moon>"]]}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM docs d JOIN f ON d.id = f.rowid WHERE f MATCH 'river AND stone' AND d.id > qs.id)"], "rows": [[1, 2], [2, 2], [3, 2], [4, 1], [5, 1], [6, 0], [7, 0]]}
+{"ok": true, "columns": ["id"], "rows": [[3], [4]]}
+{"ok": true, "columns": ["id", "(SELECT max(n) FROM (SELECT d.cat, count(*) AS n FROM docs d JOIN f ON d.id = f.rowid WHERE f MATCH qs.q GROUP BY d.cat))"], "rows": [[1, 1], [2, 2], [3, 2], [4, 1], [5, null], [6, 3], [7, 1]]}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM (SELECT d.id FROM docs d JOIN f ON d.id = f.rowid WHERE f MATCH qs.q UNION SELECT rowid FROM f WHERE f MATCH 'title : moon'))"], "rows": [[1, 3], [2, 3], [3, 3], [4, 2], [5, 1], [6, 5], [7, 3]]}
+{"ok": true, "columns": ["id", "(SELECT count(f.rowid) FROM docs d LEFT JOIN f ON f.rowid = d.id AND f MATCH qs.q WHERE d.cat = 1)"], "rows": [[1, 1], [2, 2], [3, 0], [4, 0], [5, 0], [6, 3], [7, 1]]}
+{"ok": true, "columns": ["id", "(SELECT group_concat(a.rowid || b.rowid) FROM f a JOIN f b ON b.rowid = a.rowid + 1 WHERE a.f MATCH qs.q AND b.f MATCH 'river')"], "rows": [[1, "12,56"], [2, "12"], [3, "23,56"], [4, null], [5, null], [6, "12,23,34"], [7, "12,56"]]}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "syntax_error", "message": "fts5: unterminated string in the query", "line": 18, "column": 83, "hint": "expected a closing \", found the end of the query"}}

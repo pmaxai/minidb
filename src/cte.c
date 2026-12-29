@@ -400,7 +400,8 @@ static bool run_steps(Rec *rc, RowSink *sink) {
     CtesHidden hidden = ctes_hide(rc->db, c->scope); /* (also when the rows are made on demand) */
     for (Select *s = rc->first_step; s && ok; s = s->next) {
         rc->step_off = s->off;
-        ok = run_select(rc->db, s, sink, rc->err, rc->parent);
+        s->part_again = !rc->db->dry;
+        ok = select_run(rc->db, s, sink, rc->err, rc->parent);
         if (s->correlated) cte_reader_correlated(c, rc->reader);
     }
     c->working = NULL;
@@ -501,6 +502,11 @@ void cte_gen_free(struct CteGen *rc) {
     free(rc);
 }
 
+void cte_gen_reader(Table *t, EvalCtx *reader) {
+    Rec *rc = t->gen;
+    if (rc) rc->reader = reader, rc->err = reader->err;
+}
+
 bool cte_gen_more(Table *t, bool *ok) {
     Rec *rc = t->gen;
     size_t before = t->rows.len;
@@ -520,6 +526,7 @@ Table *cte_recursive(Db *db, Cte *c, EvalCtx *ctx, bool lazy) {
     rc->parent = (EvalCtx *)c->outer;
     rc->reader = ctx;
     rc->first_step = before->next;
+    for (Select *s = rc->first_step; s; s = s->next) s->ready = NULL; /* (it was for another table of the rows of a step) */
     rc->distinct = before->next_op == CO_UNION;
     rc->norder = w->norder;
     rc->ot = w->order;
@@ -529,6 +536,7 @@ Table *cte_recursive(Db *db, Cte *c, EvalCtx *ctx, bool lazy) {
     bool ok = (!w->limit || eval_limit(ctx, w->limit, &rc->limit)) &&
               (!w->offset || eval_limit(ctx, w->offset, &rc->offset));
     if (rc->offset < 0) rc->offset = 0;
+    if (w->compound->next == rc->first_step) w->compound->part_again = !db->dry;
     AnchorSink as = {.ts = {.db = db, .cte = c}};
     RowSink sink = {.begin = anchor_begin, .row = anchor_row, .ud = &as, .err = ctx->err, .typed = true};
     if (ok) ok = run_anchor(db, c, rc->first_step, &sink, ctx);
@@ -561,6 +569,49 @@ Table *cte_recursive(Db *db, Cte *c, EvalCtx *ctx, bool lazy) {
         return result;
     }
     while (ok && !rc->done) ok = gen_more(rc);
-    cte_gen_free(rc);
+    if (ok) result->again = rc;
+    else cte_gen_free(rc);
     return ok ? result : NULL;
+}
+
+bool cte_can_again(const Cte *c, const Table *t) {
+    const Rec *rc = t->gen ? t->gen : t->again;
+    int own = 0; /* (each step reads it, too) */
+    for (const Select *s = rc ? rc->first_step : NULL; s; s = s->next) own++;
+    return rc && rc->c == c && c->table == t && c->reads == own + 1 && cte_correlated(c) && c->sel->compound->next == rc->first_step && select_ready(c->sel->compound);
+}
+
+bool cte_again(Cte *c, Table *t, EvalCtx *ctx) {
+    Rec *rc = t->gen ? t->gen : t->again;
+    const Select *w = c->sel;
+    Db *db = rc->db;
+    for (size_t i = rc->norder ? 0 : rc->qhead; i < rc->qn; i++) row_unref(rc->q[i].r);
+    for (size_t i = 0; i < rc->work->rows.len; i++) row_unref(rc->work->rows.items[i]);
+    rc->work->rows.len = rc->qn = rc->qhead = 0;
+    row_bulk_end(&rc->bulk);
+    if (rc->seen.len) {
+        hm_free(&rc->seen);
+        hm_init(&rc->seen, false);
+    }
+    rc->err = ctx->err;
+    rc->parent = (EvalCtx *)c->outer;
+    rc->reader = ctx;
+    rc->limit = -1;
+    rc->offset = rc->added = rc->skipped = 0;
+    rc->seq = rc->steps = rc->bytes = 0;
+    rc->done = false;
+    t->last_rowid = 0;
+    table_touch(t);
+    if ((w->limit && !eval_limit(ctx, w->limit, &rc->limit)) || (w->offset && !eval_limit(ctx, w->offset, &rc->offset))) return false;
+    if (rc->offset < 0) rc->offset = 0;
+    c->busy = true;
+    CtesHidden hidden = ctes_hide(db, c->scope);
+    RowSink sink = {.begin = step_begin, .row = step_row, .ud = rc, .err = ctx->err, .typed = true};
+    rc->step_off = w->compound->off;
+    bool ok = select_run(db, w->compound, &sink, ctx->err, rc->parent) || !ctx->err->set;
+    while (ok && !t->gen && !rc->done) ok = gen_more(rc);
+    ctes_show(db, hidden);
+    c->busy = false;
+    c->table = t;
+    return ok;
 }

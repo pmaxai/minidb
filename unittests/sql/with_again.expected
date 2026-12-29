@@ -1,0 +1,17 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "path"], "rows": [[1, "root"], [2, "root/left"], [3, "root/right"], [4, "root/left/leaf"], [6, "root/right/other"], [5, "root/left/leaf/end"]]}
+{"ok": true, "columns": ["id", "below"], "rows": [[1, 5], [2, 2], [3, 1], [4, 1], [6, 0], [5, 0]]}
+{"ok": true, "columns": ["id", "tags"], "rows": [[1, 2], [2, 1], [3, 0], [4, 3], [5, 2], [6, 0]]}
+{"ok": true, "columns": ["id", "up4"], "rows": [[1, 4], [2, 4], [3, 4], [4, 4], [6, 8], [5, 8]]}
+{"ok": true, "columns": ["id", "sums"], "rows": [[1, 1], [2, 3], [3, 6], [4, 10], [6, 21], [5, 15]]}
+{"ok": true, "columns": ["id", "(WITH RECURSIVE r(i) AS (SELECT n.id UNION ALL SELECT i + 1 FROM r ORDER BY 1 DESC LIMIT 3) SELECT group_concat(i) FROM r)"], "rows": [[1, "1,2,3"], [2, "2,3,4"], [3, "3,4,5"], [4, "4,5,6"], [6, "6,7,8"], [5, "5,6,7"]]}
+{"ok": true, "columns": ["id", "(WITH RECURSIVE w(id, d) AS (SELECT id, 0 FROM n x WHERE x.par = n.id UNION ALL SELECT x.par, d + 1 FROM w JOIN n x ON x.id = w.id WHERE x.par IS NOT NULL) SELECT count(*) FROM n x WHERE EXISTS (SELECT 1 FROM w WHERE w.id = x.id))"], "rows": [[1, 3], [2, 3], [3, 3], [4, 4], [6, 0], [5, 0]]}
+{"ok": true, "columns": ["id", "(WITH w AS (SELECT x.id, x.name FROM n x WHERE x.par = n.id) SELECT count(*) || ' ' || coalesce(max(name), '-') FROM w)"], "rows": [[1, "2 right"], [2, "1 leaf"], [3, "1 other"], [4, "1 end"], [6, "0 -"], [5, "0 -"]]}
+{"ok": true, "columns": ["id", "(WITH w AS (SELECT x.id FROM n x WHERE x.par = n.id), z(c) AS (SELECT count(*) FROM w) SELECT c FROM z)"], "rows": [[1, 2], [2, 1], [3, 1], [4, 1], [6, 0], [5, 0]]}
+{"ok": true, "columns": ["id", "(WITH w AS (SELECT x.id FROM n x WHERE x.par = n.id) SELECT count(*) FROM w a, w b WHERE a.id <= b.id)"], "rows": [[1, 3], [2, 1], [3, 1], [4, 1], [6, 0], [5, 0]]}
+{"ok": true, "columns": ["id", "(SELECT max(v) FROM (SELECT n.par AS v UNION ALL VALUES (n.id * 2), (5)))"], "rows": [[1, 5], [2, 5], [3, 6], [4, 8], [6, 12], [5, 10]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3], [4]]}
+{"ok": true, "changes": 6}
+{"ok": true, "columns": ["id", "tags"], "rows": [[1, "0"], [2, "1"], [3, "1"], [4, "2"], [5, "3"], [6, "2"]]}

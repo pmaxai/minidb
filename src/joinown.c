@@ -610,7 +610,7 @@ static bool sets_count(const Scan *sc) {
  * way (its words are read, and its rank worked out then). */
 static bool keyword_table(Own *o, Scan *sc, const Expr *w, int from) {
     const int s = w->a && w->a->kind == EX_COLUMN && !w->a->depth ? access_src_of_col(sc->sl, w->a->col) : -1;
-    if (s < 0 || !sc->sl->src[s].t->fts || !w->fts || !w->b || !w->b->konst || sc->fills[from] || sc->fills[s]) return false;
+    if (s < 0 || !sc->sl->src[s].t->fts || !w->fts || !w->b || !expr_fixed(w->b) || sc->fills[from] || sc->fills[s]) return false;
     const double n = fts_rows_about(sc->ctx, w);
     o->first[s] = n;
     o->start[s] = o->before_any[s] = 50000 + 12 * n;
