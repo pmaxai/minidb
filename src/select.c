@@ -119,6 +119,7 @@ static int join_topk(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most
     const bool late = sl->n == 1 && (one.in->kind == EX_FTS_AUX ? scan_rank_late(&sc, s->where, &own) : scan_vec_late(&sc, s->where, one.in, &own, &share));
     if (sl->n == 1 && !late && !one.n) return 0;
     if (!join_topk_plan(&j, &sc, e, &s->order[0], most) || r->embeds) return 0;
+    j.fit = (size_t)most + (size_t)most / 4 + 2;
     j.exact = j.exact || c->keep;
     j.late = late;
     j.own = own;

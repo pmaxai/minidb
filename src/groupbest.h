@@ -28,6 +28,8 @@ bool best_no_ties(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, RowSin
 /* call is the min() of a distance to a large table's rows (sl: what its columns
  * are of), or as much: it takes each group's nearest row. */
 bool best_takes_nearest(EvalCtx *ctx, const SourceList *sl, const Expr *call);
+/* Is one of a distance's vectors a column of a large table? */
+bool distance_of_large(const SourceList *sl, const Expr *d);
 /* x AND y (NULL: nothing). */
 Expr *best_also(Arena *a, Expr *x, Expr *y);
 /* key IN (the first values of h's first n rows). */

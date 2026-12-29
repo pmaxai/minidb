@@ -460,7 +460,8 @@ static bool vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int 
     const char *found, *how_found;
     const bool indexed = vindex_find(ctx->db, t, col, metric == 1, &found, &how_found);
     if (!indexed && ((!sc->ix && !sc->narrowed) || n > t->rows.len / 8) && !desc && !rows_threaded) vec_searches(src->t, col, metric);
-    const bool lists = indexed || vclusters_there(t, col, metric == 1);
+    const bool first_scan = indexed && !desc && vindex_first_scan(ctx->db, src->t, col, metric == 1);
+    const bool lists = (indexed && !first_scan) || vclusters_there(t, col, metric == 1);
     if (lists && !sc->ix && !sc->narrowed && !desc && (size_t)k < n && index_pays(ctx, src->t, col, metric, where, &f)) {
         /* an exact search (target 1, or by clusters) tests the filter's terms on the column
          * copies too, before each member's int8 bound (made here only once
@@ -523,7 +524,8 @@ static bool vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int 
         }
         why = "the index cannot bound this query well (it is far from every list): a scan is faster";
     } else {
-        why = sc->ix || sc->narrowed ? "WHERE already narrowed the rows"
+        why = first_scan ? "its data is not in memory yet: one search is sooner done by a scan"
+              : sc->ix || sc->narrowed ? "WHERE already narrowed the rows"
               : desc               ? "descending distances"
                                    : "the filter keeps under 5% of the rows: filtering first is faster";
     }

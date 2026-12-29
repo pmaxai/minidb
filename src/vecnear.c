@@ -163,6 +163,7 @@ bool scan_past_cap(Scan *sc, const Expr *where, const Expr *e) {
 
 bool vec_copy_pays(Table *t, int col, size_t m) {
     enum { AT_ONCE = 16384, LEAST = 1024, TIMES = 16 /* searches of all rows: they take as long as the copy */ };
+    if (vindex_scan_now(t, col)) return false;
     if (m >= AT_ONCE) return true;
     if (t->rows.len < LEAST) return false;
     return __atomic_add_fetch(&t->cols[col].searched, m, __ATOMIC_RELAXED) > TIMES * (uint64_t)t->rows.len;

@@ -43,6 +43,11 @@ uint64_t cold_descent(Db *db, const Table *t) {
     return now;
 }
 
+uint64_t cold_ids_cost(Db *db, const Table *t, uint64_t n) {
+    const uint64_t each = n * cold_descent(db, t);
+    return each < t->root_rows ? each : t->root_rows;
+}
+
 uint64_t cold_cost(Db *db, const Table *t, const Need *need) {
     if (need->in) return 1 + (uint64_t)need->nids / 8;
     const uint64_t one = cold_descent(db, t);
@@ -98,7 +103,10 @@ void cold_fill_end(Fill *f) {
 bool cold_fill_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
     Fill *f = ud;
     Dec d = {data, data + len, true};
-    for (int c = 0; c < f->to->ncols; c++) f->vals[c] = stored_value(&d, &f->a, &f->to->cols[c]);
+    for (int c = 0; c < f->to->ncols; c++) {
+        if (f->want && !f->want[c] && d.p != d.end) dec_skip(&d); /* (its value stays NULL) */
+        else f->vals[c] = stored_value(&d, &f->a, &f->to->cols[c]);
+    }
     if (d.ok) rows_push(f->to, row_new_bulk(&f->bulk, f->to, f->vals, rowid));
     arena_reset(&f->a);
     return d.ok;
@@ -121,6 +129,7 @@ static bool rows_of_entries(Fill *f, const Need *need) {
 bool cold_read(Db *db, const Table *t, Table *to, const Need *need) {
     Fill f;
     cold_fill_begin(&f, to);
+    f.want = need->want;
     bool ok = true;
     if (need->in) {
         ok = rows_of_entries(&f, need);

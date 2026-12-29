@@ -475,11 +475,40 @@ static bool reads_values(const Expr *e, int base, int ncols) {
     return r;
 }
 
+/* ORDER BY the name of a result column? (Not bound: what it reads, the result does.) */
+static bool result_name(const Select *s, const Expr *e) {
+    for (int i = 0; i < s->ncols && e->kind == EX_COLUMN && !e->table; i++) {
+        const char *as = s->cols[i].alias;
+        if (as && ascii_casecmp_n(as, strlen(as), e->name, strlen(e->name)) == 0) return true;
+    }
+    return false;
+}
+
+/* highlight() or snippet()? (Subqueries know those of their own tables only.) */
+static bool shows_text(const Expr *e) {
+    if (!e) return false;
+    bool r = (e->kind == EX_FTS_AUX && e->fts_fn >= FTS_FN_HIGHLIGHT) || shows_text(e->a) || shows_text(e->b) || shows_text(e->c);
+    for (int i = 0; i < e->nargs; i++) r = r || shows_text(e->args[i]);
+    for (int i = 0; i < e->nagg_order; i++) r = r || shows_text(e->agg_order[i].e);
+    return r;
+}
+
+/* … when all of s is bound, with its subqueries. */
+static bool bound_reads_values(const Select *s, const Source *src) {
+    bool r = shows_text(s->where) || shows_text(s->having);
+    for (int c = 0; c < src->t->ncols; c++) r = r || src->used[c];
+    for (int i = 0; i < s->ncols; i++) r = r || shows_text(s->cols[i].e);
+    for (int i = 0; i < s->norder; i++) r = r || shows_text(s->order[i].e);
+    for (int i = 0; i < s->ngroup; i++) r = r || shows_text(s->group[i]);
+    for (int i = 0; i < s->nfrom; i++) r = r || shows_text(s->from[i].on);
+    return r;
+}
+
 static bool select_reads_values(const Select *s, const Source *src) {
     const int base = src->join_base ? src->join_base - 1 : src->base, ncols = src->t->ncols;
     bool r = reads_values(s->where, base, ncols) || reads_values(s->having, base, ncols);
     for (int i = 0; i < s->ncols; i++) r = r || reads_values(s->cols[i].e, base, ncols);
-    for (int i = 0; i < s->norder; i++) r = r || reads_values(s->order[i].e, base, ncols);
+    for (int i = 0; i < s->norder; i++) r = r || (!result_name(s, s->order[i].e) && reads_values(s->order[i].e, base, ncols));
     for (int i = 0; i < s->ngroup; i++) r = r || reads_values(s->group[i], base, ncols);
     for (int i = 0; i < s->nfrom; i++) r = r || s->from[i].nusing || s->from[i].natural || s->from[i].nargs || reads_values(s->from[i].on, base, ncols);
     return r;
@@ -543,10 +572,13 @@ bool fts_cold_fill(Scan *sc, int k, Table *t, Table *to, const Expr *where, bool
     size_t n = 0;
     bool exact = false, found = find_slots(sc, ix, m, rank, &slots, &n, &exact);
     sc->ctx->err = saved;
-    const bool values = !sc->ctx->sel || select_reads_values(sc->ctx->sel, &sc->sl->src[k]);
+    const Source *src = &sc->sl->src[k];
+    const Select *s = sc->ctx->sel;
+    const bool values = !s || (sc->sl->n > 1 && src->used ? bound_reads_values(s, src) : select_reads_values(s, src));
     uint64_t work = fts_cold_nslots(ix) / 64;
     for (size_t i = 0; i < ix->byid.len; i++) work += ix->byid.items[i]->n / 32;
-    found = found && (!values || n <= t->root_rows / 4) && cold_charge(t, work + (values ? n * cold_descent(db, t) : n / 4));
+    work += !values ? n / 4 : cold_ids_cost(db, t, n);
+    found = found && cold_charge(t, work < t->root_rows ? work : t->root_rows); /* (reading all takes no less) */
     if (found && !ix->cold->failed) *ok = read_rows(db, ix, t, to, slots, n, values, a);
     if (!found || !*ok || ix->cold->failed) {
         fts_cold_end(to);

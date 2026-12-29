@@ -35,6 +35,7 @@ bool guess_run(Db *db, Select *s, SourceList *sl, RowSink *sink, EvalCtx *ctx) {
     const int64_t wanted = s->limit->lit.u.i;
     RowSink named = *sink; /* (the statement's columns are named once, whichever run gives the rows) */
     named.begin = named_already;
+    int64_t last = 0;
     for (int64_t most = q->no_ties ? q->limit->lit.u.i : q->rn_lead; most;) {
         RowHold h;
         row_hold(&h, sink, ctx->arena, 0);
@@ -45,7 +46,8 @@ bool guess_run(Db *db, Select *s, SourceList *sl, RowSink *sink, EvalCtx *ctx) {
         row_hold_free(&h);
         if (!ok) return false;
         most = most * 2 * wanted / (got + 1) > most * 8 ? most * 2 * wanted / (got + 1) : most * 8;
-        if (most > MOST) most = 0;
+        if (most > MOST || (got && got == last)) most = 0; /* (no more came of eight times as many: there may be none, as with few partitions) */
+        last = got;
         gives(db, s, most);
         if (!build_sources(db, s, sl, ctx)) return false;
         sink = &named;

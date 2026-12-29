@@ -189,7 +189,7 @@ static bool cold_topk(Scan *sc, Table *t, Table *to, const Expr *where) {
     const DirEntry *e;
     const char *name, *method;
     if (sc->topk_k <= 0 || !vindex_for_topk(sc, t, &col, &l2, &qe, &seq, &e, &name, &method) || !e) return false;
-    if ((uint64_t)sc->topk_k > t->root_rows / 64) return false;
+    if ((uint64_t)sc->topk_k > t->root_rows / (sc->topk_within ? 32 : 64)) return false;
     Value q;
     DbError *saved = ctx->err, scratch = {0};
     ctx->err = &scratch;
@@ -197,7 +197,8 @@ static bool cold_topk(Scan *sc, Table *t, Table *to, const Expr *where) {
     if (ok && q.type == VT_TEXT) ok = vector_of_text(ctx, (Expr *)qe, q, &q, &scratch);
     ctx->err = saved;
     if (!ok || q.type != VT_VECTOR) return false;
-    const size_t max = store_index_age(t->root_rows), k = (size_t)sc->topk_k;
+    /* (a row looked up costs as much as five read one after the other) */
+    const size_t max = sc->topk_within ? t->root_rows / 5 : store_index_age(t->root_rows), k = (size_t)sc->topk_k;
     IvfFile *f = db->ivf_file;
     if (!f || db->ivf_file_uid != e->uid) { /* (the data of a uid never changes) */
         ivf_file_free(f);
@@ -216,7 +217,7 @@ static bool cold_topk(Scan *sc, Table *t, Table *to, const Expr *where) {
     const bool codes = strcmp(method, "ivf_est") == 0 || strcmp(method, "ivf_rank") == 0;
     const IvfMode mode = {.miss = codes ? ivf_est_miss(vector_recall()) : 0, .share = 1};
     const bool est = mode.miss > 0 && ivf_file_has_est(f), within = sc->topk_within;
-    if (within && ivf_file_within(f, db->pager, q.u.v, q.n, sc->topk_below, ctx->arena) > (double)k) return false;
+    if (within && ivf_file_within(f, db->pager, q.u.v, q.n, sc->topk_below, ctx->arena) > (double)k / 2) return false;
     Search s = {.db = db, .ctx = ctx, .t = t, .to = to, .where = where, .col = col, .l2 = l2, .q = q.u.v, .dims = q.n,
                 .most = within ? k : SIZE_MAX};
     s.x = arena_alloc_raw(ctx->arena, sizeof(float) * ((size_t)q.n + 1));

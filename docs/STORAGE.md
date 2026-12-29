@@ -131,7 +131,7 @@ or last rows, more and more of them until enough pass the other terms:
 `cold_index.c`; where the 8 bytes stored of a value leave
 many entries alike, a binary search reads a few of their rows:
 `cold_edge.c`), a vector search, a distance under a number (`cold_near.c`, if
-the centroids say that no more than a 64th of the rows are that near) or a `MATCH`,
+the centroids say that no more than some percent of the rows are that near) or a `MATCH`,
 each through the index stored in the file (`colidx_file.c`, `vec_cold.c`,
 `fts_cold.c`), or in a join those that its conditions on this table alone
 find, or that the other side's few rows name (few after the conditions on
@@ -155,7 +155,12 @@ data (`cold_cover.c`). A subquery that runs for each
 row of the query around it fills its stand-in anew each time and lets the
 rows go after the run (`cold_release`; its results are copied first). When this has cost about
 as much as reading the table (`cold_charge`), or the query needs more
-(joins on other columns, windows), the table is read into memory as above.
+(joins on other columns, windows), the table is read into memory as above,
+from 32,000 rows on by several threads, each a part of the tree
+(`store_load.c`); a join that leaves the vectors of a table alone gets the
+other columns only, as a stand-in with all rows. The first few searches after
+that scan the vectors: the index's data and what goes with it take as long to
+load as about five of them (`vindex_first_scan`).
 In the server the session that does it also makes the vector and keyword
 indexes in memory if searches used those in the file; until it is done
 (`Table.preparing`) the others go on with stand-ins.

@@ -185,12 +185,14 @@ double ivf_file_within(IvfFile *f, Pager *p, const float *q, uint32_t dims, doub
     float *qn = arena_alloc_raw(a, sizeof(float) * (dims + 1));
     if (dims != f->dims || !centroids(f, p) || !ivf_query(f->l2, q, dims, qn)) return 0;
     const double qq = ivf_dotf(qn, qn, dims), r2 = f->l2 ? below * below : 2 * below;
-    double n = 0;
+    double n = 0, scan = 0;
     for (int c = 0; c < f->nlist; c++) {
         const double d2 = qq + f->cnorm[c] - 2.0 * ivf_dotf(qn, f->cent + (size_t)c * dims, dims);
+        const double lb = ivf_least(f->flat, d2 > 0 ? sqrt(d2) : 0, f->radius[c]);
         if (d2 < r2) n += f->start[c + 1] - f->start[c];
+        if (lb * lb < r2) scan += f->start[c + 1] - f->start[c];
     }
-    return n;
+    return scan > 0.9 * (double)f->total ? INFINITY : n;
 }
 
 bool ivf_file_search(IvfFile *f, Pager *p, const float *q, uint32_t dims, size_t k, const int64_t *known,

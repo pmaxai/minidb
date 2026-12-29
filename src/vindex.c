@@ -2,6 +2,7 @@
 #include "fts.h"
 #include "codec.h"
 #include "colcache.h"
+#include "colindex_int.h"
 #include "exec_int.h"
 #include "fts_index.h"
 #include "store.h"
@@ -583,9 +584,40 @@ bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint3
     return ok;
 }
 
+/* The column that vindex_first_scan told this thread to scan, in that statement. */
+static _Thread_local struct {
+    const Table *t;
+    int col;
+    uint64_t statement;
+} scanned;
+
+bool vindex_scan_now(const Table *t, int col) { return scanned.t == t && scanned.col == col && scanned.statement == colidx_statement(); }
+
+bool vindex_first_scan(Db *db, Table *t, int col, bool l2) {
+    enum { MOST = 1 << 24 /* numbers */, TIMES = 4 /* scans take about a fifth as long as the index each */ };
+    uint64_t *seen = &t->cols[col].searched;
+    if (t->origin) { /* (a stand-in is gone after the statement) */
+        scanned.t = t, scanned.col = col, scanned.statement = colidx_statement();
+        return true;
+    }
+    if (!db || db->hub || db->plan || !t->uid || t->cols[col].vec_dims <= 0 || t->rows.len > (size_t)MOST / (size_t)t->cols[col].vec_dims || __atomic_load_n(seen, __ATOMIC_RELAXED) >= TIMES) return false;
+    size_t it = 0;
+    const VecIndex *vi = next_on(db, t, col, &it);
+    while (vi && vi->l2 != l2) vi = next_on(db, t, col, &it);
+    CacheSet *cs = vi ? cache_use(t) : NULL;
+    if (!cs) return false;
+    cache_build_lock(cs);
+    const bool there = *cache_ivf(cs, vi->seq) != NULL || vcache_peek(t, col, l2) != NULL;
+    cache_build_unlock(cs);
+    __atomic_fetch_add(seen, there ? TIMES : 1, __ATOMIC_RELAXED);
+    if (!there) scanned.t = t, scanned.col = col, scanned.statement = colidx_statement();
+    return !there;
+}
+
 /* The data of an ivf index on t.col, or its automatic clusters, up to
  * date; NULL if there are neither. */
 static Ivf *ivf_of(Db *db, const Table *t, int col, bool l2) {
+    if (vindex_first_scan(db, (Table *)t, col, l2)) return NULL;
     size_t it = 0;
     const HmEntry *he;
     while (hm_next(&db->vindexes, &it, &he)) {

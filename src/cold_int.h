@@ -26,12 +26,15 @@ typedef struct Need {
     uint64_t looked; /* rows read to find that out */
     bool ends; /* the first and the last row */
     const EntryCols *in; /* not NULL: these are all the columns read of the rows ids, and nothing changed since */
+    const bool *want; /* the columns read, per column (NULL: all of them); others are NULL in the stand-in */
     Index make; /* an index that could tell, but is not in the file (k, xp NULL: none) */
 } Need;
 
 /* What finding one row costs, in rows read one after the other while the
  * whole table is read. */
 uint64_t cold_descent(Db *db, const Table *t);
+/* … so many of them, by ascending rowids: no more than all of t. */
+uint64_t cold_ids_cost(Db *db, const Table *t, uint64_t n);
 /* … and the needed ones of t. */
 uint64_t cold_cost(Db *db, const Table *t, const Need *need);
 /* Rows as they lie in the file into a stand-in (cold_fill_row as BtVisit,
@@ -41,6 +44,7 @@ typedef struct Fill {
     Arena a;
     Value *vals;
     RowBulk bulk;
+    const bool *want; /* Need.want */
 } Fill;
 void cold_fill_begin(Fill *f, Table *to);
 bool cold_fill_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len);

@@ -80,6 +80,7 @@ bool join_topk_plan(JoinTopk *j, Scan *sc, const Expr *e, const OrderTerm *by, i
         j->order.nulls = (by->nulls ? by->nulls == 1 : !by->desc) ? 1 : 2; /* (without a distance, no score either) */
     }
     j->take = (size_t)most * 4 + 32;
+    j->fit = 0;
     j->needed = 0;
     j->join_ns = 0;
     j->given = NULL;
@@ -241,6 +242,7 @@ bool join_topk_best(JoinTopk *j, Scan *o, const Expr *own, bool *all) {
     scan_narrow(o, own);
     if (o->failed || o->topk_none) return false;
     const Table *t = o->sl->src[0].t;
+    if (t->stream) return false; /* (a block of its rows at a time) */
     const bool best = rank && o->ix && !o->match; /* the postings gave the best of them right away */
     const size_t there = o->ix ? o->ix_n : o->narrowed ? o->end - o->next : t->rows.len;
     OrderTerm by = j->order;
@@ -286,7 +288,12 @@ static bool best_joined(JoinTopk *j, Scan *sc, const Select *s, bool *all) {
     if (stand_in) access_terms(sc, s->where);
     const Expr *own = stand_in ? access_own_terms(sc, k) : NULL;
     const bool cold = stand_in && (!src->t->fts || (own && own->kind == EX_MATCH && !src->t->cold_work)); /* (its rows first: those of the others go by them) */
-    if (cold && !src->t->fts) own = cold_partner_sets(sc, k, own);
+    if (cold && !src->t->fts) {
+        bool all_told;
+        own = cold_partner_sets(sc, k, own, &all_told);
+        if (all_told && j->fit && j->fit < j->take) j->take = j->fit;
+    }
+    j->fit = 0;
     if (!cold) scan_narrow(sc, s->where);
     if (!cold && (sc->failed || (sc->ord ? sc->ord[0] : 0) != k || sc->fills[k] || src->t->stream || src->t->rows.len < ROWS_FROM(256))) return false;
     Source *one = arena_alloc(a, sizeof *one);

@@ -680,6 +680,13 @@ static void conditions(Push *p) {
     }
 }
 
+static bool has_windows(const Select *q) {
+    for (int i = 0; i < q->ncols; i++) {
+        if (has_window(q->cols[i].e)) return true;
+    }
+    return false;
+}
+
 void push_into(EvalCtx *ctx, const FromItem *it, Select *sub, const char *const *names, int nnames, size_t sees) {
     Select *s = ctx->sel;
     if (!s || !sub || sub->pushed || sub->ran || sub->nested || name_probe) return;
@@ -695,6 +702,8 @@ void push_into(EvalCtx *ctx, const FromItem *it, Select *sub, const char *const 
         conditions(&p);
         push_lead(&p);
         if (cut && (!s->where || p.sure)) push_limit(&p, false);
+        /* (the first page of a report by partitions: firstparts.h) */
+        if (s->norder && !sub->norder && !sub->ngroup && !sub->distinct && (!s->where || p.sure) && has_windows(sub) && query_reads_large(ctx->db, ctx->arena, sub, sees)) push_limit(&p, true);
         return;
     }
     for (const Select *c = sub->compound; c->next; c = c->next) p.sets = p.sets || c->next_op != CO_UNION_ALL;

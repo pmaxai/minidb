@@ -80,16 +80,18 @@ static Expr *in_partner(Arena *a, const FromItem *item, Expr *own, const Expr *o
     return in;
 }
 
-const Expr *cold_partner_sets(Scan *sc, int k, const Expr *own) {
+const Expr *cold_partner_sets(Scan *sc, int k, const Expr *own, bool *all) {
     const SourceList *sl = sc->sl;
     Arena *a = sc->ctx->arena;
     const Table *t = sl->src[k].t;
     const Expr *w;
-    int from;
+    int from, open = 0;
     for (int d = 0; d < sl->n; d++) {
         const Source *s = &sl->src[d];
         const FromItem *item = &sc->items[d];
-        if (d == k || sc->fills[d] || s->lateral || s->t->gen || s->t->stream || s->t->auto_index || !item->name || item->sub || item->is_func || item->names) continue;
+        if (d == k || !access_own_terms(sc, d)) continue;
+        open++;
+        if ( sc->fills[d] || s->lateral || s->t->gen || s->t->stream || s->t->auto_index || !item->name || item->sub || item->is_func || item->names) continue;
         Expr *its = select_alone_terms(sc, d);
         if (!its || table_rows(s->t) > (size_t)t->origin->root_rows) continue;
         for (int i = 0; access_term(sc, i, &w, &from); i++) {
@@ -106,8 +108,10 @@ const Expr *cold_partner_sets(Scan *sc, int k, const Expr *own) {
             } else {
                 own = in;
             }
+            open--;
             break;
         }
     }
+    *all = !open;
     return own;
 }

@@ -1,4 +1,5 @@
 #include "cold_int.h"
+#include "btree.h"
 
 #include "colindex.h"
 #include "fts_cold.h"
@@ -514,6 +515,34 @@ static bool no_result(const JoinFill *f) {
     return false;
 }
 
+/* Which columns of source k the query reads (all is bound): a stand-in needs
+ * no others. NULL: all of them. */
+static const bool *columns_read(const Scan *sc, int k) {
+    const Source *s = &sc->sl->src[k];
+    if (!sc->ctx->sel || !s->used) return NULL;
+    bool *want = arena_alloc(sc->ctx->arena, sizeof *want * (size_t)(s->t->ncols + 1));
+    for (int c = 0; c < s->t->ncols; c++) {
+        want[c] = s->used[c] || c == s->t->ipk;
+        if (want[c] && s->t->cols[c].gen_sql) return NULL; /* (made of others) */
+    }
+    return want;
+}
+
+/* The only pass through table t that this process may need, for a query that
+ * leaves its vectors alone, which are most of it: a stand-in with the columns
+ * read, not the table as a whole. */
+static bool fill_narrow(Scan *sc, int k, Table *t, bool *ok) {
+    Db *db = sc->ctx->db;
+    const Need all = {.n = t->root_rows, .want = columns_read(sc, k)};
+    if (!all.want || t->part || t->fts || !cold_stream_pays(db, t)) return false;
+    uint64_t row = 0, unread = 0;
+    for (int c = 0; c < t->ncols; c++) unread += all.want[c] ? 0 : (uint64_t)t->cols[c].vec_dims * sizeof(float);
+    if (!unread || !bt_row_bytes(db->pager, t->root, &row) || unread < row / 2) return false;
+    cold_charge(t, t->root_rows);
+    *ok = cold_read(db, t, sc->sl->src[k].t, &all);
+    return true;
+}
+
 /* Stand-ins are filled as soon as a term names their rows. When none can be,
  * a table's own terms may find few by a scan, the smallest table's first;
  * else the smallest one is read whole. */
@@ -540,6 +569,7 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
                           own_terms(&f, true, &need, &ok);
         if (!ok) return cold_unreadable(sc);
         if (some && cold_charge(t, cold_cost(db, t, &need))) {
+            need.want = columns_read(sc, k);
             if (!cold_read(db, t, to, &need)) return cold_unreadable(sc);
             open[k] = false;
             left--;
@@ -582,6 +612,7 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
                 continue;
             }
             if (!cold_charge(t, cold_cost(db, t, &need))) continue;
+            need.want = columns_read(sc, k);
             if (!cold_read(db, t, to, &need)) return cold_unreadable(sc);
             got = k;
         }
@@ -597,13 +628,16 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
             Need need = {0};
             tried[k] = true;
             if (make[k].k || make[k].xp || !own_scanned(&f, &need)) continue;
+            need.want = columns_read(sc, k);
             if (!cold_read(db, t, to, &need)) return cold_unreadable(sc);
             got = k;
         }
         if (got < 0) {
             const int first = smallest(sc, open, NULL);
             const Table *was = sc->sl->src[first].t;
-            if (!cold_give_way(sc, first)) return false;
+            bool ok = true;
+            if (!fill_narrow(sc, first, was->origin, &ok) && !cold_give_way(sc, first)) return false;
+            if (!ok) return cold_unreadable(sc);
             const Index *ix = &make[first];
             if ((ix->k || ix->xp) && was != sc->sl->src[first].t && !db->hub && !db->in_txn) cold_make_index(db, sc->sl->src[first].t, ix);
             got = first;

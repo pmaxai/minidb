@@ -11,6 +11,8 @@
 #include <string.h>
 
 #include "aggregate.h"
+#include "firstparts.h"
+#include "groupcap.h"
 #include "select_int.h"
 #include "winkeys.h"
 
@@ -549,8 +551,8 @@ bool window_finish(Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
     return ok;
 }
 
-bool select_windowed(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
-                            ExprList *wins, int64_t limit, int64_t offset, RowSink *sink) {
+static bool windowed(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
+                     ExprList *wins, int64_t limit, int64_t offset, RowSink *sink) {
     int width = sl->n > 1 ? sl->width : 0;
     WinRows rows = {0};
     bool ok = true;
@@ -594,5 +596,16 @@ bool select_windowed(Select *s, const SourceList *sl, ResultCol *rcs, int ncols,
     }
     if (ok) ok = window_finish(s, rcs, ncols, ref, ctx, wins, rows.items, rows.len, limit, offset, sink);
     vec_free(&rows);
+    return ok;
+}
+
+bool select_windowed(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
+                     ExprList *wins, int64_t limit, int64_t offset, RowSink *sink) {
+    Expr *const where = s->where;
+    WinNeed need;
+    s->where = (Expr *)first_partitions(s, sl, rcs, ref, ctx, wins, limit, offset);
+    if (s->where == where && window_need(s, sl, rcs, ref, wins, limit, offset, ctx->arena, &need) && need.first <= 0) s->where = (Expr *)few_partitions(s, sl, ctx, &need);
+    const bool ok = windowed(s, sl, rcs, ncols, ref, ctx, wins, limit, offset, sink);
+    s->where = where;
     return ok;
 }

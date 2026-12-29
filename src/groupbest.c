@@ -1,6 +1,7 @@
 #include "groupbest.h"
 #include "aggregate.h"
 #include "cold.h"
+#include "groupcap.h"
 #include "nearcap.h"
 #include "rowhold.h"
 
@@ -29,9 +30,13 @@ bool best_takes_nearest(EvalCtx *ctx, const SourceList *sl, const Expr *call) {
     Score x;
     const AggKind kind = aggregate_kind(call);
     if ((kind != AGG_MIN && kind != AGG_MAX) || call->nargs != 1 || call->agg_filter || call->distinct || call->nagg_order || call->agg_out) return false;
-    if (!score_of(ctx, call->args[0], &x) || x.agg || x.in->kind != EX_FUNC || x.down != (kind == AGG_MAX)) return false;
-    for (int i = 0; i < x.in->nargs; i++) {
-        const Expr *v = x.in->args[i];
+    return score_of(ctx, call->args[0], &x) && !x.agg && x.down == (kind == AGG_MAX) && distance_of_large(sl, x.in);
+}
+
+bool distance_of_large(const SourceList *sl, const Expr *d) {
+    if (d->kind != EX_FUNC) return false;
+    for (int i = 0; i < d->nargs; i++) {
+        const Expr *v = d->args[i];
         const int k = v->kind == EX_COLUMN && !v->depth && v->col >= 0 ? access_src_of_col(sl, v->col) : -1;
         const Table *t = k >= 0 ? sl->src[k].t : NULL;
         if (t && (table_cold(t) ? t->root_rows : table_rows(t)) >= LARGE) return true;
@@ -237,14 +242,28 @@ bool best_groups(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t
     if (!best) return true;
     Expr *rest = NULL, *cap = s->having ? caps_of(ctx, s->having, best, &rest) : NULL;
     if (alone) {
-        if (!cap) return true;
-        s->where = best_also(eval_kept(ctx), s->where, cap);
-        s->having = rest;
-        s->by_row = false; /* (cap is not known) */
-        return true;
+        if (cap) {
+            s->where = best_also(eval_kept(ctx), s->where, cap);
+            s->having = rest;
+            s->by_row = false; /* (cap is not known) */
+        }
+        /* (without the first ones only by a LIMIT, which rounds of the nearest rows find) */
+        const int64_t most = sorted && limit >= 0 && limit < INT64_MAX - offset ? limit + offset : INT64_MAX;
+        FewGroups few = {.key = s->group[0], .score = best->args[0], .down = aggregate_kind(best) == AGG_MAX, .each = 1, .most = most};
+        Expr *near = s->ngroup == 1 && !s->distinct && !r->wins.len ? few_groups_cap(s, r->sl, ctx, &few) : NULL;
+        if (few.few && !offset && most != INT64_MAX) limit = -1; /* (all of them: no rounds to find the first ones) */
+        else if (!near) return true;
+        Select *q = best_copy(ctx->arena, s, best_also(ctx->arena, s->where, near));
+        ReadySelect rq = *r;
+        rq.of = q;
+        EvalCtx inner = *ctx;
+        inner.sel = q;
+        *done = true;
+        return ready_rows(q, &rq, &inner, limit, offset, sink);
     }
     Best b = {.s = s, .r = r, .ctx = ctx, .limit = limit, .offset = offset, .key = key_column(s), .by = (Expr *)by, .cap = cap, .more = rest != NULL};
     if (!sorted || !b.key || ctx->parent || s->correlated || s->distinct || r->wins.len || limit < 1 || limit > MOST_GROUPS || offset > MOST_GROUPS - limit) return true;
+    if (few_groups_there(s, r->sl, ctx, b.key, 4 * (limit + offset))) return true; /* (rows of a good part of all groups) */
     return by_keys(&b, sink, done);
 }
 

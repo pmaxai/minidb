@@ -184,6 +184,22 @@ static Expr *also(Arena *a, const Expr *x, Expr *y) {
     return e;
 }
 
+/* The share of the rows of src (in memory) that own lets through, by a look at some. */
+static double share_kept(const EvalCtx *outside, const Source *src, const Expr *own) {
+    enum { LOOKS = 128 };
+    const Table *t = src->t;
+    if (!own || t->origin || t->stream || t->gen || !t->rows.len) return 1;
+    EvalCtx ctx = *outside;
+    size_t n = 0, kept = 0;
+    for (size_t i = 0; i < t->rows.len; i += t->rows.len / LOOKS + 1, n++) {
+        Value v;
+        ctx.row = t->rows.items[i]->vals;
+        ctx.rowid = t->rows.items[i]->rowid;
+        kept += eval_quiet(&ctx, own, &v) && value_truth(v) == 1;
+    }
+    return ((double)kept + 0.5) / (double)(n + 1);
+}
+
 bool near_capped_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t offset, RowSink *sink, bool *done) {
     const Db *db = ctx->db;
     const SourceList *sl = r->sl;
@@ -220,6 +236,11 @@ bool near_capped_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, in
         const Expr *own = select_alone_terms(&sc, end[i].k);
         end[i].own = own && !mild(own) ? own : NULL;
     }
+    double share = 1; /* … of the near ones that the other tables leave */
+    for (int k = 0; k < sl->n; k++) {
+        if (k != end[0].k && k != end[1].k && !sc.fills[k]) share *= share_kept(ctx, &sl->src[k], access_own_plain(&sc, k));
+    }
+    if (share < 0.05) return true; /* (the join finds few by their keys) */
     const bool nulls = s->order[0].nulls ? s->order[0].nulls == 1 : !s->order[0].desc;
     Got few = {0};
     int near = -1;

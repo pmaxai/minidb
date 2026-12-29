@@ -463,7 +463,7 @@ bool window_first_of_each(Select *s, const SourceList *sl, EvalCtx *ctx, const W
         uint32_t *pos = NULL;
         size_t m = 0;
         bool done = false;
-        s->where = near ? s->where : (Expr *)near_partners(s, sl, ctx, need);
+        if (!near) s->where = (Expr *)near_partners(s, sl, ctx, need);
         if (!near) scan_to_sort(&sc, s, sl, ctx, need->by, need->nby);
         if (!near && sl->n == 1) ok = first_of_scan(&sc, s, need, rows, &pos, &m, &done);
         for (size_t i = 0; ok && !done && i < m; i++) {

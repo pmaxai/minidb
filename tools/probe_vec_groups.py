@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The best rows of groups by distance where some vectors are missing: GROUP
 BY … ORDER BY min(distance) LIMIT, also with HAVING, thresholds and other
-aggregates beside it (groupbest.c), the first row of each partition of a window, documents ordered by a subquery over their chunks; alone, joined with
+aggregates beside it (groupbest.c), the nearest rows of a few groups (groupcap.c), the first row of each partition of a window, documents ordered by a subquery over their chunks; alone, joined with
 a table of documents before or after, and with conditions; whole documents
 without vectors, too. Against sqlite3 with the distance written in Python.
 
@@ -45,7 +45,28 @@ def thresholds(r, d, item, where):
     return q + " ORDER BY " + order + limit
 
 
+def few(r, d):
+    """The nearest rows of each of a few groups (groupcap.c)."""
+    item = r.choice(["chunks c"] + ["chunks c JOIN docs d ON d.id = c.doc"] * 2 + ["docs d JOIN chunks c ON c.doc = d.id", "docs d, chunks c", "chunks c LEFT JOIN docs d ON d.id = c.doc"])
+    key = r.choice(["c.pos", "c.kind"] if item == "chunks c" else ["d.cat", "d.lang", "d.lang", "c.kind", "d.rare"])
+    some = [r.choice(["c.pos < 3", "c.id % 7 <> 1", "c.v IS NOT NULL", "c.doc > %d" % r.randint(1, 200), "c.kind <> 'x'"] + (["d.cat < 3", "d.lang <> 'de'", "d.id < 600", "d.cat IN (SELECT cat FROM docs WHERE id < 3)", "d.lang IS NOT NULL"] if "docs" in item else []))] if r.random() < 0.5 else []
+    if item == "docs d, chunks c": some.append("c.doc = d.id")
+    where = " WHERE " + " AND ".join(some) if some else ""
+    if r.random() < 0.55:
+        best, way = r.choice([("min(%s)", ""), ("min(%s)", ""), ("max(1 - %s)", " DESC"), ("min(round(%s, 1))", ""), ("min(%s) + 1", "")])
+        best = best % d
+        more = r.choice(["", "", ", c.id", ", count(*)", ", max(c.pos)"]) if "round" not in best else ""
+        order = r.choice(["", " ORDER BY 1", " ORDER BY 1 DESC", " ORDER BY best%s, 1" % way, " ORDER BY best%s, 1" % way, " ORDER BY -best, 1"])
+        tail = r.choice(["", " LIMIT 3", " LIMIT 10", " LIMIT 60", " LIMIT 4 OFFSET 2"]) if order else ""
+        return "SELECT %s, %s AS best%s FROM %s%s GROUP BY %s%s%s%s" % (key, best, more, item, where, key, r.choice(["", "", "", " HAVING best > 0.05", " HAVING count(*) > 5"]), order or " ORDER BY 1", tail)
+    score, way = r.choice([(d, ""), (d, ""), ("1 - " + d, " DESC"), (d, " NULLS LAST"), (d, " DESC")])
+    return "SELECT * FROM (SELECT c.id, %s AS g, round(%s, 5) AS x, %s OVER (PARTITION BY %s ORDER BY %s%s%s) AS rn FROM %s%s) WHERE rn <= %d ORDER BY %s%s" % (
+        key, score, *((f := r.choice(["row_number()", "row_number()", "row_number()", "rank()"])), key, score, way, ", c.id" if f[0] == "r" and f[1] == "o" else "")[:5], item, where, r.choice([1, 1, 2, 5]),
+        r.choice(["g, rn, id", "x%s, id" % way, "id"]), r.choice(["", "", " LIMIT 10", " LIMIT 40"]))
+
+
 def query(r, tops):
+    if r.random() < 0.3: return few(r, "vec_distance_cosine(c.v, '%s')" % json.dumps(vec(r, r.choice(tops))))
     d = "vec_distance_cosine(c.v, '%s')" % json.dumps(vec(r, r.choice(tops)))
     joined = r.random()
     item = "chunks c" if joined < 0.4 else r.choice(["chunks c JOIN docs d ON d.id = c.doc", "docs d JOIN chunks c ON c.doc = d.id"])
@@ -109,14 +130,16 @@ def main():
         lost = r.choice([0, 0, 0.01])
         tops = [vec(r) for _ in range(12)]
         missing, bare = r.choice([0, 0.001, 0.05]), r.choice([0, 0, 0.002, 0.02])
-        s = ["CREATE TABLE docs (id INTEGER PRIMARY KEY, cat INT, ref INT)", "INSERT INTO docs VALUES " + ", ".join("(%d, %d, %s)" % (i, i % 5, "NULL" if r.random() < lost else r.randrange(docs)) for i in range(1, docs + 1)),
-             "CREATE TABLE chunks (id INTEGER PRIMARY KEY, doc INT, pos INT, v VECTOR(%d))" % DIMS]
+        odd = r.choice([0, 0, 0.01])
+        lang = lambda i: "NULL" if r.random() < odd else "'%s'" % ("fr" if i % 12 == 5 else r.choice(["de", "en", "en"]))
+        s = ["CREATE TABLE docs (id INTEGER PRIMARY KEY, cat INT, ref INT, lang TEXT, rare INT)", "INSERT INTO docs VALUES " + ", ".join("(%d, %d, %s, %s, %d)" % (i, i % 5, "NULL" if r.random() < lost else r.randrange(docs), lang(i), r.random() < 0.01) for i in range(1, docs + 1)),
+             "CREATE TABLE chunks (id INTEGER PRIMARY KEY, doc INT, pos INT, v VECTOR(%d), kind TEXT)" % DIMS]
         rows, i = [], 0
         for doc in range(1, docs + 1):
             none = r.random() < bare
             for pos in range(r.randint(0, 2 * each)):
                 i += 1
-                rows.append("(%d, %d, %d, %s)" % (i, doc, pos, "NULL" if none or r.random() < missing else "'%s'" % json.dumps(vec(r, tops[doc % 12]))))
+                rows.append("(%d, %d, %d, %s, '%s')" % (i, doc, pos, "NULL" if none or r.random() < missing else "'%s'" % json.dumps(vec(r, tops[doc % 12])), r.choice("abcx")))
         s += ["INSERT INTO chunks VALUES " + ", ".join(rows[k:k + 500]) for k in range(0, len(rows), 500)]
         if r.random() < 0.7: s.append("CREATE INDEX cd ON chunks (doc, pos)")
         own = ["CREATE VECTOR INDEX cv ON chunks (v) METRIC cosine", "PRAGMA vector_recall = 1"] if r.random() < 0.6 else []

@@ -901,6 +901,7 @@ typedef struct JoinTopk {
     const Expr *score; /* what is made of it (NULL: nothing), ordered by `by` */
     OrderTerm by;
     size_t take, rows; /* rows: the table's */
+    size_t fit;        /* … in the first round, if the search tests the conditions on the other tables, too (0: not known) */
     size_t needed;     /* so many are likely to be enough (_first; 0: not known) */
     double join_ns;    /* what the join takes without them (_first; 0: not known) */
     double among;      /* so many rows the table's own conditions let through (known if join_ns is) */
@@ -1174,8 +1175,9 @@ void access_plan_outer(Scan *sc);
 Expr *key_filters(Scan *sc, int s, const Expr *own);
 Scan *access_alone(Scan *sc, int k);
 /* coldsets.c: own, the conditions on source k alone, whose table is still in
- * the file, with what those on its partners say of it: key IN (SELECT …). */
-const Expr *cold_partner_sets(Scan *sc, int k, const Expr *own);
+ * the file, with what those on its partners say of it: key IN (SELECT …);
+ * *all: that is all of them. */
+const Expr *cold_partner_sets(Scan *sc, int k, const Expr *own, bool *all);
 /* All conditions on source k alone, for a query of its table alone (NULL:
  * none, or with subqueries), and that query, whose results are to be set. */
 Expr *select_alone_terms(Scan *sc, int k);
@@ -1548,6 +1550,12 @@ size_t vindex_list(Db *db, const char *table, VecIndexInfo *out, size_t max);
 /* The vector index on t.col with this metric (the first one): its name
  * and method; false if there is none. */
 bool vindex_find(Db *db, const Table *t, int col, bool l2, const char **name, const char **method);
+/* One of the first searches in t since it was read into memory, whose index is
+ * still in the file: true a few times, if to take that and to make what goes
+ * with it takes longer than a scan; always of a stand-in (cold.c). */
+bool vindex_first_scan(Db *db, Table *t, int col, bool l2);
+/* … as it was told in this statement: no int8 copy either. */
+bool vindex_scan_now(const Table *t, int col);
 
 /* ---- schema.c ---- */
 /* minidb_schema: type, name, table_name, sql of every table and named

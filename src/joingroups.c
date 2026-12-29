@@ -74,7 +74,7 @@ static int one_read(const SourceList *sl, Expr *const *calls, const AggKind *kin
 
 static bool ordinary(const SourceList *sl, int k) {
     const Table *t = sl->src[k].t;
-    return !t->fts && !t->stream && !t->gen && !t->origin && !t->partial && !sl->src[k].lateral && !sl->src[k].flat && !sl->src[k].using_k;
+    return !t->fts && !t->stream && !t->gen && !(t->origin && t->rows.len < t->origin->root_rows) && !t->partial && !sl->src[k].lateral && !sl->src[k].flat && !sl->src[k].using_k;
 }
 
 /* Is column c of source k one of the GROUP BY terms, or equal to one? */

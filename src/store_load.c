@@ -9,6 +9,7 @@
 #include "exec_int.h"
 #include "rowmem.h"
 #include "rows.h"
+#include "threads.h"
 
 #include <string.h>
 
@@ -195,6 +196,65 @@ static bool in_base(void *ud, PageNo page, int64_t max) {
     return bt_holds(s->db->pager, s->base->root, page, false, max, false);
 }
 
+/* ---- a whole table, read on several threads ---- */
+
+enum { PART_ROWS = 16384 }; /* (fewer are not worth a thread) */
+
+typedef struct Part {
+    Loader l;
+    Pager *p;
+    uint64_t from, n, got;
+    Row **rows; /* the array for all of them */
+    bool ok;
+} Part;
+
+static bool part_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
+    Part *p = ud;
+    if (!decode_row(&p->l, data, len)) return false;
+    p->rows[p->from + p->got++] = row_new_bulk(&p->l.bulk, p->l.t, p->l.vals, rowid);
+    arena_reset(&p->l.a);
+    return true;
+}
+
+static void *read_part(void *job) {
+    Part *p = job;
+    arena_init(&p->l.a, 16 * 1024);
+    p->l.vals = xcalloc((size_t)p->l.t->ncols + 1, sizeof(Value));
+    p->ok = bt_slice(p->p, p->l.t->root, p->from, p->n, part_row, p);
+    row_bulk_end(&p->l.bulk);
+    free(p->l.vals);
+    arena_free(&p->l.a);
+    return NULL;
+}
+
+/* All rows into l->tail, whose array is there; false: damaged. */
+static bool read_parts(Pager *pager, Loader *l, int jobs) {
+    const uint64_t rows = l->t->root_rows;
+    Part *part = xcalloc((size_t)jobs, sizeof *part);
+    for (int k = 0; k < jobs; k++) {
+        const uint64_t from = rows * (uint64_t)k / (uint64_t)jobs;
+        part[k] = (Part){.l = {.t = l->t}, .p = pager, .from = from, .n = rows * (uint64_t)(k + 1) / (uint64_t)jobs - from, .rows = l->tail.items};
+    }
+    threads_run(part, sizeof *part, jobs, read_part);
+    bool ok = true;
+    for (int k = 0; k < jobs; k++) {
+        ok = ok && part[k].ok && (!k || l->tail.items[part[k].from - 1]->rowid < l->tail.items[part[k].from]->rowid);
+    }
+    for (int k = 0; k < jobs && !ok; k++) {
+        for (uint64_t i = 0; i < part[k].got; i++) row_unref(l->tail.items[part[k].from + i]);
+    }
+    l->tail.len = ok ? (size_t)rows : 0;
+    l->moved = true;
+    free(part);
+    return ok;
+}
+
+static int parts_of(const Table *t) {
+    const uint64_t most = t->root_rows / PART_ROWS;
+    const int n = threads_alone ? 1 : threads_max();
+    return most < (uint64_t)n ? (int)most : n;
+}
+
 bool store_read_rows(Db *db, Table *t) {
     Loader l = {.t = t};
     arena_init(&l.a, 16 * 1024);
@@ -212,7 +272,8 @@ bool store_read_rows(Db *db, Table *t) {
     } else if (!since) {
         big_vec_reserve(&l.tail, t->root_rows < (1u << 26) ? (size_t)t->root_rows : 0);
     }
-    bool ok = (base && base->root == t->root) || bt_delta(db->pager, &tree, since, &cb);
+    const int parts = !base && !since && l.tail.cap >= t->root_rows ? parts_of(t) : 1;
+    bool ok = (base && base->root == t->root) || (parts > 1 ? read_parts(db->pager, &l, parts) : bt_delta(db->pager, &tree, since, &cb));
     if (base && base->root == t->root) l.i = t->rows.len;
     row_bulk_end(&l.bulk);
     if (ok) {
