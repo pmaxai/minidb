@@ -251,6 +251,7 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
     sc.may_stop = limit >= 0 && !s->norder; /* (DISTINCT) */
     sc.can_cover = !keep;
     sc.can_stream = !keep && !r->embeds; /* (rows of embed() wait in batches) */
+    sc.any_order = !keep && sl->n == 1; /* (only large tables stream) */
     if (sl->n == 1 && any_desc(s) && ties_by_index(s, rcs, ref, sl->src[0].t)) sc.can_stream = false;
     sc.sorts = sl->n > 1 && !keep && !r->embeds && shown && limit < INT64_MAX - offset;
     sc.resorts = sc.sorts && s->distinct && !order_covers(s, rcs, ncols, ref);
@@ -580,10 +581,10 @@ static bool select_plain(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t 
     if (r->sl->n == 1 && !s->where) sc.skip_rows = offset;
     sc.can_cover = true;
     sc.can_stream = !r->embeds; /* (rows of embed() wait in batches) */
-    sc.any_order = s->any_order && limit < 0 && !offset;
+    sc.any_order = r->sl->n == 1 && limit < 0 && !offset; /* (only large tables stream) */
     sc.sorts = r->sl->n > 1 && !r->embeds && limit < INT64_MAX - offset;
     sc.sorts_most = sc.sorts && limit >= 0 ? limit + offset : 0;
-    sc.resorts = !sc.any_order;
+    sc.resorts = !s->any_order || limit >= 0 || offset;
     scan_narrow(&sc, s->where);
     scan_covering(&sc, s);
     s->outermost = (short)(1 + (sc.ord ? sc.ord[0] : 0));

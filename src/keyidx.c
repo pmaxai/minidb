@@ -264,16 +264,48 @@ void key_fetch(const Table *t, const TableKey *key, uint64_t h, bool row) {
     }
 }
 
-long rowid_position(const Table *t, int64_t rowid) {
-    size_t lo = 0, hi = t->rows.len;
-    const uint64_t dense = hi ? (uint64_t)rowid - (uint64_t)t->rows.items[0]->rowid : 0; /* (rowids without gaps) */
-    if (dense < hi && t->rows.items[dense]->rowid == rowid) return (long)dense;
-    while (lo < hi) {
-        size_t mid = lo + (hi - lo) / 2;
-        if (t->rows.items[mid]->rowid < rowid) lo = mid + 1;
+/* (Rows with gaps between them, a part of a table, say, as a rule lie about
+ * evenly: from the place where the row would be then, in steps that double. A
+ * search by halves reads a row far away at each of its steps.) */
+size_t rowids_below(const Table *t, int64_t rowid) {
+    Row *const *r = t->rows.items;
+    const size_t n = t->rows.len;
+    if (!n || rowid <= r[0]->rowid) return 0;
+    const uint64_t up = (uint64_t)rowid - (uint64_t)r[0]->rowid, all = (uint64_t)r[n - 1]->rowid - (uint64_t)r[0]->rowid;
+    if (up > all) return n;
+    if (up < n && r[up]->rowid == rowid) return (size_t)up; /* (rowids without gaps) */
+    size_t lo = 0, hi = n - 1; /* r[lo] is below, r[hi] is not */
+    const size_t at = (size_t)((double)up / (double)all * (double)(n - 1));
+    if (at < n && r[at]->rowid < rowid) {
+        lo = at;
+        for (size_t step = 1; step < hi - lo; step *= 2) {
+            if (r[lo + step]->rowid >= rowid) {
+                hi = lo + step;
+                break;
+            }
+            lo += step;
+        }
+    } else if (at < n) {
+        hi = at;
+        for (size_t step = 1; step < hi - lo; step *= 2) {
+            if (r[hi - step]->rowid < rowid) {
+                lo = hi - step;
+                break;
+            }
+            hi -= step;
+        }
+    }
+    while (hi - lo > 1) {
+        const size_t mid = lo + (hi - lo) / 2;
+        if (r[mid]->rowid < rowid) lo = mid;
         else hi = mid;
     }
-    return lo < t->rows.len && t->rows.items[lo]->rowid == rowid ? (long)lo : -1;
+    return hi;
+}
+
+long rowid_position(const Table *t, int64_t rowid) {
+    const size_t at = rowids_below(t, rowid);
+    return at < t->rows.len && t->rows.items[at]->rowid == rowid ? (long)at : -1;
 }
 
 long row_position(const Table *t, const Row *row) {

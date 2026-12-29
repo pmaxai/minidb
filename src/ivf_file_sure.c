@@ -29,6 +29,7 @@ typedef struct Sure {
     uint32_t cap, lists;  /* room for so many members; lists seen */
     double left;          /* the share of the last ones' members that the first codes did not exclude */
     VEC(Found) found;
+    size_t sorted;        /* the first ones of them that are in order */
 } Sure;
 
 static bool sure_begin(Sure *s, IvfFile *f, Pager *p, const float *q, uint32_t dims, Arena *a) {
@@ -105,6 +106,33 @@ static int by_est(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
+/* Puts more of s->found in order: at least the first n of them, those with the
+ * least estimates (seldom are more looked at, of the many that may be near). */
+static void sort_first(Sure *s, size_t n) {
+    Found *v = s->found.items;
+    size_t lo = s->sorted, hi = s->found.len;
+    if (n < 2 * lo + 1024) n = 2 * lo + 1024;
+    if (n > hi) n = hi;
+    while (n > lo && n < hi) { /* (those before v[lo] are among the first n, those from v[hi] on are not) */
+        const float mid = v[lo + (hi - lo) / 2].est;
+        size_t i = lo, j = hi - 1;
+        for (;;) {
+            while (v[i].est < mid) i++;
+            while (v[j].est > mid) j--;
+            if (i >= j) break;
+            const Found t = v[i];
+            v[i++] = v[j];
+            v[j--] = t;
+        }
+        /* (v[i] is mid if i == j) */
+        if (n <= i) hi = i;
+        else if (n > i + (i == j)) lo = i + (i == j);
+        else break;
+    }
+    qsort(v + s->sorted, n - s->sorted, sizeof *v, by_est);
+    s->sorted = n;
+}
+
 static int by_id(const void *a, const void *b) {
     const int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
     return (x > y) - (x < y);
@@ -144,7 +172,7 @@ static bool gather(Sure *s, size_t m, const double *kd, size_t nkd, float *lim, 
         n += s->found.items[i].low <= *lim;
     }
     s->found.len = n;
-    if (n) qsort(s->found.items, n, sizeof *s->found.items, by_est);
+    s->sorted = 0;
     return true;
 }
 
@@ -161,12 +189,14 @@ static bool nearest(Sure *s, size_t k, const int64_t *known, size_t nknown, cons
         /* (the k-th distance is about the k-th estimate: how many can be that near?) */
         const double need = test->all ? (double)k : 1.5 * (double)k * (double)(asked + 1) / (double)(kept + 1);
         if ((test->all || asked) && need < (double)s->found.len) {
+            sort_first(s, (size_t)need + 1);
             const float about = s->found.items[(size_t)need].est;
             size_t n = 0;
             for (size_t i = 0; i < s->found.len; i++) n += s->found.items[i].low <= about;
             if (n > max_rows) return false;
         }
         for (size_t i = 0; i < s->found.len; i++) {
+            if (i == s->sorted) sort_first(s, i + 1);
             const Found *x = &s->found.items[i];
             if (x->low > ivf_file_half(s->f, &top) || (nknown && ivf_in_sorted(known, nknown, x->id)) || (ntested && ivf_in_sorted(tested, ntested, x->id))) continue;
             if (++st->rows_tested > max_rows) return false;

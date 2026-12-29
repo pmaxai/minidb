@@ -14,7 +14,10 @@
  * A term `k.id = expression of one other source j` (ON or WHERE), once j
  * has few rows in memory, names the only rows of k that can join: the
  * expression's values. A LEFT JOIN's ON says nothing about the tables
- * before it, unless WHERE wants a row of the joined table. */
+ * before it, unless WHERE wants a row of the joined table. The search of an
+ * fts5 table tells its rows at once, but if they are many (a frequent word),
+ * the others go first where less than that many rows of theirs are read, and
+ * only the hits that join these get rows of their own. */
 
 /* The one source e reads, -1 for none (a constant), -2 for others or a
  * node that is not computed from its row alone. (A subquery, bound, tells
@@ -40,7 +43,7 @@ static int one_source(const SourceList *sl, const Expr *e) {
     return one;
 }
 
-enum { FEW_KEYS = 1000 };
+enum { FEW_KEYS = ROWS_FROM(1000) };
 
 typedef struct JoinFill {
     Scan *sc;
@@ -401,9 +404,16 @@ static bool by_index(const JoinFill *f, const Index *ix, const JoinKey *x, const
         if (!key_now(ctx, x, false, &v[0]) || (y && !key_now(ctx, y, false, &v[1]))) return false;
         if (v[0].type != VT_NULL && (!y || v[1].type != VT_NULL)) p[m++] = ix_pair(&v[0], y ? &v[1] : NULL);
     }
+    /* (a key's rows may lie close to each other) */
+    const uint64_t most = cold_index_most(ctx->db, f->t), wide = most < f->t->root_rows / 32 ? most * 8 : f->t->root_rows / 4;
     uint64_t total;
-    if (!cold_index_count(&c, ctx->arena, p, ix_pairs_sort(p, (int)m), cold_index_most(ctx->db, f->t), &total)) return false;
-    if (cold_from_entries(sc, f->k, f->t, &c, need) || cold_index_ids(&c, ctx->arena, need)) return true;
+    if (!cold_index_count(&c, ctx->arena, p, ix_pairs_sort(p, (int)m), wide > most ? wide : most, &total)) return false;
+    if (cold_from_entries(sc, f->k, f->t, &c, need)) return true;
+    if (cold_index_ids(&c, ctx->arena, need)) {
+        if ((uint64_t)(need->nids - need->near) <= most) return true;
+        *need = (Need){0};
+        return false;
+    }
     if (cold_index_old(&c)) f->make[f->k] = *ix;
     return false;
 }
@@ -569,6 +579,35 @@ static bool fill_narrow(Scan *sc, int k, Table *t, bool *ok) {
     return true;
 }
 
+/* The rows of f's table within the distance that its own terms allow, by the
+ * index in the file. */
+static bool fill_near(const JoinFill *f) {
+    const Table *to = f->sc->sl->src[f->k].t;
+    const Expr *own = f->open[f->k] && !f->sc->fills[f->k] && !to->matched && !to->origin->part ? own_expr(f) : NULL;
+    return own && cold_near(f->sc->ctx, &f->sc->sl->src[f->k], &f->sc->items[f->k], own, 0);
+}
+
+/* What the open sources' searches for words find, before their rows are read;
+ * returns how many of another table's rows are few besides (their keys: a
+ * frequent word's rows are then read for those alone). */
+static uint64_t find_hits(Scan *sc, const Expr *where, const bool *open, FtsFound *hits) {
+    uint64_t few = FEW_KEYS;
+    for (int k = 0; k < sc->sl->n; k++) {
+        Table *to = sc->sl->src[k].t;
+        if (!open[k] || !to->matched) continue;
+        if (!hits[k].m) fts_cold_find(sc, to->origin, to, where, &hits[k]);
+        if (hits[k].ix && hits[k].there && hits[k].n / 2 > few) few = hits[k].n / 2;
+    }
+    return few;
+}
+
+static bool fill_hits(const JoinFill *f, const FtsFound *h, bool *ok) {
+    Table *to = f->sc->sl->src[f->k].t;
+    Need keys = {0};
+    const bool some = h->ix && h->n > FEW_KEYS && join_need(f, f->where, &keys) && keys.ids && (size_t)keys.nids < h->n / 2;
+    return h->ix && fts_cold_rows(f->sc, f->k, to->origin, to, h, some ? &keys : NULL, ok);
+}
+
 /* Stand-ins are filled as soon as a term names their rows. When none can be,
  * a table's own terms may find few by a scan, the smallest table's first;
  * else the smallest one is read whole. */
@@ -611,14 +650,17 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
         if (open[k] && !cold_give_way(sc, k)) return false;
         if (open[k]) open[k] = false, left--;
     }
-    bool *tried = arena_alloc(sc->ctx->arena, sizeof *tried * (size_t)n);
+    bool *tried = arena_alloc(sc->ctx->arena, sizeof *tried * (size_t)n), *near = arena_alloc(sc->ctx->arena, sizeof *near * (size_t)n);
+    FtsFound *hits = arena_alloc(sc->ctx->arena, sizeof *hits * (size_t)n);
     while (left) {
         int got = -1;
+        const uint64_t few = find_hits(sc, where, open, hits);
         const bool none = no_result(&(JoinFill){sc, where, 0, NULL, open, rows, make, false});
-        /* (those with few rows first: the others may be looked up for theirs) */
-        for (int i = 0; i < 2 * n && got < 0; i++) {
-            const int k = i % n;
-            if (!open[k]) continue;
+        /* (those with few rows first: the others may be looked up for theirs; then a
+         * search with many hits) */
+        for (int i = 0; i < 3 * n && got < 0; i++) {
+            const int k = i % n, round = i / n;
+            if (!open[k] || (sc->sl->src[k].t->matched ? round == 0 && few > FEW_KEYS : round == 1)) continue;
             Table *to = sc->sl->src[k].t, *t = to->origin;
             if (none && !to->matched) {
                 const Need nothing = {.ids = arena_alloc(sc->ctx->arena, sizeof(int64_t))};
@@ -628,7 +670,7 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
             }
             if (to->matched) {
                 bool ok = true;
-                if (!fts_cold_fill(sc, k, t, to, where, &ok) && !(ok && cold_give_way(sc, k))) return ok ? false : cold_unreadable(sc);
+                if (!fill_hits(&(JoinFill){sc, where, k, t, open, rows, make, false}, &hits[k], &ok) && !(ok && cold_give_way(sc, k))) return ok ? false : cold_unreadable(sc);
                 got = k;
                 break;
             }
@@ -640,19 +682,37 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
             if ((!own || cold_cost(db, t, &need) > FEW_KEYS) && join_need(&f, where, &keys)) {
                 if (!own || cold_cost(db, t, &keys) < cold_cost(db, t, &need)) need = keys;
             } else if (!own || (!need.ids && need.n > t->root_rows / 4)) {
-                continue;
+                /* (a pass through a small table is less than a frequent word's rows) */
+                if (round || few == FEW_KEYS || t->root_rows > few || tried[k]) continue;
+                const Expr *terms = own_expr(&f);
+                tried[k] = true;
+                if (!terms || !(cold_share(sc->ctx, to, terms) < 0.125)) continue;
+                if (make[k].k || make[k].xp || !own_scanned(&f, &need)) {
+                    if (!cold_give_way(sc, k)) return false;
+                    got = k;
+                    break;
+                }
             }
-            if (i < n && cold_cost(db, t, &need) > FEW_KEYS) continue;
-            if (!cold_charge(t, cold_cost(db, t, &need))) continue;
-            need.want = columns_read(sc, k);
-            if (!cold_read(db, t, to, &need)) return cold_unreadable(sc);
+            const uint64_t cost = cold_cost(db, t, &need);
+            if (!round && cost > few) continue;
+            if (cost > t->root_rows / 32 && !near[k]) { /* (a search costs about as much) */
+                near[k] = true;
+                if (fill_near(&f)) {
+                    got = k;
+                    break;
+                }
+            }
+            if (!cold_charge(t, cost)) {
+                if (round || t->root_rows > few) continue;
+                if (!cold_give_way(sc, k)) return false; /* (small, and read often enough) */
+            } else {
+                need.want = columns_read(sc, k);
+                if (!cold_read(db, t, to, &need)) return cold_unreadable(sc);
+            }
             got = k;
         }
         for (int k = 0; k < n && got < 0; k++) {
-            const Table *to = sc->sl->src[k].t;
-            const JoinFill f = {sc, where, k, to->origin, open, rows, make, false};
-            const Expr *own = open[k] && !sc->fills[k] && !to->matched && !to->origin->part ? own_expr(&f) : NULL;
-            if (own && cold_near(sc->ctx, &sc->sl->src[k], &sc->items[k], own, 0)) got = k;
+            if (!near[k] && fill_near(&(JoinFill){sc, where, k, sc->sl->src[k].t->origin, open, rows, make, false})) got = k;
         }
         for (int k; got < 0 && (k = smallest(sc, open, tried)) >= 0;) {
             Table *to = sc->sl->src[k].t, *t = to->origin;

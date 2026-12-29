@@ -256,7 +256,7 @@ static ColToks *row_toks(EvalCtx *ctx, FtsMatchCache *fc, FqNode *q, const Value
 /* Does the row in slot r of ix match, if that is known without its tokens?
  * Once some rows were tested, all that match are marked. -1: not known. */
 static int marked(EvalCtx *ctx, FtsMatchCache *fc, const FtsIndex *ix, size_t r) {
-    enum { SOME = 64, SHARE = 256 };
+    enum { SOME = ROWS_FROM(64), SHARE = 256 };
     const size_t n = fts_index_nslots(ix);
     if (fc->bits_q != fc->q || fc->bits_ix != fts_index_serial(ix)) {
         fc->bits_q = fc->q;
@@ -274,10 +274,39 @@ static int marked(EvalCtx *ctx, FtsMatchCache *fc, const FtsIndex *ix, size_t r)
     return r < n && (fc->bits[r / 64] >> (r % 64) & 1);
 }
 
+/* The rank of the row in slot r of ix, a match, if it is known: once some were
+ * asked for, all are worked out at once from the postings (w NULL: no weights). */
+static bool ranked(EvalCtx *ctx, FtsMatchCache *fc, const FtsIndex *ix, size_t r, const double *w, double *x) {
+    enum { SOME = ROWS_FROM(64), SHARE = 32 };
+    const size_t n = fts_index_nslots(ix), nw = sizeof *w * (size_t)fts_match_table(fc)->fts->ncols;
+    if (fc->and_prev || !fc->qtext || (!fts_index_is_cold(ix) && n != fts_match_table(fc)->rows.len)) return false;
+    if (fc->rank_q != fc->q || fc->rank_ix != fts_index_serial(ix)) {
+        fc->rank_q = fc->q;
+        fc->rank_ix = fts_index_serial(ix);
+        fc->ranks = NULL;
+        fc->asked = 0;
+    }
+    if (!fc->ranks) {
+        if (++fc->asked != SOME + n / SHARE) return false;
+        const FtsCand c = fts_index_candidates(ix, fc->q, ctx->arena);
+        const uint32_t *at;
+        const double *score;
+        size_t m;
+        if (c.all || !fts_match_scores(ctx, fc, v_text(fc->qtext, fc->qlen), c.pos, c.n, w, &at, &score, &m)) return false;
+        fc->rank_w = w ? memcpy(arena_alloc_raw(ctx->arena, nw), w, nw) : NULL;
+        fc->ranks = arena_alloc_raw(ctx->arena, sizeof(double) * (n + 1));
+        for (size_t i = 0; i < n; i++) fc->ranks[i] = NAN;
+        for (size_t i = 0; i < m; i++) fc->ranks[at[i]] = score[i];
+    }
+    if (!w != !fc->rank_w || (w && memcmp(w, fc->rank_w, nw) != 0) || r >= n || isnan(fc->ranks[r])) return false;
+    *x = fc->ranks[r];
+    return true;
+}
+
 bool fts_match_row(EvalCtx *ctx, FtsMatchCache *fc, const Value *row, Value q, Value *out) {
     if (!fts_ensure_query(ctx, fc, q)) return false;
     const FtsIndex *ix = fts_index_get(fts_match_table(fc), ctx->arena);
-    const long r = ix && !fts_index_is_cold(ix) ? slot_of(ctx, fc, ix, row) : -1;
+    const long r = ix ? slot_of(ctx, fc, ix, row) : -1;
     const int known = r < 0 ? -1 : marked(ctx, fc, ix, (size_t)r);
     if (known >= 0) {
         *out = v_int(known);
@@ -740,13 +769,22 @@ static bool aux_eval(EvalCtx *ctx, const Expr *e, FtsMatchCache *fc, Value *out)
     const FtsTable *f = fts_match_table(fc)->fts;
     const double *w;
     if (!fts_weights(ctx, e, f, &w)) return false;
+    const Value *row = ctx->row + e->col;
+    const FtsIndex *ix = fts_index_get(fts_match_table(fc), ctx->arena);
+    const long r = ix ? slot_of(ctx, fc, ix, row) : -1;
+    double known;
+    if (r >= 0 && ranked(ctx, fc, ix, (size_t)r, w, &known)) {
+        *out = v_real(known);
+        return true;
+    }
     if (!w) {
         double *ones = arena_alloc(ctx->arena, sizeof(double) * ((size_t)f->ncols + 1));
         for (int c = 0; c < f->ncols; c++) ones[c] = 1.0;
         w = ones;
     }
     if (!fts_bm25_stats(ctx, fc)) return false;
-    ColToks *cols = row_toks(ctx, fc, fc->q, ctx->row + e->col);
+    if (r >= 0) fts_resolve_tree(fc->q, ix, ctx->arena);
+    ColToks *cols = r >= 0 ? fts_forward_row(ctx, fc, ix, (size_t)r) : fts_tokenize_row(ctx, fc, row);
     *out = v_real(fts_bm25_row(fc, cols, w, fts_node_match(fc->q, cols, f, fc->only_col)));
     return true;
 }

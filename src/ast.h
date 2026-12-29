@@ -206,6 +206,13 @@ struct Expr {
         const struct FqNode *bits_q;
         uint64_t *bits, bits_ix;
         size_t tested;
+        /* … and their ranks with the weights rank_w (NULL: all 1), a value per
+         * slot (NaN: none), after so many (asked) were worked out one by one */
+        const struct FqNode *rank_q;
+        uint64_t rank_ix;
+        size_t asked;
+        const double *rank_w;
+        double *ranks;
     } fts_store;
 };
 

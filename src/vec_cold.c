@@ -193,7 +193,7 @@ static bool cold_topk(Scan *sc, Table *t, Table *to, const Expr *where) {
     const DirEntry *e;
     const char *name, *method;
     if (sc->topk_k <= 0 || !vindex_for_topk(sc, t, &col, &l2, &qe, &seq, &e, &name, &method) || !e) return false;
-    if ((uint64_t)sc->topk_k > t->root_rows / (sc->topk_within ? 32 : 64)) return false;
+    if ((uint64_t)sc->topk_k > t->root_rows / 32) return false;
     Value q;
     DbError *saved = ctx->err, scratch = {0};
     ctx->err = &scratch;

@@ -9,7 +9,7 @@
 #ifndef MINIDB_COLD_COVER_H
 #define MINIDB_COLD_COVER_H
 
-#include "exec_int.h"
+#include "cold_int.h"
 
 typedef struct ColdCover ColdCover;
 
@@ -20,6 +20,10 @@ int cold_cover_sorted(const ColdCover *c, int *col);
 /* The rowid of row i (< t->root_rows), and its values into vals (of the
  * columns the index has); a text of up to 7 bytes in text[0], text[1]. */
 int64_t cold_cover_row(const ColdCover *c, size_t i, Value *vals, char (*text)[8]);
+/* The columns want (and the rowid's) of the rows need->ids, where an index has
+ * them all: *need gets them as entries (Need.in), without the ids that no row
+ * has. False: that is not so. In a. */
+bool cold_cover_ids(Db *db, const Table *t, Need *need, Arena *a);
 const char *cold_cover_name(const ColdCover *c);
 void cold_cover_free(ColdCover *c);
 /* An index in the file begins with col, and no row changed since. */

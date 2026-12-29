@@ -149,9 +149,11 @@ the stage 8 hybrid search reads 60 rows of its table. Phrases are found
 with the places of their words in the stored index, pair by pair, as the
 pair index in memory does. A query that needs all rows once gets them in blocks that
 are not kept, texts read in place in the mapping; if it reads nothing but
-the first two columns of an index and does not show the order of the rows
-(groups, counts, sets of `EXISTS` and `IN`), they are made from the index's
-data (`cold_cover.c`). A subquery that runs for each
+the first two columns of an index and has no `LIMIT`, they are made from the
+index's data (`cold_cover.c`; what subqueries read of the row counts, too),
+and so are many rows that a join looks up by their rowids. The hits of a
+frequent word get rows of their own only where they join those of the other
+tables, if the conditions on these leave fewer. A subquery that runs for each
 row of the query around it fills its stand-in anew each time and lets the
 rows go after the run (`cold_release`; its results are copied first). When this has cost about
 as much as reading the table (`cold_charge`), or the query needs more

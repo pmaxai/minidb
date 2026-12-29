@@ -170,13 +170,6 @@ static Expr *equal(Arena *a, const Expr *key, Value v) {
     return e;
 }
 
-static bool leads_index(const Table *t, int col) {
-    for (size_t i = 0; i < t->indexes.len; i++) {
-        if (t->indexes.items[i].cols[0] == col) return true;
-    }
-    return false;
-}
-
 /* score, no farther than that */
 static Expr *cap_at(Arena *a, const FewGroups *g, double far) {
     Expr *num = arena_alloc(a, sizeof *num), *cap = arena_alloc(a, sizeof *cap);
@@ -193,6 +186,15 @@ static Expr *one_group_cap(Select *s, const SourceList *sl, EvalCtx *ctx, const 
     Expr *cap = last && last[1].type == VT_REAL && h.rows.items[0][1].type == VT_REAL ? cap_at(ctx->arena, g, last[1].u.r) : NULL;
     row_hold_free(&h);
     return cap;
+}
+
+static bool of_rowid(const Expr *e, const SourceList *sl) {
+    if (!e) return false;
+    const int c = access_level_col(sl, 0, e);
+    if (c >= 0 && (c == sl->src[0].t->ncols || c == sl->src[0].t->ipk)) return true;
+    bool there = of_rowid(e->a, sl) || of_rowid(e->b, sl) || of_rowid(e->c, sl);
+    for (int i = 0; i < e->nargs && !there; i++) there = of_rowid(e->args[i], sl);
+    return there;
 }
 
 Expr *few_groups_cap(Select *s, const SourceList *sl, EvalCtx *ctx, FewGroups *g) {
@@ -225,18 +227,22 @@ Expr *few_groups_cap(Select *s, const SourceList *sl, EvalCtx *ctx, FewGroups *g
         g->few = g->most > 0;
         return g->few && pays ? one_group_cap(s, sl, ctx, g) : NULL;
     }
-    /* (in the file the values of a large table's column take a pass over it, or over an index that begins with it) */
-    if (((t->origin || table_cold(t)) && rows_of(t) > most_rows / 4 && !(sl->n == 1 && !s->where && leads_index(t, c))) || !few_groups_there(s, sl, ctx, key, g->most)) return NULL;
+    if (!few_groups_there(s, sl, ctx, key, g->most)) return NULL;
+    if (s->where && expr_has_subquery(s->where) && !check_unrun(ctx, s->where)) return NULL; /* (bound: which of the terms are of one table?) */
     Scan sc;
     scan_init(&sc, sl, s->from, ctx);
     access_terms(&sc, s->where);
     /* (in the file each search would read again the rows that other conditions find, or all of a table) */
-    if (cold && s->where && expr_has_subquery(s->where)) return NULL;
     RowHold keys, h;
+    double kept = 1;
     for (int i = 0; cold && i < sl->n; i++) {
         const Expr *own = sl->n == 1 ? s->where : access_own_plain(&sc, i);
-        if (rows_of(sl->src[i].t) == most_rows && own && !(share_kept(ctx, &sl->src[i], own) > 0.3)) return NULL;
+        const double share = own ? share_kept(ctx, &sl->src[i], own) : 1;
+        if (rows_of(sl->src[i].t) == most_rows && !(share > 0.08)) return NULL;
+        kept *= share;
     }
+    /* (the values of a large table's column take a pass over it: rows of a range, or few of a join, are read as soon as counted) */
+    if (cold && s->where && rows_of(t) > most_rows / 4 && !(kept > 0.6) && (sl->n > 1 || of_rowid(s->where, sl))) return NULL;
     double total = 0, least = INFINITY;
     bool ok = values_of(ctx, it, t, c, sl->n == 1 ? s->where : access_own_terms(&sc, k), &keys);
     ok = g->few = ok && (int64_t)keys.rows.len <= g->most;
@@ -248,7 +254,7 @@ Expr *few_groups_cap(Select *s, const SourceList *sl, EvalCtx *ctx, FewGroups *g
     /* (so many rows have, as a rule, some of each) */
     const double some = !ok ? INFINITY : ((double)each + log((double)keys.rows.len) + 2) * 2 * total / least + 16;
     ok = ok && pays && (sl->n == 1 || total * 8 >= (double)rows_of(t)); /* (else the join finds few rows by the group's table) */
-    const uint64_t limit = most_rows / (uint64_t)(cold ? ROWS_FROM(512) : 64); /* (a search in the file finds no more: jointopk.c takes four times as many) */
+    const uint64_t limit = most_rows / (uint64_t)(cold ? ROWS_FROM(256) : 64); /* (a search in the file finds no more: jointopk.c takes four times as many) */
     Expr *cap = NULL;
     if (ok && some <= (double)limit) {
         Reach to;

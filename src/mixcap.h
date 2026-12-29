@@ -8,7 +8,11 @@
  * row. The nearest rows alone, which a search finds, have some good scores;
  * for a row that is to be among the first ones a + b * distance is no more
  * than the last of those: that is a bound on its distance, which goes to
- * WHERE, where a search finds the few rows within it. */
+ * WHERE, where a search finds the few rows within it.
+ *
+ * Rows whose score is NULL come first where ORDER BY does not say otherwise:
+ * then there must be none, no value that is NULL and, with a LEFT JOIN, no row
+ * without a partner. */
 #ifndef MINIDB_MIXCAP_H
 #define MINIDB_MIXCAP_H
 

@@ -1,3 +1,4 @@
+#include "cold_cover.h"
 #include "cold_int.h"
 
 #include "aggregate.h"
@@ -134,8 +135,9 @@ bool cold_read(Db *db, const Table *t, Table *to, const Need *need) {
     cold_fill_begin(&f, to);
     f.want = need->want;
     bool ok = true;
-    if (need->in) {
-        ok = rows_of_entries(&f, need);
+    Need whole = *need;
+    if (need->in || (need->ids && cold_ids_cost(db, t, (uint64_t)need->nids) > t->root_rows / 6 && cold_cover_ids(db, t, &whole, &f.a))) {
+        ok = rows_of_entries(&f, &whole);
     } else if (need->ids) {
         ok = bt_get_each(db->pager, t->root, need->ids, (size_t)need->nids, cold_fill_row, &f);
     } else if (need->ends) {
@@ -241,7 +243,7 @@ bool cold_fill(Scan *sc, const Expr *where) {
     Need need;
     bool ok = true;
     if (to->matched) { /* (bm25 needs the whole table's statistics) */
-        if (fts_cold_fill(sc, 0, t, to, where, &ok)) return true;
+        if (fts_cold_fill(sc, t, to, where, &ok)) return true;
         return ok ? cold_give_way(sc, 0) : cold_unreadable(sc);
     }
     if (t->part) { /* (what the transaction changed is not in the file, nor what comes first in an index) */

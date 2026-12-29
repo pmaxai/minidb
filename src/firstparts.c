@@ -1,6 +1,7 @@
 #include "firstparts.h"
 #include "cold.h"
 #include "groupbest.h"
+#include "groupcap.h"
 #include "rowhold.h"
 
 enum { LARGE = ROWS_FROM(4096), MOST = 1000 };
@@ -82,7 +83,8 @@ const Expr *first_partitions(Select *s, const SourceList *sl, const ResultCol *r
         large = large || (t->origin ? t->origin->root_rows : table_rows(t)) >= LARGE;
     }
     Value end[2];
-    if (!large || !nth_value(s, sl, ctx, &o, most, end, &ok)) return s->where; /* (an error comes again) */
+    if (!large || few_groups_there(s, sl, ctx, o.e, most - 1)) return s->where; /* (all of them are among the first) */
+    if (!nth_value(s, sl, ctx, &o, most, end, &ok)) return s->where; /* (an error comes again) */
     const Value last = end[1];
     const bool nulls = end[0].type == VT_NULL; /* (they come first) */
     if (last.type == VT_NULL && !nulls) return s->where;

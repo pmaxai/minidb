@@ -57,16 +57,16 @@ static bool returns_new(const char *name) {
 
 /* How e uses the columns of the one source (keep: its value may be
  * kept). */
-static void mark_use(const Expr *e, uint8_t *use, int ncols, bool keep) {
+static void mark_use(EvalCtx *ctx, const Expr *e, uint8_t *use, int ncols, bool keep) {
     if (!e || e->konst) return;
     if (e->kind == EX_COLUMN) {
         uint8_t u = keep ? COL_KEPT : COL_READ;
         if (e->depth == 0 && e->col >= 0 && e->col < ncols && use[e->col] < u) use[e->col] = u;
         return;
     }
-    if (e->sub || e->win || e->kind == EX_STAR || e->kind == EX_MATCH || e->kind == EX_FTS_AUX) {
-        memset(use, COL_KEPT, (size_t)ncols); /* (a subquery's columns are not looked at) */
-    }
+    const bool listed = e->sub && (e->sub->ran || check_unrun(ctx, (Expr *)e)) && e->sub->ran && !e->sub->no_memo;
+    if ((e->sub && !listed) || e->win || e->kind == EX_STAR || e->kind == EX_MATCH || e->kind == EX_FTS_AUX) memset(use, COL_KEPT, (size_t)ncols);
+    for (int i = 0; listed && i < e->sub->nouter; i++) mark_use(ctx, e->sub->outer[i], use, ncols, true);
     switch (e->kind) {
     case EX_BINARY: keep = keep && (e->op == OP_PTR || e->op == OP_PTR2); break;
     case EX_IN:
@@ -81,21 +81,22 @@ static void mark_use(const Expr *e, uint8_t *use, int ncols, bool keep) {
         break;
     default: break;
     }
-    mark_use(e->a, use, ncols, keep);
-    mark_use(e->b, use, ncols, keep);
-    mark_use(e->c, use, ncols, keep);
-    for (int i = 0; i < e->nargs; i++) mark_use(e->args[i], use, ncols, keep);
-    for (int i = 0; i < e->nagg_order; i++) mark_use(e->agg_order[i].e, use, ncols, true);
+    mark_use(ctx, e->a, use, ncols, keep);
+    mark_use(ctx, e->b, use, ncols, keep);
+    mark_use(ctx, e->c, use, ncols, keep);
+    for (int i = 0; i < e->nargs; i++) mark_use(ctx, e->args[i], use, ncols, keep);
+    for (int i = 0; i < e->nagg_order; i++) mark_use(ctx, e->agg_order[i].e, use, ncols, true);
 }
 
 void cold_columns_used(const Scan *sc, uint8_t *use, int ncols) {
-    const Select *s = sc->ctx->sel;
-    for (int i = 0; i < s->ncols; i++) mark_use(s->cols[i].e, use, ncols, true);
-    for (int i = 0; i < s->norder; i++) mark_use(s->order[i].e, use, ncols, true);
-    for (int i = 0; i < s->ngroup; i++) mark_use(s->group[i], use, ncols, true);
-    mark_use(s->having, use, ncols, true);
-    mark_use(s->where, use, ncols, false);
-    for (int i = 1; i < sc->sl->n; i++) mark_use(sc->items[i].on, use, ncols, false);
+    EvalCtx *ctx = sc->ctx;
+    const Select *s = ctx->sel;
+    for (int i = 0; i < s->ncols; i++) mark_use(ctx, s->cols[i].e, use, ncols, true);
+    for (int i = 0; i < s->norder; i++) mark_use(ctx, s->order[i].e, use, ncols, true);
+    for (int i = 0; i < s->ngroup; i++) mark_use(ctx, s->group[i], use, ncols, true);
+    mark_use(ctx, s->having, use, ncols, true);
+    mark_use(ctx, s->where, use, ncols, false);
+    for (int i = 1; i < sc->sl->n; i++) mark_use(ctx, sc->items[i].on, use, ncols, false);
 }
 
 static void *pay_alloc(struct ColdStream *st, size_t n) {

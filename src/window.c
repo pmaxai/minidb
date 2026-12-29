@@ -603,8 +603,8 @@ bool select_windowed(Select *s, const SourceList *sl, ResultCol *rcs, int ncols,
                      ExprList *wins, int64_t limit, int64_t offset, RowSink *sink) {
     Expr *const where = s->where;
     WinNeed need;
-    s->where = (Expr *)first_partitions(s, sl, rcs, ref, ctx, wins, limit, offset);
-    if (s->where == where && window_need(s, sl, rcs, ref, wins, limit, offset, ctx->arena, &need) && need.first <= 0) s->where = (Expr *)few_partitions(s, sl, ctx, &need);
+    if (window_need(s, sl, rcs, ref, wins, limit, offset, ctx->arena, &need) && need.first <= 0) s->where = (Expr *)few_partitions(s, sl, ctx, &need);
+    if (s->where == where) s->where = (Expr *)first_partitions(s, sl, rcs, ref, ctx, wins, limit, offset);
     const bool ok = windowed(s, sl, rcs, ncols, ref, ctx, wins, limit, offset, sink);
     s->where = where;
     return ok;

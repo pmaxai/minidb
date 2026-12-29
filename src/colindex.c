@@ -1,4 +1,5 @@
 #include "colindex.h"
+#include "keyidx.h"
 
 #include "bigmem.h"
 #include "colindex_int.h"
@@ -459,25 +460,12 @@ bool colidx_rowid_ordered(Table *t) {
 }
 
 /* First position whose rowid compares > key (after) or >= key. Integer
- * keys compare as integers, and rowids that are dense (rowid = position
- * + first rowid, the usual INTEGER PRIMARY KEY table) are found by one
- * probe: a join's rowid lookup per outer row was ~10 binary-search steps,
- * each a row block miss and a value_compare. */
+ * keys compare as integers, and are found by a probe or two (keyidx.c). */
 static size_t rowid_bound(const Table *t, Value key, bool after) {
     size_t lo = 0, hi = t->rows.len;
-    if (key.type == VT_INT && hi) {
-        int64_t k = key.u.i, r0 = t->rows.items[0]->rowid;
-        if (k >= r0 && (uint64_t)k - (uint64_t)r0 < hi) {
-            size_t g = (size_t)((uint64_t)k - (uint64_t)r0);
-            if (t->rows.items[g]->rowid == k) return after ? g + 1 : g; /* rowids are unique and ascending */
-        }
-        while (lo < hi) {
-            size_t mid = lo + (hi - lo) / 2;
-            int64_t r = t->rows.items[mid]->rowid;
-            if (r < k || (after && r == k)) lo = mid + 1;
-            else hi = mid;
-        }
-        return lo;
+    if (key.type == VT_INT) {
+        lo = rowids_below(t, key.u.i);
+        return lo + (after && lo < hi && t->rows.items[lo]->rowid == key.u.i);
     }
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2;

@@ -39,6 +39,8 @@ bool key_found(Table *t, int col);
 /* The position of the row with this rowid, -1 = none: for tables in rowid
  * order (not Table.unsorted). */
 long rowid_position(const Table *t, int64_t rowid);
+/* How many of the rows t (by ascending rowids) have smaller ones. */
+size_t rowids_below(const Table *t, int64_t rowid);
 /* The position of row in t, -1 = not there. */
 long row_position(const Table *t, const Row *row);
 

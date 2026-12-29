@@ -18,7 +18,7 @@
 #ifndef MINIDB_FTS_COLD_H
 #define MINIDB_FTS_COLD_H
 
-#include "exec_int.h"
+#include "cold_int.h"
 #include "fts_index.h"
 
 struct FtsWord;
@@ -36,11 +36,23 @@ int64_t fts_cold_nrows(const FtsIndex *ix);
 /* What fts_index_free does for it. */
 void fts_cold_free(FtsIndex *ix);
 
-/* Source k of sc is the stand-in `to` of t, with a MATCH somewhere: if its
+/* The one source of sc is the stand-in `to` of t, with a MATCH somewhere: if its
  * rows can be found with the stored index, they are put into it. False:
  * they cannot (no index, a term this cannot do, too many rows). *ok =
  * false: the file is damaged. */
-bool fts_cold_fill(Scan *sc, int k, Table *t, Table *to, const Expr *where, bool *ok);
+bool fts_cold_fill(Scan *sc, Table *t, Table *to, const Expr *where, bool *ok);
+
+/* The same for source k of several in two steps: which slots (there: false, not
+ * to be told), and their rows (of: only the rowids it names). */
+typedef struct FtsFound {
+    FtsIndex *ix;
+    const Expr *m, *rank;
+    const uint32_t *slots;
+    size_t n;
+    bool there, exact;
+} FtsFound;
+bool fts_cold_find(Scan *sc, Table *t, Table *to, const Expr *where, FtsFound *f);
+bool fts_cold_rows(Scan *sc, int k, Table *t, Table *to, const FtsFound *f, const Need *of, bool *ok);
 void fts_cold_end(Table *to);
 /* A table read into memory whose keyword index is stored in the file, and
  * unchanged since: its index in memory is made from that (a pass over the

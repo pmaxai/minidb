@@ -103,7 +103,9 @@ for rnd in range(args.rounds):
 
     setup = [f"CREATE TABLE t(id INTEGER PRIMARY KEY, a {types[0]}, b {types[1]}, c {types[2]}, d TEXT)",
              "CREATE TABLE u(id INTEGER PRIMARY KEY, k INT)",
-             "INSERT INTO u WITH RECURSIVE g(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM g WHERE v < 400) SELECT v, v % 70 FROM g"]
+             "INSERT INTO u WITH RECURSIVE g(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM g WHERE v < 400) SELECT v, v % 70 FROM g",
+             "CREATE TABLE w(ref INT, part INT)",
+             f"INSERT INTO w WITH RECURSIVE g(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM g WHERE v < {n}) SELECT v * {r.choice([1, 2, 3])}, v % 5 FROM g"]
     ix = r.sample(["CREATE INDEX i1 ON t(a)", "CREATE INDEX i2 ON t(a, b)", "CREATE INDEX i3 ON t(b, a, c)", "CREATE INDEX i4 ON t(c)",
                    "CREATE INDEX i5 ON t(c, b)", "CREATE INDEX i6 ON t(b)", "CREATE INDEX i7 ON t(b, id)"], r.randint(1, 4))
     for lo in range(1, n, 1000):
@@ -133,6 +135,15 @@ for rnd in range(args.rounds):
                 both(db, f"SELECT {sel} FROM t WHERE {find}{'' if '(' in sel and 'typeof' not in sel else r.choice(['', ' ORDER BY id DESC', ' ORDER BY id LIMIT 3'])}", "ORDER" in sel)
             if r.random() < 0.5:
                 both(db, f"SELECT u.id, {r.choice(['count(*)', 'count(t.id)', f'max(t.{x})', f'min(t.{y})'])} FROM u {r.choice(['', 'LEFT '])}JOIN t ON t.{x} = u.k WHERE u.id {r.choice([f'= {r.randint(1, 400)}', '< 9', f'IN ({r.randint(1, 400)}, {r.randint(1, 400)})'])} GROUP BY u.id ORDER BY u.id")
+            if r.random() < 0.4:  # (passes that need no order, and what a subquery reads of the row)
+                test = r.choice([f"EXISTS (SELECT 1 FROM u WHERE u.id = t.{x})", f"NOT EXISTS (SELECT 1 FROM u WHERE u.k = t.{x} AND u.id < 200)", f"(SELECT k FROM u WHERE u.id = t.{x}) > {r.randint(0, 60)}",
+                                 f"{x} IN (SELECT id FROM u WHERE k < 40)", f"{x} NOT IN (SELECT id FROM u WHERE k < 40)", f"EXISTS (SELECT 1 FROM u WHERE u.id = t.{x} AND u.k > t.{y})", f"{x} > 5"])
+                both(db, f"SELECT {r.choice(['id', 'count(*)', y, f'DISTINCT {y}', f'id, {x}', f'(SELECT max(k) FROM u WHERE u.id = t.{y}), id'])} FROM t WHERE {test}", False)
+                both(db, f"SELECT DISTINCT {g} FROM t{w}", False)
+            if r.random() < 0.3:  # (many rows looked up by their ids)
+                both(db, f"SELECT {r.choice([f'count(t.{x})', f'sum(t.{x}), count(*)', f'w.part, max(t.{x}), min(t.{y})', f't.{x}, w.ref'])} FROM w {r.choice(['', '', 'LEFT '])}JOIN t ON t.id = w.ref "
+                         f"WHERE w.part {r.choice(['< 3', '<> 1', '= 2', '>= 0'])}{r.choice([' GROUP BY w.part', ''])}".replace("w.part, max", "min(w.part), max"), False)
+                both(db, f"SELECT count(*) FROM t LEFT JOIN u ON u.id = t.{x} WHERE u.id IS NULL")
             k = r.random()
             if k < 0.4:
                 both(db, f"SELECT {g}, {', '.join(aggs)} FROM t{w} GROUP BY {g} ORDER BY {g}{r.choice(['', ' LIMIT 4', ' LIMIT 2 OFFSET 3'])}")

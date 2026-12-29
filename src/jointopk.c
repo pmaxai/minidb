@@ -103,6 +103,7 @@ void join_topk_told(Select *s, bool help) {
     s->near_skip = s->near_skips;
 }
 
+enum { SURE = 16 }; /* rows that tell which share of the nearest is joined */
 enum { MORE = 2 }; /* so many times more of the nearest rows than would do on average */
 
 enum { SOME = 1000, SOME_NS = 600, ROW_NS = 4000, FOUND_NS = 200 }; /* one of the nearest that is joined (up to SOME are cheap to find); a row that the join finds, and its distance */
@@ -117,7 +118,8 @@ bool join_topk_next(JoinTopk *j, Select *s, int64_t most, size_t got) {
     const bool rank = j->e->kind == EX_FTS_AUX;
     const double seen = rank ? 0 : (double)most * MORE * (double)j->take / (double)(got + 1); /* (as the last round had them) */
     if (seen > (double)j->rows / 8) return false;
-    j->take *= s->nfrom == 1 && !got ? 64 : 8; /* (one table: 1 row to begin with) */
+    /* (one table: 1 row to begin with; if a good part is there, seen tells how many it takes) */
+    j->take *= s->nfrom == 1 && !got ? 64 : got >= SURE && (int64_t)got >= most / 8 ? 2 : 8;
     if (j->take < j->needed / MORE) j->take = j->needed;
     if ((double)j->take < seen) j->take = (size_t)seen;
     const double looked_at = (double)j->take < j->among ? (double)j->take : j->among;

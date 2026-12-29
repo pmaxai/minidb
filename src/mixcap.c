@@ -14,10 +14,14 @@
 
 enum { LARGE = ROWS_FROM(4096), MOST_ROWS = 1000, DEEP = 24, LOOKS = 256 };
 
+/* Where an expression may be NULL: */
+enum { FOR_NULLS = 1, /* a value that it reads is */
+       FOR_GAPS = 2 }; /* a row of a LEFT JOIN has no partner */
+
 /* All values of an expression lie from lo to hi; nulls: but for some NULLs. */
 typedef struct Range {
     double lo, hi;
-    bool nulls;
+    int nulls;
 } Range;
 
 /* … of at + by * distance. */
@@ -32,17 +36,18 @@ typedef struct Mix {
     const Expr *d, *was; /* the distance, and as the query has it */
     int k;         /* the source of the vectors */
     bool nulls;    /* a row without a score comes first */
+    uint32_t fills; /* the sources of which a row may be missing */
 } Mix;
 
-static Range one(double x) { return (Range){x, x, false}; }
+static Range one(double x) { return (Range){x, x, 0}; }
 
-static Range sum(Range a, Range b) { return (Range){a.lo + b.lo, a.hi + b.hi, a.nulls || b.nulls}; }
+static Range sum(Range a, Range b) { return (Range){a.lo + b.lo, a.hi + b.hi, a.nulls | b.nulls}; }
 
 static Range negated(Range a) { return (Range){-a.hi, -a.lo, a.nulls}; }
 
 static Range product(Range a, Range b) {
     const double x[4] = {a.lo * b.lo, a.lo * b.hi, a.hi * b.lo, a.hi * b.hi};
-    Range p = {x[0], x[0], a.nulls || b.nulls};
+    Range p = {x[0], x[0], a.nulls | b.nulls};
     for (int i = 1; i < 4; i++) {
         p.lo = x[i] < p.lo ? x[i] : p.lo;
         p.hi = x[i] > p.hi ? x[i] : p.hi;
@@ -50,7 +55,7 @@ static Range product(Range a, Range b) {
     return p;
 }
 
-static Range either(Range a, Range b) { return (Range){a.lo < b.lo ? a.lo : b.lo, a.hi > b.hi ? a.hi : b.hi, a.nulls || b.nulls}; }
+static Range either(Range a, Range b) { return (Range){a.lo < b.lo ? a.lo : b.lo, a.hi > b.hi ? a.hi : b.hi, a.nulls | b.nulls}; }
 
 static bool is_distance(const Expr *e) { return e->kind == EX_FUNC && !e->win && e->fdef && e->nargs == 2 && strncmp(e->fdef->name, "vec_distance_", 13) == 0; }
 
@@ -147,15 +152,17 @@ static bool rank_range(Mix *m, const Expr *e, Range *x) {
     scan_init(&sc, m->sl, m->s->from, m->ctx);
     bool ok = first_rows(m, e, e, m->k, 1, &h, &scratch) && h.rows.len == 1 && number_of(h.rows.items[0][0], &x->lo) && x->lo <= 0;
     x->hi = 0;
-    x->nulls = false;
+    x->nulls = m->fills ? FOR_GAPS : 0;
     row_hold_free(&h);
     cold_unfill(&sc);
     return ok;
 }
 
-/* SELECT min(e), max(e), count(e), count(*) FROM the table of source k. */
+/* SELECT count(e), count(*), min(e), max(e) FROM the table of source k; x NULL:
+ * the first two alone, are there NULLs? */
 static bool ask_range(const Mix *m, const Expr *e, int k, Range *x) {
-    static const char *const name[4] = {"min", "max", "count", "count"};
+    static const char *const name[4] = {"count", "count", "min", "max"};
+    const int n = x ? 4 : 2;
     Arena *a = m->ctx->arena;
     Db *db = m->ctx->db;
     const Source *src = &m->sl->src[k];
@@ -164,9 +171,9 @@ static bool ask_range(const Mix *m, const Expr *e, int k, Range *x) {
     if (src->lateral || t->stream || t->gen || t->auto_index || t->fts || !it->name || it->sub || it->is_func || it->names) return false;
     Select *q = select_alone(a, it, NULL);
     q->cols = arena_alloc(a, sizeof *q->cols * 4);
-    for (q->ncols = 0; q->ncols < 4; q->ncols++) {
+    for (q->ncols = 0; q->ncols < n; q->ncols++) {
         Expr *f = arena_alloc(a, sizeof *f);
-        *f = (Expr){.kind = EX_FUNC, .name = name[q->ncols], .star_arg = q->ncols == 3, .nargs = q->ncols < 3};
+        *f = (Expr){.kind = EX_FUNC, .name = name[q->ncols], .star_arg = q->ncols == 1, .nargs = q->ncols != 1};
         if (f->nargs) {
             f->args = arena_alloc(a, sizeof *f->args);
             f->args[0] = access_rebased(a, e, src);
@@ -177,18 +184,36 @@ static bool ask_range(const Mix *m, const Expr *e, int k, Range *x) {
     RowHold h;
     DbError scratch = {0};
     RowSink none = {.err = &scratch};
-    row_hold(&h, &none, a, 4);
+    row_hold(&h, &none, a, n);
     h.sink.begin = nothing;
     const uint64_t colds = db->cold_uses;
     bool ok = run_select(db, q, &h.sink, &scratch, NULL) && !scratch.set && h.rows.len == 1;
     cold_release(db, colds);
-    if (ok) {
-        const Value *v = h.rows.items[0];
-        x->nulls = v[2].u.i < v[3].u.i;
-        ok = number_of(v[0], &x->lo) && number_of(v[1], &x->hi); /* (a text comes after all numbers) */
+    const Value *v = ok ? h.rows.items[0] : NULL;
+    const bool nulls = !ok || v[0].u.i < v[1].u.i;
+    if (ok && x) {
+        x->nulls = nulls ? FOR_NULLS : 0;
+        ok = number_of(v[2], &x->lo) && number_of(v[3], &x->hi); /* (a text comes after all numbers) */
     }
     row_hold_free(&h);
-    return ok;
+    return x ? ok : nulls;
+}
+
+/* … and where the join has no row of the only source that e reads? */
+static bool with_gap(const Mix *m, const Expr *e, int k, Range *x) {
+    if (!(m->fills >> k & 1)) return true;
+    EvalCtx ctx = *m->ctx;
+    ctx.row = arena_alloc(ctx.arena, sizeof(Value) * ((size_t)m->sl->width + 1)); /* (NULLs) */
+    Value v;
+    double r;
+    if (!eval_quiet(&ctx, e, &v)) return false;
+    if (v.type == VT_NULL) {
+        x->nulls |= FOR_GAPS;
+        return true;
+    }
+    if (!number_of(v, &r)) return false;
+    *x = either(*x, one(r));
+    return true;
 }
 
 /* A column's range. */
@@ -199,7 +224,7 @@ static bool column_range(const Mix *m, const Expr *e, int k, Range *x) {
     if (c < 0 || c >= t->ncols || t->origin || t->gen || t->stream || !colcache_view(t, c, &v) || !v.n) return ask_range(m, e, k, x);
     size_t count[5];
     colcache_kinds(&v, NULL, 0, v.n, count);
-    x->nulls = count[0] > 0;
+    x->nulls = count[0] ? FOR_NULLS : 0;
     if (count[3] || count[4] || !(count[1] || count[2])) return false;
     x->lo = INFINITY, x->hi = -INFINITY;
     if (count[1] == v.n) {
@@ -219,27 +244,27 @@ static bool column_range(const Mix *m, const Expr *e, int k, Range *x) {
     return isfinite(x->lo) && isfinite(x->hi);
 }
 
-/* May a column in e be NULL? */
-static bool any_null(const Mix *m, const Expr *e) {
-    if (!e) return false;
-    if (e->kind == EX_LITERAL) return e->lit.type == VT_NULL;
+/* May a column in e be NULL, and why? */
+static int any_null(const Mix *m, const Expr *e) {
+    if (!e) return 0;
+    if (e->kind == EX_LITERAL) return e->lit.type == VT_NULL ? FOR_NULLS : 0;
     if (e->kind == EX_COLUMN) {
         const int k = access_src_of_col(m->sl, e->col), c = k < 0 ? -1 : access_level_col(m->sl, k, e);
         Table *t = k < 0 ? NULL : m->sl->src[k].t;
         ColView v;
         size_t count[5];
-        if (!t || c < 0) return true;
-        if (c == t->ncols || c == t->ipk || t->cols[c].not_null) return false;
-        if (t->origin || t->gen || t->stream || !colcache_view(t, c, &v)) return true;
+        if (!t || c < 0) return FOR_NULLS;
+        const int gaps = m->fills >> k & 1 ? FOR_GAPS : 0;
+        if (c == t->ncols || c == t->ipk || t->cols[c].not_null) return gaps;
+        if (t->origin || t->gen || t->stream || !colcache_view(t, c, &v)) return gaps | (ask_range(m, e, k, NULL) ? FOR_NULLS : 0);
         colcache_kinds(&v, NULL, 0, v.n, count);
-        return count[0] > 0;
+        return gaps | (count[0] ? FOR_NULLS : 0);
     }
-    if (is_distance(e)) return false; /* (looked at apart) */
-    if (e->kind != EX_UNARY && e->kind != EX_BINARY && e->kind != EX_IN && e->kind != EX_BETWEEN && e->kind != EX_LIKE) return true;
-    for (int i = 0; i < e->nargs; i++) {
-        if (any_null(m, e->args[i])) return true;
-    }
-    return any_null(m, e->a) || any_null(m, e->b) || any_null(m, e->c);
+    if (is_distance(e)) return 0; /* (looked at apart) */
+    if (e->kind != EX_UNARY && e->kind != EX_BINARY && e->kind != EX_IN && e->kind != EX_BETWEEN && e->kind != EX_LIKE) return FOR_NULLS;
+    int nulls = any_null(m, e->a) | any_null(m, e->b) | any_null(m, e->c);
+    for (int i = 0; i < e->nargs; i++) nulls |= any_null(m, e->args[i]);
+    return nulls;
 }
 
 static bool is_test(const Expr *e) {
@@ -275,14 +300,21 @@ static bool call_of(Mix *m, const Expr *e, int depth, bool any, Line *x) {
     }
     const bool iif = (strcmp(f, "iif") == 0 || strcmp(f, "if") == 0) && e->nargs == 3;
     if (iif || strcmp(f, "coalesce") == 0 || strcmp(f, "ifnull") == 0 || ((strcmp(f, "min") == 0 || strcmp(f, "max") == 0) && e->nargs > 1)) {
+        const bool first = !iif && *f != 'm'; /* (coalesce, ifnull: the first that is not NULL) */
+        bool some = false;
         for (int i = iif; i < e->nargs; i++) {
-            if (!arm_of(m, e->args[i], depth, i == iif, x)) return false;
+            Line l;
+            if (!line_of(m, e->args[i], depth + 1, &l)) return false;
+            some = some || !(l.at.nulls | l.by.nulls);
+            *x = i == iif ? l : (Line){either(x->at, l.at), either(x->by, l.by)};
         }
+        if (first && some) x->at.nulls = x->by.nulls = 0;
         return true;
     }
     const uint32_t reads = access_reads(m->sl, e);
     x->by = one(0);
-    return !any && !(reads & (reads - 1)) && ask_range(m, e, __builtin_ctz(reads), &x->at);
+    const int k = __builtin_ctz(reads);
+    return !any && !(reads & (reads - 1)) && ask_range(m, e, k, &x->at) && with_gap(m, e, k, &x->at);
 }
 
 static bool line_of(Mix *m, const Expr *e, int depth, Line *x) {
@@ -302,9 +334,9 @@ static bool line_of(Mix *m, const Expr *e, int depth, Line *x) {
         x->at = one(x->at.lo);
         return true;
     }
-    if (e->kind == EX_COLUMN) return column_range(m, e, __builtin_ctz(reads), &x->at);
+    if (e->kind == EX_COLUMN) return column_range(m, e, __builtin_ctz(reads), &x->at) && with_gap(m, e, __builtin_ctz(reads), &x->at);
     if (is_test(e)) {
-        x->at = (Range){0, 1, m->nulls && any_null(m, e)};
+        x->at = (Range){0, 1, m->nulls ? any_null(m, e) : 0};
         return true;
     }
     if (e->kind == EX_UNARY && e->op == OP_NEG) {
@@ -487,6 +519,41 @@ static double rows_found(const Mix *m, Scan *sc) {
     return least;
 }
 
+/* Has every row of the first table of `a LEFT JOIN b ON x = y` its partner? */
+static bool all_partners(const Mix *m) {
+    Arena *a = m->ctx->arena;
+    const Expr *on = m->sl->n == 2 ? m->s->from[1].on : NULL;
+    const Source *src = &m->sl->src[1];
+    if (!on || on->kind != EX_BINARY || on->op != OP_EQ || src->t->norowid || src->t->fts) return false;
+    Expr *gap = arena_alloc(a, sizeof *gap), *null = arena_alloc(a, sizeof *null), *all = arena_alloc(a, sizeof *all);
+    *null = (Expr){.kind = EX_LITERAL, .lit = v_null(), .konst = true, .bound = true, .off = on->off, .end = on->end};
+    *gap = (Expr){.kind = EX_BINARY, .op = OP_IS, .a = rowid_of(m, 1), .b = null, .bound = true, .off = on->off, .end = on->end};
+    *all = (Expr){.kind = EX_FUNC, .name = "count", .star_arg = true, .off = on->off, .end = on->end};
+    ResultCol *rc = arena_alloc(a, sizeof *rc);
+    *rc = (ResultCol){all, NULL, "n"};
+    Select *q = best_copy(a, m->s, best_also(a, m->s->where, gap));
+    q->cols = rc;
+    q->ncols = 1;
+    q->norder = 0;
+    q->limit = q->offset = NULL;
+    ReadySelect r = {.of = q, .sl = m->sl, .rcs = rc, .ncols = 1, .ref = arena_alloc(a, sizeof(int)), .grouped = true};
+    EvalCtx ctx = *m->ctx;
+    DbError scratch = {0};
+    ctx.sel = q;
+    ctx.err = &scratch;
+    RowSink none = {.err = &scratch};
+    RowHold h;
+    row_hold(&h, &none, a, 1);
+    h.sink.begin = nothing;
+    AntiJoin *x = arena_alloc(a, sizeof *x);
+    const bool ok = anti_join(q, &r, &ctx, x) && ready_rows(x->s, &x->r, &x->ctx, -1, 0, &h.sink) && !scratch.set && h.rows.len == 1 && h.rows.items[0][0].u.i == 0;
+    row_hold_free(&h);
+    Scan sc;
+    scan_init(&sc, m->sl, m->s->from, m->ctx);
+    cold_unfill(&sc);
+    return ok;
+}
+
 /* Is the first search worth it? */
 static bool worth(const Mix *m, Scan *sc, int k, const Expr *e) {
     enum { NUMBERS = ROWS_FROM(3000000), RANKED = ROWS_FROM(12000000) };
@@ -522,10 +589,11 @@ bool mixed_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t 
     scan_init(&sc, sl, s->from, ctx);
     if (k < 0 || sc.rj || (sl->n > 1 && k && sc.fills[k])) return true;
     if (sl->n > 1) access_terms(&sc, s->where);
+    for (int i = 1; i < sl->n; i++) m.fills |= sc.fills[i] ? 1u << i : 0;
     Line l;
     if (!worth(&m, &sc, k, e) || !line_of(&m, e, 0, &l)) return true;
-    for (int i = 1; i < sl->n; i++) l.at.nulls |= sc.fills[i] && (access_reads(sl, e) >> i & 1);
-    if (m.nulls && (l.at.nulls || l.by.nulls)) return true;
+    const int nulls = m.nulls ? l.at.nulls | l.by.nulls : 0;
+    if (nulls & FOR_NULLS || (nulls && !all_partners(&m))) return true;
     if (o->desc) l = (Line){negated(l.at), negated(l.by)};
     if (!(l.by.lo > 0) || !isfinite(l.at.lo) || !isfinite(l.by.hi)) return true;
     Expr *in = in_common(&m, &l, e, o->desc, (size_t)(limit + offset), k, &sc), *where = s->where;

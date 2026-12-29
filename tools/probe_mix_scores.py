@@ -34,7 +34,8 @@ def small(r, joined):
            "min(c.nw, 0.3)", "CASE WHEN c.pos = 1 THEN 0.1 WHEN c.pos = 2 THEN 0.05 ELSE 0 END", "CASE WHEN c.pos = 1 THEN 0.1 END", "round(c.nw, 1)", "-c.nw", "c.id * 1e-6"]
     if not joined: return r.choice(own)
     return r.choice(own[:6] + ["d.created * 1e-10", "d.boost", "(d.lang = 'en') * 0.05", "d.created / 86400 * 1e-6", "length(d.lang) * 0.01", "c.pos * d.nb * 0.01", "(d.nb - c.nw) * 0.1", "iif(d.lang = 'de', 0, 0.1)",
-                               "(d.lang <> 'fr') * 0.02", "ifnull(d.boost, 0)", "(d.created - 1700000000) / 1e8"])
+                               "(d.lang <> 'fr') * 0.02", "ifnull(d.boost, 0)", "(d.created - 1700000000) / 1e8",
+                               "coalesce(d.boost, c.w, 0.1)", "(d.id IS NULL) * 0.2", "length(coalesce(d.lang, '')) * 0.04", "CASE WHEN d.id IS NULL THEN 0.3 ELSE 0 END", "coalesce(d.nb, -0.2)"])
 
 
 def factor(r, joined):
@@ -79,7 +80,7 @@ def statement(r, dims, centers, rows):
     joined = r.choice([True, True, True, "hits", "hits", False, False, False])
     d = distance(r, dims, centers, rows)
     s = score(r, d, joined)
-    frm = r.choice(["c JOIN d ON d.id = c.doc", "d JOIN c ON c.doc = d.id", "c, d", "c LEFT JOIN d ON d.id = c.doc"]) if joined else "c"
+    frm = r.choice(["c JOIN d ON d.id = c.doc", "d JOIN c ON c.doc = d.id", "c, d", "c LEFT JOIN d ON d.id = c.doc", "c LEFT JOIN d ON d.id = c.doc", "c LEFT JOIN d ON d.id = c.doc AND d.nb < 0.7"]) if joined else "c"
     w = ["c.doc = d.id"] if frm == "c, d" else []
     if joined == "hits":  # (the rows that a keyword search finds, most of them or few)
         frm = r.choice(["f JOIN c ON c.id = f.rowid JOIN d ON d.id = c.doc", "c JOIN f ON f.rowid = c.id JOIN d ON d.id = c.doc", "d JOIN c ON c.doc = d.id JOIN f ON f.rowid = c.id"])
@@ -120,6 +121,7 @@ def main():
         centers = [[r.gauss(0, 1) for _ in range(dims)] for _ in range(r.choice([3, 20, 60]))]
         docs = max(5, rows // 5)
         none = r.choice([0, 0, 0.01])
+        lost = r.choice([0, 0, 2])  # (documents that are not there)
         num = lambda p: "NULL" if r.random() < p else "%.3f" % r.random()
         nulls = r.choice([0, 0.1])
         setup = ["CREATE TABLE d(id INTEGER PRIMARY KEY, created INT NOT NULL, lang TEXT, boost REAL, nb REAL NOT NULL)",
@@ -127,7 +129,7 @@ def main():
                  f"CREATE TABLE c(id INTEGER PRIMARY KEY, doc INT, pos INT, w REAL, nw REAL NOT NULL, v VECTOR({dims}))", "CREATE TABLE t(doc INT, tag TEXT)",
                  "INSERT INTO t VALUES " + ", ".join(f"({r.randint(1, docs)}, '{r.choice('abc')}')" for _ in range(docs))]
         for at in range(1, rows + 1, 1000):
-            setup.append("INSERT INTO c VALUES " + ", ".join(f"({x}, {r.randint(1, docs + 2)}, {r.randint(0, 9)}, {num(nulls)}, {num(0)}, {'NULL' if r.random() < none else vec(r, dims, centers)})" for x in range(at, min(at + 1000, rows + 1))))
+            setup.append("INSERT INTO c VALUES " + ", ".join(f"({x}, {r.randint(1, docs + lost)}, {r.randint(0, 9)}, {num(nulls)}, {num(0)}, {'NULL' if r.random() < none else vec(r, dims, centers)})" for x in range(at, min(at + 1000, rows + 1))))
         if r.random() < 0.7: setup.append("CREATE INDEX c_doc ON c(doc)")
         setup += ["CREATE VIRTUAL TABLE f USING fts5(body)"]
         words = lambda: " ".join(w for w, p in (("often", 0.95), ("often", 0.2), ("half", 0.5), ("seldom", 0.05), ("rare", 0.004), ("rest", 0.7)) if r.random() < p)

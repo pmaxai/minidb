@@ -516,9 +516,19 @@ static bool select_reads_values(const Select *s, const Source *src) {
     return r;
 }
 
-/* The rows of the slots into the stand-in; values: with their values, else
- * all NULL. */
-static bool read_rows(Db *db, FtsIndex *ix, const Table *t, Table *to, const uint32_t *slots, size_t n, bool values, Arena *a) {
+/* Those of the n rows that are among ids, too (both ascending). */
+static size_t in_both(FoundRow *f, size_t n, const Need *of) {
+    size_t m = 0;
+    for (size_t i = 0, j = 0; i < n && j < (size_t)of->nids; i++) {
+        while (j < (size_t)of->nids && of->ids[j] < f[i].rowid) j++;
+        if (j < (size_t)of->nids && of->ids[j] == f[i].rowid) f[m++] = f[i];
+    }
+    return m;
+}
+
+/* The rows of the slots (of: only its ids) into the stand-in; values: with
+ * their values, else all NULL. */
+static bool read_rows(Db *db, FtsIndex *ix, const Table *t, Table *to, const uint32_t *slots, size_t n, const Need *of, bool values, Arena *a) {
     const FtsCold *c = ix->cold;
     const uint32_t base = c->f->nrows;
     FoundRow *f = arena_alloc_raw(a, sizeof *f * (n + 1));
@@ -536,6 +546,7 @@ static bool read_rows(Db *db, FtsIndex *ix, const Table *t, Table *to, const uin
         sorted = sorted && (i == 0 || f[i - 1].rowid < f[i].rowid);
     }
     if (!sorted) qsort(f, n, sizeof *f, by_id);
+    if (of) n = in_both(f, n, of);
     for (size_t i = 0; i < n; i++) ids[i] = f[i].rowid;
     if (values) {
         const Need need = {.n = n, .ids = ids, .nids = (int)n};
@@ -563,25 +574,32 @@ static bool read_rows(Db *db, FtsIndex *ix, const Table *t, Table *to, const uin
     return true;
 }
 
-bool fts_cold_fill(Scan *sc, int k, Table *t, Table *to, const Expr *where, bool *ok) {
-    Db *db = sc->ctx->db;
-    Arena *a = sc->ctx->arena;
-    const Expr *m = fts_match_term(where, to, false);
+bool fts_cold_find(Scan *sc, Table *t, Table *to, const Expr *where, FtsFound *f) {
+    const Expr *m = f->m = fts_match_term(where, to, false);
     CacheSet *cs = m && cold_charge(t, 0) ? cache_use(to) : NULL;
+    f->ix = NULL;
     if (!cs) return false;
     fts_cold_end(to);
-    FtsIndex *ix = open_index(db, a, t, to, cs);
-    if (!ix) return false;
-    cs->fts = ix;
+    f->ix = open_index(sc->ctx->db, sc->ctx->arena, t, to, cs);
+    if (!f->ix) return false;
+    cs->fts = f->ix;
     /* `WHERE t MATCH q ORDER BY rank LIMIT k` and nothing else */
     const Expr *e = sc->topk_e;
-    const Expr *rank = sc->sl->n == 1 && m == where && fts_by_rank(e, m->fts, false) ? e : NULL;
+    f->rank = sc->sl->n == 1 && m == where && fts_by_rank(e, m->fts, false) ? e : NULL;
     DbError *saved = sc->ctx->err, scratch = {0};
     sc->ctx->err = &scratch;
-    const uint32_t *slots;
-    size_t n = 0;
-    bool exact = false, found = find_slots(sc, ix, m, rank, &slots, &n, &exact);
+    f->n = 0;
+    f->there = find_slots(sc, f->ix, m, f->rank, &f->slots, &f->n, &f->exact);
     sc->ctx->err = saved;
+    return true;
+}
+
+bool fts_cold_rows(Scan *sc, int k, Table *t, Table *to, const FtsFound *f, const Need *of, bool *ok) {
+    Db *db = sc->ctx->db;
+    FtsIndex *ix = f->ix;
+    const Expr *rank = f->rank, *e = sc->topk_e;
+    const size_t n = of && (size_t)of->nids < f->n ? (size_t)of->nids : f->n; /* (at the most) */
+    bool found = f->there;
     const Source *src = &sc->sl->src[k];
     const Select *s = sc->ctx->sel;
     const bool values = !s || (sc->sl->n > 1 && src->used ? bound_reads_values(s, src) : select_reads_values(s, src));
@@ -589,17 +607,24 @@ bool fts_cold_fill(Scan *sc, int k, Table *t, Table *to, const Expr *where, bool
     for (size_t i = 0; i < ix->byid.len; i++) work += ix->byid.items[i]->n / 32;
     work += !values ? n / 4 : cold_ids_cost(db, t, n);
     found = found && cold_charge(t, work < t->root_rows ? work : t->root_rows); /* (reading all takes no less) */
-    if (found && !ix->cold->failed) *ok = read_rows(db, ix, t, to, slots, n, values, a);
+    if (found && !ix->cold->failed) *ok = read_rows(db, ix, t, to, f->slots, f->n, of, values, sc->ctx->arena);
     if (!found || !*ok || ix->cold->failed) {
         fts_cold_end(to);
         return false;
     }
-    if (sc->sl->n == 1 && m == where && exact) sc->exact = true;
-    if (rank) sc->rows_read = n, to->cold_work = COLD_BEST;
+    if (rank) sc->rows_read = n;
+    if (rank || of) to->cold_work = COLD_BEST;
     plan_note(db, "SEARCH %s USING FTS5 POSTINGS (MATCH)", sc->sl->src[k].name);
     if (rank) {
         plan_note(db, "TOP %lld BY %s FROM THE POSTINGS", (long long)sc->topk_k, e->fts_fn == FTS_FN_RANK ? "rank" : "bm25()");
     }
     if (db->hub) cache_searched(t);
+    return true;
+}
+
+bool fts_cold_fill(Scan *sc, Table *t, Table *to, const Expr *where, bool *ok) {
+    FtsFound f;
+    if (!fts_cold_find(sc, t, to, where, &f) || !fts_cold_rows(sc, 0, t, to, &f, NULL, ok)) return false;
+    if (f.m == where && f.exact) sc->exact = true;
     return true;
 }

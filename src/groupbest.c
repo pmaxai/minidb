@@ -267,7 +267,7 @@ bool best_groups(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t
         const int64_t most = sorted && limit >= 0 && limit < INT64_MAX - offset ? limit + offset : INT64_MAX;
         FewGroups few = {.key = s->group[0], .score = best->args[0], .down = aggregate_kind(best) == AGG_MAX, .each = 1, .most = most};
         Expr *near = s->ngroup == 1 && !s->distinct && !r->wins.len ? few_groups_cap(s, r->sl, ctx, &few) : NULL;
-        if (few.few && !offset && most != INT64_MAX) limit = -1; /* (all of them: no rounds to find the first ones) */
+        if (few.few && most != INT64_MAX) limit = offset ? INT64_MAX - offset : -1; /* (all of them: no rounds to find the first ones) */
         else if (!near) return true;
         Select *q = best_copy(ctx->arena, s, best_also(ctx->arena, s->where, near));
         ReadySelect rq = *r;

@@ -226,4 +226,44 @@ int64_t cold_cover_row(const ColdCover *c, size_t i, Value *vals, char (*text)[8
     return c->e.id[i];
 }
 
+bool cold_cover_ids(Db *db, const Table *t, Need *need, Arena *a) {
+    if (!need->want || !need->ids || need->nids < 1 || need->in || t->part) return false;
+    uint8_t *use = arena_alloc(a, (size_t)t->ncols + 1);
+    int n = 0;
+    for (int c = 0; c < t->ncols; c++) {
+        use[c] = need->want[c];
+        n += use[c] && c != t->ipk;
+    }
+    const int64_t first = need->ids[0], last = need->ids[need->nids - 1];
+    if (!n || n > 2 || (uint64_t)last - (uint64_t)first > 4 * t->root_rows) return false;
+    ColdCover *c = cold_cover_open(db, t, use);
+    if (!c) return false;
+    const size_t span = (size_t)(last - first) + 1;
+    uint32_t *at = arena_alloc(a, sizeof *at * span); /* (1 + its entry) */
+    for (size_t i = 0; i < c->e.n; i++) {
+        if (c->e.id[i] >= first && c->e.id[i] <= last) at[c->e.id[i] - first] = (uint32_t)i + 1;
+    }
+    EntryCols *in = arena_alloc(a, sizeof *in);
+    int64_t *ids = arena_alloc_raw(a, sizeof *ids * (size_t)need->nids);
+    int got = 0;
+    for (int k = 0; k < 2; k++) {
+        in->col[k] = c->col[k];
+        in->aff[k] = c->aff[k];
+        if (c->col[k] >= 0) in->p[k] = arena_alloc_raw(a, sizeof *in->p[k] * (size_t)need->nids);
+    }
+    for (int i = 0; i < need->nids; i++) {
+        const uint32_t e = at[need->ids[i] - first];
+        if (!e) continue;
+        for (int k = 0; k < 2; k++) {
+            if (in->p[k]) in->p[k][got] = c->e.p[k][e - 1];
+        }
+        ids[got++] = need->ids[i];
+    }
+    cold_cover_free(c);
+    need->ids = ids;
+    need->nids = got;
+    need->in = in;
+    return true;
+}
+
 const char *cold_cover_name(const ColdCover *c) { return c->name; }
