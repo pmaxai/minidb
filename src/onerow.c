@@ -13,14 +13,16 @@
  *
  * On the syntax tree, before the query's FROM is folded (fold.c). */
 #include "aggregate.h"
+#include "ast_copy.h"
 #include "astwalk.h"
+#include "cold.h"
 #include "fold_int.h"
 #include "itemcols.h"
 
 #include <stdio.h>
 #include <string.h>
 
-enum { DEEP = 8, COLS = 64 };
+enum { DEEP = 8, COLS = 64 }; /* (ITEMS: fold_int.h) */
 
 /* A query below the one at hand, for the names that end there. */
 typedef struct Below {
@@ -38,6 +40,8 @@ typedef struct One {
     int coll[COLS];
     bool change;       /* false: only looks whether all is well */
     int found;
+    bool keyed;        /* it stands for a table whose row s asks for by the key, which says that there is one */
+    bool sure;         /* it has a row for certain, not one or none */
     bool total;        /* s gives one row for all: aggregates without GROUP BY, … */
     bool in_agg, in_where; /* … and what is looked at stands in one, or before them */
     const Below *in;
@@ -54,18 +58,116 @@ static bool has_agg(const Select *q) {
     return false;
 }
 
-/* q gives one row, never none. */
-static bool gives_one(Fold *f, const Select *q, size_t scope, int level) {
-    if (q->compound || q->limit || q->offset || q->having || q->ngroup || q->nested || q->nwin || level > DEEP) return false;
-    if (q->values) return q->nvalues == 1;
-    for (int i = 0; i < q->ncols; i++) {
-        if (has_window(q->cols[i].e)) return false;
+/* What q reads: which of its tables have one row at most, found by the key? */
+typedef struct Keyed {
+    Fold *f;
+    const Select *q;
+    size_t scope;
+    const Table *t[ITEMS];
+    unsigned known;
+} Keyed;
+
+static bool keyed_init(Keyed *x, Fold *f, const Select *q, size_t scope) {
+    *x = (Keyed){.f = f, .q = q, .scope = scope};
+    if (!q->nfrom || q->nfrom > ITEMS) return false;
+    for (int k = 0; k < q->nfrom; k++) {
+        const FromItem *it = &q->from[k];
+        Named n;
+        if (it->is_func || it->natural || it->nusing || it->flat || it->part || it->join == JOIN_RIGHT || it->join == JOIN_FULL) return false;
+        if (fold_named(f, it, scope, &n)) x->t[k] = n.t;
     }
-    if (has_agg(q)) return true;
-    if (q->where) return false;
-    if (!q->nfrom) return true;
-    Named n;
-    return q->nfrom == 1 && !q->nctes && fold_named(f, &q->from[0], scope, &n) && n.q && gives_one(f, n.q, n.scope, level + 1);
+    return true;
+}
+
+/* The item of q whose column e names, or -1. */
+static int item_of(const Keyed *x, const Expr *e) {
+    int hit = -1;
+    for (int k = 0; k < x->q->nfrom; k++) {
+        const FromItem *it = &x->q->from[k];
+        if (e->table) {
+            if (!same(item_called(it), e->table)) continue;
+        } else if (x->q->nfrom > 1) {
+            ItemCols c;
+            bool has = false;
+            if (!item_cols(x->f->db, x->f->a, x->q, it, x->scope, &c)) return -1;
+            for (int i = 0; i < c.n && !has; i++) has = same(c.names[i], e->name);
+            if (!has) continue;
+        }
+        if (hit >= 0) return -1;
+        hit = k;
+    }
+    return hit;
+}
+
+/* e is a constant, or reads what is known already. */
+static bool is_known(const Keyed *x, const Expr *e) {
+    if (e->kind == EX_LITERAL) return true;
+    if (e->kind == EX_UNARY) return is_known(x, e->a);
+    const int k = e->kind == EX_COLUMN && !e->star ? item_of(x, e) : -1;
+    return k >= 0 && (x->known >> k & 1);
+}
+
+/* A term of w that names item k's rowid and what it equals, or NULL. */
+static const Expr *key_term(const Keyed *x, const Expr *w, int k) {
+    if (!w || w->kind != EX_BINARY) return NULL;
+    if (w->op == OP_AND) {
+        const Expr *e = key_term(x, w->a, k);
+        return e ? e : key_term(x, w->b, k);
+    }
+    const Table *t = x->t[k];
+    for (int side = 0; side < 2 && w->op == OP_EQ && !w->rown; side++) {
+        const Expr *c = side ? w->b : w->a, *v = side ? w->a : w->b;
+        if (c->kind != EX_COLUMN || c->star) continue;
+        const int at = table_find_column(t, c->name);
+        if ((at >= 0 ? at == t->ipk : names_rowid(t, c->name)) && item_of(x, c) == k && is_known(x, v)) return w;
+    }
+    return NULL;
+}
+
+/* … for an item of an inner join, in all that every row has to pass. */
+static const Expr *key_of(const Keyed *x, int k) {
+    if (!x->t[k]) return NULL;
+    if (x->q->from[k].join == JOIN_LEFT) return key_term(x, x->q->from[k].on, k);
+    const Expr *e = key_term(x, x->q->where, k);
+    for (int j = 0; j < x->q->nfrom && !e; j++) {
+        if (x->q->from[j].join != JOIN_LEFT) e = key_term(x, x->q->from[j].on, k);
+    }
+    return e;
+}
+
+/* q reads one row of each of its tables at most: WHERE c.id = 7 AND d.id = c.doc. */
+static bool one_each(Fold *f, const Select *q, size_t scope) {
+    Keyed x;
+    if (!keyed_init(&x, f, q, scope)) return false;
+    for (bool more = true; more;) {
+        more = false;
+        for (int k = 0; k < q->nfrom; k++) {
+            if ((x.known >> k & 1) || !key_of(&x, k)) continue;
+            x.known |= 1u << k;
+            more = true;
+        }
+    }
+    return x.known == (1u << q->nfrom) - 1;
+}
+
+enum { MANY, ONE_OR_NONE, ONE };
+
+/* How many rows q gives, whatever is stored. */
+static int gives(Fold *f, const Select *q, size_t scope, int level) {
+    if (q->compound || q->nested || level > DEEP) return MANY;
+    if (q->values) return q->nvalues == 1 && !q->limit && !q->offset ? ONE : MANY;
+    const Expr *n = q->limit;
+    const bool top = n && n->kind == EX_LITERAL && n->lit.type == VT_INT && n->lit.u.i >= 0 && n->lit.u.i <= 1;
+    if (!q->ngroup && has_agg(q)) return !n && !q->offset && !q->having ? ONE : ONE_OR_NONE;
+    if (!q->nfrom && !q->where && !n && !q->offset) return ONE;
+    if (top || (!q->ngroup && !q->nfrom)) return ONE_OR_NONE;
+    if (q->ngroup || q->having || q->nctes) return MANY;
+    Named in;
+    if (q->nfrom == 1 && fold_named(f, &q->from[0], scope, &in) && in.q) {
+        const int below = gives(f, in.q, in.scope, level + 1);
+        return below == ONE && (q->where || n || q->offset) ? ONE_OR_NONE : below;
+    }
+    return one_each(f, q, scope) ? ONE_OR_NONE : MANY;
 }
 
 /* ---- the names ---- */
@@ -121,10 +223,32 @@ static bool each_select(One *o, Select *q) {
     return (!q->limit || visit(o, &q->limit)) && (!q->offset || visit(o, &q->offset));
 }
 
+/* The fts5 table that `it` names, or NULL. */
+static const Table *words_of(const One *o, const FromItem *it) {
+    Db *db = o->f->db;
+    if (it->sub || it->schema || it->flat || it->part) return NULL;
+    for (size_t i = 0; i < db->ctes.len && !it->real; i++) {
+        if (same(((const Cte *)db->ctes.items[i])->name, it->name)) return NULL;
+    }
+    const Table *t = catalog_find(&db->catalog, it->name);
+    return t && t->fts ? t : NULL;
+}
+
+/* Has item `it` of q a column of that name? 1, 0, or -1: not known. */
+static int has(const One *o, const Select *q, const FromItem *it, const char *name) {
+    const Table *t = words_of(o, it);
+    if (t) return table_find_column(t, name) >= 0 || same(name, t->name) || same(name, "rank");
+    ItemCols c;
+    if (!item_cols(o->f->db, o->f->a, q, it, o->f->db->ctes.len, &c)) return -1;
+    for (int i = 0; i < c.n; i++) {
+        if (same(c.names[i], name)) return 1;
+    }
+    return 0;
+}
+
 /* Is e, not one of the item's by its qualifier alone, a column of something
  * nearer? 1, 0, or -1: not known. */
 static int elsewhere(const One *o, const Expr *e) {
-    ItemCols c;
     for (const Below *b = o->in; b; b = b->out) {
         for (int k = 0; k < b->q->nfrom; k++) {
             const FromItem *it = &b->q->from[k];
@@ -132,18 +256,12 @@ static int elsewhere(const One *o, const Expr *e) {
                 if (same(item_called(it), e->table)) return 1;
                 continue;
             }
-            if (!item_cols(o->f->db, o->f->a, b->q, it, o->f->db->ctes.len, &c)) return -1;
-            for (int i = 0; i < c.n; i++) {
-                if (same(c.names[i], e->name)) return 1;
-            }
+            const int is = has(o, b->q, it, e->name);
+            if (is) return is;
         }
     }
     for (int k = 0; k < o->s->nfrom && !e->table; k++) { /* (two of the name: not for here to say) */
-        if (k == o->k) continue;
-        if (!item_cols(o->f->db, o->f->a, o->s, &o->s->from[k], o->f->db->ctes.len, &c)) return -1;
-        for (int i = 0; i < c.n; i++) {
-            if (same(c.names[i], e->name)) return -1;
-        }
+        if (k != o->k && has(o, o->s, &o->s->from[k], e->name)) return -1;
     }
     return 0;
 }
@@ -320,6 +438,19 @@ static void drop_values(Select *s, const One *o) {
     (void)o;
 }
 
+/* EXISTS (SELECT 1 FROM p) */
+static Expr *there_is(const One *o, const FromItem *it) {
+    Arena *a = o->f->a;
+    const Expr at = {.off = it->off, .end = it->off};
+    Expr *x = node(a, EX_EXISTS, &at), *one = node(a, EX_LITERAL, &at);
+    one->lit = v_int(1);
+    x->sub = arena_alloc(a, sizeof *x->sub);
+    *x->sub = (Select){.off = it->off, .ncols = 1, .nfrom = 1, .height = 1, .cols = arena_alloc(a, sizeof *x->sub->cols), .from = arena_alloc(a, sizeof *x->sub->from)};
+    x->sub->cols[0] = (ResultCol){one, NULL, "1"};
+    x->sub->from[0] = (FromItem){.name = o->from, .off = it->off, .join = JOIN_INNER};
+    return x;
+}
+
 static bool take_out(One *o) {
     Select *s = o->s;
     const FromItem *it = &s->from[o->k];
@@ -371,6 +502,7 @@ static bool take_out(One *o) {
     c->reads += 2 + o->found; /* (whatever each place wants, it is stored for all) */
     drop_values(s, o);
     s->where = both(a, s->where, it->on);
+    if (!o->sure && !o->keyed) s->where = both(a, there_is(o, it), s->where);
     FromItem *from = arena_alloc(a, sizeof *from * (size_t)s->nfrom);
     int n = 0;
     for (int k = 0; k < s->nfrom; k++) {
@@ -390,6 +522,8 @@ static bool take_out(One *o) {
 }
 
 static bool large(const One *o, int k) {
+    const Table *t = words_of(o, &o->s->from[k]);
+    if (t) return (table_cold(t) ? t->root_rows : t->rows.len) > LARGE_TABLE_ROWS;
     const Select one = {.nfrom = 1, .from = &o->s->from[k]};
     return query_reads_large(o->f->db, o->f->a, &one, o->f->db->ctes.len);
 }
@@ -401,7 +535,9 @@ static bool goes(Fold *f, Select *s, int k, One *o) {
     *o = (One){.f = f, .s = s, .k = k, .called = item_called(it)};
     if (it->is_func || (it->join != JOIN_INNER && it->join != JOIN_CROSS) || it->indexed_by || !*o->called) return false;
     if (!k && s->from[1].join != JOIN_INNER && s->from[1].join != JOIN_CROSS) return false; /* (its row is there without another's) */
-    if (!fold_named(f, it, f->db->ctes.len, &n) || !n.q || !gives_one(f, n.q, n.scope, 0)) return false;
+    const int rows = fold_named(f, it, f->db->ctes.len, &n) && n.q ? gives(f, n.q, n.scope, 0) : MANY;
+    if (rows == MANY) return false;
+    o->sure = rows == ONE;
     bool any = false;
     for (int j = 0; j < s->nfrom; j++) {
         if (j != k && same(item_called(&s->from[j]), o->called)) return false;
@@ -420,12 +556,46 @@ static bool goes(Fold *f, Select *s, int k, One *o) {
     return all_names(o) && results(o, false);
 }
 
+/* Table k of s, whose row s asks for by the key (FROM chunks a, chunks b WHERE
+ * a.id = 7 AND …), as the query for that row; false: it is none, or every
+ * table has one row. */
+static bool by_key(Fold *f, const Select *s, int k, FromItem *to) {
+    Keyed x;
+    if (!keyed_init(&x, f, s, f->db->ctes.len) || s->from[k].join == JOIN_LEFT) return false;
+    const Expr *w = key_of(&x, k);
+    if (!w || one_each(f, s, f->db->ctes.len)) return false;
+    Arena *a = f->a;
+    const FromItem *it = &s->from[k];
+    Select *q = arena_alloc(a, sizeof *q);
+    Expr *star = arena_alloc(a, sizeof *star);
+    *star = (Expr){.kind = EX_STAR, .off = it->off, .end = it->off, .height = 1};
+    *q = (Select){.off = it->off, .ncols = 1, .nfrom = 1, .height = 1, .cols = arena_alloc(a, sizeof *q->cols), .from = arena_alloc(a, sizeof *q->from)};
+    q->cols[0] = (ResultCol){star, NULL, "*"};
+    q->from[0] = *it;
+    q->from[0].on = NULL;
+    q->from[0].join = JOIN_INNER;
+    q->from[0].comma = false;
+    q->where = ast_copy_expr(a, w, NULL, NULL);
+    *to = *it;
+    to->sub = q;
+    to->alias = item_called(it);
+    to->name = NULL;
+    return true;
+}
+
 bool fold_one_rows(Fold *f, Select *s) {
     bool any = false;
     if (s->nested) return false;
     for (int k = 0; k < s->nfrom && s->nfrom > 1; k++) {
         One o;
-        if (!goes(f, s, k, &o)) continue;
+        const FromItem was = s->from[k];
+        bool go = goes(f, s, k, &o);
+        if (!go && !was.sub && by_key(f, s, k, &s->from[k])) {
+            go = goes(f, s, k, &o);
+            o.keyed = true;
+            if (!go) s->from[k] = was;
+        }
+        if (!go) continue;
         if (!take_out(&o)) return any;
         any = true;
         k--;

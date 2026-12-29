@@ -71,3 +71,10 @@ SELECT c FROM (SELECT k AS c FROM v WHERE id <> 14 OR id IN (2,3)) WHERE c > 2 O
 WITH z(c) AS (SELECT k AS c FROM v WHERE id <> 14 OR id IN (2,3)) SELECT c FROM z WHERE c > 2 OR coalesce(c,1) = '19';
 SELECT 1 UNION ALL SELECT c FROM (SELECT k AS c FROM v WHERE id <> 14) WHERE c > 2;
 WITH z(c) AS (SELECT k AS c FROM v WHERE id <> 14 OR id IN (2,3)) SELECT z.c, y.c FROM z, z y WHERE z.c > 2 AND y.c > 2;
+-- an equality under the first core's collation says nothing of the bytes
+CREATE TABLE cx (id INTEGER PRIMARY KEY, p TEXT COLLATE NOCASE, q TEXT);
+INSERT INTO cx VALUES (1, 'key300', 'a'), (2, 'a', 'KEY300'), (3, 'b', 'key300');
+CREATE TABLE cs (id INTEGER PRIMARY KEY, q TEXT);
+INSERT INTO cs VALUES (1, 'key300'), (2, 'KEY300');
+SELECT x.id, y.id FROM cs x JOIN (SELECT id, p AS q FROM cx UNION ALL SELECT id, q FROM cx) y ON y.q = x.q WHERE x.q > 'Key264' ORDER BY 1, 2;
+SELECT x.id, y.id FROM cs x JOIN (SELECT id, p AS q FROM cx UNION ALL SELECT id, q FROM cx) y ON x.q = y.q WHERE x.q > 'Key264' ORDER BY 1, 2;

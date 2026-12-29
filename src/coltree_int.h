@@ -35,6 +35,20 @@ typedef struct TreeNode {
     const struct TreeNode *a, *b;
 } TreeNode;
 
+/* For each row of a block: 1 where a condition is true, false, undecided (at
+ * most one of them; none: NULL). */
+typedef struct Masks {
+    uint8_t t[CC_B], f[CC_B], u[CC_B];
+} Masks;
+
+/* Term t for the rows from lo on of one block of the copies cs (its tree's, or
+ * its column's); m AND o; how many rows are true or undecided, or NULL with
+ * nulls; these rows, as colcache_filter lists them. */
+void colterm_masks(const NumTerm *t, ColCache *const *cs, size_t lo, size_t rows, Masks *m);
+void masks_and(Masks *restrict m, const Masks *restrict o, size_t rows);
+size_t masks_left(const Masks *m, size_t rows, bool nulls);
+size_t masks_pick(Masks *m, size_t lo, size_t rows, bool nulls, uint32_t *out);
+
 /* Texts by their keys (qsort, bsearch). */
 static inline int by_key(const void *a, const void *b) {
     const TextKey *x = a, *y = b;

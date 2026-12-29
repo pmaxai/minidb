@@ -36,3 +36,21 @@
 {"ok": true, "columns": ["k", "count(*)"], "rows": [[0, 162], [1, 163], [2, 163]]}
 {"ok": true, "columns": ["count(*)"], "rows": [[0]]}
 {"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "d"], "rows": [[5398, 30], [5435, 30], [5472, 30]]}
+{"ok": true, "columns": ["id"], "rows": []}
+{"ok": true, "columns": ["count(*)", "max(y.k)", "k"], "rows": [[0, null, null]]}
+{"ok": true, "columns": ["count(*)", "max(y.k)", "k"], "rows": [[163, 3, 3]]}
+{"ok": true, "columns": ["id", "k", "a", "s", "m", "count(*)"], "rows": [[41, 4, 169.75, "A", null, 65]]}
+{"ok": true, "columns": ["count(*)", "name"], "rows": [[98, null]]}
+{"ok": true, "columns": ["count(*)", "sum(o.a > last.a)"], "rows": [[163, 162]]}
+{"ok": true, "columns": ["count(*)", "sum(o.a > last.a)"], "rows": [[0, null]]}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM (SELECT 'a' AS w) q, o WHERE w = o.s AND c.id > 0)"], "rows": [[1, 1200], [2, 1200], [3, 1200]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[65]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[572]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[326]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6000}
+{"ok": true, "columns": ["rowid"], "rows": [[77], [177], [277]]}
+{"ok": true, "columns": ["rowid"], "rows": [[77], [177], [277]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[1500]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "fts5: syntax error near \"\"", "line": 60, "column": 38, "hint": "expected a word, \"phrase\", column filter or '(', found the end of the query"}}

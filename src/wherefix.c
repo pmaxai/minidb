@@ -9,7 +9,9 @@
  * Memory: the statement's arena. */
 #include "aggregate.h"
 #include "exec_int.h"
+#include "func_json.h"
 #include "functions.h"
+#include "inset.h"
 
 #include <string.h>
 
@@ -223,6 +225,96 @@ static Expr *fix(Fix *f, Expr *e, bool lax) {
     return x;
 }
 
+/* ---- values of subqueries ---- */
+
+static bool has_sub(const Expr *e) {
+    if (!e || e->sub) return e != NULL;
+    if (has_sub(e->a) || has_sub(e->b) || has_sub(e->c)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (has_sub(e->args[i])) return true;
+    }
+    return false;
+}
+
+/* Does a comparison with something of affinity a treat what has affinity b as
+ * it does a value that has none? */
+static bool as_a_value(int a, int b) {
+    const int with = in_affinity(a, b), without = in_affinity(a, -1);
+    return with == without || (is_numeric_aff(with) && is_numeric_aff(without));
+}
+
+/* An operand x of a comparison as the number or text that it is for the whole
+ * statement, x > (SELECT avg(a) FROM t) * 2, for all that looks for a
+ * constant. other: the affinity of what it is compared with, NONE_ASKED if
+ * none counts. */
+enum { NONE_ASKED = -3 };
+
+static Expr *settled(Fix *f, Expr *e, int other) {
+    if (!e || e->konst || e->rown || e->subcol || !has_sub(e)) return e;
+    Value v;
+    if (fixed_value(f, e, &v) && !json_is_marked(v)) { /* (its affinity is known now that it is bound) */
+        if (other != NONE_ASKED && !as_a_value(other, expr_affinity_of(e))) return e;
+        e = literal(f, e, value_copy(f->ctx->arena, v));
+        e->asked = true;
+        return e;
+    }
+    if (e->kind != EX_BINARY || e->op < OP_ADD || e->op > OP_CONCAT) return e;
+    Expr *a = settled(f, e->a, NONE_ASKED), *b = settled(f, e->b, NONE_ASKED);
+    if (a == e->a && b == e->b) return e;
+    Expr *x = arena_alloc(f->ctx->arena, sizeof *x);
+    *x = *e;
+    x->a = a;
+    x->b = b;
+    return x;
+}
+
+/* A value has no collation; a column of a subquery that it was had one, if
+ * only BINARY: the comparison of now with other keeps that of was. */
+static Expr *collated(Fix *f, Expr *now, const Expr *was, const Expr *other, bool left) {
+    if (now == was) return now;
+    const int coll = left ? compare_collation(was, other) : compare_collation(other, was);
+    if ((left ? compare_collation(now, other) : compare_collation(other, now)) == coll) return now;
+    Expr *x = arena_alloc(f->ctx->arena, sizeof *x);
+    *x = *now;
+    x->as_col = true;
+    return (left ? compare_collation(x, other) : compare_collation(other, x)) == coll ? x : (Expr *)was;
+}
+
+/* e with such operands in its comparisons. */
+static Expr *settle(Fix *f, Expr *e) {
+    if (!e || f->failed || !has_sub(e)) return e;
+    Expr to = *e;
+    if (e->kind == EX_UNARY && e->op == OP_NOT) {
+        to.a = settle(f, e->a);
+    } else if (e->kind == EX_BINARY && (e->op == OP_AND || e->op == OP_OR)) {
+        to.a = settle(f, e->a);
+        to.b = settle(f, e->b);
+    } else if (e->kind == EX_BINARY && ((e->op >= OP_EQ && e->op <= OP_GE))) {
+        to.a = collated(f, settled(f, e->a, expr_affinity_of(e->b)), e->a, e->b, true);
+        to.b = collated(f, settled(f, e->b, expr_affinity_of(e->a)), e->b, to.a, false);
+    } else if (e->kind == EX_BETWEEN && !e->rown) {
+        to.b = collated(f, settled(f, e->b, expr_affinity_of(e->a)), e->b, e->a, false);
+        to.c = collated(f, settled(f, e->c, expr_affinity_of(e->a)), e->c, e->a, false);
+    } else if (e->kind == EX_LIKE || e->kind == EX_MATCH) {
+        to.b = settled(f, e->b, NONE_ASKED);
+    } else if (e->kind == EX_IN && !e->sub && !e->rown) {
+        bool any = false;
+        to.args = arena_alloc(f->ctx->arena, sizeof *to.args * (size_t)(e->nargs + 1));
+        for (int i = 0; i < e->nargs; i++) {
+            to.args[i] = settled(f, e->args[i], NONE_ASKED); /* (what is left of IN has the say) */
+            any = any || to.args[i] != e->args[i];
+        }
+        if (!any) return e;
+        to.in = arena_alloc(f->ctx->arena, sizeof *to.in);
+    } else {
+        return e;
+    }
+    if (to.a == e->a && to.b == e->b && to.c == e->c && to.args == e->args) return e;
+    Expr *x = arena_alloc(f->ctx->arena, sizeof *x);
+    *x = to;
+    return x;
+}
+
 bool where_fix(EvalCtx *ctx, Expr **w) {
     if (!*w) return true;
     Fix f = {.ctx = ctx};
@@ -230,6 +322,8 @@ bool where_fix(EvalCtx *ctx, Expr **w) {
     const bool was = s && s->agg_barred; /* (UPDATE and DELETE: no SELECT) */
     if (s) s->agg_barred = true; /* (there are no groups yet) */
     Expr *e = fix(&f, *w, true);
+    f.in_or = 0; /* (an error stays where it is) */
+    e = settle(&f, e);
     if (s) s->agg_barred = was;
     if (f.failed) return false;
     *w = truth(e, true) == 1 ? NULL : e;

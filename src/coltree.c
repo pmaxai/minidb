@@ -119,12 +119,6 @@ int coltree_at(const ColTree *x, ColCache *const *cs, size_t i, bool nulls) {
 
 /* ---- a block of rows ---- */
 
-/* For each row: 1 where the condition is true, false, undecided (at most
- * one of them; none: NULL). */
-typedef struct Masks {
-    uint8_t t[CC_B], f[CC_B], u[CC_B];
-} Masks;
-
 #define EACH(type, op)                                                             \
     {                                                                             \
         const type *restrict p = v;                                               \
@@ -392,6 +386,12 @@ static LeafFn leaf_fn(void) {
 static LeafFn leaf_fn(void) { return leaf_plain; }
 #endif
 
+void masks_and(Masks *restrict m, const Masks *restrict o, size_t rows) {
+    for (size_t i = 0; i < rows; i++) m->t[i] &= o->t[i];
+    for (size_t i = 0; i < rows; i++) m->f[i] |= o->f[i];
+    for (size_t i = 0; i < rows; i++) m->u[i] = (uint8_t)((m->u[i] | o->u[i]) & (m->f[i] ^ 1));
+}
+
 static void node_block(const TreeNode *n, ColCache *const *cs, size_t lo, size_t rows, LeafFn fn, Masks *restrict m) {
     if (n->kind == TN_TERM || n->kind == TN_LIST) {
         fn(n, cs[n->slot], lo, rows, m);
@@ -410,9 +410,7 @@ static void node_block(const TreeNode *n, ColCache *const *cs, size_t lo, size_t
     node_block(n->b, cs, lo, rows, fn, &other);
     const Masks *restrict o = &other;
     if (n->kind == TN_AND) {
-        for (size_t i = 0; i < rows; i++) m->t[i] &= o->t[i];
-        for (size_t i = 0; i < rows; i++) m->f[i] |= o->f[i];
-        for (size_t i = 0; i < rows; i++) m->u[i] = (uint8_t)((m->u[i] | o->u[i]) & (m->f[i] ^ 1));
+        masks_and(m, o, rows);
     } else {
         for (size_t i = 0; i < rows; i++) m->t[i] |= o->t[i];
         for (size_t i = 0; i < rows; i++) m->f[i] &= o->f[i];
@@ -457,14 +455,31 @@ static PickFn pick_fn(void) { return has_avx512() ? pick_avx512 : pick_plain; }
 static PickFn pick_fn(void) { return pick_plain; }
 #endif
 
-size_t coltree_filter(const ColTree *x, ColCache *const *cs, size_t lo, size_t hi, bool nulls, uint32_t *out) {
-    Masks m;
-    const size_t rows = hi - lo;
-    node_block(x->root, cs, lo, rows, leaf_fn(), &m);
-    if (nulls) { /* (neither true nor false: to be looked at) */
-        for (size_t i = 0; i < rows; i++) m.u[i] = (uint8_t)((m.t[i] | m.f[i]) ^ 1);
+void colterm_masks(const NumTerm *t, ColCache *const *cs, size_t lo, size_t rows, Masks *m) {
+    if (t->tree) {
+        node_block(t->tree->root, cs, lo, rows, leaf_fn(), m);
+        return;
     }
-    return pick_fn()(&m, lo, rows, out);
+    const TreeNode one = {.kind = TN_TERM, .t = *t};
+    leaf_fn()(&one, cs[0], lo, rows, m);
+}
+
+size_t masks_left(const Masks *m, size_t rows, bool nulls) {
+    size_t n = 0;
+    for (size_t at = 0; at < rows; at += 128) { /* (sums that fit in a byte) */
+        const size_t to = rows - at < 128 ? rows : at + 128;
+        uint8_t some = 0;
+        for (size_t i = at; i < to; i++) some = (uint8_t)(some + (nulls ? m->f[i] ^ 1 : m->t[i] | m->u[i]));
+        n += some;
+    }
+    return n;
+}
+
+size_t masks_pick(Masks *m, size_t lo, size_t rows, bool nulls, uint32_t *out) {
+    if (nulls) { /* (neither true nor false: to be looked at) */
+        for (size_t i = 0; i < rows; i++) m->u[i] = (uint8_t)((m->t[i] | m->f[i]) ^ 1);
+    }
+    return pick_fn()(m, lo, rows, out);
 }
 
 bool coltree_masks(const ColTree *x, ColCache *const *cs, size_t lo, size_t rows, uint8_t *yes, uint8_t *no, uint8_t *open) {

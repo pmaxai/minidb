@@ -125,6 +125,7 @@ struct Expr {
     bool konst;            /* bound, and its value depends on no row */
     bool pow63;            /* EX_LITERAL from the integer token 9223372036854775808 (a minus makes INT64_MIN) */
     bool hexmin;           /* EX_LITERAL 0x8000000000000000 (a minus in front is an error, as SQLite) */
+    bool asked;            /* EX_LITERAL: the value of a subquery (wherefix.c) */
     bool folded;           /* EX_LITERAL 0 that the parser made of x AND 0 */
     bool truefalse;        /* EX_LITERAL TRUE or FALSE (not a column number in ORDER/GROUP BY) */
     bool number;           /* EX_COLUMN, a copy of computed values (computed.h): each is a number or NULL */

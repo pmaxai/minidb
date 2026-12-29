@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Joins with an item of one row (parameters, totals: WITH p AS (SELECT
-avg(a) AS m FROM t) … FROM t, p WHERE t.a > p.m), whose columns become
-subqueries (onerow.c), against sqlite3: WITH tables, subqueries and views, at
-any place of FROM, named with and without their name, by names that others have
+avg(a) AS m FROM t) … FROM t, p WHERE t.a > p.m), or of one or none (LIMIT 1, a
+table's row by its key), whose columns become subqueries (onerow.c), against
+sqlite3: WITH tables, subqueries, views and stored tables, at any place of FROM, named with and without their name, by names that others have
 too, in WHERE, ON, GROUP BY, HAVING, ORDER BY, aggregates, windows, subqueries
 and *; texts of a NOCASE column, values of every type, conditions that no row
 passes. Tables of 5000 rows (and small ones, which are read as before).
@@ -37,7 +37,7 @@ def tables(r):
 
 def one(r):
     """A query of one row, and its columns (name -> kind)."""
-    kind = r.randrange(8)
+    kind = r.randrange(12)
     x, y = r.randrange(40), r.randrange(900)
     if kind == 0: return "SELECT %d AS lo, %d AS hi" % (x, x + r.randrange(12)), {"lo": "k", "hi": "k"}
     if kind == 1: return "SELECT avg(a) AS mid, count(*) AS n FROM t%s" % r.choice(["", " WHERE k = %d" % x, " WHERE k > 900"]), {"mid": "a", "n": "n"}
@@ -46,7 +46,13 @@ def one(r):
     if kind == 4: return "SELECT %s AS w, %s AS v" % (r.choice(["'a'", "'B'", "10", "'10'", "NULL"]), r.choice(["1", "'3'", "2.5", "'x'", "NULL"])), {"w": "s", "v": "m"}
     if kind == 5: return "SELECT * FROM (SELECT count(*) AS n, max(m) AS v FROM t)", {"n": "n", "v": "m"}
     if kind == 6: return "SELECT hi, lo, w FROM vp", {"hi": "k", "lo": "k", "w": "s"}
-    return "VALUES (%d, %.2f)" % (x, y / 4), {"column1": "k", "column2": "a"}
+    if kind == 7: return "VALUES (%d, %.2f)" % (x, y / 4), {"column1": "k", "column2": "a"}
+    # one row or none
+    i = r.choice([r.randrange(1, 40), r.randrange(1, 5000), 99999])
+    if kind == 8: return "SELECT %s FROM t WHERE %s" % (r.choice(["k, a, s", "*"]), r.choice(["id = %d", "%d = id", "rowid = %d", "id = %d AND k < 30"]) % i), {"k": "k", "a": "a", "s": "s"}
+    if kind == 9: return "SELECT x.k AS lo, u.name AS w, x.a AS mid FROM t x %s u ON u.id = x.k WHERE x.id = %d" % (r.choice(["JOIN", "LEFT JOIN"]), i), {"lo": "k", "w": "s", "mid": "a"}
+    if kind == 10: return "SELECT k AS hi, m AS v FROM t WHERE k = %d ORDER BY id LIMIT %d" % (x, r.choice([1, 1, 0])), {"hi": "k", "v": "m"}
+    return "SELECT max(a) AS a, count(*) AS n FROM t WHERE k > %d HAVING count(*) > %d" % (x, r.choice([0, 500])), {"a": "a", "n": "n"}
 
 
 COLS = {"k": ["t.k", "k", "t.id", "id"], "a": ["t.a", "a"], "s": ["t.s", "s"], "m": ["t.m", "m"], "n": ["t.id", "t.k"]}
@@ -55,10 +61,15 @@ COLS = {"k": ["t.k", "k", "t.id", "id"], "a": ["t.a", "a"], "s": ["t.s", "s"], "
 def query(r, i):
     first, ctes = [], []
     items = []
+    keyed = []
     for j in range(r.choice([1, 1, 1, 2])):
         q, cols = one(r)
         name = r.choice(["p", "q", "params"]) if not j else "z"
         how = r.random()
+        if r.random() < 0.25:  # a stored table, its row asked for by the key
+            keyed.append(r.choice(["{0}.id = {1}", "{1} = {0}.id", "{0}.rowid = {1}"]).format(name, r.choice([3, 17, 28, 99999])))
+            items.append(r.choice([("t " + name, name, {"k": "k", "a": "a", "s": "s", "m": "m"}), ("u " + name, name, {"g": "k", "name": "s", "a": "a"})]))
+            continue
         if how < 0.5:
             ctes.append("%s AS %s(%s)" % (name, r.choice(["", "", "", "MATERIALIZED "]), q))
             item = name
@@ -102,7 +113,8 @@ def query(r, i):
         elif text == "t" and "u" in seen: frm += " JOIN t ON t.k = u.id"
         elif it and "t" in seen and how < 0.25: frm += " JOIN %s ON %s" % (text, "t.%s >= %s.%s" % ({"k": "k", "a": "a", "s": "s", "m": "m", "n": "id"}[list(it[2].values())[0]], it[1], list(it[2])[0]))
         else: frm += r.choice([", ", " CROSS JOIN ", " JOIN "]) + text
-    where = [cond() for _ in range(r.choice([0, 1, 1, 1, 2]))]
+    where = [cond() for _ in range(r.choice([0, 1, 1, 1, 2]))] + keyed
+    r.shuffle(where)
     if r.random() < 0.1: where.append("t.id < 0")
     w = " WHERE " + " AND ".join(where) if where else ""
     form = r.randrange(10)

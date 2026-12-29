@@ -144,12 +144,13 @@ static void take(Scan *sc, Table *t, const Terms *ts, const Pick *p, const Found
 }
 
 /* A correlated subquery runs once per outer row: an automatic index (sorted
- * the second time it is wanted) beats a scan each. */
+ * the second time it is wanted) beats a scan each. So it is for the rows that
+ * belong to one found otherwise, whose values are never written out. */
 static bool automatic(Table *t, const Terms *ts, Pick *p) {
     if (t->auto_index || t->rows.len < ROWS_FROM(256)) return false;
     for (int i = 0; i < ts->n; i++) {
         const Term *x = &ts->t[i];
-        if (!x->e || x->how != T_EQ || x->col < 0 || x->coll || x->eq->konst || x->converts) continue;
+        if (!x->e || x->how != T_EQ || x->col < 0 || x->coll || (x->eq->konst && !x->eq->asked) || x->converts) continue;
         colidx_auto_add(t, x->col);
         const TableKey *k = colidx_key_for(t, x->col);
         if (!k) return false;

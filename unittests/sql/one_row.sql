@@ -38,3 +38,23 @@ SELECT k, count(*) FROM o WHERE k < 3 AND (SELECT a FROM c WHERE id = 9) > 1 GRO
 SELECT k, count(*) FROM o WHERE k < 3 AND (SELECT a FROM c WHERE id = 1) > 1 GROUP BY k;
 SELECT count(*) FROM c WHERE id > 5 AND (SELECT abs(-9223372036854775807 - 1)) > 1;
 DROP VIEW totals;
+-- one row or none: by the key, LIMIT 1
+SELECT x.id, x.k - y.k AS d FROM o y, o x WHERE y.id = 40 AND x.id <> y.id AND x.a > y.a ORDER BY d DESC, x.id LIMIT 3;
+SELECT x.id FROM o y, o x WHERE y.id = 40000 AND x.id <> y.id ORDER BY 1 LIMIT 3;
+SELECT count(*), max(y.k), y.k FROM o y, o x WHERE y.id = 40000 AND x.k = y.k;
+SELECT count(*), max(y.k), y.k FROM o y, o x WHERE y.id = 40 AND x.k = y.k;
+SELECT y.*, count(*) FROM o AS y JOIN o x ON x.k = y.k AND x.s = y.s WHERE y.rowid = 41 GROUP BY x.k ORDER BY 1;
+WITH q AS (SELECT o.k, c.name, o.s FROM o LEFT JOIN c ON c.id = o.k WHERE o.id = 41) SELECT count(*), name FROM o, q WHERE o.k = q.k + 1 AND o.s <> q.s;
+WITH last AS (SELECT k, a FROM o ORDER BY id DESC LIMIT 1) SELECT count(*), sum(o.a > last.a) FROM o JOIN last ON last.k = o.k;
+WITH last AS (SELECT k, a FROM o WHERE id < 0 ORDER BY id DESC LIMIT 1) SELECT count(*), sum(o.a > last.a) FROM o JOIN last ON last.k = o.k;
+SELECT c.id, (SELECT count(*) FROM (SELECT 'a' AS w) q, o WHERE w = o.s AND c.id > 0) FROM c;
+SELECT count(*) FROM o WHERE s = (SELECT 'a' || '') AND k = (SELECT max(id) FROM c);
+SELECT count(*) FROM o WHERE m = (SELECT '3') OR m = (SELECT max(id) FROM c);
+SELECT count(*) FROM o WHERE k BETWEEN (SELECT min(id) FROM c) AND (SELECT a FROM c WHERE id = 1) AND k IN ((SELECT 2), (SELECT max(id) FROM c), 77);
+-- the words of a search from a table
+CREATE VIRTUAL TABLE w USING fts5(body);
+INSERT INTO w (rowid, body) SELECT id, substr('ant bee cat dog', (id % 4) * 4 + 1, 3) || ' ' || (id % 100) FROM o;
+WITH q AS (SELECT 'bee 77' AS words) SELECT w.rowid FROM w, q WHERE w MATCH q.words ORDER BY rank, w.rowid LIMIT 3;
+SELECT rowid FROM w WHERE w MATCH (SELECT 'bee 77') ORDER BY bm25(w), rowid LIMIT 3;
+SELECT count(*) FROM w, (SELECT 'dog' AS t) q WHERE body MATCH t;
+SELECT count(*) FROM w WHERE w MATCH (SELECT 'dog' WHERE 0);

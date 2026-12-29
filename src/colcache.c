@@ -1,6 +1,6 @@
 /* Filters over the column copies (colcopy.c): see colcache.h. */
 #include "colcache_int.h"
-#include "coltree.h"
+#include "coltree_int.h"
 #include "bigmem.h"
 #include "threads.h"
 
@@ -17,6 +17,8 @@
 #endif
 
 /* ---- filtering ---- */
+
+enum { MAXT = 8 }; /* (terms) */
 
 /* The copies a term reads: one, or its tree's. */
 typedef struct TermCols {
@@ -222,7 +224,6 @@ static size_t filter(Table *t, const TermCols *cs, const NumTerm *nt, int n, siz
 
 size_t colcache_filter(Table *t, const NumTerm *nt, int n, size_t lo, size_t hi, bool nulls_undecided,
                        uint32_t *out) {
-    enum { MAXT = 8 };
     if (n < 1 || n > MAXT || hi > t->rows.len || lo > hi) return (size_t)-1;
     TermCols cs[MAXT];
     for (int j = 0; j < n; j++) {
@@ -249,63 +250,84 @@ size_t colcache_filter(Table *t, const NumTerm *nt, int n, size_t lo, size_t hi,
     return m;
 }
 
+/* Which terms are tested first: those that few rows pass, for the least work. */
+static int term_rank(const NumTerm *t) {
+    if (t->tree || t->k.type == VT_NULL) return 2;
+    if (t->op == OP_EQ) return t->k.type == VT_TEXT;
+    return t->op == OP_NE ? 4 : 3;
+}
+
+/* The rows lo … hi - 1 of block b for which an integer column compares with an
+ * integer so: m; false: there are other values, or it is another term. */
+static bool ints_block(const ColCache *c, const NumTerm *t, size_t b, size_t lo, size_t hi, uint32_t *out, size_t *m) {
+    if (t->tree || c->bnonint[b] || t->k.type != VT_INT) return false;
+#ifdef HAVE_X86
+    const int64_t k = t->k.u.i;
+    if (c->bsmall[b] && k >= -128 && k <= 127 && use_i8()) return *m = first_i8_512(c->i8, (int8_t)k, t->op, lo, hi, out), true;
+    if (c->bmed[b] && k >= INT16_MIN && k <= INT16_MAX && use_i8()) return *m = first_i16_512(c->i16, (int16_t)k, t->op, lo, hi, out), true;
+#endif
+    *m = first_int(c, t, lo, hi, out);
+    return true;
+}
+
+/* Those of the m rows in out that term t lets pass, too. */
+static size_t rest_block(const NumTerm *t, const TermCols *cs, bool nulls_undecided, uint32_t *out, size_t m) {
+    size_t o = 0;
+    for (size_t x = 0; x < m; x++) {
+        const uint32_t p = out[x];
+        const int r = test_term(cs, p & ~CC_UNDECIDED, t, nulls_undecided);
+        if (r == 0) continue;
+        out[o++] = r < 0 ? (p | CC_UNDECIDED) : p;
+    }
+    return o;
+}
+
+/* One block, term by term: of all rows at once while many are left. */
+static size_t filter_block(const NumTerm *const *nt, const TermCols *const *cs, int n, size_t b, size_t lo, size_t hi, bool nulls_undecided, uint32_t *out) {
+    enum { FEW = 16 }; /* (one row by itself costs as much as so many of a block) */
+    size_t m = 0, rows = hi - lo;
+    int j = 0;
+    if ((n == 1 || nt[0]->op == OP_EQ) && ints_block(cs[0]->c[0], nt[0], b, lo, hi, out, &m)) {
+        j = 1;
+    } else if (n == 1 && !nt[0]->tree && nt[0]->k.type == VT_TEXT && !nulls_undecided) {
+        return first_text(cs[0]->c[0], nt[0], lo, hi, out);
+    }
+    if (!j || (j < n && m * FEW > rows)) {
+        Masks all, one;
+        size_t left = rows;
+        for (j = 0; j < n && left * FEW > rows; j++) {
+            colterm_masks(nt[j], cs[j]->c, lo, rows, j ? &one : &all);
+            if (j) masks_and(&all, &one, rows);
+            left = masks_left(&all, rows, nulls_undecided);
+        }
+        if (left) m = masks_pick(&all, lo, rows, nulls_undecided, out);
+        else m = 0;
+    }
+    for (; j < n && m; j++) m = rest_block(nt[j], cs[j], nulls_undecided, out, m);
+    return m;
+}
+
 static size_t filter(Table *t, const TermCols *cs, const NumTerm *nt, int n, size_t lo, size_t hi, bool nulls_undecided,
                      uint32_t *out) {
+    const NumTerm *by[MAXT];
+    const TermCols *of[MAXT];
+    for (int i = 0; i < n; i++) { /* (in their order, but by rank) */
+        int j = i;
+        for (; j > 0 && term_rank(by[j - 1]) > term_rank(&nt[i]); j--) by[j] = by[j - 1], of[j] = of[j - 1];
+        by[j] = &nt[i];
+        of[j] = &cs[i];
+    }
     size_t m = 0;
-    const ColCache *c = cs[0].c[0];
     for (size_t b0 = lo; b0 < hi;) { /* block by block */
-        size_t b = b0 / CC_B, b1 = (b + 1) * CC_B < hi ? (b + 1) * CC_B : hi;
+        const size_t b = b0 / CC_B, b1 = (b + 1) * CC_B < hi ? (b + 1) * CC_B : hi;
         for (int j = 0; j < n; j++) cols_block(&cs[j], t, b);
-        size_t start = m;
-        if (nt[0].tree) {
-            m += coltree_filter(nt[0].tree, cs[0].c, b0, b1, nulls_undecided, out + m);
-        } else if (c->bnonint[b] == 0 && nt[0].k.type == VT_INT) {
-#ifdef HAVE_X86
-            int64_t k = nt[0].k.u.i;
-            if (c->bsmall[b] && k >= -128 && k <= 127 && use_i8()) {
-                m += first_i8_512(c->i8, (int8_t)k, nt[0].op, b0, b1, out + m);
-            } else if (c->bmed[b] && k >= INT16_MIN && k <= INT16_MAX && use_i8()) {
-                m += first_i16_512(c->i16, (int16_t)k, nt[0].op, b0, b1, out + m);
-            } else
-#endif
-                m += first_int(c, &nt[0], b0, b1, out + m);
-        } else if (nt[0].k.type == VT_TEXT && !nulls_undecided) {
-            m += first_text(c, &nt[0], b0, b1, out + m);
-        } else {
-            for (size_t i = b0; i < b1; i++) {
-                int r = test_one(c, i, &nt[0], nulls_undecided);
-                if (r) out[m++] = (uint32_t)i | (r < 0 ? CC_UNDECIDED : 0);
-            }
-        }
-        for (int j = 1; j < n; j++) { /* the other terms narrow the block's list */
-            size_t o = start;
-            if (nt[j].tree && (m - start) * 8 > b1 - b0) { /* (all at once: both lists ascend) */
-                uint32_t also[CC_B];
-                const size_t nalso = coltree_filter(nt[j].tree, cs[j].c, b0, b1, nulls_undecided, also);
-                for (size_t x = start, y = 0; x < m && y < nalso;) {
-                    const uint32_t p = out[x] & ~CC_UNDECIDED, q = also[y] & ~CC_UNDECIDED;
-                    if (p == q) out[o++] = out[x] | also[y];
-                    x += p <= q;
-                    y += q <= p;
-                }
-                m = o;
-                continue;
-            }
-            for (size_t x = start; x < m; x++) {
-                uint32_t p = out[x], i = p & ~CC_UNDECIDED;
-                int r = test_term(&cs[j], i, &nt[j], nulls_undecided);
-                if (r == 0) continue;
-                out[o++] = r < 0 ? (p | CC_UNDECIDED) : p;
-            }
-            m = o;
-        }
+        m += filter_block(by, of, n, b, b0, b1, nulls_undecided, out + m);
         b0 = b1;
     }
     return m;
 }
 
 size_t colcache_filter_at(Table *t, const NumTerm *nt, int n, const uint32_t *pos, size_t m, bool nulls_undecided, uint32_t *out) {
-    enum { MAXT = 8 };
     if (n < 1 || n > MAXT) return (size_t)-1;
     TermCols cs[MAXT];
     for (int j = 0; j < n; j++) {

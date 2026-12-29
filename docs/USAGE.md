@@ -541,6 +541,8 @@ INSERT INTO u (email) VALUES ('ann@X.org');
 - Parameters and totals may stand in `FROM`: in `WITH p AS (SELECT avg(amount)
   AS a FROM orders) SELECT … FROM orders, p WHERE amount > p.a` the one row of
   `p` is worked out first, and the query runs as with numbers in its place.
+  So does the row that a search starts from: `FROM chunks a, chunks b WHERE
+  a.id = 7 ORDER BY vec_distance_cosine(a.v, b.v) LIMIT 10`.
 - Window functions that look at no later row (`row_number`, `rank`,
   `dense_rank`, `lag`, running totals over a unique order) and share one
   window read only the rows needed: `row_number() OVER (ORDER BY amount

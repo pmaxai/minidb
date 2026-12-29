@@ -589,9 +589,9 @@ void fold_from(Db *db, Select *s, Arena *a, const EvalCtx *outer) {
         const Table *t = it->sub || db->ctes.len ? NULL : catalog_find(&db->catalog, it->name);
         any = any || it->sub || db->ctes.len || (t && t->view_sql);
     }
-    if (!any || s->nested) return;
+    if (s->nested) return;
     Fold f = {.db = db, .a = a, .outer = outer};
-    fold_one_rows(&f, s);
+    if (!fold_one_rows(&f, s) && !any) return;
     if (fold_totals(&f, s) || fold_rows(&f, s)) return;
     FromItem *items = arena_alloc(a, sizeof *items * (size_t)(s->nfrom + ITEMS * s->nfrom));
     int n = 0;

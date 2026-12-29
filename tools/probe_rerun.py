@@ -192,6 +192,7 @@ def same(x, y):
 
 st = setup()
 db = sqlite3.connect(":memory:", isolation_level=None)
+db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 5000000)  # (an UPDATE that joins the texts it has just made doubles them with each row)
 db.executescript("\n".join(st))
 db.execute("PRAGMA automatic_index = OFF")  # (one made for a subquery is not brought up to date while an UPDATE goes on)
 qs, want = [], []
@@ -203,7 +204,9 @@ while len(qs) < a.n:
         return steps[0] > 60  # (sqlite3 takes long: not this one)
     db.set_progress_handler(step, 10000)
     try:
-        for q in group: got.append(db.execute(q).fetchall())
+        for q in group:
+            got.append(db.execute(q).fetchmany(20001))
+            if len(got[-1]) > 20000: raise sqlite3.OperationalError("too many rows")  # (gigabytes, now and then)
     except sqlite3.Error as e:
         if "ambiguous" in str(e) or "syntax" in str(e):
             print("not SQL:", e, q)

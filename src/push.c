@@ -552,6 +552,15 @@ static void carried(Push *p, const Expr *w, const Expr *col, const Expr *e, bool
     if (c) add(p, c);
 }
 
+/* Is the column called name of a compound compared as bytes, whichever core has the say? */
+static bool compares_bytes(const Push *p, const char *name) {
+    const int at = push_place_of(p, name);
+    for (const Select *c = p->head; c; c = c->next) {
+        if (at < 0 || push_result_coll(p, c, at)) return false;
+    }
+    return true;
+}
+
 /* … all of them, and the few values that c.id can have. */
 static void through(Push *p, const Expr *e, const Expr *col) {
     if (e->win || !moves_in(p, e)) return;
@@ -615,7 +624,7 @@ static void term(Push *p, const Expr *t) {
         }
         const Expr *other = at == &t->a ? t->b : t->a, *n = e ? held(p, p->by->where, other) : NULL;
         if (!n) {
-            if (e) through(p, e, other);
+            if (e && compares_bytes(p, (*at)->name)) through(p, e, other);
             p->all = false;
             return;
         }

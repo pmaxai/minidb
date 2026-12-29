@@ -30,7 +30,7 @@ def thresholds(r, d, item, where):
     at = (lambda x: "%.4f" % (1 - x if best.startswith("max(1") else -x if down and best[0] == "-" else 2 * (0.5 - x) if down else x + 1 if "+ 1" in best else 2 * x if "* 2)" in best else x))(r.choice([0.02137, 0.1537, 0.4537, 0.8137, 1.2037]))
     lt, gt = (">", "<") if down else ("<", ">")
     key = r.choice(["c.doc", "c.doc", "c.doc", "c.pos", "c.doc, c.pos % 2", "c.doc % 50", "c.doc + 0"] + (["d.id", "d.id", "d.id, d.cat", "d.cat"] if "docs" in item else []))
-    others = r.choice([[], ["count(*)"], ["count(*)", "avg(c.pos)"], ["sum(c.id)"], ["round(avg(%s), 4)" % d], ["max(c.pos)"], ["count(c.v)"], ["c.id"], ["group_concat(c.pos)"]])
+    others = r.choice([[], ["count(*)"], ["count(*)", "avg(c.pos)"], ["sum(c.id)"], ["round(avg(%s), 7)" % d], ["max(c.pos)"], ["count(c.v)"], ["c.id"], ["group_concat(c.pos)"]])
     test = ["best %s %s" % (lt, at)] * 3 + ["%s > best" % at if not down else "%s < best" % at, "%s %s= %s" % (best, lt, at), "best %s %s" % (gt, at), "best %s %s AND count(*) > 2" % (lt, at), "count(*) > 3", "best %s %s OR count(*) > 9" % (lt, at), "best BETWEEN 0.1 AND 0.7",
             "best IS NOT NULL", "best %s %s AND %s < 90" % (lt, at, key.split(",")[0]), "NOT best %s %s" % (gt, at), "best %s %s AND best %s 0.1" % (lt, at, gt)]
     having, outer = r.choice([" HAVING " + r.choice(test), " HAVING " + r.choice(test), ""]), ""

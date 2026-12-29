@@ -29,11 +29,7 @@ Expr *row_comparison(Arena *a, const Expr *e);
 /* w as a simple term (colcache.c). */
 bool colcache_term(struct EvalCtx *ctx, const Expr *w, const Table *t, NumTerm *out);
 
-/* Of the rows lo … hi - 1 (one block of the copies cs, up to date), those
- * for which the tree is true, or not decided (CC_UNDECIDED; NULL too with
- * nulls): into out. */
-size_t coltree_filter(const ColTree *x, struct ColCache *const *cs, size_t lo, size_t hi, bool nulls, uint32_t *out);
-/* For each of those rows whether it is true, false or not decided (1 each; none:
+/* For each of the rows lo … (of one block of the copies cs, up to date) whether it is true, false or not decided (1 each; none:
  * NULL); true if all are decided. */
 bool coltree_masks(const ColTree *x, struct ColCache *const *cs, size_t lo, size_t rows, uint8_t *yes, uint8_t *no, uint8_t *open);
 /* For row i: 1 true, 0 false or NULL, -1 undecided (NULL too with nulls). */

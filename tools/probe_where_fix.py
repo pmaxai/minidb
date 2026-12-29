@@ -20,18 +20,26 @@ def value(r):
     return r.choice(["NULL", "NULL", str(r.randrange(8)), "%d.5" % r.randrange(5), "'k%d'" % r.randrange(5), "'K%d'" % r.randrange(5), "'%d'" % r.randrange(8), "0", "1", "''"])
 
 
+def asked(r):
+    """a value, or a subquery that gives one for the whole statement: typed as its column is"""
+    if r.random() < 0.75: return value(r)
+    c = r.choice(["a", "b", "c", "d", "e", "id"])
+    x = "(SELECT %s FROM u%s)" % (r.choice([c, c, c, "+" + c, "max(%s)" % c, "count(%s)" % c, "CAST(%s AS %s)" % (c, r.choice(["TEXT", "INT"])), "upper(%s)" % c, "%s COLLATE NOCASE" % c, "%s || ''" % c, value(r)]), r.choice(["", " WHERE id = %d" % r.randrange(14), " WHERE id = %d" % r.randrange(14)]))
+    return x if r.random() < 0.8 else r.choice(["%s + 1", "2 * %s", "%s || ''", "coalesce(%s, 3)", "+%s", "%s COLLATE NOCASE", "(%s)"]) % x
+
+
 def fixed(r, deep=0):
     """a condition that reads no row"""
     k = r.randrange(16)
     if k < 2: return r.choice(["0", "1", "NULL", "TRUE", "FALSE", "'x'", "'1'", "0.0", "2"])
-    if k < 6: return "%s IS %sNULL" % (value(r), r.choice(["", "NOT "]))
-    if k < 8: return "%s %s %s" % (value(r), r.choice(["=", "<>", "<", ">=", "IS", "IS NOT"]), value(r))
-    if k == 8: return "%s IN (%s, %s)" % (value(r), value(r), value(r))
-    if k == 9: return "%s BETWEEN %s AND %s" % (value(r), value(r), value(r))
-    if k == 10: return "%s LIKE 'k%%'" % value(r)
+    if k < 6: return "%s IS %sNULL" % (asked(r), r.choice(["", "NOT "]))
+    if k < 8: return "%s %s %s" % (asked(r), r.choice(["=", "<>", "<", ">=", "IS", "IS NOT"]), asked(r))
+    if k == 8: return "%s IN (%s, %s)" % (asked(r), asked(r), asked(r))
+    if k == 9: return "%s BETWEEN %s AND %s" % (asked(r), asked(r), asked(r))
+    if k == 10: return "%s LIKE 'k%%'" % asked(r)
     if k == 11: return "(SELECT %s FROM f%s)" % (r.choice(["v", "count(*)", "max(v) = 2", "k = 'on'"]), r.choice(["", " WHERE v = 1", " WHERE v > 5", " ORDER BY k LIMIT 1"]))
-    if k == 12: return "%sEXISTS (SELECT 1 FROM f WHERE v %s %s)" % (r.choice(["", "NOT "]), r.choice(["=", ">"]), value(r))
-    if k == 13: return "%s IN (SELECT v FROM f%s)" % (value(r), r.choice(["", " WHERE k = 'on'"]))
+    if k == 12: return "%sEXISTS (SELECT 1 FROM f WHERE v %s %s)" % (r.choice(["", "NOT "]), r.choice(["=", ">"]), asked(r))
+    if k == 13: return "%s IN (SELECT v FROM f%s)" % (asked(r), r.choice(["", " WHERE k = 'on'"]))
     if deep > 1: return "1"
     return "(%s %s %s)" % (fixed(r, deep + 1), r.choice(["AND", "OR"]), fixed(r, deep + 1))
 
@@ -40,12 +48,12 @@ def own(r, p):
     """a condition on p's row"""
     c = r.choice(["a", "a", "b", "c", "d", "e", "id"])
     k = r.randrange(12)
-    if k < 6: return "%s%s %s %s" % (p, c, r.choice(["=", "=", "<>", "<", ">=", "IS", "IS NOT"]), value(r))
-    if k == 6: return "%s%s IN (%s, %s)" % (p, c, value(r), value(r))
-    if k == 7: return "%s%s %s coalesce(%s, %s%s)" % (p, c, r.choice(["=", "=", "<", "<>", "IS"]), value(r), p, r.choice([c, c, "a"]))
-    if k == 8: return "ifnull(%s, %s%s) = %s%s" % (value(r), p, c, p, c)
+    if k < 6: return "%s%s %s %s" % (p, c, r.choice(["=", "=", "<>", "<", ">=", "IS", "IS NOT"]), asked(r))
+    if k == 6: return "%s%s IN (%s, %s)" % (p, c, asked(r), asked(r))
+    if k == 7: return "%s%s %s coalesce(%s, %s%s)" % (p, c, r.choice(["=", "=", "<", "<>", "IS"]), asked(r), p, r.choice([c, c, "a"]))
+    if k == 8: return "ifnull(%s, %s%s) = %s%s" % (asked(r), p, c, p, c)
     if k == 9: return "%s%s IS %sNULL" % (p, c, r.choice(["", "NOT "]))
-    if k == 10: return "%s%s BETWEEN %s AND %s" % (p, c, value(r), value(r))
+    if k == 10: return "%s%s BETWEEN %s AND %s" % (p, c, asked(r), asked(r))
     return "EXISTS (SELECT 1 FROM f WHERE f.v = %s%s)" % (p, c)
 
 
@@ -53,7 +61,7 @@ def cond(r, p="", deep=0):
     k = r.randrange(20)
     if deep > 2 or k < 5: return own(r, p)
     if k < 11:
-        v, c = value(r), r.choice(["a", "b", "c", "d", "e"])
+        v, c = asked(r), r.choice(["a", "b", "c", "d", "e"])
         return "(%s IS NULL OR %s%s = %s)" % (v, p, c, v)
     x, y = cond(r, p, deep + 1), (fixed(r) if r.random() < 0.6 else cond(r, p, deep + 1))
     if r.random() < 0.5: x, y = y, x

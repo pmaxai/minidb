@@ -313,7 +313,7 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
      * rowids first (and then goes in rowid order) when the scan's index
      * holds a changed column, WHERE has a subquery, the rowid changes,
      * OR REPLACE may delete rows or there is a RETURNING */
-    bool two_pass = db->ret || rowid_set || key_set || u->conflict == OC_REPLACE || (!u->from && expr_has_subquery(u->where));
+    bool two_pass = db->ret || rowid_set || key_set || u->conflict == OC_REPLACE || (!u->from && expr_has_subquery(written));
     for (size_t k = 0; t->conflicts && u->conflict == OC_NONE && k < t->keys.len; k++) {
         const TableKey *own = &t->keys.items[k]; /* (UNIQUE … ON CONFLICT REPLACE) */
         for (int i = 0; own->conflict == OC_REPLACE && i < u->n; i++) {
