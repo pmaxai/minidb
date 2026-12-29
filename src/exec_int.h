@@ -719,6 +719,7 @@ typedef struct Scan {
                            with a LIMIT may be answered so (SPEC stage 3) */
     bool topk_within;   /* cold_near: all rows with topk_e < topk_below, if they are fewer than topk_k */
     double topk_below;
+    int64_t topk_first; /* … unless reading row after row soon finds so many (0: no such number) */
     bool topk_only;     /* … of a table in the file by its index there, or not at all: then its stand-in is */
     bool topk_none;     /* … empty, and this is set */
     bool topk_nones;    /* scan_vec_topk: rows without a distance are among those left */

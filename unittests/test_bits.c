@@ -2,6 +2,7 @@
  * they state is about the one they make, and the kernels of this
  * processor give what the plain loops give. */
 #include "../src/ivf_bits.h"
+#include "../src/ivf_sure.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -54,6 +55,39 @@ static void query_planes(uint32_t dims, int kind) {
         free(one), free(two);
     }
     free(q);
+}
+
+/* What the codes say for certain (ivf_sure.h): no row is nearer or farther,
+ * and by both codes that is a narrow band. */
+static void sure(Arena *a, uint32_t dims, uint32_t n, const float *x, const float *q, const float *rel, double qq, double qm, double d2, float mm,
+                 const float *c, const uint8_t *codes, const uint8_t *codes2) {
+    SureQuery s;
+    sure_query(&s, rel, dims, a);
+    CHECK(fabs(s.qq - qq) <= 1e-6 * qq);
+    float *r = malloc(sizeof(float) * n), *est = malloc(sizeof(float) * n), *low = malloc(sizeof(float) * n), *high = malloc(sizeof(float) * n);
+    for (uint32_t i = 0; i < n; i++) r[i] = (float)sqrt(2 * half_d2(x + (size_t)i * dims, c, dims));
+    for (int both = 0; both < 2; both++) {
+        sure_rows(&s, codes, both ? codes2 : NULL, r, n, qq / 2 - qm, d2, mm, est, low, high);
+        uint32_t u[2][64];
+        for (uint32_t kernel = 0; kernel < sure_kernels(); kernel++) {
+            sure_sums(kernel, &s, codes, both ? codes2 : NULL, 64, u[kernel > 0]);
+            CHECK(memcmp(u[0], u[kernel > 0], sizeof u[0]) == 0);
+        }
+        double wide = 0, can = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            const double t = half_d2(x + (size_t)i * dims, q, dims);
+            CHECK(low[i] <= t && t <= high[i] && low[i] <= est[i] && est[i] <= high[i]);
+            wide += high[i] - low[i], can += 2 * r[i] * sqrt(d2);
+        }
+        if (!(wide < (both ? 0.3 : 0.75) * can)) printf("dims %u both %d: %g of %g\n", dims, both, wide, can), failed = 1;
+        for (uint32_t i = 0; i < 9; i++) { /* (few rows: the same) */
+            float e, l;
+            const uint32_t at = i * 7;
+            sure_rows(&s, codes + at * s.stride, both ? codes2 + at * s.stride2 : NULL, r + at, 1, qq / 2 - qm, d2, mm, &e, &l, NULL);
+            CHECK(fabsf(e - est[at]) <= 1e-5f * (1 + fabsf(e)) && fabsf(l - low[at]) <= 1e-5f * (1 + fabsf(l)));
+        }
+    }
+    free(r), free(est), free(low), free(high);
 }
 
 /* Rows around a centroid c, a query near it (near) or anywhere. */
@@ -109,6 +143,7 @@ static void try(uint32_t dims, float spread, bool near) {
         failed = 1;
     }
     CHECK(fabs(est[0] - d2 / 2) < 1e-4 * (1 + d2)); /* x = c: exact */
+    sure(&a, dims, ROWS, x, q, rel, qq, qm, d2, mm, c, codes, codes2);
     /* the rows within a limit, and only they */
     float lim = est[ROWS / 2];
     uint32_t n = bits_scan(&b, codes, ROWS, base, slack, lim, out, est + 0, low), at = 0;

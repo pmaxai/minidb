@@ -40,6 +40,8 @@ size_t clusters_from(size_t n);
 /* Will the rows wanted (Scan.enough, first_rows) be found by testing row after
  * row of the n in ix (NULL: those from `from` on) before a look at the vectors
  * of all these could be done? A few are tried. */
+/* So many of the scan's rows that come first are wanted (0: all, or those that an order asks for). */
+int64_t scan_wanted(const Scan *sc);
 bool near_found_soon(Scan *sc, const Expr *where, const uint32_t *ix, size_t from, size_t n);
 /* One more search among all of the column's vectors: for the MANYth of a
  * statement, a correlated subquery's or a join's, they are clustered. */

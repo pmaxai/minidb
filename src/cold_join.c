@@ -568,6 +568,9 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
     for (int k = 0; k < n; k++) {
         const Table *to = sc->sl->src[k].t;
         left += open[k] = to->origin && !to->cold_work;
+        if (!open[k] || !cold_over(to->origin)) continue;
+        if (!cold_give_way(sc, k)) return false;
+        open[k] = false, left--;
     }
     access_drop_right(sc, where);
     if (left && access_reorders(sc)) access_drop_fills(sc, where);
@@ -632,7 +635,7 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
             const Table *to = sc->sl->src[k].t;
             const JoinFill f = {sc, where, k, to->origin, open, rows, make};
             const Expr *own = open[k] && !sc->fills[k] && !to->matched && !to->origin->part ? own_expr(&f) : NULL;
-            if (own && cold_near(sc->ctx, &sc->sl->src[k], &sc->items[k], own)) got = k;
+            if (own && cold_near(sc->ctx, &sc->sl->src[k], &sc->items[k], own, 0)) got = k;
         }
         for (int k; got < 0 && (k = smallest(sc, open, tried)) >= 0;) {
             Table *to = sc->sl->src[k].t, *t = to->origin;

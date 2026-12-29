@@ -17,3 +17,10 @@
 {"ok": true, "columns": ["kind", "m"], "rows": [[6, 0.0], [0, 1.0], [2, 1.0]]}
 {"ok": true, "columns": ["id", "(SELECT c.id FROM c LEFT JOIN d AS x ON x.id = c.doc AND x.id > (SELECT d.id) * 7 WHERE x.id IS NULL ORDER BY c.id LIMIT 1)"], "rows": [[1, 1], [2, 1], [3, 1]]}
 {"ok": true, "columns": ["id", "(SELECT count(*) FROM c LEFT JOIN d AS x ON x.id = c.doc AND x.id > d.id * 1000 WHERE x.id IS NULL)"], "rows": [[1, 3000], [2, 4571], [3, 6142]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1000}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id", "lang", "title"], "rows": [[4000, "de", "title 4000"], [4001, "xx", "new"]]}
+{"ok": true, "columns": ["count(*)", "max(id)"], "rows": [[1, 4001]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[2]]}
+{"ok": true, "changes": 0}

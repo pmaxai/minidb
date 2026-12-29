@@ -267,6 +267,8 @@ void ivf_est_free(IvfEst *e);
  * what only its upkeep in memory needs. */
 void ivf_est_put(const Ivf *ix, BlobOut *o);
 size_t ivf_est_size(int nlist, uint32_t dims);
+/* The point that the codes measure queries from (malloc'd; NULL: not to be read). */
+float *ivf_est_from(Pager *p, PageNo root, uint64_t at, uint32_t dims);
 /* NULL: damaged. *from: ix->from (malloc'd). whole: all of it. */
 IvfEst *ivf_est_get(Pager *p, PageNo root, uint64_t at, int nlist, uint32_t dims, bool whole, float **from);
 

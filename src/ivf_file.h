@@ -49,6 +49,7 @@ typedef struct IvfRowTest {
      * passes the filter */
     bool (*keep)(void *ud, double d, bool *stop);
     void *ud;
+    bool all; /* keep keeps every row */
 } IvfRowTest;
 
 /* Calls test for the rows that can be among the k nearest to q, nearest
@@ -61,9 +62,15 @@ bool ivf_file_search(IvfFile *f, Pager *p, const float *q, uint32_t dims, size_t
                      size_t nknown, const double *kd, size_t nkd, const IvfRowTest *test, size_t max_rows, Arena *a,
                      IvfStats *st);
 
+/* Calls test for every row that can be within the distance below of q but the
+ * known ones, in the order of the table; false: there are more than max_rows
+ * of them (none was tested), or as above. Needs ivf_file_has_est. */
+bool ivf_file_range(IvfFile *f, Pager *p, const float *q, uint32_t dims, double below, const int64_t *known, size_t nknown,
+                    const IvfRowTest *test, size_t max_rows, Arena *a, IvfStats *st);
+
 /* About how many rows lie within the distance below of q, by the centroids;
- * INFINITY: they may lie in most of the lists. */
-double ivf_file_within(IvfFile *f, Pager *p, const float *q, uint32_t dims, double below, Arena *a);
+ * *most: they may lie in most of the lists. */
+double ivf_file_within(IvfFile *f, Pager *p, const float *q, uint32_t dims, double below, Arena *a, bool *most);
 
 /* The same as mode says (ivf.h; its share: before the filter, 1), if the
  * statistics are there (ivf_file_has_est). st->rows_tested: the rows

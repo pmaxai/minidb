@@ -35,6 +35,9 @@ def query(r):
     d = "vec_distance_%s(t.v, %s)" % (metric, q)
     w = [condition(r) for _ in range(r.choice([1, 1, 2, 2, 3]))]
     near = "%s < %s" % (d, r.choice(["0.1", "0.4", "0.9"] if metric == "cosine" else ["1", "2.5", "4"]))
+    if r.random() < 0.25:  # (BETWEEN: a cap with a lower end, of the distance or of a score)
+        lo, hi = sorted(r.sample([0, 0.05, 0.1, 0.4, 0.9] if metric == "cosine" else [0, 0.8, 1, 2.5, 4], 2))
+        near = r.choice(["%s BETWEEN %s AND %s" % (d, lo, hi), "1 - %s BETWEEN %s AND %s" % (d, 1 - hi, 1 - lo), "%s NOT BETWEEN %s AND 9" % (d, hi), "%s BETWEEN %s AND %s" % (d, hi, lo)])
     k = r.random()
     if k < 0.2:
         w.append(near)

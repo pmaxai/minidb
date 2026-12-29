@@ -46,8 +46,9 @@ int64_t cold_counted(Scan *sc, const Expr *where);
  * more (no row of theirs is used any more). */
 void cold_unfill(Scan *sc);
 /* cold_near.c: the stand-in src->t gets all rows that where, on this table
- * alone, lets pass, as it bounds a distance (and others). */
-bool cold_near(EvalCtx *ctx, const Source *src, const FromItem *item, const Expr *where);
+ * alone, lets pass, as it bounds a distance (and others). want > 0: the first
+ * so many of them would do. */
+bool cold_near(EvalCtx *ctx, const Source *src, const FromItem *item, const Expr *where, int64_t want);
 /* About to spend on cold table t what reading this many of its rows in
  * passing costs (looking one up counts for up to 20): false when reading
  * it whole is the better deal by now. */

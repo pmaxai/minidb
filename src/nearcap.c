@@ -2,6 +2,7 @@
 #include "aggregate.h"
 #include "ast_copy.h"
 #include "cold.h"
+#include "pragma.h"
 #include "rowhold.h"
 
 #include <math.h>
@@ -145,6 +146,8 @@ static double known_pairs(EvalCtx *ctx, const SourceList *sl, const FromItem *it
     double least = INFINITY;
     Got g = {0}, all = {.a = a};
     if (from->v.len * (size_t)most > MOST_IDS) return -1;
+    const double target = vector_recall();
+    vector_recall_set(1); /* (a search that may miss some does not know them) */
     for (size_t i = 0; i < from->v.len && least >= 0; i++) {
         Expr *e = distance_to(a, dist, vector_of(a, to), from->v.items[i]);
         if (!ask(ctx, items, to, e, true, true, most, &g) || !g.v.len) least = -1;
@@ -157,6 +160,7 @@ static double known_pairs(EvalCtx *ctx, const SourceList *sl, const FromItem *it
             if (j + 2 == g.v.len && (int64_t)(g.v.len / 2) == most) least = fmin(least, g.v.items[j].u.r);
         }
     }
+    vector_recall_set(target);
     if (sure && least >= 0) least = INFINITY;
     if (least >= 0 && (sure || isfinite(least))) {
         Expr *id = arena_alloc(a, sizeof *id), *x = arena_alloc(a, sizeof *x), *lit = arena_alloc(a, sizeof *lit * (all.v.len / 2 + 1));

@@ -2,7 +2,7 @@
 
 #include "bigmem.h"
 #include "blob.h"
-#include "ivf_int.h"
+#include "ivf_file_int.h"
 #include "util.h"
 
 #include <math.h>
@@ -11,27 +11,6 @@
 #define IVF_FILE_MAGIC 0x31465649u /* "IVF1" */
 #define IVF_EST_MAGIC 0x32465649u  /* "IVF2" */
 enum { HEAD = 32 };
-
-struct IvfFile {
-    PageNo root;
-    uint32_t dims;
-    bool l2;
-    int nlist;
-    uint64_t total;   /* members */
-    uint64_t at_ids;  /* where the rowids start */
-    uint32_t *start;  /* nlist + 1: each list's first member */
-    float *radius;
-    float *cent, *cnorm; /* read when needed */
-    bool flat;        /* … ivf_flat of them */
-    uint64_t none, nzero; /* rows without a distance, those of them with a vector of zeros */
-    uint64_t at_cent;
-    /* with IVF_EST_MAGIC: where the statistics and the codes start, bytes
-     * per member of these; est and from: read when needed */
-    uint64_t at_est, at_codes;
-    size_t stride, stride2;
-    IvfEst *est;
-    float *from;
-};
 
 uint64_t ivf_file_none(const IvfFile *f, uint64_t *zero) {
     *zero = f->nzero;
@@ -125,8 +104,7 @@ IvfFile *ivf_file_open(Pager *p, PageNo root, uint64_t len) {
     return NULL;
 }
 
-/* The centroids, for what needs all of them. */
-static bool centroids(IvfFile *f, Pager *p) {
+bool ivf_file_centroids(IvfFile *f, Pager *p) {
     if (f->cent) return true;
     const size_t n = (size_t)f->nlist * f->dims;
     float *x = xmalloc(sizeof(float) * n + 1);
@@ -152,7 +130,7 @@ void ivf_file_free(IvfFile *f) {
     free(f);
 }
 
-static bool in_sorted(const int64_t *v, size_t n, int64_t x) {
+bool ivf_in_sorted(const int64_t *v, size_t n, int64_t x) {
     size_t lo = 0, hi = n;
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2;
@@ -164,12 +142,7 @@ static bool in_sorted(const int64_t *v, size_t n, int64_t x) {
 
 /* ---- search ---- */
 
-typedef struct Near { /* the k smallest distances: a max-heap once full */
-    double *h;
-    size_t n, k;
-} Near;
-
-static void near_add(Near *t, double d) {
+void ivf_near_add(IvfNear *t, double d) {
     if (t->n < t->k) {
         t->h[t->n++] = d;
         if (t->n == t->k) {
@@ -181,9 +154,16 @@ static void near_add(Near *t, double d) {
     }
 }
 
-double ivf_file_within(IvfFile *f, Pager *p, const float *q, uint32_t dims, double below, Arena *a) {
+float ivf_file_half(const IvfFile *f, const IvfNear *top) {
+    if (top->n < top->k) return INFINITY;
+    const double d = top->h[0];
+    return (float)((f->l2 ? d * d / 2 : d) * (1 + 1e-6) + 1e-7);
+}
+
+double ivf_file_within(IvfFile *f, Pager *p, const float *q, uint32_t dims, double below, Arena *a, bool *most) {
     float *qn = arena_alloc_raw(a, sizeof(float) * (dims + 1));
-    if (dims != f->dims || !centroids(f, p) || !ivf_query(f->l2, q, dims, qn)) return 0;
+    *most = false;
+    if (dims != f->dims || !ivf_file_centroids(f, p) || !ivf_query(f->l2, q, dims, qn)) return 0;
     const double qq = ivf_dotf(qn, qn, dims), r2 = f->l2 ? below * below : 2 * below;
     double n = 0, scan = 0;
     for (int c = 0; c < f->nlist; c++) {
@@ -192,7 +172,35 @@ double ivf_file_within(IvfFile *f, Pager *p, const float *q, uint32_t dims, doub
         if (d2 < r2) n += f->start[c + 1] - f->start[c];
         if (lb * lb < r2) scan += f->start[c + 1] - f->start[c];
     }
-    return scan > 0.9 * (double)f->total ? INFINITY : n;
+    *most = scan > 0.9 * (double)f->total;
+    return n;
+}
+
+bool ivf_file_codes2(const IvfFile *f, Pager *p, uint64_t from, const uint32_t *which, uint32_t n, uint8_t *out) {
+    if (!n) return true;
+    const uint32_t first = which[0], many = which[n - 1] - first + 1;
+    if (n < many / 8) { /* (each is a way down the tree) */
+        for (uint32_t i = 0; i < n; i++) {
+            if (!blob_read(p, f->root, from + f->stride2 * (uint64_t)which[i], f->stride2, out + f->stride2 * i)) return false;
+        }
+        return true;
+    }
+    if (!blob_read(p, f->root, from + f->stride2 * (uint64_t)first, f->stride2 * many, out)) return false;
+    for (uint32_t i = 0; i < n && many > n; i++) memmove(out + f->stride2 * i, out + f->stride2 * (which[i] - first), f->stride2);
+    return true;
+}
+
+IvfOrder ivf_file_order(const IvfFile *f, const float *qn, double qq, int c) {
+    const double d2 = qq + f->cnorm[c] - 2.0 * ivf_dotf(qn, f->cent + (size_t)c * f->dims, f->dims), e = ivf_d2_error(qq, f->cnorm[c]);
+    const double dlo = d2 > e ? sqrt(d2 - e) : 0, dhi = sqrt((d2 > 0 ? d2 : 0) + e), lb = ivf_least(f->flat, dlo, f->radius[c]);
+    return (IvfOrder){f->l2 ? lb : lb * lb / 2, dlo, dhi, c};
+}
+
+void ivf_file_annulus(const IvfFile *f, const IvfOrder *o, double kth, const float *r, uint32_t *m0, uint32_t *m1) {
+    double lo, hi;
+    ivf_annulus(f->l2, f->flat, kth, o->dlo, o->dhi, &lo, &hi);
+    while (*m0 < *m1 && r[*m0] < lo) ++*m0;
+    while (*m1 > *m0 && r[*m1 - 1] > hi) --*m1;
 }
 
 bool ivf_file_search(IvfFile *f, Pager *p, const float *q, uint32_t dims, size_t k, const int64_t *known,
@@ -200,20 +208,15 @@ bool ivf_file_search(IvfFile *f, Pager *p, const float *q, uint32_t dims, size_t
                      IvfStats *st) {
     memset(st, 0, sizeof *st);
     st->lists = (size_t)f->nlist;
-    if (dims != f->dims || k == 0 || !centroids(f, p)) return false;
+    if (f->at_est) return ivf_sure_search(f, p, q, dims, k, known, nknown, kd, nkd, test, max_rows, a, st);
+    if (dims != f->dims || k == 0 || !ivf_file_centroids(f, p)) return false;
     float *qn = arena_alloc_raw(a, sizeof(float) * (dims + 1));
     if (!ivf_query(f->l2, q, dims, qn)) return false; /* every distance NULL */
-    Near top = {arena_alloc_raw(a, sizeof(double) * (k + 1)), 0, k};
-    for (size_t i = 0; i < nkd; i++) near_add(&top, kd[i]);
-    /* the same bounds as ivf_search (ivf_search.c), with its slack */
+    IvfNear top = {arena_alloc_raw(a, sizeof(double) * (k + 1)), 0, k};
+    for (size_t i = 0; i < nkd; i++) ivf_near_add(&top, kd[i]);
     IvfOrder *ord = arena_alloc_raw(a, sizeof *ord * (size_t)f->nlist);
     double qq = ivf_dotf(qn, qn, dims);
-    for (int c = 0; c < f->nlist; c++) {
-        double d2 = qq + f->cnorm[c] - 2.0 * ivf_dotf(qn, f->cent + (size_t)c * dims, dims);
-        double e = ivf_d2_error(qq, f->cnorm[c]);
-        double dlo = d2 > e ? sqrt(d2 - e) : 0, dhi = sqrt((d2 > 0 ? d2 : 0) + e), lb = ivf_least(f->flat, dlo, f->radius[c]);
-        ord[c] = (IvfOrder){f->l2 ? lb : lb * lb / 2, dlo, dhi, c};
-    }
+    for (int c = 0; c < f->nlist; c++) ord[c] = ivf_file_order(f, qn, qq, c);
     int nord = f->nlist;
     ivf_ord_heapify(ord, nord);
     uint32_t cap = 0;
@@ -233,16 +236,11 @@ bool ivf_file_search(IvfFile *f, Pager *p, const float *q, uint32_t dims, size_t
         }
         if (!blob_read(p, f->root, f->at_ids + 8 * f->total + 4 * (uint64_t)s, sizeof *r * n, r)) return false;
         uint32_t m0 = 0, m1 = n;
-        if (top.n == k) {
-            double lo, hi;
-            ivf_annulus(f->l2, f->flat, kth, cur.dlo, cur.dhi, &lo, &hi);
-            while (m0 < m1 && r[m0] < lo) m0++;
-            while (m1 > m0 && r[m1 - 1] > hi) m1--;
-        }
+        if (top.n == k) ivf_file_annulus(f, &cur, kth, r, &m0, &m1);
         if (m0 == m1) continue;
         if (!blob_read(p, f->root, f->at_ids + 8 * ((uint64_t)s + m0), sizeof *ids * (m1 - m0), ids)) return false;
         for (uint32_t m = 0; m < m1 - m0; m++) {
-            if (nknown && in_sorted(known, nknown, ids[m])) continue;
+            if (nknown && ivf_in_sorted(known, nknown, ids[m])) continue;
             if (++st->rows_tested > max_rows) return false;
             double d;
             bool stop = false;
@@ -251,7 +249,7 @@ bool ivf_file_search(IvfFile *f, Pager *p, const float *q, uint32_t dims, size_t
                 continue;
             }
             if (top.n == k && d > top.h[0]) continue;
-            if (test->keep(test->ud, d, &stop)) near_add(&top, d);
+            if (test->keep(test->ud, d, &stop)) ivf_near_add(&top, d);
             if (stop) return false;
         }
     }
@@ -272,20 +270,13 @@ static int by_est(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
-/* Half the squared distance of the k-th row so far. */
-static float half(const IvfFile *f, const Near *top) {
-    if (top->n < top->k) return INFINITY;
-    const double d = top->h[0];
-    return (float)((f->l2 ? d * d / 2 : d) * (1 + 1e-6) + 1e-7);
-}
-
 typedef struct EstSearch {
     IvfFile *f;
     Pager *p;
     const float *q; /* from f->from */
     double qq, errs, errs2;
     BitQuery bits;
-    Near *top;
+    IvfNear *top;
     const IvfRowTest *test;
     const int64_t *known;
     size_t nknown, max_rows, asked, kept; /* asked: whether the filter keeps them */
@@ -318,7 +309,7 @@ static bool est_list(EstSearch *s, int c, Arena *a) {
     if (!n) return true;
     list_room(s, n, a);
     if (!blob_read(s->p, f->root, f->at_cent + sizeof(float) * (uint64_t)c * f->dims, sizeof(float) * f->dims, s->cent) ||
-        !blob_read(s->p, f->root, f->at_codes + (f->stride + f->stride2) * at, (f->stride + f->stride2) * n, s->codes)) {
+        !blob_read(s->p, f->root, f->at_codes + (f->stride + f->stride2) * (uint64_t)at, f->stride * n, s->codes)) {
         return false;
     }
     ivf_minus(s->cent, f->from, f->dims);
@@ -326,12 +317,14 @@ static bool est_list(EstSearch *s, int c, Arena *a) {
     const double d2 = s->qq + cc - 2 * p > 0 ? s->qq + cc - 2 * p : 0;
     const float more = (float)(ivf_d2_error(s->qq, cc) + 2e-7), base = (float)(s->qq / 2 - p);
     const float slack2 = (float)(s->errs2 * sqrt(d2 + s->bits.round2));
-    float lim = half(f, s->top) + more;
+    float lim = ivf_file_half(f, s->top) + more;
     const uint32_t some = bits_scan(&s->bits, s->codes, n, base, (float)(s->errs * sqrt(d2 + s->bits.round)), lim, s->pick, s->est, s->low);
+    uint8_t *codes2 = s->codes + n * f->stride;
+    if (!ivf_file_codes2(f, s->p, f->at_codes + (f->stride + f->stride2) * (uint64_t)at + f->stride * (uint64_t)n, s->pick, some, codes2)) return false;
     uint32_t np = 0;
     for (uint32_t i = 0; i < some; i++) {
         const uint32_t m = s->pick[i];
-        float err, d = bits_refine(&s->bits, s->codes + m * f->stride, s->codes + n * f->stride + m * f->stride2, base, &err);
+        float err, d = bits_refine(&s->bits, s->codes + m * f->stride, codes2 + i * f->stride2, base, &err);
         if (d - slack2 * err <= lim) s->picks[np++] = (Pick){d, d - slack2 * err, m};
     }
     if (!np) return true;
@@ -340,7 +333,7 @@ static bool est_list(EstSearch *s, int c, Arena *a) {
     for (uint32_t i = 0; i < np; i++) {
         if (s->picks[i].low > lim) continue;
         const int64_t id = s->ids[s->picks[i].m];
-        if (s->nknown && in_sorted(s->known, s->nknown, id)) continue;
+        if (s->nknown && ivf_in_sorted(s->known, s->nknown, id)) continue;
         if (++s->st->rows_tested > s->max_rows) return false;
         double d;
         bool stop = false;
@@ -352,9 +345,9 @@ static bool est_list(EstSearch *s, int c, Arena *a) {
         s->asked++;
         /* (a filter that keeps too few: known after some rows) */
         if (s->asked % 64 == 0 && (s->top->k - s->top->n) * (s->asked + 1) > (s->kept + 1) * s->max_rows) return false;
-        if (s->test->keep(s->test->ud, d, &stop)) near_add(s->top, d), s->kept++;
+        if (s->test->keep(s->test->ud, d, &stop)) ivf_near_add(s->top, d), s->kept++;
         if (stop) return false;
-        lim = half(f, s->top) + more;
+        lim = ivf_file_half(f, s->top) + more;
     }
     return true;
 }
@@ -366,13 +359,17 @@ bool ivf_file_est_search(IvfFile *f, Pager *p, const float *q, uint32_t dims, si
     st->lists = (size_t)f->nlist;
     st->miss = mode->miss * (double)k;
     if (dims != f->dims || k == 0 || !f->at_est) return false;
-    if (!f->est) f->est = ivf_est_get(p, f->root, f->at_est, f->nlist, f->dims, false, &f->from);
+    if (!f->est) {
+        free(f->from);
+        f->from = NULL;
+        f->est = ivf_est_get(p, f->root, f->at_est, f->nlist, f->dims, false, &f->from);
+    }
     if (!f->est) return false;
     float *qn = arena_alloc_raw(a, sizeof(float) * (dims + 1));
     if (!ivf_query(f->l2, q, dims, qn)) return false; /* every distance NULL */
     ivf_minus(qn, f->from, dims);
-    Near top = {arena_alloc_raw(a, sizeof(double) * (k + 1)), 0, k};
-    for (size_t i = 0; i < nkd; i++) near_add(&top, kd[i]);
+    IvfNear top = {arena_alloc_raw(a, sizeof(double) * (k + 1)), 0, k};
+    for (size_t i = 0; i < nkd; i++) ivf_near_add(&top, kd[i]);
     IvfEstQuery e;
     EstSearch s = {.f = f, .p = p, .q = qn, .qq = ivf_dotf(qn, qn, dims), .top = &top, .test = test, .known = known,
                    .nknown = nknown, .max_rows = max_rows, .st = st, .cent = arena_alloc_raw(a, sizeof(float) * (dims + 1))};
@@ -417,7 +414,7 @@ Ivf *ivf_file_load(IvfFile *f, Pager *p, const Table *t, int col, const int64_t 
     int64_t *ids = mem_alloc(sizeof *ids * (f->total + 1));
     float *r = mem_alloc(sizeof *r * (f->total + 1));
     bool ok = blob_read(p, f->root, f->at_ids, sizeof *ids * f->total, ids) &&
-              blob_read(p, f->root, f->at_ids + 8 * f->total, sizeof *r * f->total, r) && centroids(f, p);
+              blob_read(p, f->root, f->at_ids + 8 * f->total, sizeof *r * f->total, r) && ivf_file_centroids(f, p);
     Ivf *ix = NULL;
     if (ok) {
         ix = ivf_shell(f->dims, f->l2, f->nlist, f->cent);
@@ -428,7 +425,7 @@ Ivf *ivf_file_load(IvfFile *f, Pager *p, const Table *t, int col, const int64_t 
         for (int c = 0; c < f->nlist; c++) {
             for (uint32_t m = f->start[c]; m < f->start[c + 1]; m++) {
                 far += (double)r[m] * r[m];
-                if (nchanged && in_sorted(changed, nchanged, ids[m])) continue;
+                if (nchanged && ivf_in_sorted(changed, nchanged, ids[m])) continue;
                 size_t i = row_position(t, ids[m]);
                 if (i == SIZE_MAX) continue;
                 ix->ent[i].list = (uint32_t)c;

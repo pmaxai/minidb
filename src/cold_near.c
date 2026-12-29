@@ -7,7 +7,7 @@
 #include "exec_int.h"
 #include "vecscan.h"
 
-bool cold_near(EvalCtx *outside, const Source *src, const FromItem *item, const Expr *where) {
+bool cold_near(EvalCtx *outside, const Source *src, const FromItem *item, const Expr *where, int64_t want) {
     Table *to = src->t, *t = to->origin;
     Source one = *src;
     one.base = 0;
@@ -24,6 +24,7 @@ bool cold_near(EvalCtx *outside, const Source *src, const FromItem *item, const 
     sc.topk_k = (int64_t)(t->root_rows / 32);
     sc.topk_last = sc.topk_exact = sc.topk_within = true;
     sc.topk_below = below;
+    sc.topk_first = want;
     const bool ok = vindex_cold_topk(&sc, t, to, NULL);
     /* (one after the other in pages that are there: about three rows of a pass; if it gave up, one may follow) */
     const uint64_t took = sc.rows_read * 3, most = t->root_rows / 3;

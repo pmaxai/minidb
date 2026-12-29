@@ -67,6 +67,14 @@ void ivf_est_put(const Ivf *ix, BlobOut *o) {
     }
 }
 
+float *ivf_est_from(Pager *p, PageNo root, uint64_t at, uint32_t dims) {
+    Head h;
+    float *from = xmalloc(sizeof(float) * dims + 1);
+    if (blob_read(p, root, at, sizeof h, &h) && h.dims == dims && blob_read(p, root, at + sizeof h, sizeof(float) * dims, from)) return from;
+    free(from);
+    return NULL;
+}
+
 IvfEst *ivf_est_get(Pager *p, PageNo root, uint64_t at, int nlist, uint32_t dims, bool whole, float **from) {
     Head h;
     if (!blob_read(p, root, at, sizeof h, &h) || h.nlist != (uint32_t)nlist || h.dims != dims || h.ns > SPREAD_ROWS || !h.ns ||

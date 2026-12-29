@@ -7,6 +7,7 @@
 #include "functions.h"
 #include "groupbest.h"
 #include "nearcap.h"
+#include "pragma.h"
 
 #include <math.h>
 #include <string.h>
@@ -329,6 +330,7 @@ static bool nearest(const Mix *m, const Expr *score, int k, int64_t most, RowHol
     q->order = arena_alloc(a, sizeof *q->order);
     q->order[0] = (OrderTerm){.e = (Expr *)m->d, .nulls = m->nulls ? 1 : 2};
     q->norder = 1;
+    q->best_only = m->sl->src[k].t->origin != NULL;
     ReadySelect r = {.of = q, .sl = m->sl, .rcs = rcs, .ncols = 3, .ref = ref};
     EvalCtx ctx = *m->ctx;
     ctx.sel = q;
@@ -336,7 +338,12 @@ static bool nearest(const Mix *m, const Expr *score, int k, int64_t most, RowHol
     RowSink none = {.err = err};
     row_hold(h, &none, a, 3);
     h->sink.begin = nothing;
-    return ready_rows(q, &r, &ctx, most, 0, &h->sink) && !err->set;
+    /* (rows in the file: what counts is which ones are found, so a search that may miss some is none) */
+    const double target = vector_recall();
+    if (m->sl->src[k].t->origin) vector_recall_set(1);
+    const bool ok = ready_rows(q, &r, &ctx, most, 0, &h->sink) && !err->set;
+    vector_recall_set(target);
+    return ok;
 }
 
 /* The nth smallest (or largest) of the first column. */
@@ -392,36 +399,25 @@ static Expr *known_rows(const Mix *m, int k, const RowHold *h, double far) {
 }
 
 /* What the rows of the result, the first `first` ones, have in common: a bound
- * on their distance, or they are among the nearest that a search in the file
- * finds; NULL: that is not to be said, or no help. */
+ * on their distance, or (the table is in the file) they are among the nearest
+ * that a search there finds; NULL: that is not to be said, or no help. */
 static Expr *in_common(const Mix *m, const Line *l, const Expr *score, bool down, size_t first, int k, Scan *sc) {
-    enum { COLD_MOST = 5000 };
     Arena *a = m->ctx->arena;
-    const Table *t = m->sl->src[k].t;
-    const bool cold = t->origin != NULL;
-    for (int64_t most = 4 * (int64_t)first + 32;;) {
-        RowHold h;
-        DbError scratch = {0};
-        double last = 0;
-        const bool ok = nearest(m, score, k, most, &h, &scratch) && nth_score(&h, first, down, a, &last) && h.rows.items[0][1].type == VT_REAL;
-        const bool all = (int64_t)h.rows.len < most;
-        const double seen = !ok ? 0 : all ? INFINITY : h.rows.items[h.rows.len - 1][1].u.r, near = !ok ? 0 : h.rows.items[h.rows.len / 2][1].u.r;
-        const double over = ok ? last - l->at.lo : 0, exact = over / (over >= 0 ? l->by.lo : l->by.hi), far = exact + 1e-9 * (fabs(exact) + 1);
-        Expr *in = ok && cold && far < seen ? known_rows(m, k, &h, far) : NULL;
-        row_hold_free(&h);
-        cold_unfill(sc);
-        if (in || !ok || !isfinite(far)) return in;
-        if (!cold) {
-            if (far > seen && share_within(m, k, far) > 0.1) return NULL;
-            Expr *cap = arena_alloc(a, sizeof *cap);
-            *cap = (Expr){.kind = EX_BINARY, .op = OP_LE, .a = (Expr *)m->d, .b = number(a, score, far), .bound = true, .off = score->off, .end = score->end};
-            return cap;
-        }
-        /* (as many again lay between those two: how far on is that, if it goes on so?) */
-        const double need = near > 0 && seen > near ? 1.5 * (double)most * pow(far / seen, log(2) / log(seen / near)) : INFINITY, few = fmin(COLD_MOST, (double)table_rows(t) / 64);
-        if (2 * (double)most > few) return NULL;
-        most = (int64_t)fmin(few, fmin(16 * (double)most, fmax(need, 4 * (double)most)));
-    }
+    const bool cold = m->sl->src[k].t->origin != NULL;
+    const int64_t most = 4 * (int64_t)first + 32;
+    RowHold h;
+    DbError scratch = {0};
+    double last = 0;
+    const bool ok = nearest(m, score, k, most, &h, &scratch) && nth_score(&h, first, down, a, &last) && h.rows.items[0][1].type == VT_REAL;
+    const double seen = !ok ? 0 : (int64_t)h.rows.len < most ? INFINITY : h.rows.items[h.rows.len - 1][1].u.r;
+    const double over = ok ? last - l->at.lo : 0, exact = over / (over >= 0 ? l->by.lo : l->by.hi), far = exact + 1e-9 * (fabs(exact) + 1);
+    Expr *in = ok && cold && far < seen ? known_rows(m, k, &h, far) : NULL;
+    row_hold_free(&h);
+    cold_unfill(sc);
+    if (in || !ok || !isfinite(far) || (far > seen && share_within(m, k, far) > 0.1)) return in;
+    Expr *cap = arena_alloc(a, sizeof *cap);
+    *cap = (Expr){.kind = EX_BINARY, .op = OP_LE, .a = (Expr *)m->d, .b = number(a, score, far), .bound = true, .off = score->off, .end = score->end};
+    return cap;
 }
 
 /* Is the first search worth it? */

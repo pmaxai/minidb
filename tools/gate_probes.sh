@@ -135,6 +135,8 @@ tools/cold_shell.py probe_sub_joins.py --rounds 1 --queries 30
 tools/cold_shell.py probe_vec_groups.py --rounds 6
 tools/cold_shell.py probe_near_caps.py --rounds 2
 ./minidb probe_mix_scores.py --rounds 2 --rows 6000
+./minidb probe_file_exact.py --rounds 5
+./minidb-check probe_file_exact.py --rounds 2 --queries 12
 tools/cold_shell.py probe_first_pages.py --rounds 6
 tools/cold_shell.py probe_search_joins.py --rounds 5
 tools/cold_shell.py probe_vec_ranges.py --rounds 3 --queries 30

@@ -20,7 +20,8 @@
 
 /* w is `vec_distance_*(column, constant) < number` (or <=, or turned
  * round, or of a score: 1 - distance > number) on source src: true for no
- * distance above `below`, and for all below one that passes. */
+ * distance above `below`, and for all below one that passes; or BETWEEN two
+ * numbers: true for no distance above `below`. */
 typedef struct DistanceCap {
     int metric, col;
     Value q;
@@ -28,13 +29,18 @@ typedef struct DistanceCap {
 } DistanceCap;
 
 static bool distance_cap(EvalCtx *ctx, const Source *src, const Expr *w, DistanceCap *out) {
-    if (w->kind != EX_BINARY || w->op < OP_LT || w->op > OP_GE || w->a->konst == w->b->konst) return false;
+    const bool between = w->kind == EX_BETWEEN && !w->negated && !w->rown;
+    if (between ? w->a->konst || !w->b->konst || !w->c->konst : w->kind != EX_BINARY || w->op < OP_LT || w->op > OP_GE || w->a->konst == w->b->konst) return false;
     const bool turned = w->a->konst;
     const Expr *d = turned ? w->b : w->a, *c = turned ? w->a : w->b, *qe;
-    const OpKind op = !turned ? w->op : w->op == OP_LT ? OP_GT : w->op == OP_LE ? OP_GE : w->op == OP_GT ? OP_LT : OP_LE;
+    OpKind op = !turned ? w->op : w->op == OP_LT ? OP_GT : w->op == OP_LE ? OP_GE : w->op == OP_GT ? OP_LT : OP_LE;
     Value v;
     Score s;
     if (!score_of(ctx, d, &s) || s.agg || !vec_distance_term(s.in, src, &out->metric, &out->col, &qe)) return false;
+    if (between) { /* (the one of its two comparisons that is a cap) */
+        op = s.down ? OP_GE : OP_LE;
+        c = s.down ? w->b : w->c;
+    }
     if (!eval_silent(ctx, c, &v) || (v.type != VT_INT && v.type != VT_REAL) || !eval_silent(ctx, qe, &out->q)) return false;
     if (!score_below(&s, op, v.type == VT_INT ? (double)v.u.i : v.u.r, &out->below)) return false;
     DbError scratch = {0};
@@ -67,7 +73,7 @@ const Expr *without_caps(EvalCtx *ctx, const Source *src, const Expr *w, int met
         return both;
     }
     DistanceCap c;
-    const bool same = distance_cap(ctx, src, w, &c) && c.metric == metric && c.col == col && c.q.n == q.n &&
+    const bool same = w->kind == EX_BINARY && distance_cap(ctx, src, w, &c) && c.metric == metric && c.col == col && c.q.n == q.n &&
                       memcmp(c.q.u.v, q.u.v, sizeof(float) * q.n) == 0;
     return same ? NULL : w;
 }
@@ -248,8 +254,7 @@ bool near_some(EvalCtx *ctx, const Source *src, Expr *const *rest, int nrest, ui
 
 enum { FEW = 1024 };
 
-/* So many rows that come first are wanted (0: all, or those that an order asks for). */
-static int64_t wanted(const Scan *sc) {
+int64_t scan_wanted(const Scan *sc) {
     if (sc->first_rows < 0) return sc->enough;
     return sc->order_by < 0 || sc->order_rowid ? sc->first_rows : 0;
 }
@@ -257,7 +262,7 @@ static int64_t wanted(const Scan *sc) {
 bool near_found_soon(Scan *sc, const Expr *where, const uint32_t *ix, size_t from, size_t n) {
     enum { TRIED = 256, ENOUGH = 8, ROW_NS = 200 };
     const Table *t = sc->sl->src[0].t;
-    const int64_t want = wanted(sc);
+    const int64_t want = scan_wanted(sc);
     EvalCtx *ctx = sc->ctx;
     const EvalCtx was = *ctx;
     DistanceCap c;
@@ -318,7 +323,7 @@ bool scan_vec_first(Scan *sc, const Expr *where, size_t listed) {
     uint32_t *found;
     size_t o;
     if (listed <= clusters_from(t->rows.len) || sc->narrowed || sc->in_order || sc->topk_e || sc->cap_kept || !near_indexed(ctx, src, where) || !find_cap(ctx, src, where, &c)) return false;
-    if (wanted(sc) && near_found_soon(sc, where, NULL, 0, t->rows.len)) return false;
+    if (scan_wanted(sc) && near_found_soon(sc, where, NULL, 0, t->rows.len)) return false;
     sc->cap_asked = true;
     if (!vindex_within(ctx->db, t, c.col, c.metric == 1, c.q.u.v, c.q.n, c.below, ctx->arena, &found, &o) || o >= listed) return false;
     take_near(sc, &c, found, o, "the index or clusters");
@@ -351,7 +356,7 @@ void scan_vec_below(Scan *sc, const Expr *where) {
         for (size_t i = 0; pos && i < m; i++) pos[i] &= ~CC_UNDECIDED;
     }
     const char *how;
-    if (sc->ix && ((sc->first_rows >= 0 && !wanted(sc)) || (sc->may_stop && !wanted(sc)))) return;
+    if (sc->ix && ((sc->first_rows >= 0 && !scan_wanted(sc)) || (sc->may_stop && !scan_wanted(sc)))) return;
     if ((sc->ix || pos || !(vindex_find(ctx->db, t, c.col, c.metric == 1, &how, &how) || vclusters_there(t, c.col, c.metric == 1))) &&
         near_found_soon(sc, where, sc->ix ? sc->ix : pos, part ? sc->next : 0, sc->ix ? sc->ix_n : pos ? m : part ? sc->end - sc->next : n)) return;
     if (!pos && !sc->ix) vec_searches(t, c.col, c.metric);

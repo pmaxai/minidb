@@ -647,7 +647,7 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   the least and the largest value of those columns and the scores of the
   nearest rows follows how far away a row of the first ten can be at most, and
   only the rows within that distance get a score (200,000 vectors of 256
-  numbers: 4 instead of 15 ms, 7 instead of 75 in a fresh process). For
+  numbers: 4 instead of 15 ms, 6 to 16 instead of 68 to 130 in a fresh process). For
   `+ - * /`, `CASE`, `iif()`, `coalesce()`, `min()`, `max()`, `round()` and
   functions of one table's columns; where a missing score would come first,
   only if none is missing. Not in what `EXPLAIN QUERY PLAN` shows.
@@ -1148,7 +1148,12 @@ or `ORDER BY distance NULLS LAST`, to leave them out or put them last.
 A search is approximate only as `PRAGMA vector_recall` says and only where
 the query itself has `ORDER BY` the distance and a `LIMIT`; scores such as
 `1 - distance`, `row_number() OVER (ORDER BY distance)` and `min(distance)`
-by groups use the index for an exact answer.
+by groups use the index for an exact answer. So does `WHERE distance < 0.3`
+(also `1 - distance > 0.7`, or `BETWEEN` two numbers). In a new process, which
+has the index but not the rows, the short codes stored with it say between
+which two numbers each distance lies, and only the rows that may count are
+read (200,000 vectors of 256 numbers, where the clusters overlap: 5–9 ms for
+such scores, groups and ranges instead of 65–220).
 `EXPLAIN QUERY PLAN` shows for example `VECTOR TOP 10: 4-bit bounds
 kept 3415 of 197952 rows, int8 bounds kept 204 of 200000 for exact
 distances` (or `int8 bounds kept m of n rows for exact distances`). Calls with constant arguments (such as

@@ -139,6 +139,9 @@ bool cold_first_rows(Scan *sc, const Table *t, const Expr *where, uint64_t from,
 /* The index ix of a stand-in for t, which is in memory now, is made there
  * (and stored after the statement). */
 void cold_make_index(Db *db, Table *t, const Index *ix);
+/* All of t has been read since its stand-in was made, by a subquery, say: the
+ * stand-in must give way (what a transaction changed is in t alone then). */
+bool cold_over(const Table *t);
 /* Source k is read whole after all, and takes the place of its stand-in;
  * false with the error set when the file cannot be read. */
 bool cold_give_way(Scan *sc, int k);

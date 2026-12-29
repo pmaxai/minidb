@@ -29,3 +29,11 @@ SELECT kind, round(min(vec_distance_l2(v, '[3,4,5,1]')), 4) AS m FROM c GROUP BY
 SELECT d.id, (SELECT c.id FROM c LEFT JOIN d AS x ON x.id = c.doc AND x.id > (SELECT d.id) * 7 WHERE x.id IS NULL ORDER BY c.id LIMIT 1) FROM d WHERE d.id < 4;
 -- process
 SELECT d.id, (SELECT count(*) FROM c LEFT JOIN d AS x ON x.id = c.doc AND x.id > d.id * 1000 WHERE x.id IS NULL) FROM d WHERE d.id < 4;
+-- process: what the transaction changed, where a subquery reads all of the table before
+BEGIN;
+DELETE FROM d WHERE id > 4000;
+INSERT INTO d(lang, title) VALUES ('xx', 'new');
+SELECT * FROM d WHERE id >= (SELECT max(rowid) - 1 FROM d) ORDER BY id LIMIT 5;
+SELECT count(*), max(id) FROM d WHERE id >= (SELECT max(id) - 0 FROM d);
+SELECT count(*) FROM d JOIN c ON c.doc = d.id WHERE d.id >= (SELECT max(id) - 1 FROM d);
+ROLLBACK;

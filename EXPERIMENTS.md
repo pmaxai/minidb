@@ -5,7 +5,7 @@
 | distance | avx2_f32b (cosine and L2: f32 FMAs over blocks of 32, blocks summed in f64) | default (if CPU has AVX2) | quick, medians of 3 vs avx2_f64: vec_exact 0.045 → 0.036 s, vec_index_query 0.267 → 0.211 s, vec_filter50 0.083 → 0.031 s; L2: 120 queries over 20k×384 incl. load 803 → 516 ms; distances within 8e-9 relative | main |
 | vector_index | ivf: ~2√n k-means lists (rows placed via coarse groups, or on AMX tiles against every centroid; far queries detected before reading rows), members sorted by distance to the centroid; exact search in lower-bound order with list and annulus (triangle-inequality) pruning; WHERE per candidate, filter-first scan under 20% selectivity, early fallback for far queries | kept (default before 2026-12-21; ivf_est is this at recall 1) (2026-12-19) | full, same run vs flat: build 0.002 → 0.64 s, vec_index_query 2.89 → 0.126 s, filter50 0.98 → 0.051 s, filter1 0.38 → 0.28 s (scan), insert 0.14 → 0.11 s, hybrid 1.57 → 1.51 s (its real-text queries are far from the bench's clusters: scan); recall 1.000; 2026-12-20 build: argmax folded into the AMX write-back + AVX2 Lloyd sums: CREATE VECTOR INDEX 200k medians of 6 0.272 -> 0.220 s ; 2026-12-20: list-ordered int8 copies (vec_index_query ~0.021 -> ~0.018 s, build +7%) | exp/vector_index-ivf |
 | vector_index | how the lists are read and filled: groups of lists share a bound (ivf_groups.c, ivf_est_groups.c, 2026-12-23), a row's place found by groups is checked without AMX (ivf.c assign_run), first codes scanned by tables of partial sums without VPOPCNTDQ (ivf_bits.c bits_scan_cols, 2026-12-24) | default | details: "Rows put together" at the end; hybrid 0.096 -> 0.014 s without tiles | main |
-| vector_index | ivf stored in the file (ivf_file.c, vec_cold.c, 2026-12-21): centroids, member rowids and distances (15 MB per 1M rows; no vectors, no codes), written once; later changes found by the births of the table's pages; searched without reading the table (exact, rows fetched by rowid), or loaded instead of clustering again | default | 1M x 384 in a 2 GB file, fresh process: first search 4.2 s -> 0.025 s, 50 searches 4.2 -> 0.48 s (~9 ms each, 3400 rows looked at); search with the table read 4.1 -> 3.1 s | main |
+| vector_index | ivf stored in the file (ivf_file.c, vec_cold.c, 2026-12-21): centroids, member rowids and distances (15 MB per 1M rows; no vectors, no codes), written once; later changes found by the births of the table's pages; searched without reading the table (exact, rows fetched by rowid; since 2026-12-29 by what the stored codes say for certain, below), or loaded instead of clustering again | default | 1M x 384 in a 2 GB file, fresh process: first search 4.2 s -> 0.025 s, 50 searches 4.2 -> 0.48 s (~9 ms each, 3400 rows looked at); search with the table read 4.1 -> 3.1 s | main |
 | vector_index | ivf_est: the ivf lists read in the order of what may be in them; below recall 1 the search stops when the nearest rows expected in the unread lists (from the spread of rows around their centroids in the direction of the query) are fewer than a quarter of what the target allows; rows judged by short codes first (1 bit per dimension, then 3: 64 + 128 bytes for 384 dimensions, ivf_bits.c) | kept (default 2026-12-21 to 2026-12-22) | full, medians of 5 alternating runs against ivf: hybrid 0.30 -> 0.074 s, vec1m_r95 0.032 -> 0.021, r99 0.033 -> 0.021, r99_f10 0.042 -> 0.028, vec_index_query 0.026 -> 0.021, build equal; tools/probe_recall.py: 537 of 540 groups of queries on random data at the target | main |
 | vector_index | ivf_rank: the ivf_est lists read as far; below recall 1 without a filter the codes' error bounds scaled by a factor calibrated per target on 40 rows as queries (at CREATE for 0.95/0.99, k 10), the k-th distance from the estimates, rows ranked by their 3-bit estimate, exact distances for the best 3k+10 (5k+20 at 0.99) and then for the others whose bound is within the exact k-th | default (2026-12-22 08:10 UTC) | 1M bench, A/B vs ivf_est, medians of 3: vec1m_r95 0.017 -> 0.012 s, r99 0.019 -> 0.014, filters, exact, hybrid, vec_index_query equal, build 1M 0.043 -> 0.128 s, 200k 0.019 -> 0.048 (calibration); CPU per r95 search 240.7 -> 215.9 us (refined 1076 -> 468, exact 115 -> 40); probe_recall 120 groups 0 below target | exp/vector_index-rank |
 | embed | bert_amx: linear layers and attention (QKᵀ, PV) on AMX tiles in bf16 with f32 sums (weights packed once at load on all cores, activations rounded per product, AVX-512 softmax), the rest f32; bert_f32 when the CPU has no AMX-BF16; 64-byte aligned buffers, texts batched ~512 rows per pass | kept (default 2026-12-19 to 2026-12-21; takes over where 8 bits are too coarse for a model) | 20:00 aligned buffers + batches: quick embed_docs_minilm 0.615/0.593 → 0.530/0.498 s; full, 2 alternations vs bert_f32: embed_docs_minilm 55.9/53.4 → 7.05/6.86 s, embed_query 5 → 2 ms, open_embed 13–16 → 18–21 ms (packing ~5 ms), hybrid 1.16/0.96 → 0.87/0.96 s; stage7 worst cosine 0.99997 (f32 1.00000); 2026-12-20: polynomial GELU, cubic 2^x softmax, transposed K packing, fused residual+layernorm: full embed_docs_minilm alternated 5.38/5.38 -> 4.70/4.61 s, worst cosine 0.99997 | exp/embed-amx |
@@ -365,6 +365,36 @@ each, in memory 0.2). Storing 200 MB of codes for 1M rows takes 0.3 s; it
 is done when no input comes for 0.1 s.
 Not done: reading codes and statistics back when the table is read into
 memory (they are made again then).
+
+## vector_index: exact searches in the file by what the codes say for certain (2026-12-29)
+Scores (`1 - distance`), ranges, groups and windows must be exact, and in a
+fresh process that went by the lists' radii alone: on 200,000 x 256 whose
+clusters overlap all 513 lists may hold one of the 10 nearest, so the table
+was read whole (180-250 ms). The 3-bit codes stored for the approximate search
+bound a distance for certain, too (ivf_sure.h): the angle between a row's
+difference to its centroid and its code's vector is stored, about 11 degrees,
+so e·w is known up to +- 0.2 |e||w| (by the signs alone, 37 degrees, +- 0.6),
+where the radius leaves +- |e||w|. The query is rounded to 8 bits a dimension
+and that error added. ivf_file_sure.c gathers the rows whose lower bound is
+below the k-th smallest upper bound, looks them up in the order of the
+estimates, and stops when no lower bound is left below the k-th distance;
+with a filter it starts from 4 k + 16 bounds and goes round again with the
+share that passed. Ranges count the rows by the codes first and give up before
+any is read when they are more than a tenth of the table.
+| 200,000 x 256, fresh process, ms | before | now |
+|---|---|---|
+| best 5 / 50 by `1 - distance` | 185-220 | 6-8 |
+| `count(*) WHERE distance < 0.3` | 65 | 8 |
+| best documents by `min(distance)` | 200 | 6 |
+| 60,000 x 64: the same | 14 / 9 / 15 | 1.5 / 1.6 / 1.5 |
+640 rows are looked up where 13 are wanted: as many as the query's own cluster
+has, whose rows are all about as near. On 1M x 384 in tight clusters it is the
+18 ms of before: 3,000 rows of the query's cluster lie within the bounds'
+width, and each costs 6 us (two page faults); finer codes would do, for 20%
+more file. The approximate search reads the second codes only of the rows that
+the first ones leave now: 6.7 -> 4 ms there.
+What it uncovered: two paths of the days before (mixcap.c, nearcap.c) took the
+rows of an approximate search in the file for all nearest ones.
 
 ## text_index: postings kept up to date (2026-12-21 17:00 UTC)
 A keyword search after one UPDATE or DELETE in 200,000 documents took 550

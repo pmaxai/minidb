@@ -217,20 +217,30 @@ static bool cold_topk(Scan *sc, Table *t, Table *to, const Expr *where) {
     const bool codes = strcmp(method, "ivf_est") == 0 || strcmp(method, "ivf_rank") == 0;
     const IvfMode mode = {.miss = codes ? ivf_est_miss(vector_recall()) : 0, .share = 1};
     const bool est = mode.miss > 0 && ivf_file_has_est(f), within = sc->topk_within;
-    if (within && ivf_file_within(f, db->pager, q.u.v, q.n, sc->topk_below, ctx->arena) > (double)k / 2) return false;
+    const bool range = within && ivf_file_has_est(f); /* (its codes tell how many rows it takes, before any is read) */
+    if (sc->topk_first) {
+        /* (a search costs about what reading a 16th of the rows does) */
+        bool most;
+        if (ivf_file_within(f, db->pager, q.u.v, q.n, sc->topk_below, ctx->arena, &most) > 16 * (double)sc->topk_first) return false;
+    }
+    if (within && !range) {
+        bool most;
+        if (ivf_file_within(f, db->pager, q.u.v, q.n, sc->topk_below, ctx->arena, &most) > (double)k / 2 || most) return false;
+    }
     Search s = {.db = db, .ctx = ctx, .t = t, .to = to, .where = where, .col = col, .l2 = l2, .q = q.u.v, .dims = q.n,
                 .most = within ? k : SIZE_MAX};
     s.x = arena_alloc_raw(ctx->arena, sizeof(float) * ((size_t)q.n + 1));
     s.vals = arena_alloc(ctx->arena, sizeof(Value) * ((size_t)to->ncols + 1));
     IvfStats st = {0};
-    IvfRowTest test = {dist_of, keep_last, &s};
+    IvfRowTest test = {dist_of, keep_last, &s, !where};
     ok = store_changed_rows(db, t, e->src_gen, max, on_changed, &s);
-    if (within) { /* (as if the k nearest were known to be that near: what is farther is not read) */
+    if (within && !range) { /* (as if the k nearest were known to be that near: what is farther is not read) */
         s.kd.len = 0;
         for (size_t i = 0; i < k; i++) vec_push(&s.kd, sc->topk_below);
     }
     ok = ok &&
-         (est ? ivf_file_est_search(f, db->pager, q.u.v, q.n, k, s.known.items, s.known.len, s.kd.items, s.kd.len, &test,
+         (range ? ivf_file_range(f, db->pager, q.u.v, q.n, sc->topk_below, s.known.items, s.known.len, &test, t->root_rows / 10, ctx->arena, &st)
+          : est ? ivf_file_est_search(f, db->pager, q.u.v, q.n, k, s.known.items, s.known.len, s.kd.items, s.kd.len, &test,
                                     max, &mode, ctx->arena, &st)
               : ivf_file_search(f, db->pager, q.u.v, q.n, k, s.known.items, s.known.len, s.kd.items, s.kd.len, &test, max,
                                 ctx->arena, &st));

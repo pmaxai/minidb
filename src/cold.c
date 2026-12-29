@@ -12,6 +12,7 @@
 #include "rowmem.h"
 #include "rows.h"
 #include "store.h"
+#include "vecscan.h"
 
 #include <string.h>
 
@@ -28,6 +29,8 @@ struct ColdTable {
 
 /* Another session is reading all of t, or making its indexes? */
 static bool preparing(const Table *t) { return __atomic_load_n(&t->preparing, __ATOMIC_ACQUIRE) > 0; }
+
+bool cold_over(const Table *t) { return !table_cold(t) && !preparing(t); }
 
 bool cold_charge(Table *t, uint64_t rows) {
     uint64_t sum = __atomic_add_fetch(&t->cold_work, rows, __ATOMIC_RELAXED);
@@ -233,6 +236,7 @@ bool cold_fill(Scan *sc, const Expr *where) {
     if (sc->sl->n > 1) return cold_fill_join(sc, where);
     Table *to = sc->sl->n ? sc->sl->src[0].t : NULL, *t = to ? to->origin : NULL;
     if (!t || to->cold_work) return true; /* (filled before: a scan run again) */
+    if (cold_over(t)) return cold_give_way(sc, 0);
     Db *db = sc->ctx->db;
     Need need;
     bool ok = true;
@@ -250,16 +254,19 @@ bool cold_fill(Scan *sc, const Expr *where) {
         sc->end_rows = was.end_rows;
         sc->order_rowid = was.order_rowid;
         sc->order_by = was.order_by;
-        if (ok && !(found && cold_charge(t, cold_cost(db, t, &need)))) return cold_give_way(sc, 0);
+        if (ok && (cold_over(t) || !(found && cold_charge(t, cold_cost(db, t, &need))))) return cold_give_way(sc, 0);
         return (ok && cold_part_rows(db, t, to, &need)) || cold_unreadable(sc);
     }
+    const int64_t want = where && !sc->topk_only ? scan_wanted(sc) : 0;
+    if (want > 0 && cold_near(sc->ctx, &sc->sl->src[0], sc->items, where, want)) return true;
     bool known = cold_find_need(sc, t, where, &need, &ok);
+    if (cold_over(t)) return cold_give_way(sc, 0);
     if (known && ok && need.n <= t->root_rows / 4 &&
         cold_charge(t, cold_cost(db, t, &need))) {
         ok = cold_read(db, t, to, &need);
-    } else if (ok && (vector_search(sc, t, to, where) || (!sc->topk_e && where && cold_near(sc->ctx, &sc->sl->src[0], sc->items, where)))) {
+    } else if (ok && (vector_search(sc, t, to, where) || (!sc->topk_only && where && want <= 0 && cold_near(sc->ctx, &sc->sl->src[0], sc->items, where, 0)))) {
         to->cold_work = 1;
-    } else if (ok && sc->topk_only) {
+    } else if (ok && sc->topk_only && ((sc->ctx->sel && sc->ctx->sel->best_only) || !index_missing(sc, t))) {
         sc->topk_none = true;
     } else if (ok && (need.make.k || need.make.xp) && make_index(db, t)) {
         if (!cold_give_way(sc, 0)) return false;

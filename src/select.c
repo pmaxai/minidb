@@ -214,6 +214,7 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
             return select_buffered(star->s, &one, &star->ctx, limit, offset, sink, false);
         }
         if (!got && leads) got = lead_join(s, r, ctx, limit + offset, &c);
+        if (!got && s->best_only && sl->n > 1) got = -1; /* (mixcap.c: without a search it is not wanted) */
         if (got) {
             ok = got > 0 && collector_finish(&c, limit, offset, sink);
             collector_free(&c);
@@ -246,6 +247,7 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
         sc.topk_k = limit + offset;
     }
     sc.topk_exact = keep;
+    sc.topk_only = s->best_only;
     sc.may_stop = limit >= 0 && !s->norder; /* (DISTINCT) */
     sc.can_cover = !keep;
     sc.can_stream = !keep && !r->embeds; /* (rows of embed() wait in batches) */
@@ -256,6 +258,10 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
     if (s->norder) sc.sorts_by = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
     if (sl->n > 1 && some && s->norder && !s->distinct && !r->embeds) scan_near_pairs(&sc, sc.sorts_by, &s->order[0], &c);
     scan_narrow(&sc, s->where);
+    if (sc.topk_none) {
+        collector_free(&c);
+        return false;
+    }
     if (sc.sqlite_ord) sc.pairs = NULL; /* (its rows are wanted all) */
     if (sc.sqlite_ord && !sc.resorts) {
         collector_free(&c);

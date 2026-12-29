@@ -96,7 +96,7 @@ def main():
     asked = bad = 0
     for i in range(a.rounds):
         r = random.Random(a.seed * 1000 + i)
-        rows, dims = a.rows or r.choice([300, 2000, 6000]), r.choice([4, 8, 24])
+        rows, dims = a.rows or r.choice([300, 2000, 6000, 6000, 9000]), r.choice([4, 8, 24, 64])
         centers = [[r.gauss(0, 1) for _ in range(dims)] for _ in range(r.choice([3, 20, 60]))]
         docs = max(5, rows // 5)
         none = r.choice([0, 0, 0.01])
@@ -111,7 +111,7 @@ def main():
         if r.random() < 0.7: setup.append("CREATE INDEX c_doc ON c(doc)")
         if r.random() < 0.7: setup.append(f"CREATE VECTOR INDEX c_v ON c(v) METRIC {r.choice(['cosine', 'cosine', 'l2'])}{r.choice([' USING ivf_rank', ' USING ivf_est', ''])}")
         qs = [statement(r, dims, centers, rows) for _ in range(a.queries)]
-        exact = "PRAGMA vector_recall = 1"
+        exact = "PRAGMA vector_recall = %s" % r.choice([0.95, 1])  # (scores are exact whatever the target is)
         ask = lambda sql, db: subprocess.run([a.bin, "--json"] + db, input=";\n".join(sql) + ";\n", capture_output=True, text=True)
         with tempfile.TemporaryDirectory() as tmp:
             if a.file:
