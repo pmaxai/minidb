@@ -99,7 +99,7 @@ bool groups_cut(GroupScan *g, Expr *on_keys, Expr *on_all, const Expr *e, const 
                 g->groups.items[next++] = g->groups.items[i];
                 continue;
             }
-            for (int a = 0; a < g->nagg; a++) {
+            for (int a = 0; a < g->nagg && !g->borrowed; a++) {
                 if (g->calls[a]->distinct) agg_free(&g->groups.items[i].states[a]);
             }
         }

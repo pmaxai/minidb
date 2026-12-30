@@ -121,6 +121,7 @@ bool group_rows(GroupScan *g) {
     const bool passing = sc->sl->n > 1 || (one && one->stream);
     const size_t width = (size_t)g->read;
     bool ok = true;
+    if (g->pre && join_groups_parents(g->pre)) return join_groups_by_parent(g->pre, g);
     if (g->copies && from_copies(g, &ok)) return ok;
     const bool counted = only_counts(g);
     KeyMap m;
@@ -183,7 +184,7 @@ bool group_rows(GroupScan *g) {
 
 void groups_free(GroupScan *g) {
     for (size_t i = 0; i < g->groups.len; i++) {
-        for (int k = 0; k < g->nagg; k++) {
+        for (int k = 0; k < g->nagg && !g->borrowed; k++) {
             if (g->calls[k]->distinct) agg_free(&g->groups.items[i].states[k]); /* (others hold nothing) */
         }
     }

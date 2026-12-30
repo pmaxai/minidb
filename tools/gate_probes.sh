@@ -34,6 +34,9 @@ done << 'LIST'
 ./minidb probe_cold_ends.py --rounds 8
 ./minidb probe_index_alter.py --rounds 12
 ./minidb probe_join_groups.py --rounds 8
+./minidb probe_parents.py --rounds 4
+./minidb probe_end_rows.py --rounds 60
+./minidb probe_end_rows.py --rounds 15 --big
 ./minidb probe_key_filter.py --rounds 5
 ./minidb probe_star_join.py --rounds 5
 ./minidb probe_bulk_keys.py --rounds 60
@@ -153,6 +156,7 @@ tools/cold_shell.py probe_fts_shapes.py --rounds 5
 ./minidb-check probe_newest.py --rounds 1 --queries 40 --rows 5000
 ./minidb-check probe_cold_subs.py --rounds 1 --queries 30
 ./minidb-check probe_cold_star.py --rounds 1 --queries 30
+./minidb-check probe_parents.py --rounds 1 --queries 40
 ./minidb probe_cold_counts.py --rounds 5
 ./minidb-check probe_cold_counts.py --rounds 1
 tools/rowid_shell.py probe_exists_in.py --rounds 3

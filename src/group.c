@@ -170,23 +170,22 @@ static bool reads_bare(const Select *s, const ResultCol *rcs, int ncols, const i
     return bare;
 }
 
-/* How many of a row's first columns e reads once the groups are made. */
-static int columns_upto(const Expr *e, int all) {
+int group_columns_upto(const Expr *e, int all) {
     if (!e || aggregate_kind(e) != AGG_NONE) return 0;
     if (e->kind == EX_STAR || e->kind == EX_MATCH || e->kind == EX_FTS_AUX || e->sub || e->win) return all;
     if (e->kind == EX_COLUMN) return e->depth || e->col < 0 ? 0 : e->col + 1;
-    int n = columns_upto(e->a, all);
+    int n = group_columns_upto(e->a, all);
     for (int i = -2; i < e->nargs; i++) {
-        const int m = columns_upto(i == -2 ? e->b : i == -1 ? e->c : e->args[i], all);
+        const int m = group_columns_upto(i == -2 ? e->b : i == -1 ? e->c : e->args[i], all);
         if (m > n) n = m;
     }
     return n;
 }
 
 static int reads_upto(const Select *s, const ResultCol *rcs, int ncols, const int *ref, int all) {
-    int n = columns_upto(s->having, all);
+    int n = group_columns_upto(s->having, all);
     for (int i = 0; i < ncols + s->norder; i++) {
-        const int m = i < ncols ? columns_upto(rcs[i].e, all) : ref[i - ncols] < 0 ? columns_upto(s->order[i - ncols].e, all) : 0;
+        const int m = i < ncols ? group_columns_upto(rcs[i].e, all) : ref[i - ncols] < 0 ? group_columns_upto(s->order[i - ncols].e, all) : 0;
         if (m > n) n = m;
     }
     return n;
@@ -200,6 +199,13 @@ static bool gives_value(const Expr *w, const Expr *x) {
     if (w->kind != EX_IN && (w->kind != EX_BINARY || (w->op != OP_EQ && w->op != OP_IS))) return false;
     const Expr *a = w->a, *b = w->kind == EX_IN ? w->a : w->b;
     return !w->negated && ((a->kind == EX_COLUMN && !a->depth && a->col == x->col) || (b->kind == EX_COLUMN && !b->depth && b->col == x->col));
+}
+
+/* … a list of them. */
+static bool gives_list(const Expr *w, const Expr *x) {
+    if (!w) return false;
+    if (w->kind == EX_BINARY && w->op == OP_AND) return gives_list(w->a, x) || gives_list(w->b, x);
+    return w->kind == EX_IN && gives_value(w, x);
 }
 
 /* An index on t's column col goes down: max() finds the first row with the
@@ -236,6 +242,7 @@ static bool as_walked(Scan *sc, const Expr *x, bool back) {
  * so the index is made then; else only one that is there is used, and
  * WHERE is left to the faster ways of a whole scan. */
 static bool scan_to_end(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, bool bare) {
+    if (bare && s->having) return false; /* (SQLite reads all rows then) */
     if (!nagg || s->ngroup || (kinds[0] != AGG_MIN && kinds[0] != AGG_MAX) || sc->sl->n != 1 || sc->done || sc->failed) return false;
     const Expr *x = calls[0]->nargs == 1 ? calls[0]->args[0] : NULL;
     if (!x || (x->kind == EX_COLUMN && !x->depth && gives_value(s->where, x))) return false;
@@ -275,16 +282,24 @@ static bool scan_to_end(Scan *sc, const Select *s, Expr *const *calls, const Agg
     return true;
 }
 
+/* w gives column g one value: in which direction it is sorted counts for nothing. */
+static bool one_value(const Expr *w, const Expr *g) { return g->kind == EX_COLUMN && !g->depth && where_fixes(w, g->col); }
+
 /* ORDER BY has the GROUP BY terms, in the other direction than the index
  * that the rows of the groups are read by (o): it is walked backwards. */
 static bool walked_back(const Select *s, const ResultCol *rcs, const int *ref, const GroupOrder *o) {
     if (!o || s->norder != s->ngroup) return false;
+    int turned = 0, last = -1;
     for (int j = 0; j < o->n; j++) {
         const int i = o->term[j];
         const Expr *g = s->group[i], *by = ref[i] >= 0 ? rcs[ref[i]].e : s->order[i].e;
+        if (one_value(s->where, g)) continue;
+        if (i < last) return false; /* (the index has them in another order: the groups are sorted once more) */
+        last = i;
+        turned++;
         if (!by || g->kind != EX_COLUMN || by->kind != EX_COLUMN || g->depth || by->depth || g->col != by->col || s->order[i].desc == o->desc[j]) return false;
     }
-    return true;
+    return turned > 0;
 }
 
 /* Can the order of the rows make the groups' order another one than that of
@@ -316,7 +331,7 @@ static void group_walk(Scan *sc, const Select *s, const ResultCol *rcs, const in
     bool back = false;
     if (s->norder == 1 && s->order[0].desc) {
         const Expr *o = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
-        back = o->kind == EX_COLUMN && o->depth == 0 && o->col == g->col;
+        back = o->kind == EX_COLUMN && o->depth == 0 && o->col == g->col && !one_value(s->where, g);
     }
     if (g->col == -1 || g->col == t->ipk || !colidx_of(t, g->col)) return;
     const TableKey *k = colidx_of(t, g->col);
@@ -349,9 +364,7 @@ static bool in_any_order(const Expr *e, AggKind kind) {
     return (kind == AGG_SUM || kind == AGG_AVG || kind == AGG_TOTAL) && e->nargs == 1 && whole(e->args[0]);
 }
 
-/* The scan's rows come sorted by the GROUP BY columns (in_order: by the
- * first one first). */
-static bool runs_of(const Scan *sc, const Select *s, bool in_order) {
+bool group_runs(const Scan *sc, const Select *s, bool in_order) {
     if (!s->ngroup || s->ngroup > sc->nrun) return false;
     for (int i = 0; i < s->ngroup; i++) {
         const Expr *g = s->group[i];
@@ -370,6 +383,9 @@ static bool groups_first(Scan *sc, const Select *s, const ResultCol *rcs, const 
     if (!s->ngroup || keep < 1 || s->norder > s->ngroup) return false;
     const bool desc = s->norder && s->order[0].desc;
     if (desc && s->norder < s->ngroup) return false; /* (ties would come backwards) */
+    for (int i = 0; i < s->ngroup && desc; i++) {
+        if (one_value(s->where, s->group[i])) return false; /* (as would the rows of the group: walked_back) */
+    }
     for (int i = 0; i < s->norder; i++) {
         const Expr *o = ref[i] >= 0 ? rcs[ref[i]].e : s->order[i].e, *g = s->group[i];
         if (s->order[i].desc != desc || s->order[i].nulls || o->kind != EX_COLUMN || g->kind != EX_COLUMN || o->depth || g->depth ||
@@ -377,7 +393,7 @@ static bool groups_first(Scan *sc, const Select *s, const ResultCol *rcs, const 
             return false;
         }
     }
-    if (sc->nrun) return !desc && runs_of(sc, s, true);
+    if (sc->nrun) return !desc && group_runs(sc, s, true);
     return scan_first_keys(sc, (const Expr *const *)s->group, s->ngroup, desc, keep, s->where);
 }
 
@@ -567,7 +583,7 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
         return !sc.failed;
     }
     const bool bare = reads_bare(s, rcs, ncols, ref);
-    if (nagg == 1 && !wins->len && !s->ngroup && sl->n == 1 && (kinds[0] == AGG_MAX || kinds[0] == AGG_MIN) &&
+    if (nagg == 1 && !wins->len && !s->ngroup && !(bare && s->having) && sl->n == 1 && (kinds[0] == AGG_MAX || kinds[0] == AGG_MIN) &&
         calls.items[0]->args[0]->kind == EX_COLUMN && !calls.items[0]->args[0]->depth && calls.items[0]->args[0]->col >= 0) {
         sc.first_rows = 1; /* (the rows with the greatest value, or the smallest that is one) */
         sc.last_rows = kinds[0] == AGG_MAX;
@@ -580,7 +596,15 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     bool counts_only = !near && !wins->len && !s->ngroup && !bare && nagg > 0;
     for (int i = 0; i < nagg; i++) counts_only = counts_only && kinds[i] == AGG_COUNT_STAR;
     const int64_t counted = counts_only ? cold_counted(&sc, s->where) : -1;
-    if (counted >= 0) sc.done = true;
+    Group end = {0};
+    bool ended = false;
+    const Expr *of = nagg == 1 && calls.items[0]->nargs == 1 ? calls.items[0]->args[0] : NULL;
+    const bool shows = of && !(of->kind == EX_COLUMN && !of->depth && gives_list(s->where, of)) && (bare || expr_collation(of) || expr_affinity_of(of) == AFF_NONE); /* (which of several equal values it is) */
+    if (shows && !wins->len && !near && !end_row(s, sl, ctx, calls.items[0], kinds[0], bare, &end, &ended)) {
+        vec_free(&calls);
+        return false;
+    }
+    if (counted >= 0 || ended) sc.done = true;
     if (lead) lead_groups(lead, &sc, s, rcs, ncols, ref, most);
     struct JoinGroups *pre = NULL;
     const GroupOrder *loops = NULL; /* (sc.groups before pre) */
@@ -588,18 +612,22 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
         sc.sorts = sc.resorts = sl->n > 1;
         if (sl->n > 1) star_in_file(&sc, s, rcs, ncols, ref, wins, &calls, kinds);
         scan_narrow(&sc, s->where);
-        struct Star *star = sc.star_left ? star_of(&sc, sc.star_src - 1, 0, s, rcs, ncols, ref, wins) : NULL;
+        /* (rows of a smaller table with their partners' sums: a lookup for each of its rows, not of those) */
+        if (sc.star_left && sl->n == 2 && !wins->len && table_rows(sl->src[1].t) > table_rows(sl->src[0].t) * 2) pre = join_groups_begin(&sc, s, calls.items, kinds, nagg, true);
+        struct Star *star = sc.star_left && !pre ? star_of(&sc, sc.star_src - 1, 0, s, rcs, ncols, ref, wins) : NULL;
         if (star) {
             vec_free(&calls);
             return select_grouped(star->s, &star->sl, star->rcs, ncols, ref, &star->ctx, &star->wins, limit, offset, sink);
         }
         if (sc.star_left) {
             loops = sc.groups;
-            pre = wins->len ? NULL : join_groups_begin(&sc, s, calls.items, kinds, nagg);
-            scan_init(&sc, sl, s->from, ctx);
-            sc.can_stream = sc.can_cover = !wins->len;
-            sc.sorts = sc.resorts = !pre;
-            scan_narrow(&sc, s->where);
+            if (!pre && !wins->len) pre = join_groups_begin(&sc, s, calls.items, kinds, nagg, false);
+            if (!pre || !join_groups_parents(pre)) {
+                scan_init(&sc, sl, s->from, ctx);
+                sc.can_stream = sc.can_cover = !wins->len;
+                sc.sorts = sc.resorts = !pre;
+                scan_narrow(&sc, s->where);
+            }
         }
     }
     const bool first = near || pre || (lead && lead->leads); /* only the first rows of a table lead (or a table stands for another): no other way to scan, and no order */
@@ -630,7 +658,7 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     const bool counts = !wins->len && !first && scan_counts(&sc, s, rcs, ncols, ref, calls.items, kinds, nagg);
     const int all = sl->n == 1 ? sl->src[0].t->ncols : sl->width;
     GroupScan gs = {.sc = &sc, .s = s, .calls = calls.items, .kinds = kinds, .nagg = nagg, .read = wins->len ? all : reads_upto(s, rcs, ncols, ref, all), .bare_agg = bare_agg, .coll = any_coll ? gcoll : NULL,
-                    .copies = !one_end && !first_groups && !first, .counts = counts, .one_end = one_end, .first = first_groups ? wanted : 0, .runs = runs_of(&sc, s, false)};
+                    .copies = !one_end && !first_groups && !first, .counts = counts, .one_end = one_end, .first = first_groups ? wanted : 0, .runs = group_runs(&sc, s, false)};
     gs.pre = pre;
     if (!first && !first_groups && sl->n > 1 && !(counts && counted_soon(&sc))) {
         struct Star *star = near || s->no_join_groups ? NULL : star_begin(&sc, s, rcs, ncols, ref, wins);
@@ -638,8 +666,8 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
             vec_free(&calls);
             return select_grouped(star->s, &star->sl, star->rcs, ncols, ref, &star->ctx, &star->wins, limit, offset, sink);
         }
-        gs.pre = pre = wins->len || counts ? NULL : join_groups_begin(&sc, s, calls.items, kinds, nagg);
-        if (pre) {
+        gs.pre = pre = wins->len ? NULL : join_groups_begin(&sc, s, calls.items, kinds, nagg, counts);
+        if (pre && !join_groups_parents(pre)) {
             scan_init(&sc, sl, s->from, ctx);
             scan_narrow(&sc, s->where);
         }
@@ -657,7 +685,7 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     if (!first && !first_groups && !pre && !gs.near) join_walk_by_key(&sc);
     bool ok = !sc.failed && group_rows(&gs);
     nearest_end(gs.near);
-    if (pre) join_groups_end(pre);
+    if (pre && !gs.borrowed) join_groups_end(pre);
     if (gs.lost) { /* (from the rows themselves) */
         cold_unfill(&sc);
         groups_free(&gs);
@@ -686,11 +714,11 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
         sort_groups(&gs, order, first_win);
     }
     if (ok && s->ngroup == 0 && gs.groups.len == 0 && !((Db *)ctx->db)->dry) {
-        Group ng = {0};
-        ng.states = arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1));
+        Group ng = {.states = arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1))};
         for (int i = 0; i < nagg && counted >= 0; i++) ng.states[i].count = counted;
         int width = sl->n == 1 ? sl->src[0].t->ncols : sl->width;
         if (sl->n) ng.row = arena_alloc(a, sizeof(Value) * (size_t)(width + 1)); /* all NULL */
+        if (ended) ng = end;
         vec_push(&gs.groups, ng);
     }
     Collector c;
@@ -730,6 +758,7 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     collector_free(&c);
     vec_free(&wrows);
     groups_free(&gs);
+    if (gs.borrowed) join_groups_end(pre);
     vec_free(&calls);
     if (lead && lead->again) cold_unfill(&sc);
     return ok;

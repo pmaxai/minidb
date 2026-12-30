@@ -412,7 +412,8 @@ static bool by_index(const JoinFill *f, const Index *ix, const JoinKey *x, const
         if (v[0].type != VT_NULL && (!y || v[1].type != VT_NULL)) p[m++] = ix_pair(&v[0], y ? &v[1] : NULL);
     }
     /* (a key's rows may lie close to each other) */
-    const uint64_t most = cold_index_most(ctx->db, f->t), wide = star ? 0 : most < f->t->root_rows / 32 ? most * 8 : f->t->root_rows / 4;
+    enum { PASS = 16 }; /* a row found by its rowid takes as long as this many that pass by */
+    const uint64_t worth = cold_index_most(ctx->db, f->t), most = star && worth > f->t->root_rows / PASS ? f->t->root_rows / PASS : worth, wide = star ? 0 : most < f->t->root_rows / 32 ? most * 8 : f->t->root_rows / 4;
     uint64_t total;
     if (!cold_index_count(&c, ctx->arena, p, ix_pairs_sort(p, (int)m), wide > most ? wide : most, &total)) return false;
     if (cold_from_entries(sc, f->k, f->t, &c, need)) return true;
@@ -732,6 +733,7 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
             const JoinFill f = {sc, where, k, t, open, rows, make, false};
             Need need = {0};
             tried[k] = true;
+            if (sc->star_src == k + 1) continue; /* (its rows pass by once, for the join itself) */
             if (make[k].k || make[k].xp || !own_scanned(&f, cold_index_most(db, t), &need)) continue;
             need.want = columns_read(sc, k);
             if (!cold_read(db, t, to, &need)) return cold_unreadable(sc);

@@ -46,7 +46,7 @@ static OpKind turned(OpKind op) { return op == OP_LT ? OP_GT : op == OP_LE ? OP_
 static void add(const Scan *sc, int k, const Expr *own, OpKind op, const Expr *key, int coll, const Expr *term, LevelBounds *b) {
     const Table *t = sc->sl->src[k].t;
     const int col = access_level_col(sc->sl, k, own);
-    if (b->n == MOST || col < 0 || coll || key->konst || (col < t->ncols && t->cols[col].vec_dims > 0) || !access_key_ok(sc->sl, sc->lvl, k, key)) return;
+    if (b->n == MOST || col < 0 || coll || (col < t->ncols && t->cols[col].vec_dims > 0) || !access_key_ok(sc->sl, sc->lvl, k, key)) return;
     const int aff = col == t->ncols || col == t->ipk ? AFF_INTEGER : own->aff, other = expr_affinity_of(key);
     if (narrow_converts(key, aff)) return;
     b->at[b->n++] = (Bound){.col = col == t->ipk ? t->ncols : col, .op = op, .key = key, .term = term, .to_num = num_aff(aff) && !num_aff(other), .to_text = aff == AFF_TEXT && other == -1};

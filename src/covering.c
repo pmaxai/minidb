@@ -238,6 +238,12 @@ static bool outer_walk(Scan *sc, int k, const Expr *e, bool desc) {
 bool scan_walk_for(Scan *sc, int k, const Expr *e, bool desc, int64_t keep) {
     Table *t = sc->sl->src[k].t;
     const int col = access_level_col(sc->sl, k, e);
+    if (t->rows.len <= SMALL && sc->by_key && sc->by_key[k]) { /* (in the order of SQLite's index already, which equal values show: scan_covering) */
+        const TableKey *w = sc->by_key[k];
+        const Scan *o = sc->outer;
+        return o && o->ix && w->cols[0] == col && !e->coll && !key_coll(t, w, 0) && (w->desc && w->desc[0]) == (desc != o->reverse) && rows_in_key_order(t, w, o->ix, o->ix_n);
+    }
+    if (desc && t->rows.len <= SMALL && !(sc->walk && sc->walk->cols[0] == col)) return false; /* (SQLite has no index and sorts: equal ones stay in order) */
     if (sc->outer && sc->outer->ix) { /* a range of that index */
         if (e->coll || !scan_sorted_by(sc->outer, &col, 1)) return outer_walk(sc, k, e, desc);
         if (desc) scan_reverse(sc->outer);

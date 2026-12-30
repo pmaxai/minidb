@@ -108,12 +108,20 @@ typedef struct GroupScan {
     int64_t first;        /* only so many groups are wanted, the first ones (0: all) */
     const struct JoinGroups *pre; /* the rows of one source stand for groups of its rows (NULL: no), */
     bool lost;            /* … whose states could not be added: nothing is known */
+    bool borrowed;        /* … and are used as they are, until join_groups_end */
     struct Nearest *near; /* the rows come from here instead (nearest.c; NULL: no) */
     VEC(Group) groups;    /* in the order of their first rows; the caller frees them */
     size_t last;          /* … the last row's */
 } GroupScan;
 /* False with ctx->err set on an error (the groups so far are there). */
 bool group_rows(GroupScan *g);
+/* The scan's rows come sorted by s's GROUP BY columns (in_order: by the first one first). */
+bool group_runs(const Scan *sc, const Select *s, bool in_order);
+/* How many of a row's first columns e reads once the groups are made (all: not known). */
+int group_columns_upto(const Expr *e, int all);
+/* endrow.c: the group of a query without GROUP BY whose one aggregate, min() or max(), has other
+ * columns beside it (bare), or gives one of several values that are equal but not the same, by the row that SQLite takes them from. *found: it is known. */
+bool end_row(const Select *s, const SourceList *sl, EvalCtx *ctx, const Expr *call, AggKind kind, bool bare, Group *out, bool *found);
 /* groupcut.c: of many groups only those that HAVING (on_keys, on_all: its two
  * parts, exec_int.h having_split) keeps, and that are not behind the first
  * `most` by the value of e, what the ORDER BY term by sorts (NULL: any). True:
@@ -125,12 +133,18 @@ void groups_free(GroupScan *g);
  * scan after scan_narrow. Not NULL: s and its source list are changed until
  * join_groups_end, and a new scan of s has to be made for group_rows. The source's
  * rows may pass by from the file (Scan.star_src). */
-struct JoinGroups *join_groups_begin(Scan *sc, Select *s, Expr *const *calls, const AggKind *kinds, int nagg);
+struct JoinGroups *join_groups_begin(Scan *sc, Select *s, Expr *const *calls, const AggKind *kinds, int nagg, bool only_parents);
+/* … or (only_parents: in no other case), where each row of the one other table is a group with at most one of
+ * those, FROM users u LEFT JOIN orders o ON o.user_id = u.id GROUP BY u.id:
+ * nothing is changed, and group_rows gives each such row its states. */
+bool join_groups_parents(const struct JoinGroups *j);
+bool join_groups_by_parent(const struct JoinGroups *j, GroupScan *g);
 /* Can the source Scan.star_src, in the file, be grouped so? */
 bool join_groups_in_file(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg);
 /* The current joined row into states st; false: it is a row like any other.
  * *lost: the states cannot be added. */
 bool join_groups_add(const struct JoinGroups *j, const EvalCtx *ctx, AggState *st, bool *lost);
+/* (parents: once nothing reads their groups any more.) */
 void join_groups_end(struct JoinGroups *j);
 
 /* subquery.c: a subquery whose only link to the query around it is one

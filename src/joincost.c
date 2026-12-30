@@ -445,6 +445,23 @@ static const GroupOrder *group_order(const Plan *p, const Path *best, Arena *a) 
     return g;
 }
 
+/* ORDER BY has the GROUP BY terms in the same order, and the loops give the groups sorted: which of
+ * the loops SQLite walks backwards for its directions (a bit each). */
+static uint32_t turned_for_groups(Plan *p, const Path *best) {
+    const Select *q = p->sc->ctx->sel;
+    if (!p->want.group || !p->want.n || p->want.cut || best->sorted != p->want.n || q->norder != q->ngroup) return 0;
+    for (int i = 0; i < q->ngroup; i++) {
+        if (q->order[i].nulls || !expr_alike(order_term(q, i), q->group[i])) return 0;
+    }
+    const Wanted was = p->want;
+    uint32_t back = 0;
+    p->want.any = p->want.group = false;
+    for (int i = 0; i < p->want.n; i++) p->want.desc[i] = q->order[p->want.term[i]].desc;
+    const bool sorted = sorted_by(p, best->loop, p->n, 0, false, &back, NULL) == p->want.n;
+    p->want = was;
+    return sorted ? back : 0;
+}
+
 /* How SQLite goes through all rows where we look them up (l.ours). */
 static const Loop *cheapest_scan(const Plan *p, const Loop *l) {
     const Loop *best = l;
@@ -509,7 +526,8 @@ static void plan_order(Scan *sc, const Expr *where) {
     if (first->order == BY_INDEX && !first->finds && (!first->ranges || but_nulls(p, first))) {
         sc->walk = first->key;
     }
-    sc->walk_back = first->order == BY_INDEX && (best.turned & 1) && !p->want.any; /* (not for DISTINCT, SQLite) */
+    const uint32_t turned = p->want.group ? turned_for_groups(p, &best) : p->want.any ? 0 : best.turned; /* (not for DISTINCT, SQLite) */
+    sc->walk_back = first->order == BY_INDEX && (turned & 1);
     uint32_t placed = 0;
     bool moved = false;
     int *ord = arena_alloc(a, sizeof(int) * (size_t)n), *lvl = arena_alloc(a, sizeof(int) * (size_t)n);
@@ -539,7 +557,7 @@ static void plan_order(Scan *sc, const Expr *where) {
         if (l->autos && !own) sc->autos[l->src] = auto_columns(sc, p, l->src, placed);
         placed |= 1u << l->src;
         if (l->ours) l = cheapest_scan(p, l);
-        if (!own && L && (best.turned >> L & 1) && !p->want.any && sl->src[l->src].t->rows.len <= 4096) sc->backs |= 1u << l->src;
+        if (!own && L && (turned >> L & 1) && sl->src[l->src].t->rows.len <= 4096) sc->backs |= 1u << l->src;
         if (!own && l->order == BY_INDEX && (L ? !sl->src[l->src].lateral : l->finds || l->ranges) && sl->src[l->src].t->rows.len <= 4096) {
             if (!sc->by_key) sc->by_key = arena_alloc(a, sizeof *sc->by_key * (size_t)n);
             sc->by_key[l->src] = l->key;

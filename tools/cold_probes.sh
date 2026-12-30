@@ -50,6 +50,7 @@ sub_joins 4
 sub_ranges 3
 with_again 6
 join_groups 8
+parents 3
 star_join 6
 lead_joins 6
 join_topk 6

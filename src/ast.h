@@ -378,6 +378,7 @@ typedef struct Select {
     bool no_ties;          /* its LIMIT is a guess (guess.h): none of the rows that may equal one left out, by its ORDER BY */
     bool *rn_cut;          /* set: there were others */
     bool capped;           /* it runs under a guessed cap on the distance it sorts by (nearcap.h) */
+    bool walked;           /* its rows came in the order of its ORDER BY, not by a sort (endrow.c) */
     bool best_only;        /* its groups are worth it only if a search finds the best (groupbest.c): no table is read whole for them */
     struct Select *guess;  /* the subquery in FROM (item guess_item) that gives fewer rows than this query may need (guess.h); */
     int guess_item;

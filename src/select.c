@@ -303,6 +303,7 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
     if (ok && !presorted && !first && !prefix && limit > 0 && !er.on && s->norder && shown) {
         scan_top_keys(&sc, s->where, ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e, &s->order[0], most, s->distinct ? TOP_VALUES : s->norder > 1 ? TOP_EQUALS : TOP_ROWS);
     }
+    s->walked = presorted;
     if (presorted && !s->distinct) collector_sorted(&c);
     if (s->distinct) plan_note(ctx->db, "USE TEMP B-TREE FOR DISTINCT");
     if (s->norder && !presorted) {
