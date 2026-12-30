@@ -55,8 +55,8 @@ static int key_columns(const SourceList *sl, int k, const Expr *e, int *cols, in
 }
 
 /* The source that all aggregates read (none does, count(*) alone: the
- * largest one); -1: none, or aggregates of another kind. */
-static int one_read(const SourceList *sl, Expr *const *calls, const AggKind *kinds, int nagg) {
+ * largest one; all: also of rows still in the file); -1: none, or aggregates of another kind. */
+static int one_read(const SourceList *sl, bool all, Expr *const *calls, const AggKind *kinds, int nagg) {
     uint32_t reads = 0;
     for (int i = 0; i < nagg; i++) {
         if (kinds[i] == AGG_COUNT_STAR) continue;
@@ -67,10 +67,13 @@ static int one_read(const SourceList *sl, Expr *const *calls, const AggKind *kin
     if (reads) return reads & (reads - 1) ? -1 : __builtin_ctz(reads);
     int k = 0;
     for (int i = 1; i < sl->n; i++) {
-        if (sl->src[i].t->rows.len > sl->src[k].t->rows.len) k = i;
+        if (all ? table_rows(sl->src[i].t) > table_rows(sl->src[k].t) : sl->src[i].t->rows.len > sl->src[k].t->rows.len) k = i;
     }
     return k;
 }
+
+/* Its rows are still in the file and may pass by once for this. */
+static bool in_file(const Scan *sc, int k) { return sc->star_src == k + 1 && sc->sl->src[k].t->origin && !sc->sl->src[k].t->cold_work; }
 
 static bool ordinary(const SourceList *sl, int k) {
     const Table *t = sl->src[k].t;
@@ -99,14 +102,15 @@ static bool in_group(const Scan *sc, const Select *s, int k, int c) {
 static double values_of(Scan *sc, int k, int c) {
     const SourceList *sl = sc->sl;
     const Table *t = sl->src[k].t;
-    double n = (double)t->rows.len / own_per_key(t, c, sc->ctx->arena);
+    double n = in_file(sc, k) ? (double)table_rows(t) : (double)t->rows.len / own_per_key(t, c, sc->ctx->arena);
     const Expr *w;
     int from;
     for (int j = 0; access_term(sc, j, &w, &from); j++) {
         if (w->kind != EX_BINARY || w->op != OP_EQ) continue;
         const Expr *x = access_level_col(sl, k, w->a) == c ? w->b : access_level_col(sl, k, w->b) == c ? w->a : NULL;
         const int s = x && x->kind == EX_COLUMN && !x->depth ? access_src_of_col(sl, x->col) : -1;
-        if (s >= 0 && s != k && (double)sl->src[s].t->rows.len < n) n = (double)sl->src[s].t->rows.len;
+        const Table *o = s >= 0 && s != k ? sl->src[s].t : NULL;
+        if (o && (double)(in_file(sc, k) ? table_rows(o) : o->rows.len) < n) n = (double)(in_file(sc, k) ? table_rows(o) : o->rows.len);
     }
     return n;
 }
@@ -140,27 +144,36 @@ static Table *table_of(Db *db, const Table *t, const GroupScan *g, const int *co
     return to;
 }
 
-struct JoinGroups *join_groups_begin(Scan *sc, Select *s, Expr *const *calls, const AggKind *kinds, int nagg) {
+typedef struct GroupPlan {
+    int k;                       /* the source, */
+    int cols[KEYS], n;           /* … its keys, */
+    bool fixed;                  /* … a group of which is all of one group of the result (or no row of it) */
+    double rows, groups;         /* … about so many of its rows count, and have so many different keys at most */
+    Expr *own, *where, **on;     /* the conditions on it alone, the others */
+} GroupPlan;
+
+static bool plan_groups(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, GroupPlan *p) {
     const SourceList *sl = sc->sl;
-    EvalCtx *ctx = sc->ctx;
-    Db *db = ctx->db;
+    const EvalCtx *ctx = sc->ctx;
+    const Db *db = ctx->db;
     Arena *a = ctx->arena;
-    if (!s->ngroup || s->correlated || sl->n < 2 || sl->n > 30 || sc->rj || sc->first || !sc->terms || sc->failed || sc->done || s->no_join_groups || db->plan || db->dry || !own_order_free(sc)) return NULL;
-    const int k = one_read(sl, calls, kinds, nagg);
-    if (k < 0 || !ordinary(sl, k) || sl->src[k].t->rows.len < OWN_ROWS) return NULL;
+    if (!s->ngroup || s->correlated || sl->n < 2 || sl->n > 30 || sc->rj || sc->first || !sc->terms || sc->failed || sc->done || s->no_join_groups || db->plan || db->dry || !own_order_free(sc)) return false;
+    const int k = one_read(sl, sc->star_src > 0, calls, kinds, nagg);
+    const bool file = k >= 0 && in_file(sc, k);
+    if (k < 0 || !(file || ordinary(sl, k)) || table_rows(sl->src[k].t) < OWN_ROWS) return false;
     for (int i = 0; i < sl->n; i++) {
-        if (sl->src[i].flat || sl->src[i].using_k || sl->src[i].lateral) return NULL;
+        if (sl->src[i].flat || sl->src[i].using_k || sl->src[i].lateral) return false;
     }
-    double rows = (double)sl->src[k].t->rows.len, share = 1;
-    for (int i = 0; i < sl->n; i++) {
+    double rows = (double)table_rows(sl->src[k].t), share = 1;
+    for (int i = 0; i < sl->n && !file; i++) {
         const double p = own_share(sc, i);
         if (i == k) rows *= p;
         else share *= p;
     }
-    if (rows < OWN_ROWS || share < 0.25) return NULL; /* (else the join reads few of them, by an index) */
+    if (rows < OWN_ROWS || share < 0.25) return false; /* (else the join reads few of them, by an index) */
     /* what is asked of the source alone goes into the scan of it; the rest reads its keys */
     Expr *own = NULL, *where = NULL, **on = arena_alloc(a, sizeof *on * (size_t)sl->n);
-    int cols[KEYS], n = 0, from;
+    int *cols = p->cols, n = 0, from;
     const Expr *w;
     for (int i = 0; access_term(sc, i, &w, &from); i++) {
         if (!w->konst && access_local_to(sl, k, w) && (sc->fills[k] ? from == k : !sc->fills[from])) {
@@ -177,31 +190,54 @@ struct JoinGroups *join_groups_begin(Scan *sc, Select *s, Expr *const *calls, co
         if (!s->order_ref || s->order_ref[i] < 0) n = key_columns(sl, k, s->order[i].e, cols, n);
     }
     n = key_columns(sl, k, s->having, cols, n);
-    if (n < 1) return NULL;
+    if (n < 1) return false;
     const Table *t = sl->src[k].t;
     double groups = 1;
-    bool fixed = true; /* a group is all of one group of the result (or no row of it) */
+    bool fixed = true;
     for (int i = 0; i < n; i++) {
-        if (cols[i] == t->ncols || cols[i] == t->ipk) return NULL; /* (groups of one row) */
+        if (cols[i] == t->ncols || cols[i] == t->ipk) return false; /* (groups of one row) */
         const int aff = t->cols[cols[i]].aff;
-        if (aff != AFF_INTEGER && aff != AFF_REAL && aff != AFF_NUMERIC && aff != AFF_TEXT) return NULL; /* (1 and 1.0 would be one key) */
+        if (aff != AFF_INTEGER && aff != AFF_REAL && aff != AFF_NUMERIC && aff != AFF_TEXT) return false; /* (1 and 1.0 would be one key) */
         groups *= values_of(sc, k, cols[i]);
         fixed = fixed && in_group(sc, s, k, cols[i]);
     }
-    if (groups * 4 > rows) return NULL;
+    if (groups * (file ? 2 : 4) > rows) return false;
     for (int i = 0; i < nagg && !fixed; i++) {
-        if (sums(kinds[i]) && expr_affinity_of(calls[i]->args[0]) == AFF_REAL) return NULL; /* (agg_merge) */
+        if (sums(kinds[i]) && expr_affinity_of(calls[i]->args[0]) == AFF_REAL) return false; /* (agg_merge) */
     }
+    *p = (GroupPlan){.k = k, .cols = {cols[0], n > 1 ? cols[1] : 0}, .n = n, .fixed = fixed, .rows = rows, .groups = groups, .own = own, .where = where, .on = on};
+    return true;
+}
+
+bool join_groups_in_file(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg) {
+    GroupPlan p;
+    return plan_groups(sc, s, calls, kinds, nagg, &p) && in_file(sc, p.k);
+}
+
+struct JoinGroups *join_groups_begin(Scan *sc, Select *s, Expr *const *calls, const AggKind *kinds, int nagg) {
+    const SourceList *sl = sc->sl;
+    EvalCtx *ctx = sc->ctx;
+    Db *db = ctx->db;
+    Arena *a = ctx->arena;
+    GroupPlan p;
+    if (!plan_groups(sc, s, calls, kinds, nagg, &p)) return NULL;
+    const int k = p.k, n = p.n, *cols = p.cols;
+    const Table *t = sl->src[k].t;
+    const bool file = in_file(sc, k);
     Select *d = arena_alloc(a, sizeof *d);
     d->group = arena_alloc(a, sizeof *d->group * KEYS);
     d->ngroup = n;
-    d->where = own;
+    d->where = p.own;
     for (int i = 0; i < n; i++) {
         Expr *e = d->group[i] = arena_alloc(a, sizeof *e);
         *e = (Expr){.kind = EX_COLUMN, .name = t->cols[cols[i]].name, .col = cols[i], .aff = t->cols[cols[i]].aff};
     }
     Expr **mine = arena_alloc(a, sizeof *mine * (size_t)(nagg + 1));
     for (int i = 0; i < nagg; i++) mine[i] = access_rebased(a, calls[i], &sl->src[k]);
+    if (file) { /* (cold_columns_used) */
+        d->cols = arena_alloc(a, sizeof *d->cols * (size_t)(nagg + 1));
+        for (int i = 0; i < nagg; i++) d->cols[d->ncols++].e = mine[i];
+    }
     /* the source by itself */
     Source *src = arena_alloc(a, sizeof *src);
     *src = sl->src[k];
@@ -216,14 +252,16 @@ struct JoinGroups *join_groups_begin(Scan *sc, Select *s, Expr *const *calls, co
     c->sel = d;
     Scan *x = arena_alloc(a, sizeof *x);
     scan_init(x, one, &sc->items[k], c);
-    scan_narrow(x, own);
+    x->can_stream = x->can_cover = x->any_order = file;
+    scan_narrow(x, p.own);
     struct JoinGroups *j = arena_alloc(a, sizeof *j);
     j->g = (GroupScan){.sc = x, .s = d, .calls = mine, .kinds = kinds, .nagg = nagg, .bare_agg = -1, .copies = true};
     j->s = s;
     j->src = &sl->src[k];
     j->t = j->src->t;
-    bool ok = !x->failed && group_rows(&j->g) && (double)j->g.groups.len * 2 <= rows; /* (an error: whoever reads the row reports it) */
-    for (size_t i = 0; i < j->g.groups.len && ok && !fixed; i++) {
+    if (file) vec_reserve(&j->g.groups, (size_t)p.groups + 1);
+    bool ok = !x->failed && group_rows(&j->g) && (double)j->g.groups.len * 2 <= p.rows; /* (an error: whoever reads the row reports it) */
+    for (size_t i = 0; i < j->g.groups.len && ok && !p.fixed; i++) {
         for (int m = 0; m < nagg; m++) ok = ok && !(sums(kinds[m]) && j->g.groups.items[i].states[m].approx);
     }
     if (!ok) {
@@ -235,12 +273,12 @@ struct JoinGroups *join_groups_begin(Scan *sc, Select *s, Expr *const *calls, co
     j->plan = s->plan;
     s->plan = NULL;
     j->src->t = table_of(db, t, &j->g, cols, n);
-    s->where = where;
+    s->where = p.where;
     s->by_row = false;
     s->from = arena_alloc(a, sizeof *s->from * (size_t)sl->n);
     memcpy(s->from, j->from, sizeof *s->from * (size_t)sl->n);
     for (int i = 0; i < sl->n; i++) {
-        s->from[i].on = on[i];
+        s->from[i].on = p.on[i];
         const JoinKind was = s->from[i].join; /* (a condition that makes it another one may be gone from WHERE now) */
         if (was == JOIN_LEFT || was == JOIN_RIGHT || was == JOIN_FULL) s->from[i].join = sc->fills[i] ? JOIN_LEFT : JOIN_INNER;
     }

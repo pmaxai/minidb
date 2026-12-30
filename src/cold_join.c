@@ -402,7 +402,8 @@ static bool by_index(const JoinFill *f, const Index *ix, const JoinKey *x, const
     size_t n, m = 0;
     const Row *const *row;
     ColdIndex c;
-    if (!key_rows(f, j, &row, &n) || !cold_index_open(ctx->db, f->t, ix, &c)) return false;
+    const bool star = sc->star_src == f->k + 1; /* (whose rows can pass by, instead) */
+    if (!key_rows(f, j, &row, &n) || (star && j >= 0 && n >= table_rows(sc->sl->src[j].t)) || !cold_index_open(ctx->db, f->t, ix, &c)) return false;
     KeyPair *p = arena_alloc_raw(ctx->arena, sizeof *p * (n + 1));
     for (size_t i = 0; i < n; i++) {
         if (row) scan_fill(sc, j, row[i]);
@@ -411,7 +412,7 @@ static bool by_index(const JoinFill *f, const Index *ix, const JoinKey *x, const
         if (v[0].type != VT_NULL && (!y || v[1].type != VT_NULL)) p[m++] = ix_pair(&v[0], y ? &v[1] : NULL);
     }
     /* (a key's rows may lie close to each other) */
-    const uint64_t most = cold_index_most(ctx->db, f->t), wide = most < f->t->root_rows / 32 ? most * 8 : f->t->root_rows / 4;
+    const uint64_t most = cold_index_most(ctx->db, f->t), wide = star ? 0 : most < f->t->root_rows / 32 ? most * 8 : f->t->root_rows / 4;
     uint64_t total;
     if (!cold_index_count(&c, ctx->arena, p, ix_pairs_sort(p, (int)m), wide > most ? wide : most, &total)) return false;
     if (cold_from_entries(sc, f->k, f->t, &c, need)) return true;
@@ -578,6 +579,11 @@ static bool fill_narrow(Scan *sc, int k, Table *t, bool *ok) {
     const Need all = {.n = t->root_rows, .want = columns_read(sc, k)};
     if (!all.want || t->part || t->fts || !cold_stream_pays(db, t)) return false;
     uint64_t row = 0, unread = 0;
+    if (sc->star_src && t->root_rows > LARGE_TABLE_ROWS) { /* (what the lookups read: few columns) */
+        cold_charge(t, t->root_rows);
+        *ok = cold_read(db, t, sc->sl->src[k].t, &all);
+        return true;
+    }
     for (int c = 0; c < t->ncols; c++) unread += all.want[c] ? 0 : (uint64_t)t->cols[c].vec_dims * sizeof(float);
     if (!unread || !bt_row_bytes(db->pager, t->root, &row) || unread < row / 2) return false;
     cold_charge(t, t->root_rows);
@@ -734,6 +740,8 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
             const int first = smallest(sc, open, NULL);
             const Table *was = sc->sl->src[first].t;
             bool ok = true;
+            sc->star_left = left == 1 && sc->star_src == first + 1;
+            if (sc->star_left) return true;
             if (!fill_narrow(sc, first, was->origin, &ok) && !cold_give_way(sc, first)) return false;
             if (!ok) return cold_unreadable(sc);
             const Index *ix = &make[first];

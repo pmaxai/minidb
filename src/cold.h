@@ -64,6 +64,10 @@ bool cold_charge(Table *t, uint64_t rows);
 /* Table.stream: the next rows of the one source, in place of the last
  * ones; false at the end, or with *ok = false on an error. */
 bool cold_next(Scan *sc, bool *ok);
+/* The rows that pass through the stand-in come in the order of their rowids. */
+bool cold_stream_by_rowid(const Table *to);
+/* Is a pass through t, whose rows are not kept, cheaper than reading it into memory? */
+bool cold_stream_pays(Db *db, const Table *t);
 /* The stand-in to has rows for all runs of sub: told if they go before the statement ends. */
 void cold_hold_for(Db *db, const Table *to, Select *sub);
 /* A query has run: no other thread reads for the stand-ins taken since then any more (a change may follow, and

@@ -473,6 +473,10 @@ void scan_narrow(Scan *sc, const Expr *where) {
         sc->failed = true;
         return;
     }
+    if (sc->star_left) { /* (the order of the groups is that of SQLite's loops) */
+        access_plan_order(sc, where);
+        return;
+    }
     if (sc->sl->n > 1) {
         access_plan_order(sc, where);
         access_plan_join(sc, where);

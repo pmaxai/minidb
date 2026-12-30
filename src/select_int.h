@@ -89,6 +89,7 @@ typedef struct GroupScan {
     Expr *const *calls;
     const AggKind *kinds;
     int nagg;
+    int read;             /* so many of a row's first columns are read once the groups are made */
     int bare_agg;         /* the min() or max() whose row the bare columns come from (-1: the group's first row) */
     const int *coll;      /* the GROUP BY terms' collations (NULL: all BINARY) */
     bool copies;          /* column copies may be read instead of the rows */
@@ -100,6 +101,7 @@ typedef struct GroupScan {
     bool lost;            /* … whose states could not be added: nothing is known */
     struct Nearest *near; /* the rows come from here instead (nearest.c; NULL: no) */
     VEC(Group) groups;    /* in the order of their first rows; the caller frees them */
+    size_t last;          /* … the last row's */
 } GroupScan;
 /* False with ctx->err set on an error (the groups so far are there). */
 bool group_rows(GroupScan *g);
@@ -112,8 +114,11 @@ void groups_free(GroupScan *g);
 
 /* joingroups.c: a join whose rows are grouped before it is made. sc: s's
  * scan after scan_narrow. Not NULL: s and its source list are changed until
- * join_groups_end, and a new scan of s has to be made for group_rows. */
+ * join_groups_end, and a new scan of s has to be made for group_rows. The source's
+ * rows may pass by from the file (Scan.star_src). */
 struct JoinGroups *join_groups_begin(Scan *sc, Select *s, Expr *const *calls, const AggKind *kinds, int nagg);
+/* Can the source Scan.star_src, in the file, be grouped so? */
+bool join_groups_in_file(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg);
 /* The current joined row into states st; false: it is a row like any other.
  * *lost: the states cannot be added. */
 bool join_groups_add(const struct JoinGroups *j, const EvalCtx *ctx, AggState *st, bool *lost);
@@ -197,10 +202,11 @@ typedef struct Collector {
     int *ref;
     EvalCtx *ctx;
     VEC(SortRow) rows;
-    HashMap seen;
-    IntSet iseen; /* DISTINCT of one column: its integers (and reals holding one) */
-    BytesSet tseen; /* … its texts (bytes in rows or the statement arena) */
-    StrBuf key;
+    KeyMap seen;
+    BytesSet tseen; /* DISTINCT of one column: its texts (bytes in rows or the statement arena) */
+    bool differ;    /* … the rows differ as they come */
+    RowSink *to;    /* rows that are not sorted go there at once (NULL: at the end), */
+    Value *now;     /* … each from here */
     /* ORDER BY … LIMIT without DISTINCT: keep only the best k rows in a
      * max-heap (worst on top), ties broken by arrival order (seq), which
      * gives the same rows and order as a stable sort of all rows */
@@ -274,6 +280,9 @@ struct Star {
     EvalCtx ctx;
 };
 bool star_likely(const SourceList *sl);
+/* Before scan_narrow of a join whose largest table is in the file and may be read as a star's, or
+ * grouped before the join (join_groups_in_file): 1 + that one (Scan.star_src), else 0. */
+int star_in_file(Scan *sc, const Select *s, const ResultCol *rcs, int ncols, const int *ref, const ExprList *wins, const ExprList *calls, const AggKind *kinds);
 struct Star *star_begin(Scan *sc, Select *s, const ResultCol *rcs, int ncols, const int *ref, const ExprList *wins);
 /* … on table k alone; near_ns > 0: for its rows nearest to something (few of
  * them may pass), which another way finds in about so long. */

@@ -5,7 +5,8 @@ where the rows around are known; aggregates, EXISTS, the first row in an order,
 IN, joins and LEFT JOINs inside, several of them, under conditions that find few
 or many rows by a key, an index or a pass; NULLs, keys as reals and texts, keys
 that no row has, WITHOUT ROWID tables, rows changed after the index was stored,
-LIMIT pages. Against sqlite3; also a second time in the same process.
+LIMIT pages; and what an index's data alone tells: the different values of a
+column, and whether it has one. Against sqlite3; also a second time in the same process.
 
   tools/probe_cold_subs.py [--bin B] [--seed S] [--rounds N] [--queries N]"""
 import argparse
@@ -48,7 +49,29 @@ def setup(r):
     return out, later, users, orders, text
 
 
+def values_of(r, users, orders, text):
+    """The different values of a column, which an index in the file has: DISTINCT, GROUP BY, count(DISTINCT), IN (SELECT …) of few and many rows."""
+    key = (lambda i: f"'k{i:05d}'") if text else str
+    t, c = r.choice([("o", "uk"), ("o", "uk"), ("i", "pid"), ("i", "oid"), ("i", "qty"), ("u", "k"), ("p", "id"), ("o", "id"), ("o", "at")])
+    own = r.choice(["", "", "", f" WHERE {c} IS NOT NULL", f" WHERE {c} > {key(r.randint(1, 300))}", f" WHERE {c} <> {key(3)} AND {c} IS NOT 7", " WHERE rowid > 40" if t != "i" else f" WHERE {c} < {key(40)}"])
+    kind = r.randint(0, 9)
+    if kind == 0: return f"SELECT DISTINCT {c} FROM {t}{own} ORDER BY 1"
+    if kind == 1: return f"SELECT DISTINCT {c}, {c} IS NULL FROM {t}{own} ORDER BY {c} DESC LIMIT 20"
+    if kind == 2: return f"SELECT count(DISTINCT {c}), min({c}), max({c}), {r.choice([f'sum(DISTINCT length({c}))', f'count(DISTINCT {c} || 1)', 'count(*)', f'count({c})', f'max(DISTINCT {c}) IS NULL', '5'])} FROM {t}{own}"
+    if kind == 3: return f"SELECT {c}, {r.choice(['1', 'count(*)', f'max({c})', f'count(DISTINCT {c})', f'count({c})'])} FROM {t}{own} GROUP BY {c}{r.choice(['', f' HAVING {c} > {key(9)}', ' HAVING count(*) > 2'])} ORDER BY 1"
+    if kind == 4: return f"SELECT count(*), count(x) FROM (SELECT DISTINCT {c} AS x FROM {t}{own})"
+    a, n = r.randint(1, orders), r.choice([1, 3, 30, 700, 4000])
+    frm, x, some = r.choice([("o", "o.uk", f"o.id BETWEEN {a} AND {a + n}"), ("o", "o.id", f"o.id BETWEEN {a} AND {a + n}"), ("o", "o.id", f"o.uk = {key(r.randint(1, 60))}"), ("u", "u.k", f"u.id <= {n}"), ("u", "u.id", f"u.k = {key(7)}"),
+                             ("u", "u.id", "u.city = 'Rome'"), ("p", "p.id", f"p.id > {6000 - n}"), ("p", "p.id", "1"), ("i", "i.pid", f"i.oid = {a}"), ("i", "i.oid + 1", f"i.pid = {a % 6000}"), ("u", "u.k", "1"), ("o JOIN u ON u.k = o.uk", "o.id", f"u.id < {n}")])
+    test = f"{x} {r.choice(['IN', 'IN', 'NOT IN'])} (SELECT {c} FROM {t}{own})"
+    if r.random() < 0.3: test = f"{r.choice(['', 'NOT '])}EXISTS (SELECT 1 FROM {t} z WHERE z.{c} = {x})"
+    me = x.split(".")[0]
+    if r.random() < 0.3: return f"SELECT {x}, {test} FROM {frm} WHERE {some} ORDER BY {me}.{'oid, i.line' if me == 'i' else 'id'} LIMIT 200"
+    return f"SELECT {r.choice(['count(*)', f'min({x}), max({x}), count(*)'])} FROM {frm} WHERE {some} AND {test}"
+
+
 def query(r, users, orders, text):
+    if r.random() < 0.3: return values_of(r, users, orders, text)
     key = (lambda i: f"'k{i:05d}'") if text else str
     of_order = ["(SELECT sum(i.qty) FROM i WHERE i.oid = o.id)", "(SELECT count(*) FROM i WHERE i.oid = o.id)", "(SELECT count(*) FROM i WHERE i.oid = o.id AND i.qty > 4)", "(SELECT max(i.qty) - min(i.line) FROM i WHERE o.id = i.oid)",
                 "(SELECT i.pid FROM i WHERE i.oid = o.id ORDER BY i.qty DESC, i.line LIMIT 1)", "(SELECT i.pid FROM i WHERE i.oid = o.id ORDER BY i.line LIMIT 1 OFFSET 1)", "EXISTS (SELECT 1 FROM i WHERE i.oid = o.id AND i.qty = 9)",

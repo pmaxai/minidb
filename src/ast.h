@@ -411,6 +411,7 @@ typedef struct Select {
     bool no_join_groups;   /* joingroups.c: tried, and its states could not be added */
     bool no_star;          /* starjoin.c: it runs for each row of another query, and its loops find few rows soon */
     bool any_order;     /* its rows are a set to whoever runs it */
+    bool as_set;        /* … and one of several equal ones will do (IN) */
     const bool *unread; /* … it reads none of these results, of nunread (unread.h; NULL: not known) */
     int nunread;
     bool no_values;     /* … and asks only whether there is one (EXISTS) */

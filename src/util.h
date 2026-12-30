@@ -21,6 +21,12 @@
 
 _Noreturn void die(const char *msg);
 void *xmalloc(size_t n);
+/* Asks for 2 MB pages in [p, p + n): scattered reads of rows and copies
+ * then seldom miss the processor's table of pages (a 1 GB table has
+ * 250,000 pages of 4 KB), and there are 512 times fewer page faults. xmalloc
+ * and its like do so for LARGE_ARRAY bytes and more. */
+void large_pages(void *p, size_t n);
+enum { LARGE_ARRAY = 4 << 20 };
 /* Ascending (one that is sorted already costs next to nothing). */
 void ints_sort(int64_t *v, size_t n);
 void u32_sort(uint32_t *v, size_t n);

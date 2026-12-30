@@ -23,6 +23,7 @@
  * Memory: all of it lies in the query's arena; DimRef in a copy of an
  * expression is the copy's (computed.c). */
 #include "aggregate.h"
+#include "cold.h"
 #include "colcache.h"
 #include "ftshits.h"
 #include "functions.h"
@@ -379,7 +380,7 @@ static bool finds_one(const Scan *sc, Map *m, int s, const Expr *w, int from) {
         if (!reads || (reads & ~m->known) || !early_plain(key) || early_may_fail(key, NULL)) continue;
         const int aff = expr_affinity_of(key);
         const bool rowid = c == t->ncols || c == t->ipk;
-        if (rowid ? !number_aff(aff) : !one_each(m->sl->src[s].t, c, aff, m->sl->src[m->base].t->rows.len)) continue;
+        if (rowid ? !number_aff(aff) : !one_each(m->sl->src[s].t, c, aff, table_rows(m->sl->src[m->base].t))) continue;
         m->key[s] = mapped(m, key);
         m->by[s] = rowid ? -1 : c;
         if (!rowid) ready(m->sl->src[s].t, c);
@@ -451,6 +452,7 @@ static struct Star *made(Map *m, const Select *s, const FromItem *item, const Re
     t->res = res;
     t->res0 = ncols ? res[0] : NULL;
     t->nres = ncols;
+    if (base->t->origin) t->cols = st->rcs, t->ncols = ncols; /* (cold_columns_used) */
     t->from = arena_alloc(a, sizeof *t->from);
     *t->from = *item;
     t->from->join = JOIN_INNER;
@@ -589,17 +591,42 @@ static bool searches(Scan *sc, const Select *s, Map *m, double other_ns, Expr **
     return true;
 }
 
+/* … or the rows of one in the file that its conditions let through (or, of the one that the others are lookups for, none yet). */
+static bool from_file(const Scan *sc, int k) {
+    const Source *s = &sc->sl->src[k];
+    const Table *t = s->t;
+    return sc->star_src && t->origin && !t->matched && !t->replaced && !t->origin->part && !t->stream && !t->unsorted && !s->lateral && !s->using_k && !s->flat;
+}
+
+int star_in_file(Scan *sc, const Select *s, const ResultCol *rcs, int ncols, const int *ref, const ExprList *wins, const ExprList *calls, const AggKind *kinds) {
+    const SourceList *sl = sc->sl;
+    Db *db = sc->ctx->db;
+    int k = 0;
+    uint64_t others = 0;
+    if (sl->n < 2 || !db || db->plan || db->dry || sc->rj || sc->lead || s->correlated || s->no_star) return 0;
+    for (int i = 1; i < sl->n; i++) {
+        if (table_rows(sl->src[i].t) > table_rows(sl->src[k].t)) k = i;
+    }
+    for (int i = 0; i < sl->n; i++) others += i == k ? 0 : table_rows(sl->src[i].t);
+    const Table *t = sl->src[k].t;
+    sc->star_src = k + 1;
+    if (!from_file(sc, k) || t->cold_work || !cold_stream_pays(db, t->origin) || others > t->origin->root_rows) return sc->star_src = 0;
+    access_terms(sc, s->where);
+    const bool can = star_of(sc, k, 0, s, rcs, ncols, ref, wins) || (!wins->len && join_groups_in_file(sc, s, calls->items, kinds, (int)calls->len));
+    return sc->star_src = can ? k + 1 : 0;
+}
+
 struct Star *star_of(Scan *sc, int k, double near_ns, const Select *s, const ResultCol *rcs, int ncols, const int *ref, const ExprList *wins) {
     const SourceList *sl = sc->sl;
     const Db *db = sc->ctx->db;
     if (sl->n < 2 || sl->n > SOURCES || sc->rj || sc->first || sc->failed || sc->done || !sc->terms || !colcache_on() || s->outer_aggs ||
         !db || db->plan || db->dry || sc->keyed || (sc->outer && sc->outer->narrowed && !sc->outer->sl->src[0].t->fts)) return NULL;
     const Table *large = sl->src[k].t;
-    if (large->rows.len < MIN_STAR || large->fts || sc->fills[k]) return NULL;
+    if (table_rows(large) < MIN_STAR || large->fts || sc->fills[k]) return NULL;
     bool search = false;
     for (int i = 0; i < sl->n; i++) {
         const bool fts = searched(&sl->src[i]) && !sc->fills[i];
-        if ((!fts && !ordinary(&sl->src[i])) || sl->src[i].t->rows.len > large->rows.len) return NULL;
+        if ((!fts && !ordinary(&sl->src[i]) && !from_file(sc, i)) || table_rows(sl->src[i].t) > table_rows(large)) return NULL;
         search = search || fts;
     }
     if (search && s->correlated) return NULL; /* (found anew in each run) */
@@ -618,7 +645,7 @@ struct Star *star_of(Scan *sc, int k, double near_ns, const Select *s, const Res
         }
         if (m.fails) return NULL;
     }
-    if (m.known != (1u << sl->n) - 1 || (near_ns <= 0 && !search && own_share(sc, k) < 0.25)) return NULL; /* (few rows: the loops do) */
+    if (m.known != (1u << sl->n) - 1 || (near_ns <= 0 && !search && !large->origin && own_share(sc, k) < 0.25)) return NULL; /* (few rows: the loops do) */
     Expr *where = NULL;
     if (search && !searches(sc, s, &m, near_ns, &where)) return NULL;
     uint32_t there = 0; /* (tables whose row a condition asks for) */

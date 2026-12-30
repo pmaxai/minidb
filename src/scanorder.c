@@ -1,5 +1,6 @@
 /* Whether a scan gives its rows in ORDER BY, GROUP BY or DISTINCT order, and
  * making it walk an index that does (select_int.h). */
+#include "cold.h"
 #include "colindex.h"
 #include "select_int.h"
 
@@ -27,13 +28,13 @@ bool where_fixes(const Expr *w, int col) {
            (b->kind == EX_COLUMN && b->depth == 0 && b->col == col && reads_no_row(NULL, a));
 }
 
-/* The rows of t pass through from the file in rowid order (cold_stream.c). */
+/* The rows of t pass through from the file in rowid order (cold_stream.c), unless they come from an index. */
 static bool stream_sorted(const Select *s, const ResultCol *rcs, const int *ref, const Table *t) {
     for (int i = 0; i < s->norder; i++) {
         const Expr *e = ref[i] >= 0 ? rcs[ref[i]].e : s->order[i].e;
         if (!e || e->kind != EX_COLUMN || e->depth || e->coll) return false;
         if (where_fixes(s->where, e->col)) continue;
-        return (e->col == -1 || e->col == t->ipk) && !s->order[i].desc && s->order[i].nulls != 2;
+        return (e->col == -1 || e->col == t->ipk) && !s->order[i].desc && s->order[i].nulls != 2 && cold_stream_by_rowid(t);
     }
     return true;
 }

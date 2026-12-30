@@ -11,6 +11,7 @@ typedef struct Reads {
     bool *read;              /* per column */
     int n;
     bool all;
+    bool rowid;              /* something is called like a rowid */
 } Reads;
 
 static bool same(const char *a, const char *b) { return ascii_casecmp_n(a, strlen(a), b, strlen(b)) == 0; }
@@ -25,6 +26,7 @@ static size_t base_len(const char *name) {
 static void name(Reads *r, const char *is) {
     if (!is) return;
     const size_t n = base_len(is);
+    r->rowid = r->rowid || is_rowid_name(is);
     for (int i = 0; i < r->n; i++) {
         if (ascii_casecmp_n(r->names[i], base_len(r->names[i]), is, n) == 0) r->read[i] = true;
     }
@@ -162,6 +164,20 @@ void unread_note(const EvalCtx *ctx, const FromItem *it, Select *sub, const char
         c->nunread = r.n;
     }
     if (sub->compound) sub->unread = unread, sub->nunread = r.n;
+}
+
+bool unread_all(const EvalCtx *ctx, const FromItem *it, const Select *sub, const char *const *names, int nnames, size_t sees) {
+    const Select *s = ctx->sel;
+    if (!s || !sub || sub->nested || s->nested || s->compound || s->values || it < s->from || it >= s->from + s->nfrom) return false;
+    ItemCols shown;
+    query_cols(ctx->db, ctx->arena, sub, sees, &shown);
+    if (shown.more || !shown.n || (names && nnames && nnames != shown.n)) return false;
+    Reads r = {.it = it, .at = (int)(it - s->from), .names = names && nnames ? names : shown.names, .n = shown.n};
+    r.read = arena_alloc(ctx->arena, sizeof *r.read * (size_t)r.n);
+    in_rest(&r, s);
+    in_results(ctx, &r, ((Db *)ctx->db)->ctes.len);
+    for (int i = 0; i < r.n && !r.all; i++) r.all = r.read[i];
+    return !r.all && !r.rowid;
 }
 
 bool unread_drop(const Select *s, EvalCtx *ctx, ReadySelect *r) {

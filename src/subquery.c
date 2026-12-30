@@ -224,7 +224,7 @@ static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off, bool *later) {
     bool looks_up = own && (in->col < 0 || in->col == own->ipk || colidx_of(own, in->col));
     size_t rows = !own ? 0 : table_cold(own) ? own->root_rows : own->rows.len;
     /* (ns a row: a table in the file passes by, or only an index of it) */
-    int each = !own || !table_cold(own) ? 50 : !k.rest && in->col >= 0 && cold_cover_ready(ctx->db, own, in->col) ? 10 : 20;
+    int each = !own || !table_cold(own) ? 50 : !k.rest && in->col >= 0 && cold_cover_ready(ctx->db, own, in->col) ? 2 : 20;
     if (changing && (!own || own == changing)) return false;
     for (int i = 1; i < sub->nfrom; i++) { /* (a join: once for all rows of its tables) */
         const Table *t = sub_table(ctx, sub, i);
@@ -242,7 +242,7 @@ static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off, bool *later) {
     d->cols = arena_alloc(ctx->arena, sizeof *d->cols);
     d->cols[0] = (ResultCol){(Expr *)in, NULL, "k"};
     d->ncols = 1;
-    d->any_order = true;
+    d->any_order = d->as_set = true;
     ListSink ls = {.max = 0, .one_col = true, .off = off};
     DbError scratch = {0};
     RowSink sink = {.begin = list_begin, .row = list_row, .ud = &ls, .err = &scratch};
@@ -264,28 +264,34 @@ static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off, bool *later) {
 
 /* x IN (SELECT col FROM t), all of an indexed column (or the rowid): the
  * table t whose index answers it, NULL: not so. */
+enum { IN_FILE = 2 }; /* (Select.xstate) */
+
 static Table *in_index_table(EvalCtx *ctx, const Expr *e) {
     Select *sub = e->sub;
     if (sub->xstate < 0 || sub->cached || sub->once || e->rown || sub->where || ((Db *)ctx->db)->dry) return NULL;
     if (sub->compound || sub->next || sub->ngroup || sub->having || sub->nwin || sub->limit || sub->offset || sub->nctes || sub->ncols != 1) return NULL;
-    Table *t = only_table(ctx, sub);
+    Table *t = sub->nfrom == 1 ? sub_table(ctx, sub, 0) : NULL;
     if (!sub->xstate) {
         sub->xstate = -1;
-        if (!t || t->rows.len < ROWS_FROM(1024) || (!sub->ran && !check_unrun(ctx, (Expr *)e))) return NULL;
+        if (!t || (table_cold(t) ? t->root_rows : t->rows.len) < ROWS_FROM(1024) || (!sub->ran && !check_unrun(ctx, (Expr *)e))) return NULL;
         const Expr *col = sub->res0;
         if (!col || col->kind != EX_COLUMN || col->depth || in_select_coll(e) != COLL_BINARY || narrow_converts(e->a, col->aff)) return NULL;
+        sub->xinner = col;
+        if (table_cold(t)) {
+            sub->xstate = IN_FILE;
+            return t;
+        }
         if (col->col >= 0 && col->col != t->ipk && !colidx_of(t, col->col)) return NULL;
         if (col->col >= 0 && col->col != t->ipk) colidx_build_now(t, col->col);
         else if (!colidx_rowid_ordered(t)) return NULL;
-        sub->xinner = col;
         sub->xstate = 1;
     }
-    return t;
+    return t && table_cold(t) == (sub->xstate == IN_FILE) ? t : NULL;
 }
 
 bool in_wants_index(EvalCtx *ctx, const Expr *e, size_t rows) {
     const Table *t = in_index_table(ctx, e);
-    return t && e->sub->xlooked + rows <= few_lookups(t);
+    return t && e->sub->xstate != IN_FILE && e->sub->xlooked + rows <= few_lookups(t);
 }
 
 /* … a lookup per value x, while those are few beside t's rows. False: not so,
@@ -294,7 +300,7 @@ bool in_by_index(EvalCtx *ctx, const Expr *e, Value x, Value *out) {
     Select *sub = e->sub;
     Table *t = in_index_table(ctx, e);
     if (!t) return false;
-    if (++sub->xlooked > few_lookups(t)) {
+    if (++sub->xlooked > (sub->xstate == IN_FILE ? t->root_rows / 512 : few_lookups(t))) {
         sub->xstate = -1;
         return false;
     }
@@ -310,6 +316,12 @@ bool in_by_index(EvalCtx *ctx, const Expr *e, Value x, Value *out) {
     }
     if (rowid || col->aff >= AFF_NUMERIC) x = ka >= AFF_NUMERIC ? x : apply_affinity(ctx->arena, x, AFF_NUMERIC);
     else if (col->aff == AFF_TEXT && ka == -1) x = apply_affinity(ctx->arena, x, AFF_TEXT);
+    if (sub->xstate == IN_FILE) {
+        const int c = rowid ? -1 : col->col, has = cold_has_value(ctx->db, t, c, x), none = has ? 0 : cold_has_value(ctx->db, t, c, null);
+        if (has < 0 || none < 0) sub->xstate = -1;
+        else *out = none ? null : v_int(has ? !e->negated : e->negated);
+        return sub->xstate > 0;
+    }
     if (rowid) {
         if (!colidx_rowid_span(t, &x, false, &x, false, &from, &to)) return false;
         n = to - from;
@@ -487,6 +499,7 @@ static bool subquery_values(EvalCtx *ctx, const Expr *e, size_t max, const Value
     const int64_t start = timed ? pipeline_now() : 0;
     const uint64_t colds = ((Db *)ctx->db)->cold_uses;
     sub->any_order = e->kind == EX_IN || e->kind == EX_EXISTS;
+    sub->as_set = e->kind == EX_IN;
     sub->no_values = e->kind == EX_EXISTS;
     if (!sub->ran) limit_of_none(e);
     SubRun r = run_begin(ctx->db, sub);

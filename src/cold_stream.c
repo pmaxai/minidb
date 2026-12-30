@@ -8,6 +8,7 @@
 #include "colcache.h"
 #include "cold_cover.h"
 #include "coltree.h"
+#include "functions.h"
 #include "labels.h"
 #include "rowmem.h"
 #include "rows.h"
@@ -118,6 +119,42 @@ void cold_columns_used(const Scan *sc, uint8_t *use, int ncols) {
     mark_use(ctx, s->having, use, ncols, true);
     mark_use(ctx, s->where, use, ncols, false);
     for (int i = 1; i < sc->sl->n; i++) mark_use(ctx, sc->items[i].on, use, ncols, false);
+}
+
+/* e gives the same for rows with the same values (*all: an aggregate, which such a row more does not change). */
+static bool by_values(const Expr *e, int ipk, bool *all) {
+    if (!e || e->konst) return true;
+    if (e->sub || e->win || e->kind == EX_STAR || e->kind == EX_MATCH || e->kind == EX_FTS_AUX) return false;
+    if (e->kind == EX_COLUMN) return e->depth > 0 || (e->col >= 0 && e->col != ipk);
+    if (e->kind == EX_FUNC && e->fdef && e->fdef->nondet) return false;
+    if (e->kind == EX_FUNC && !e->fdef) {
+        const AggKind k = aggregate_kind(e);
+        if (!e->distinct && k != AGG_MIN && k != AGG_MAX) return false;
+        *all = true;
+    }
+    for (int i = 0; i < e->nargs; i++) {
+        if (!by_values(e->args[i], ipk, all)) return false;
+    }
+    for (int i = 0; i < e->nagg_order; i++) {
+        if (!by_values(e->agg_order[i].e, ipk, all)) return false;
+    }
+    return by_values(e->a, ipk, all) && by_values(e->b, ipk, all) && by_values(e->c, ipk, all);
+}
+
+/* Would one of the rows that have the same values in the columns read do for all of them? */
+static bool once_does(const Select *s, int ipk) {
+    bool all = false;
+    for (int i = 0; i < s->ncols; i++) {
+        if (!by_values(s->cols[i].e, ipk, &all)) return false;
+    }
+    for (int i = 0; i < s->norder; i++) {
+        if (!by_values(s->order[i].e, ipk, &all)) return false;
+    }
+    for (int i = 0; i < s->ngroup; i++) {
+        if (!by_values(s->group[i], ipk, &all)) return false;
+    }
+    if (!by_values(s->having, ipk, &all) || !by_values(s->where, ipk, &all) || s->nwin) return false;
+    return all || s->ngroup || s->having || s->distinct || (s->as_set && !s->limit && !s->offset);
 }
 
 static void *pay_alloc(Slot *b, size_t n) {
@@ -523,9 +560,10 @@ bool cold_stream_start(Scan *sc, Table *t, Table *to, uint64_t from, uint64_t n)
     st->pager = db->pager;
     slot_begin(st, &st->slot[0]);
     rows_reserve(to, BLOCK);
-    if (sc->any_order && !from && n == t->root_rows && sc->first_rows < 0) st->cover = cold_cover_open(db, t, st->use);
+    if (sc->any_order && !from && n == t->root_rows && sc->first_rows < 0) st->cover = cold_cover_open(db, t, st->use, once_does(s, to->ipk));
     if (st->cover) {
-        cold_charge(t, n / 8);
+        st->end = cold_cover_count(st->cover);
+        cold_charge(t, (n + st->end) / 16);
         sc->nrun = cold_cover_sorted(st->cover, sc->run_cols);
         plan_note(db, "SCAN %s USING COVERING %s", sc->sl->src[0].name, cold_cover_name(st->cover));
     } else {
@@ -547,6 +585,8 @@ void cold_stream_end(Table *to) {
     free(st->termed);
     free(st);
 }
+
+bool cold_stream_by_rowid(const Table *to) { return !to->stream || !to->stream->cover; }
 
 bool cold_next(Scan *sc, bool *ok) {
     Table *to = sc->sl->src[0].t;

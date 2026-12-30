@@ -561,6 +561,7 @@ typedef struct TableSink {
     const Cte *cte;   /* column names from the CTE, if it lists them */
     bool same_names;  /* columns of one name keep it (a bracketed join) */
     bool reals;       /* it has columns of affinity REAL */
+    bool blank;       /* nobody reads its columns: one row stands for all */
     Value *as_reals;
     RowBulk rows;     /* (row_bulk_end once the query has run) */
 } TableSink;
@@ -728,6 +729,9 @@ typedef struct Scan {
     bool topk_none;     /* … empty, and this is set */
     bool topk_nones;    /* scan_vec_topk: rows without a distance are among those left */
     size_t rows_read;   /* … rows a search in the file looked at (vindex_cold_topk) */
+    int star_src;       /* 1 + the source of a join that is not read whole from the file: the others become lookups
+                         * for its rows then (starfile.c; 0: none), */
+    bool star_left;     /* … cold_fill_join left it so */
     bool any_order;     /* the order of the rows does not show in the result; a stream from an index
                          * (cold_cover.h) then comes as that has them: */
     int run_cols[2];    /* … sorted by these columns, */
@@ -995,8 +999,8 @@ typedef struct GroupOut {
 bool group_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, int bare_agg,
                        Arena *a, GroupOut *out, bool *ok);
 /* SELECT DISTINCT over one table, before the first scan_next: if copies tell
- * the results apart, the scan reads only the first row with each. */
-void scan_different(Scan *sc, const Select *s, const ResultCol *rcs, int ncols);
+ * the results apart, the scan reads only the first row with each (true). */
+bool scan_different(Scan *sc, const Select *s, const ResultCol *rcs, int ncols);
 /* joincount.c, after scan_narrow: of the last level of the join s reads,
  * nothing is wanted but how many rows there are (Scan.counts, alike). */
 bool scan_counts(Scan *sc, const Select *s, const ResultCol *rcs, int ncols, const int *ref, Expr *const *calls, const AggKind *kinds, int nagg);
@@ -1224,6 +1228,11 @@ bool scan_order_index(Scan *sc, const Expr *where, const Expr *const *by, int n,
  * one walked for ORDER BY or GROUP BY). */
 struct Select;
 void scan_covering(Scan *sc, const struct Select *s);
+/* Before the first scan_next of a join whose rows may come in any order: all
+ * rows of a large outermost table in the order of the column that the next
+ * table is looked up by with several columns, if an index has that: what one
+ * lookup reads, the next one mostly reads, too. */
+void join_walk_by_key(Scan *sc);
 /* After scan_sorted_by: yield the rows in the opposite order; descend by the
  * columns cols (n): equal keys of an index of our own stay in the order of
  * the scan, as SQLite, which has no such index, sorts them. */

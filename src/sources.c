@@ -9,6 +9,7 @@
 #include "hub.h"
 #include "model.h"
 #include "pragma.h"
+#include "rows.h"
 #include "store.h"
 #include "unread.h"
 
@@ -50,6 +51,14 @@ const Value *as_reals(const Table *t, const Value *vals, Value **buf, Arena *a) 
 
 bool table_sink_row(RowSink *k, const Value *vals) {
     TableSink *ts = k->ud;
+    Table *t = ts->t;
+    if (ts->blank && t->rows.len) {
+        Row *r = t->rows.items[0];
+        row_ref(r);
+        rows_push(t, r);
+        table_touch_grown(t, 1);
+        return true;
+    }
     if (ts->reals) vals = as_reals(ts->t, vals, &ts->as_reals, &ts->db->stmt_arena);
     table_insert_bulk(&ts->rows, ts->t, vals, ts->t->last_rowid + 1);
     return true;
@@ -82,7 +91,7 @@ static Table *cte_table(Db *db, Cte *c, const FromItem *it, EvalCtx *ctx, bool l
         t = cte_recursive(db, c, ctx, lazy && !db->dry && !db->plan);
     } else {
         if (alone) fold_idle_order(ctx->sel, w);
-        TableSink ts = {.db = db, .cte = c};
+        TableSink ts = {.db = db, .cte = c, .blank = alone && unread_all(ctx, it, w, c->cols, c->cols ? c->ncols : 0, c->scope)};
         RowSink sink = {.begin = table_sink_begin, .row = table_sink_row, .ud = &ts, .err = ctx->err, .typed = true};
         t = run_select(db, w, &sink, ctx->err, (EvalCtx *)c->outer) ? ts.t : NULL;
         row_bulk_end(&ts.rows);
@@ -159,7 +168,8 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
         push_into(ctx, it, it->sub, it->names ? it->names->cols : NULL, it->names ? it->names->ncols : 0, db->ctes.len);
         fold_idle_order(ctx->sel, it->sub);
         unread_note(ctx, it, it->sub, it->names ? it->names->cols : NULL, it->names ? it->names->ncols : 0, db->ctes.len);
-        TableSink ts = {.db = db, .cte = it->names, .same_names = it->sub->nested};
+        const bool blank = unread_all(ctx, it, it->sub, it->names ? it->names->cols : NULL, it->names ? it->names->ncols : 0, db->ctes.len);
+        TableSink ts = {.db = db, .cte = it->names, .same_names = it->sub->nested, .blank = blank};
         RowSink sink = {.begin = table_sink_begin, .row = table_sink_row, .ud = &ts, .err = ctx->err, .typed = true};
         /* a FROM subquery sees the enclosing queries, not its siblings */
         it->sub->reader = ctx->sel;

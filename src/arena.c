@@ -38,8 +38,12 @@ void arena_init(Arena *a, size_t block_size) {
     a->total = 0;
 }
 
+enum { LARGE_PAGE = 2 << 20, LARGE_BLOCK = 4 * LARGE_PAGE - (int)sizeof(ArenaBlock) };
+
 static ArenaBlock *new_block(size_t cap) {
-    ArenaBlock *b = xmalloc(sizeof(ArenaBlock) + cap);
+    ArenaBlock *b = cap == LARGE_BLOCK ? aligned_alloc(LARGE_PAGE, sizeof(ArenaBlock) + cap) : xmalloc(sizeof(ArenaBlock) + cap);
+    if (!b) die("out of memory");
+    if (cap == LARGE_BLOCK) large_pages(b, sizeof(ArenaBlock) + cap);
     b->next = NULL;
     b->cap = cap;
     b->used = 0;
@@ -62,14 +66,23 @@ static void *own_block(Arena *a, ArenaBlock *big) {
     return big->data;
 }
 
+/* Larger ones for an arena that has grown: in 2 MB pages (util.h
+ * large_pages), as a page fault for each 4 KB takes longer than most of what
+ * is done with them. */
+static size_t next_size(const Arena *a) {
+    enum { GROWN = 4 << 20 };
+    return a->total >= GROWN && a->block_size >= 4096 ? LARGE_BLOCK : a->block_size;
+}
+
 void *arena_alloc_raw(Arena *a, size_t n) {
     size_t need = (n + 15) & ~(size_t)15;
     if (need < n) die("arena: allocation too large");
     ArenaBlock *b = a->head;
     if (!b || b->cap - b->used < need) {
-        if (need > a->block_size / 4) return own_block(a, new_block(need));
-        b = new_block(a->block_size);
-        a->total += a->block_size;
+        const size_t size = next_size(a);
+        if (need > size / 4) return own_block(a, new_block(need));
+        b = new_block(size);
+        a->total += size;
         b->next = a->head;
         a->head = b;
     }

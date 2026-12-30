@@ -1,5 +1,6 @@
 #include "coldhold.h"
 #include "cold.h"
+#include "cold_cover.h"
 #include "cold_int.h"
 #include "keymap.h"
 #include "nearcap.h"
@@ -124,6 +125,14 @@ static bool for_limit(const Select *s, const Table *of) {
     return s->limit->lit.u.i > 0 && of->rows.len / 2 <= (uint64_t)s->limit->lit.u.i;
 }
 
+/* EXISTS (SELECT … FROM t WHERE t.c = outer) for n rows: all values that c has are found by
+ * a look at an index's data alone (subquery.c exists_plan), sooner than these rows. */
+static bool values_do(const EvalCtx *ctx, const Select *sub, const Table *t, size_t n) {
+    enum { PER_ROW = 128 };
+    SubKey k;
+    return sub->no_values && n > t->root_rows / PER_ROW && sub->nfrom == 1 && sub_key(ctx, sub, &k) && !k.rest && k.in->col >= 0 && cold_cover_ready(ctx->db, t, k.in->col);
+}
+
 static ColdHold *plan(const EvalCtx *ctx, const Select *sub) {
     ColdHold *h = arena_alloc(eval_kept(ctx), sizeof *h);
     const SourceList *sl = ctx->scope;
@@ -136,7 +145,7 @@ static ColdHold *plan(const EvalCtx *ctx, const Select *sub) {
     h->from = &sl->src[k];
     const Table *of = h->from->t;
     const size_t n = of->rows.len;
-    if (of->stream || of->gen || of->fts || (of->origin && !of->cold_work) || n < LEAST || n > MOST || n > t->root_rows / SHARE) return h;
+    if (of->stream || of->gen || of->fts || (of->origin && !of->cold_work) || n < LEAST || n > MOST || n > t->root_rows / SHARE || values_do(ctx, sub, t, n)) return h;
     h->off = false;
     const bool all = !s ? of->origin != NULL : sl->n == 1 && (!s->limit || for_limit(s, of)) && subs_in(s->where) < 2; /* (none: the rows of an UPDATE) */
     h->enough = all ? 1 : n / 4;

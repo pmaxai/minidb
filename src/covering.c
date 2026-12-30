@@ -1,5 +1,6 @@
 /* Scans that read only an index's columns, in SQLite's order: see scan_covering in exec_int.h. */
 #include "select_int.h"
+#include "access_int.h"
 #include "colindex.h"
 #include "xvals.h"
 #include "labels.h"
@@ -175,6 +176,26 @@ void scan_covering(Scan *sc, const Select *s) {
     sc->outer = NULL; /* (it only had terms on column copies) */
     sc->order_col = k->cols[0]; /* (for EXPLAIN) */
     sc->covering = true;
+}
+
+void join_walk_by_key(Scan *sc) {
+    enum { MANY = 8 * LARGE_TABLE_ROWS };
+    const SourceList *sl = sc->sl;
+    if (sl->n < 2 || !sc->paths || !sc->any_order || sc->done || sc->failed || sc->rj || sc->semi_ix || sc->cover_src >= 0 || sc->walk_back) return;
+    const int src = sc->ord ? sc->ord[0] : 0, next = sc->ord ? sc->ord[1] : 1;
+    const LevelPath *p = &sc->paths[next];
+    Table *t = sl->src[src].t;
+    if (p->kind != LP_INDEX || !p->keyed || !access_level_scans(sc, src) || t->rows.len < MANY || sl->src[next].t->rows.len < MANY || t->origin || t->stream || t->gen) return;
+    const Expr *by = keyed_level_first(p->keyed);
+    const int col = by ? access_level_col(sl, src, by) : -1;
+    const TableKey *k = col >= 0 && col < t->ncols && col != t->ipk ? colidx_of(t, col) : NULL;
+    if (!k || !colidx_built(t, k)) return;
+    if (sc->outer && (sc->outer->narrowed || !sc->own || own_passing(sc, t, sc->own) < 0.25)) return;
+    if (!colidx_range(t, col, NULL, false, NULL, false, sc->ctx->arena, &sc->cover_ix, &sc->cover_n) || sc->cover_n != t->rows.len) return;
+    sc->cover_src = src;
+    sc->rev0 = false;
+    sc->outer = NULL;
+    sc->order_col = col;
 }
 
 /* Of the first sixteenth of the walk, how many rows pass the conditions on

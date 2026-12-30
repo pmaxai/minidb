@@ -218,6 +218,8 @@ bool keyed_level_rows(Scan *sc, int k, KeyedLevel *p, const uint32_t **list, siz
     return colfinder_find(&p->finder, t, p->k, &q, sc->ctx->arena, sc->ctx->arena, list, n);
 }
 
+const Expr *keyed_level_first(const KeyedLevel *p) { return p->k && p->n ? p->eq[0].e : NULL; }
+
 bool keyed_level_fixed(const KeyedLevel *p) {
     for (int i = 0; i < p->n; i++) {
         if (!p->eq[i].e->konst) return false;

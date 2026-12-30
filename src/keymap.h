@@ -7,17 +7,32 @@
 #ifndef MINIDB_KEYMAP_H
 #define MINIDB_KEYMAP_H
 
-#include "hashmap.h"
+#include "arena.h"
 #include "strbuf.h"
 #include "value.h"
 
-typedef struct KeyMap {
-    size_t len;       /* how many lists there are */
-    /* one value that is an integer, or a real that holds one */
+typedef struct KeyNumbers {
     size_t cap, used; /* (open addressing, load <= 1/2) */
     int64_t *num;
     uint32_t *at;     /* number + 1, 0: free */
-    HashMap bytes;    /* the others, by the bytes of distinct_key */
+} KeyNumbers;
+
+typedef struct ByteKey {
+    uint64_t hash;
+    const char *key;  /* n bytes, in KeyBytes.keys */
+    uint32_t n, at;   /* number + 1, 0: free */
+} ByteKey;
+
+typedef struct KeyBytes {
+    size_t cap, used; /* (the same) */
+    ByteKey *slot;
+    Arena keys;       /* (once there is a slot) */
+} KeyBytes;
+
+typedef struct KeyMap {
+    size_t len;       /* how many lists there are */
+    KeyNumbers numbers[2]; /* one value that is an integer, or a real that holds one; another real, by its bits */
+    KeyBytes bytes;   /* the others, by the bytes of distinct_key */
     StrBuf key;
 } KeyMap;
 

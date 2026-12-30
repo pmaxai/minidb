@@ -107,8 +107,7 @@ void collector_init(Collector *c, Select *s, ResultCol *rcs, int ncols, int *ref
     c->ncols = ncols;
     c->ref = ref;
     c->ctx = ctx;
-    hm_init(&c->seen, false);
-    sb_init(&c->key);
+    keymap_init(&c->seen);
     if (s->norder && limit >= 0 && offset >= 0 && limit < 1000000 && offset < 1000000 &&
         (!s->distinct || order_in_result(s, rcs, ncols, ref))) {
         c->k = (size_t)(limit + offset);
@@ -129,10 +128,8 @@ void collector_init(Collector *c, Select *s, ResultCol *rcs, int ncols, int *ref
 void collector_free(Collector *c) {
     vec_free(&c->rows);
     vec_free(&c->seqs);
-    hm_free(&c->seen);
-    intset_free(&c->iseen);
+    keymap_free(&c->seen);
     bytesset_free(&c->tseen);
-    sb_free(&c->key);
 }
 
 /* Heap order: is row i worse than row j (later in the sorted output)? */
@@ -264,16 +261,16 @@ bool collect_row(Collector *c) {
         }
         known = true;
     }
-    sr.vals = c->keep ? kept_values(c) : arena_alloc_raw(a, sizeof(Value) * (size_t)(c->ncols + 1));
+    sr.vals = c->keep ? kept_values(c) : c->to ? c->now : arena_alloc_raw(a, sizeof(Value) * (size_t)(c->ncols + 1));
     for (int i = 0; i < c->ncols; i++) {
         const int k = known ? term_of_col(c, i) : -1;
         if (k >= 0) sr.vals[i] = c->keys[k];
         else if (!eval_expr(c->ctx, c->rcs[i].e, &sr.vals[i])) return false;
     }
-    int64_t ik;
     /* DISTINCT under the result columns' collations: their keys */
     const Value *dv = sr.vals;
-    if (c->s->distinct) {
+    const bool tells = c->s->distinct && !c->differ;
+    if (tells) {
         Value *kv = NULL;
         for (int i = 0; i < c->ncols; i++) {
             int coll = expr_collation(c->rcs[i].e);
@@ -286,16 +283,14 @@ bool collect_row(Collector *c) {
         }
         if (kv) dv = kv;
     }
-    if (c->s->distinct && c->ncols == 1 &&
-        intset_key(dv[0].type == VT_INT, dv[0].u.i, dv[0].type == VT_REAL, dv[0].u.r, &ik)) {
-        if (!intset_add(&c->iseen, ik)) return true; /* (one column: integers never meet the byte keys) */
-    } else if (c->s->distinct && c->ncols == 1 && dv[0].type == VT_TEXT) {
+    if (tells && c->ncols == 1 && dv[0].type == VT_TEXT) {
         if (!bytesset_add(&c->tseen, dv[0].u.s, dv[0].n)) return true;
-    } else if (c->s->distinct) {
-        distinct_key(&c->key, dv, c->ncols);
-        if (hm_get(&c->seen, c->key.buf, c->key.len, NULL)) return true;
-        hm_put(&c->seen, c->key.buf, c->key.len, NULL);
+    } else if (tells) {
+        bool fresh;
+        keymap_add(&c->seen, dv, c->ncols, &fresh);
+        if (!fresh) return true;
     }
+    if (c->to) return c->to->row(c->to, sr.vals);
     sr.keys = arena_alloc_raw(a, sizeof(Value) * (size_t)(c->s->norder + 1));
     if (known) memcpy(sr.keys, c->keys, sizeof *sr.keys * (size_t)c->s->norder);
     for (int i = 0; i < c->s->norder && !known; i++) {

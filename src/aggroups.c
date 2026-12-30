@@ -205,17 +205,17 @@ bool group_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggK
     return true;
 }
 
-void scan_different(Scan *sc, const Select *s, const ResultCol *rcs, int ncols) {
+bool scan_different(Scan *sc, const Select *s, const ResultCol *rcs, int ncols) {
     Expr *keys[AGG_KEYS_MAX];
     int nk = 0;
-    if (sc->sl->n != 1 || sc->failed || sc->covering || sc->sl->src[0].t->rows.len < AGG_COPIES_MIN_ROWS * 8) return;
+    if (sc->sl->n != 1 || sc->failed || sc->covering || sc->sl->src[0].t->rows.len < AGG_COPIES_MIN_ROWS * 8) return false;
     for (int i = 0; i < ncols; i++) {
         if (rcs[i].e->konst) continue;
-        if (nk == AGG_KEYS_MAX || expr_collation(rcs[i].e)) return;
+        if (nk == AGG_KEYS_MAX || expr_collation(rcs[i].e)) return false;
         keys[nk++] = rcs[i].e;
     }
     Keyed r;
-    if (!nk || !keyed_rows(sc, s->where, keys, nk, NULL, NULL, 0, NULL, NULL, &r)) return;
+    if (!nk || !keyed_rows(sc, s->where, keys, nk, NULL, NULL, 0, NULL, NULL, &r)) return false;
     uint32_t *pos = arena_alloc_raw(sc->ctx->arena, sizeof *pos * (r.g.n + 1));
     for (size_t j = 0; j < r.g.n; j++) pos[j] = (uint32_t)row_of(&r, r.g.first[j]);
     sc->ix = pos;
@@ -226,4 +226,5 @@ void scan_different(Scan *sc, const Select *s, const ResultCol *rcs, int ncols) 
     sc->cc_n = sc->cc_nlike = sc->cc_nexpr = 0;
     sc->cc_where = NULL;
     group_numbers_free(&r.g);
+    return true;
 }

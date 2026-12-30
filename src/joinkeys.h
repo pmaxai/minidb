@@ -20,6 +20,8 @@ KeyedLevel *keyed_level_for(Scan *sc, int k, const Expr *w, int col);
 /* The rows for the current rows of the levels before; false: not known in
  * this round (an error the conditions will report, no index yet). */
 bool keyed_level_rows(Scan *sc, int k, KeyedLevel *p, const uint32_t **list, size_t *n);
+/* What the index's first column is looked up by. */
+const Expr *keyed_level_first(const KeyedLevel *p);
 /* Are they the same rows for all of them? */
 bool keyed_level_fixed(const KeyedLevel *p);
 /* The terms that hold for every row it finds (Scan.by_paths). */

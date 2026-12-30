@@ -1,0 +1,48 @@
+-- Tables in the file: a grouped join whose large table passes by once (starjoin.c
+-- star_in_file, joingroups.c), the different values of an indexed column
+-- (cold_cover.c), rows that an index gives in another order than their rowids'
+CREATE TABLE u (id INTEGER PRIMARY KEY, name TEXT, city TEXT);
+CREATE TABLE o (id INTEGER PRIMARY KEY, uid INT, at TEXT, total REAL, k INT);
+CREATE TABLE i (oid INT, line INT, qty INT, PRIMARY KEY (oid, line)) WITHOUT ROWID;
+WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v < 700) INSERT INTO u SELECT v, 'user ' || v, 'city ' || (v % 6) FROM n;
+WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v < 9000) INSERT INTO o SELECT v, nullif(v * 7 % 710, 4), date('2024-01-01', (v / 30) || ' days'), v % 100 / 4.0, v * 31 % 7 FROM n;
+WITH RECURSIVE n(v) AS (SELECT 3 UNION ALL SELECT v + 1 FROM n WHERE v < 24000) INSERT INTO i SELECT v / 3, v % 3, v % 9 FROM n WHERE v % 7;
+CREATE INDEX o_uid ON o (uid, k);
+CREATE INDEX o_at ON o (at);
+-- process
+SELECT u.city, count(*), sum(o.total) FROM o JOIN u ON u.id = o.uid GROUP BY u.city ORDER BY 2 DESC, 1;
+-- process
+SELECT u.id, u.name, count(o.id), max(o.at) FROM u LEFT JOIN o ON o.uid = u.id GROUP BY u.id ORDER BY 3, 1 LIMIT 4;
+-- process
+SELECT o.id, o.at, sum(i.qty) AS q FROM o JOIN i ON i.oid = o.id GROUP BY o.id HAVING q > 14 ORDER BY q DESC, o.id LIMIT 4;
+SELECT o.id, count(i.oid), sum(i.qty) FROM o LEFT JOIN i ON i.oid = o.id GROUP BY o.id HAVING count(i.oid) < 2 ORDER BY 2, 1 LIMIT 3;
+-- process
+SELECT substr(o.at, 1, 7) AS m, count(*), sum(i.qty) FROM i JOIN o ON o.id = i.oid JOIN u ON u.id = o.uid WHERE u.city <> 'city 3' GROUP BY m ORDER BY m LIMIT 4;
+SELECT DISTINCT u.city FROM i JOIN o ON o.id = i.oid JOIN u ON u.id = o.uid ORDER BY 1;
+-- process
+SELECT count(*), sum(c) FROM (SELECT o.id, count(i.oid) AS c FROM o LEFT JOIN i ON i.oid = o.id AND i.line = 1 GROUP BY o.id);
+-- process
+SELECT count(DISTINCT uid), min(uid), max(uid) FROM o;
+SELECT count(*), sum(x) FROM (SELECT DISTINCT uid AS x FROM o);
+SELECT count(*) FROM (SELECT at FROM o GROUP BY at);
+-- process
+SELECT count(*) FROM u WHERE id NOT IN (SELECT uid FROM o);
+SELECT count(*) FROM u WHERE id NOT IN (SELECT uid FROM o WHERE uid IS NOT NULL);
+SELECT count(*) FROM u WHERE NOT EXISTS (SELECT 1 FROM o WHERE o.uid = u.id);
+-- process
+SELECT id FROM o WHERE id IN (3, 77, 8999) AND id IN (SELECT oid FROM i) ORDER BY id;
+SELECT id, id IN (SELECT uid FROM o), id NOT IN (SELECT oid FROM i) FROM u WHERE id IN (4, 5, 699) ORDER BY id;
+SELECT count(*) FROM u WHERE id < 9 AND city IN (SELECT at FROM o);
+-- process
+SELECT id FROM o WHERE k = 1 ORDER BY k DESC, id LIMIT 3;
+-- process
+SELECT group_concat(id) FROM (SELECT id FROM o WHERE k = 1 ORDER BY k DESC, id) WHERE id < 60;
+-- process
+DELETE FROM o WHERE uid = 9;
+INSERT INTO o VALUES (9500, 800, '2025-01-01', 1.5, 2);
+UPDATE u SET city = 'city 9' WHERE id = 10;
+-- process
+SELECT count(*) FROM u WHERE id NOT IN (SELECT uid FROM o WHERE uid IS NOT NULL);
+SELECT count(DISTINCT uid) FROM o;
+SELECT u.city, count(*) FROM o JOIN u ON u.id = o.uid GROUP BY u.city ORDER BY 2, 1 LIMIT 2;
+SELECT id FROM o WHERE k = 2 ORDER BY k DESC, id DESC LIMIT 2;

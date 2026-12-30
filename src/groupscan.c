@@ -1,8 +1,18 @@
 /* The rows of a scan into groups (select_int.h GroupScan). */
+#include "functions.h"
 #include "keymap.h"
 #include "select_int.h"
 
 #include <string.h>
+
+/* Are they the same, type and all? */
+static bool same_values(const Value *a, const Value *b, int n) {
+    for (int i = 0; i < n; i++) {
+        if (a[i].type != b[i].type) return false;
+        if (a[i].type == VT_INT || a[i].type == VT_REAL ? a[i].u.i != b[i].u.i : a[i].type != VT_NULL && (a[i].n != b[i].n || a[i].type == VT_VECTOR || (a[i].u.s != b[i].u.s && memcmp(a[i].u.s, b[i].u.s, a[i].n) != 0))) return false;
+    }
+    return true;
+}
 
 /* The group with the values key (one more, *fresh, if there is none). */
 static size_t group_of(GroupScan *g, KeyMap *m, const Value *key, Value *folded, bool *fresh) {
@@ -25,7 +35,30 @@ static size_t group_of(GroupScan *g, KeyMap *m, const Value *key, Value *folded,
         for (int i = 0; i < n; i++) folded[i] = value_coll_key(g->sc->ctx->arena, key[i], g->coll[i]);
         key = folded;
     }
-    return keymap_add(m, key, n, fresh);
+    const size_t was = g->last;
+    if (was < g->groups.len && !g->coll && same_values(g->groups.items[was].key, key, n)) return *fresh = false, was; /* (rows of one group often lie together) */
+    return g->last = keymap_add(m, key, n, fresh);
+}
+
+enum { READS = 4 };
+
+/* The columns that the GROUP BY terms are worked out from, at[0..n): rows with the same values there
+ * are of one group. How many there are now (n: so far); -1: too many, or other things are read. */
+static int columns_of(const Expr *e, int *at, int n) {
+    if (!e || n < 0 || e->konst) return n;
+    if (e->sub || e->win || e->kind == EX_STAR || e->kind == EX_MATCH || e->kind == EX_FTS_AUX || (e->kind == EX_FUNC && (!e->fdef || e->fdef->nondet))) return -1;
+    if (e->kind == EX_COLUMN) {
+        if (e->col < 0 || e->depth) return -1;
+        for (int i = 0; i < n; i++) {
+            if (at[i] == e->col) return n;
+        }
+        if (n == READS) return -1;
+        at[n++] = e->col;
+        return n;
+    }
+    n = columns_of(e->c, at, columns_of(e->b, at, columns_of(e->a, at, n)));
+    for (int i = 0; i < e->nargs; i++) n = columns_of(e->args[i], at, n);
+    return n;
 }
 
 /* Everything from column copies, if that can be. */
@@ -84,25 +117,41 @@ bool group_rows(GroupScan *g) {
     Arena *a = ctx->arena;
     const Table *one = sc->sl->n == 1 ? sc->sl->src[0].t : NULL;
     /* (the values of the current row, where its place is used again for the next one) */
-    const size_t width = sc->sl->n > 1 ? (size_t)sc->sl->width : one && one->stream ? (size_t)one->ncols : 0;
+    const bool passing = sc->sl->n > 1 || (one && one->stream);
+    const size_t width = (size_t)g->read;
     bool ok = true;
     if (g->copies && from_copies(g, &ok)) return ok;
     const bool counted = only_counts(g);
     KeyMap m;
     keymap_init(&m);
     Value *key = arena_alloc(a, sizeof(Value) * (size_t)(s->ngroup + 1)), *folded = arena_alloc(a, sizeof(Value) * (size_t)(s->ngroup + 1));
+    int reads[READS], nreads = 0;
+    bool plain = true; /* (nothing to work out) */
+    for (int i = 0; i < s->ngroup; i++) {
+        nreads = columns_of(s->group[i], reads, nreads);
+        plain = plain && s->group[i]->kind == EX_COLUMN;
+    }
+    if (plain || !one || !one->stream) nreads = 0;
+    Value before[READS] = {{0}}; /* … in the row before, of group g->last */
+    bool same = false;
     while (ok && (g->near ? nearest_next(g->near, &ok) : scan_next(sc, &ok))) {
         bool keep = true;
         if (!sc->exact && !g->near) ok = scan_where_ok(sc, ctx, s->where, &keep);
         if (!ok || !keep) continue;
-        for (int i = 0; i < s->ngroup && ok; i++) ok = eval_expr(ctx, s->group[i], &key[i]);
+        same = nreads > 0 && g->groups.len > 0;
+        for (int i = 0; i < nreads; i++) {
+            const Value v = ctx->row[reads[i]];
+            same = same && v.type <= VT_REAL && same_values(&v, &before[i], 1); /* (a text's bytes may be gone by now) */
+            before[i] = v;
+        }
+        for (int i = 0; i < s->ngroup && ok && !same; i++) ok = eval_expr(ctx, s->group[i], &key[i]);
         if (!ok) break;
-        bool fresh;
-        const size_t at = group_of(g, &m, key, folded, &fresh);
+        bool fresh = false;
+        const size_t at = same ? g->last : group_of(g, &m, key, folded, &fresh);
         if (fresh) {
             if (g->first && (int64_t)at >= g->first) break; /* (the groups before it are complete) */
-            Group ng = {.states = arena_alloc(a, sizeof(AggState) * (size_t)(g->nagg + 1)), .key = arena_alloc_raw(a, sizeof(Value) * (size_t)(s->ngroup + 1))};
-            if (width) ng.buf = arena_alloc_raw(a, sizeof(Value) * (width + 1));
+            Group ng = {.states = arena_alloc(a, sizeof(AggState) * (size_t)g->nagg), .key = arena_alloc_raw(a, sizeof(Value) * (size_t)s->ngroup)};
+            if (passing) ng.buf = arena_alloc_raw(a, sizeof(Value) * width);
             memcpy(ng.key, key, sizeof(Value) * (size_t)s->ngroup);
             vec_push(&g->groups, ng);
         }
@@ -112,8 +161,8 @@ bool group_rows(GroupScan *g) {
         /* Bare columns as in SQLite: the group's first row, or with min()/
          * max() the row where the last of them last took a new value. */
         if (fresh || (g->bare_agg >= 0 && gr->states[g->bare_agg].hit)) {
-            if (width) memcpy(gr->buf, ctx->row, sizeof(Value) * width);
-            gr->row = width ? gr->buf : ctx->row;
+            if (passing) memcpy(gr->buf, ctx->row, sizeof(Value) * width);
+            gr->row = passing ? gr->buf : ctx->row;
             gr->rowid = ctx->rowid;
         }
         if (ok && fresh && counted) {

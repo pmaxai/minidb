@@ -211,20 +211,6 @@ static bool spill_free(void *p) {
 
 /* ---- arrays ---- */
 
-/* Asks for 2 MB pages in [p, p + n): scattered reads of rows and copies
- * then seldom miss the processor's table of pages (a 1 GB table has
- * 250,000 pages of 4 KB), and there are 512 times fewer page faults. */
-static void large_pages(void *p, size_t n) {
-#ifdef MADV_HUGEPAGE
-    const uintptr_t two = 2u << 20;
-    uintptr_t a = ((uintptr_t)p + two - 1) & ~(two - 1), b = ((uintptr_t)p + n) & ~(two - 1);
-    if (b > a) madvise((void *)a, b - a, MADV_HUGEPAGE); /* (only a wish) */
-#else
-    (void)p, (void)n;
-#endif
-}
-enum { LARGE_ARRAY = 4 << 20 };
-
 static size_t whole_pages(size_t n) { /* (4, 16 or 64 KB each) */
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
     return (n + page - 1) / page * page;
@@ -236,7 +222,6 @@ void *mem_alloc(size_t n) {
         if (p) return p;
     }
     void *p = xmalloc(n);
-    if (n >= LARGE_ARRAY) large_pages(p, n);
     mem_count((ptrdiff_t)mem_heap_size(p));
     return p;
 }
@@ -248,7 +233,6 @@ void *mem_realloc(void *p, size_t n) {
         old = mem_heap_size(p);
         if (n < SPILL_MIN || n <= old || !mem_full(n - old)) {
             void *q = xrealloc(p, n);
-            if (n >= LARGE_ARRAY && n > old) large_pages(q, n);
             mem_count((ptrdiff_t)mem_heap_size(q) - (ptrdiff_t)old);
             return q;
         }

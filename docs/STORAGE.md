@@ -142,7 +142,9 @@ through; so does `GROUP BY` its rowid with `ORDER BY … LIMIT` by its columns, 
 alone, if WHERE has subqueries to run for its rows or groups are wanted in an index's order. Rows changed since the index was stored only count if they do not lie behind the part of the
 index that was read. count(*) of the rows an index names exactly needs no row (`cold_counted`), and
 if no row changed since and the query reads nothing but the index's first two
-columns and the rowid, the rows are made of its entries (`cold_from_entries`).
+columns and the rowid, the rows are made of its entries (`cold_from_entries`). Where equal rows make no difference
+(DISTINCT, GROUP BY and `count(DISTINCT …)` of one column, `x IN (SELECT c FROM t)`, EXISTS) the entries tell each value
+once; for few `x`, whether it is there at all (`cold_cover.c`).
 An OR of terms names rows, too, if each of them needs
 a row of a joined table, as `kw.id IS NOT NULL OR mv.id IS NOT NULL` with
 `LEFT JOIN kw ON kw.id = t.id`: the union of what each names, which is how
@@ -167,7 +169,9 @@ as much as reading the table (`cold_charge`; a pass that reads less than half of
 (joins on other columns, windows), the table is read into memory as above,
 from 32,000 rows on by several threads, each a part of the tree
 (`store_load.c`); a join that leaves the vectors of a table alone gets the
-other columns only, as a stand-in with all rows. The first few searches after
+other columns only, as a stand-in with all rows. A grouped join of a large table with others that have
+one row at most for each of its rows, or that ask only for totals of its rows by their key, lets it pass by once, too: its groups are made as those of
+one table with lookups in the others (`starjoin.c` `star_in_file`), or before the join (`joingroups.c`). The first few searches after
 that scan the vectors: the index's data and what goes with it take as long to
 load as about five of them (`vindex_first_scan`).
 In the server the session that does it also makes the vector and keyword

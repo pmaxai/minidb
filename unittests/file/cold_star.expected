@@ -1,0 +1,33 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 700}
+{"ok": true, "changes": 9000}
+{"ok": true, "changes": 20570}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["city", "count(*)", "sum(o.total)"], "rows": [["city 1", 1484, 18558.0], ["city 2", 1484, 18217.0], ["city 3", 1483, 18593.75], ["city 4", 1471, 18050.5], ["city 0", 1470, 18079.5], ["city 5", 1470, 18431.0]]}
+{"ok": true, "columns": ["id", "name", "count(o.id)", "max(o.at)"], "rows": [[4, "user 4", 0, null], [3, "user 3", 12, "2024-10-07"], [6, "user 6", 12, "2024-10-04"], [10, "user 10", 12, "2024-10-07"]]}
+{"ok": true, "columns": ["id", "at", "q"], "rows": [[5, "2024-01-01", 21], [8, "2024-01-01", 21], [17, "2024-01-01", 21], [20, "2024-01-01", 21]]}
+{"ok": true, "columns": ["id", "count(i.oid)", "sum(i.qty)"], "rows": [[8001, 0, null], [8002, 0, null], [8003, 0, null]]}
+{"ok": true, "columns": ["m", "count(*)", "sum(i.qty)"], "rows": [["2024-01", 1959, 7860], ["2024-02", 1835, 7298], ["2024-03", 1961, 7884], ["2024-04", 1896, 7560]]}
+{"ok": true, "columns": ["city"], "rows": [["city 0"], ["city 1"], ["city 2"], ["city 3"], ["city 4"], ["city 5"]]}
+{"ok": true, "columns": ["count(*)", "sum(c)"], "rows": [[9000, 6856]]}
+{"ok": true, "columns": ["count(DISTINCT uid)", "min(uid)", "max(uid)"], "rows": [[709, 0, 709]]}
+{"ok": true, "columns": ["count(*)", "sum(x)"], "rows": [[710, 251691]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[301]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[1]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[1]]}
+{"ok": true, "columns": ["id"], "rows": [[3], [77]]}
+{"ok": true, "columns": ["id", "id IN (SELECT uid FROM o)", "id NOT IN (SELECT oid FROM i)"], "rows": [[4, null, 0], [5, 1, 0], [699, 1, 0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["id"], "rows": [[5], [12], [19]]}
+{"ok": true, "columns": ["group_concat(id)"], "rows": [["5,12,19,26,33,40,47,54"]]}
+{"ok": true, "changes": 13}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)"], "rows": [[2]]}
+{"ok": true, "columns": ["count(DISTINCT uid)"], "rows": [[709]]}
+{"ok": true, "columns": ["city", "count(*)"], "rows": [["city 9", 12], ["city 4", 1459]]}
+{"ok": true, "columns": ["id"], "rows": [[9500], [8998]]}

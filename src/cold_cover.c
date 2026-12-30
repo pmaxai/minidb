@@ -1,10 +1,12 @@
 #include "cold_cover.h"
 
 #include "bigmem.h"
+#include "btree.h"
 #include "catrec.h"
 #include "codec.h"
 #include "cold_int.h"
 #include "colindex.h"
+#include "colindex_int.h"
 #include "store.h"
 
 #include <string.h>
@@ -19,6 +21,7 @@ struct ColdCover {
     const Table *t;
     int col[2], aff[2]; /* -1: none */
     bool sorted;        /* the entries are in the index's order (else it is followed by the rows changed since) */
+    bool once;          /* a value comes once (Entries.id: none) */
     char name[64];
     Entries e;
 };
@@ -143,10 +146,42 @@ bool cold_prefixes_readable(const uint64_t *p, size_t n, int aff, bool ints) {
     return !bad && (!number || (ints && (aff == AFF_INTEGER || aff == AFF_NUMERIC || aff == AFF_REAL)));
 }
 
+/* One entry per value of the first column (their rowids are nobody's); false: not to be had. */
+static bool fill_once(ColdCover *c, const ColdIndex *ci) {
+    enum { BATCH = 1024, FEW = 4 };
+    const uint64_t n = ci->f.n;
+    uint64_t p[BATCH], last = 0;
+    size_t cap = 0;
+    bool ok = true;
+    for (uint64_t at = 0; at < n && ok;) {
+        const size_t m = n - at < BATCH ? (size_t)(n - at) : BATCH, was = c->e.n;
+        if (c->e.n + m > cap) {
+            cap = cap ? 2 * cap : 4 * BATCH;
+            c->e.p[0] = mem_realloc(c->e.p[0], sizeof *p * cap);
+        }
+        ok = colidx_file_read(&ci->f, at, m, p, NULL, NULL);
+        for (size_t i = 0; i < m && ok; i++) {
+            c->e.p[0][c->e.n] = p[i];
+            c->e.n += p[i] != last || !(at + i);
+            last = p[i];
+        }
+        at += m;
+        if (ok && at < n && c->e.n - was < FEW) ok = colidx_file_rank(&ci->f, last, true, at, &at); /* (on to the next value) */
+    }
+    ok = ok && cold_prefixes_readable(c->e.p[0], c->e.n, c->aff[0], ci->f.flags & CF_INTS);
+    if (!ok) entries_free(&c->e);
+    c->sorted = c->once = ok;
+    return ok;
+}
+
 /* The entries of an index as it is in the file, up to date; false: not to
  * be had. */
 static bool fill(Db *db, ColdCover *c, const Table *t, ColdIndex *ci, bool two, bool second) {
     const size_t n = (size_t)ci->f.n;
+    if (c->once) {
+        c->once = false;
+        if (n && !two && !second && ci->made >= t->root_gen && n == t->root_rows) return fill_once(c, ci);
+    }
     Entries was;
     entries_make(&was, n, two);
     was.n = n;
@@ -181,7 +216,7 @@ static bool has_item(const TableKey *k, int i, const int *col, int n) {
     return i < k->n && (k->cols[i] == col[0] || (n == 2 && k->cols[i] == col[1]));
 }
 
-ColdCover *cold_cover_open(Db *db, const Table *t, const uint8_t *use) {
+ColdCover *cold_cover_open(Db *db, const Table *t, const uint8_t *use, bool once) {
     int col[2] = {-1, -1}, n = 0;
     for (int i = 0; i < t->ncols; i++) {
         if (!use[i] || i == t->ipk) continue;
@@ -200,6 +235,7 @@ ColdCover *cold_cover_open(Db *db, const Table *t, const uint8_t *use) {
             if (!cold_index_open(db, t, &(Index){.k = k, .n = k->n}, &ci) || ci.f.n > UINT32_MAX || ((second || n == 2) && !(ci.f.flags & CF_TWO))) continue;
             ColdCover *c = xcalloc(1, sizeof *c);
             c->t = t;
+            c->once = once;
             for (int j = 0; j < 2; j++) {
                 c->col[j] = j < n ? k->cols[j + second] : -1;
                 c->aff[j] = j < n ? (int)t->cols[k->cols[j + second]].aff : -1;
@@ -212,19 +248,48 @@ ColdCover *cold_cover_open(Db *db, const Table *t, const uint8_t *use) {
     return NULL;
 }
 
-bool cold_cover_ready(Db *db, const Table *t, int col) {
+/* An index of t that begins with col, with all its rows as they are. */
+static bool ready(Db *db, const Table *t, int col, ColdIndex *ci) {
     for (size_t i = 0; i < t->keys.len + t->indexes.len; i++) {
         const TableKey *k = i < t->keys.len ? &t->keys.items[i] : &t->indexes.items[i - t->keys.len];
-        ColdIndex ci;
-        if (k->cols[0] == col && cold_index_open(db, t, &(Index){.k = k, .n = k->n}, &ci) && ci.made >= t->root_gen && ci.f.flags & CF_INTS) return true;
+        if (k->cols[0] == col && cold_index_open(db, t, &(Index){.k = k, .n = k->n}, ci) && ci->made >= t->root_gen && ci->f.n == t->root_rows) return true;
     }
     return false;
 }
 
+bool cold_cover_ready(Db *db, const Table *t, int col) {
+    ColdIndex ci;
+    return ready(db, t, col, &ci) && ci.f.flags & CF_INTS;
+}
+
+static bool seen(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
+    (void)rowid, (void)data, (void)len;
+    *(bool *)ud = true;
+    return true;
+}
+
+int cold_has_value(Db *db, const Table *t, int col, Value v) {
+    bool found = false;
+    if (t->part) return -1;
+    if (col < 0 || col == t->ipk) {
+        if (v.type != VT_INT && v.type != VT_NULL) return -1;
+        return v.type == VT_NULL ? 0 : bt_get(db->pager, t->root, v.u.i, seen, &found) ? found : -1;
+    }
+    ColdIndex ci;
+    if (!ready(db, t, col, &ci)) return -1;
+    const uint64_t p = colidx_prefix(v);
+    uint64_t at, there;
+    if (!colidx_key_whole(&(ColIndex){.ints = ci.f.flags & CF_INTS}, v, p) || !colidx_file_rank(&ci.f, p, false, 0, &at)) return -1;
+    if (at == ci.f.n) return 0;
+    return colidx_file_read(&ci.f, at, 1, &there, NULL, NULL) ? there == p : -1;
+}
+
 int64_t cold_cover_row(const ColdCover *c, size_t i, Value *vals, char (*text)[8]) {
     for (int k = 0; k < 2 && c->col[k] >= 0; k++) vals[c->col[k]] = colidx_unprefix(c->e.p[k][i], c->aff[k], text[k]);
-    return c->e.id[i];
+    return c->once ? (int64_t)i + 1 : c->e.id[i];
 }
+
+size_t cold_cover_count(const ColdCover *c) { return c->e.n; }
 
 bool cold_cover_ids(Db *db, const Table *t, Need *need, Arena *a) {
     if (!need->want || !need->ids || need->nids < 1 || need->in || t->part) return false;
@@ -236,7 +301,7 @@ bool cold_cover_ids(Db *db, const Table *t, Need *need, Arena *a) {
     }
     const int64_t first = need->ids[0], last = need->ids[need->nids - 1];
     if (!n || n > 2 || (uint64_t)last - (uint64_t)first > 4 * t->root_rows) return false;
-    ColdCover *c = cold_cover_open(db, t, use);
+    ColdCover *c = cold_cover_open(db, t, use, false);
     if (!c) return false;
     const size_t span = (size_t)(last - first) + 1;
     uint32_t *at = arena_alloc(a, sizeof *at * span); /* (1 + its entry) */

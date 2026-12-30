@@ -157,7 +157,5 @@ bool cold_stream_start(Scan *sc, Table *t, Table *to, uint64_t from, uint64_t n)
 /* The other threads that read ahead for it stop; no further rows come. */
 void cold_stream_rest(Table *to);
 void cold_stream_end(Table *to);
-/* Is that cheaper than reading t into memory? */
-bool cold_stream_pays(Db *db, const Table *t);
 
 #endif

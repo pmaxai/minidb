@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <fcntl.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -12,15 +13,27 @@ _Noreturn void die(const char *msg) {
     abort();
 }
 
+void large_pages(void *p, size_t n) {
+#ifdef MADV_HUGEPAGE
+    const uintptr_t two = 2u << 20;
+    uintptr_t a = ((uintptr_t)p + two - 1) & ~(two - 1), b = ((uintptr_t)p + n) & ~(two - 1);
+    if (b > a) madvise((void *)a, b - a, MADV_HUGEPAGE); /* (only a wish) */
+#else
+    (void)p, (void)n;
+#endif
+}
+
 void *xmalloc(size_t n) {
     void *p = malloc(n ? n : 1);
     if (!p) die("out of memory");
+    if (n >= LARGE_ARRAY) large_pages(p, n);
     return p;
 }
 
 void *xcalloc(size_t n, size_t size) {
     void *p = calloc(n ? n : 1, size ? size : 1);
     if (!p) die("out of memory");
+    if (n >= LARGE_ARRAY / (size ? size : 1)) large_pages(p, n * size);
     return p;
 }
 
@@ -35,6 +48,7 @@ void *xaligned(size_t n, int zero) {
 void *xrealloc(void *p, size_t n) {
     void *q = realloc(p, n ? n : 1);
     if (!q) die("out of memory");
+    if (n >= LARGE_ARRAY) large_pages(q, n);
     return q;
 }
 

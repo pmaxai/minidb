@@ -1,0 +1,28 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 40000}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)", "sum(c)"], "rows": [[700, 40000]]}
+{"ok": true, "columns": ["r", "count(*)", "min(id)", "max(n)"], "rows": [[0.125, 58, 1, 8.0], [0.25, 58, 2, "8"], [0.375, 58, 3, null], [0.5, 58, 4, 0.8]]}
+{"ok": true, "columns": ["n", "typeof(n)", "count(*)"], "rows": [[null, "null", 8000], [0.0, "real", 2666], [1.0, "real", 1778], [2.0, "real", 1778], [3.0, "real", 1778], [4.0, "real", 1778], [6.0, "real", 1778], [7.0, "real", 1778], [8.0, "real", 1778], [5, "integer", 1777], [0.1, "real", 889], [0.2, "real", 889]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[2100]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[27]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[729]]}
+{"ok": true, "columns": ["count(*)", "5"], "rows": [[5000, 5]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[80000]]}
+{"ok": true, "columns": ["count(*)", "id"], "rows": [[2, 1], [2, 2], [2, 3]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[40000]]}
+{"ok": true, "columns": ["count(*)", "max(at)"], "rows": [[40000, "2024-12-26"]]}
+{"ok": true, "columns": ["count(*)", "sum(x.id)"], "rows": [[5999, 17997000]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: x.rowid", "line": 17, "column": 14, "hint": "columns of (subquery): r"}}
+{"ok": true, "columns": ["r"], "rows": [[12.5], [25.0], [37.5]]}
+{"ok": true, "columns": ["count(*)", "sum(v = v * 1)"], "rows": [[700, 700]]}
+{"ok": true, "columns": ["count(*)", "sum(b.id - a.id)"], "rows": [[140000, 371340000]]}
+{"ok": true, "columns": ["count(*)", "min(a.id)", "max(b.id)"], "rows": [[72073, 1, 40000]]}
+{"ok": true, "columns": ["a.at < '2024-06'", "count(*)"], "rows": [[0, 5000]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[1, 15001], [1, 30001], [1, 10001]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4990}
+{"ok": true, "columns": ["id", "name", "count(*)", "sum(g.id)"], "rows": [[2081, "p2", 8, 179992], [4162, "p4", 8, 179984], [1243, "p11", 8, 179976]]}
+{"ok": true, "columns": ["name", "count(*)"], "rows": [["p1", 520], ["p10", 520], ["p11", 520]]}
+{"ok": true, "columns": ["count(*)", "sum(c)"], "rows": [[4990, 39920]]}
+{"ok": true, "columns": ["name", "count(*)", "avg(g.r)"], "rows": [["p65", 113, 43.366150442477874], ["p64", 114, 42.67324561403509], ["p71", 114, 43.30921052631579]]}
