@@ -631,7 +631,8 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
     KeyRows *rows = arena_alloc(sc->ctx->arena, sizeof *rows * (size_t)n);
     Index *make = arena_alloc(sc->ctx->arena, sizeof *make * (size_t)n);
     for (int k = 0; k < n; k++) {
-        const Table *to = sc->sl->src[k].t;
+        Table *to = sc->sl->src[k].t;
+        cold_stream_anew(to);
         left += open[k] = to->origin && !to->cold_work;
         if (!open[k] || !cold_over(to->origin)) continue;
         if (!cold_give_way(sc, k)) return false;

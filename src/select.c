@@ -574,7 +574,7 @@ bool exec_select(Db *db, Select *s, Output *out, DbError *err) {
 
 /* Rows as they come: no groups, no order, no DISTINCT. */
 static bool select_plain(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t offset, RowSink *sink) {
-    const int led = lead_plain(s, r, ctx, limit, offset, sink);
+    const int led = r->sl->n > 1 && limit > 0 ? lead_plain(s, r, ctx, limit, offset, sink) : 0;
     if (led) return led > 0;
     int64_t produced = 0;
     Scan sc;
@@ -679,11 +679,14 @@ bool ready_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t 
 }
 
 bool select_rows(Select *s, ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t offset, RowSink *sink) {
-    AntiJoin *x = arena_alloc(ctx->arena, sizeof *x);
-    if (anti_join(s, r, ctx, x)) {
-        r->as = &x->r;
-        return ready_rows(x->s, &x->r, &x->ctx, limit, offset, sink);
+    if (r->sl->n == 2) {
+        AntiJoin *x = arena_alloc(ctx->arena, sizeof *x);
+        if (anti_join(s, r, ctx, x)) {
+            r->as = &x->r;
+            return ready_rows(x->s, &x->r, &x->ctx, limit, offset, sink);
+        }
     }
+    if (!r->ref) return ready_rows(s, r, ctx, limit, offset, sink); /* (no order, no groups: nothing below is for it) */
     Pins pins = {0};
     if (r->pins) pin_vectors(ctx, r->sl, s, r->rcs, r->ncols, &pins);
     bool done;
@@ -717,7 +720,7 @@ bool select_on(Db *db, Select *s, SourceList *sl, RowSink *sink, EvalCtx *ctxp) 
     if (!ready_begin(&r, sink) || !ready_kind(s, &ctx, &r)) return false;
     if (s->no_values && !ready_no_values(s, &ctx, &r)) return false;
     if (s->unread && !unread_drop(s, &ctx, &r)) return false;
-    if (!access_in_line(&ctx, s, sl)) return false;
+    if (ctx.parent && !access_in_line(&ctx, s, sl)) return false;
     bool ok = s->no_ties ? best_no_ties(s, &r, &ctx, limit, sink) : select_rows(s, &r, &ctx, limit, offset, sink);
     if (ok && sink->typed && !s->expected) s->expected = access_expected(ctxp, sl, s, r.grouped);
     /* (also when the sink stopped early: false without an error) */

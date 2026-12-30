@@ -2,6 +2,27 @@
 
 Older reflections from PROGRESS.md, newest first.
 
+## Reflection 56
+2026-12-29 20:40 UTC, reflection 56 (same run, 12 commits since the last).
+- Deep checks: full checking run 6388/6388; fuzzer 10 min (11,236 scripts, 0 problems); every method, small_limits.sh, arm64.sh.
+- Gains, mostly the first query of a process on 200,000 chunks: groups, windows and mixed scores by a search (70-410 ->
+  8-35 ms), exact searches by the short codes in the file (65-220 -> 5-9), keyword searches with ranks and joins (30-330 ->
+  10-60), subqueries bound once (400 -> 86); in memory the first rows per group and mixed scores (11-103 -> 3-10).
+- What keeps coming back: five wrong answers since 05:05, all of tables still in the file (rows of an approximate search
+  taken for all, a second round on half a stand-in, NULLS LAST). Each new way through a stand-in has to know that rows may
+  not be there. What found them: probes that ask the same in a new process for every query (cold_shell.py), a build with
+  low limits, and two that make queries as an application does (probe_search_mix.py, probe_file_exact.py). None is left
+  that a probe knows of.
+- Design: which source of a join is filled first was a fixed order with one limit (1,000 keys); now a frequent word waits
+  for the others. A real estimate per source (rows named, cost of a lookup, of a pass) would replace four such limits.
+- What wasted time: a cap below which later searches look (no gain: the pass costs the same); raising limits one by one
+  where the first estimate was wrong: measure what a phase costs (breakpoints with a clock) before changing a limit.
+- Speed: full benchmarks alternately with 28 Dec (three times each, the million vectors ten times more): nothing slower. The
+  machine is a tenth to a half slower tonight than at 02:00 UTC, for both versions.
+- Next: 1. EXPERIMENTS ideas for the explorer below; 2. an automatic index for `column = constant` once scans have cost as
+  much; 3. GROUP BY over UNION ALL by parts; 4. order of fills by estimates (cold_join.c); 5. everyday statements of an
+  application with many small transactions, from a new process each.
+
 ## Reflection 55
 2026-12-29 02:20 UTC, reflection 55 (same run, 10 commits since the last).
 - Deep checks: full checking run 6388/6388; fuzzer 10 min (9,553 scripts, 0 problems); every method, small_limits.sh,
@@ -1873,6 +1894,7 @@ search, keyword index from the file, column indexes through writes).
 
 ## Done entries moved 2026-12-24 12:10 UTC
 
+- 13:00 UTC (29 Dec) speed: the first searches of a process on a table without a vector index (or where it is no help: `ORDER BY 1 - distance LIMIT 1000`, wide ranges) take all distances from the file on all cores and keep the nearest few thousand rows (new `filenear.c`), instead of row by row or after reading the table into memory: 200,000 x 256, 2 cores: `ORDER BY distance LIMIT 5` 65 -> 33 ms, scores, joins with documents and groups 140-240 -> 35, `WHERE distance < 0.8` 64 -> 34; two searches 195 -> 70, from the third on in memory as before. A selective filter is known from a look at 128 rows and goes the old way. `tools/probe_file_exact.py` drops the index in a third of its rounds; `tools/probe_triggers.py` leaves out scripts whose triggers double a table with every row (SQLite takes minutes, too). Gate ok (once failed on a rest known for long: an UPDATE whose subquery reads the changed table through a view that SQLite makes once).
 - 11:39 UTC (29 Dec) fix and speed, searches of a process of its own. Fix: the mixed scores of 09:57 and the related documents of 28 Dec took the rows of an approximate search in the file for all nearest ones (their probes asked for recall 1): exact now, and the probes run at the default target. Speed: exact searches in the stored index go by what its 3-bit codes say for certain about each distance (new `ivf_sure.c`, `ivf_file_sure.c`; the angle between a code and what it stands for is stored, so a distance is known to ± 0.2 |e||w|, where a list's radius says ± |e||w|): 200,000 x 256 with overlapping clusters, `ORDER BY 1 - distance DESC LIMIT 5`, best documents, `row_number()` 180-220 -> 6-9 ms, `WHERE distance < 0.3` 65 -> 8, also with `ORDER BY pos LIMIT`, `BETWEEN` (in memory, too: 46 -> 1.7) and as a condition of IN and EXISTS; approximate searches read the second codes only of rows the first ones leave (6.7 -> 4). Fix (wrong answers, older): in a transaction that had changed a large table still in the file, `… WHERE id >= (SELECT max(id) FROM t)` read the table's old rows, once the subquery had read the table whole. New `tools/probe_file_exact.py` (gate). Gate ok.
 - 09:57 UTC (29 Dec) speed: the first rows by a distance and other terms (`ORDER BY vec_distance_cosine(c.v, q) - d.created * 1e-10`, `… * CASE d.lang WHEN 'en' THEN 0.9 ELSE 1 END`, `0.8 * (1 - distance) + 0.2 * boost DESC`), which no index sorts by (new `mixcap.c`): the least and largest values of the other columns and the scores of the nearest rows, which a search finds, bound the distance of the first rows; only those within it get a score. 200,000 vectors of 256 numbers: 11-35 → 3-11 ms in memory, 54-92 → 5-32 in a fresh process (there the rows come from the search in the stored index, more of them until they are enough); 60,000 × 64: as before in memory, 8-17 → 2-12 in a fresh process. `tools/probe_mix_scores.py` (each query again with `+ 0 * random()`).
 - 08:48 UTC (29 Dec) speed and memory of subqueries that run once per row: with a WITH table or a recursion of their own (`(WITH RECURSIVE up AS (…) SELECT group_concat(name, '/') FROM up)`, a path per row, failed with "needs more than 1536 MB" from 75,000 rows on) they are bound once now and take no memory per row: 400 → 86 ms for 20,000 paths, a WITH table with one reader 48 → 1.5 (it becomes that reader's subquery, `cteown.c`), recursions are filled again (`cte_again`), VALUES 52 → 14; the steps of any recursion that joins run as they are bound: 200,000 steps 528 → 110 ms. Keyword searches by a text of the outer row in a join (`(SELECT … FROM f JOIN docs d ON … WHERE f MATCH q.text ORDER BY rank LIMIT 1)`) 1.3 → 0.05 ms per row, no memory per row either; so do subqueries that look for rows without a partner. An INSERT … ON CONFLICT DO UPDATE whose subqueries read other tables than its own goes the way for many rows: 50,000 rows 202 → 26 ms, 245 → 27 MB. fix: use after return where EXISTS asks a recursion for its rows one by one; a fresh process said "no such column" for a LEFT JOIN … IS NULL over a large table with a subquery on an outer row in ON. New `tools/probe_with_again.py`; probe_memory.py and probe_fts_shapes.py know searches per row.

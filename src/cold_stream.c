@@ -58,6 +58,7 @@ struct ColdStream {
     size_t row_size;
     Slot slot[SLOTS];    /* the first one, or all when other threads read ahead */
     int served;          /* blocks so far */
+    bool passed;         /* a scan came to the end of them */
     Blocks *ahead;       /* … they do, from this row on: */
     uint64_t ahead_from;
     ColdCover *cover;    /* the columns read come from an index */
@@ -607,13 +608,29 @@ void cold_stream_end(Table *to) {
     free(st);
 }
 
+void cold_stream_anew(Table *to) {
+    const struct ColdStream *st = to->stream;
+    if (!to->origin || !st) return;
+#ifdef FROM_FEW_ROWS
+    if (!st->passed && st->served > 1) die("a scan begins among the rows that another one reads from the file");
+#endif
+    if (!st->passed) return;
+    cold_stream_end(to);
+    to->cold_work = 0;
+    rows_free(to);
+    table_touch(to);
+}
+
 size_t cold_stream_alike(const Table *to, int64_t rowid) { return (size_t)cold_cover_alike(to->stream->cover, rowid); }
 
 bool cold_stream_by_rowid(const Table *to) { return !to->stream || !to->stream->cover; }
 
 bool cold_next(Scan *sc, bool *ok) {
     Table *to = sc->sl->src[0].t;
-    if (stream_block(to)) return to->rows.len > 0;
+    if (stream_block(to)) {
+        to->stream->passed = !to->rows.len;
+        return to->rows.len > 0;
+    }
     *ok = false;
     ((Db *)sc->ctx->db)->load_failed = true;
     return db_error(sc->ctx->err, "internal_error", ERR_AT_STATEMENT, "statement failed");

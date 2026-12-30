@@ -248,6 +248,7 @@ bool cold_give_way(Scan *sc, int k) {
 
 bool cold_fill(Scan *sc, const Expr *where) {
     if (sc->sl->n > 1) return cold_fill_join(sc, where);
+    if (!sc->lead && (!sc->sl->n || !sc->sl->src[0].t->origin)) return true;
     if (!sc->fills) sc->fills = arena_alloc(sc->ctx->arena, sizeof *sc->fills);
     if (sc->lead) { /* (some of its first rows, for all that WHERE wants) */
         const bool only = sc->lead_only;
@@ -257,7 +258,9 @@ bool cold_fill(Scan *sc, const Expr *where) {
         if (!ok || sc->lead || only) return ok;
     }
     Table *to = sc->sl->n ? sc->sl->src[0].t : NULL, *t = to ? to->origin : NULL;
-    if (!t || to->cold_work) return true; /* (filled before: a scan run again) */
+    if (!t) return true;
+    cold_stream_anew(to);
+    if (to->cold_work) return true; /* (filled before: a scan run again) */
     if (cold_over(t)) return cold_give_way(sc, 0);
     Db *db = sc->ctx->db;
     Need need;
