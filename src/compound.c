@@ -364,7 +364,7 @@ static int data_kinds(const Expr *e, const int *own) {
             e = e->a;
             continue;
         case EX_LITERAL:
-            if (e->bound) return 7; /* (a parameter) */
+            if (e->bound && !e->folded) return 7; /* (a parameter) */
             return e->lit.type == VT_NULL ? 0 : e->lit.type == VT_TEXT ? 2 : e->lit.type == VT_BLOB ? 4 : 1;
         case EX_BINARY: return e->op == OP_CONCAT ? 6 : e->op == OP_PTR || e->op == OP_PTR2 ? 7 : 1;
         case EX_FUNC:

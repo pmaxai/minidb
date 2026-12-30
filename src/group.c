@@ -483,13 +483,15 @@ bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     bool done;
     const bool near = grouped_near(s, sl, rcs, ncols, ref, ctx, wins, limit, offset, sink, &done);
     if (done) return near;
-    const bool some = sl->n > 1 && s->ngroup && limit > 0 && limit < INT64_MAX - offset && !s->distinct && !wins->len;
+    const bool some = (sl->n > 1 || (sl->n == 1 && sl->src[0].t->origin)) && s->ngroup && limit > 0 && limit < INT64_MAX - offset && !s->distinct && !wins->len;
     const bool few = s->having && s->ngroup && sl->n == 1 && limit > 0 && limit < INT64_MAX - offset && !s->distinct && !wins->len;
     GroupLead lead = {.take = some ? lead_take(limit + offset) : 0, .few = few ? lead_take(limit + offset) : 0};
-    for (;;) {
+    for (int round = 0;; round++) {
         const bool ok = grouped(s, sl, rcs, ncols, ref, ctx, wins, limit, offset, sink, NULL, &lead);
         if (!ok || !lead.again) return ok;
-        lead = (GroupLead){.take = lead.take * 4, .few = lead.few * 8 < 1000 ? lead.few * 8 : 0};
+        const int64_t more = lead.few * 8 < 1000 ? lead.few * 8 : 0;
+        if (sl->n == 1 && lead.part) lead = (GroupLead){.take = round < (s->having ? 1 : 2) ? lead.next : 0, .few = lead.few};
+        else lead = (GroupLead){.take = sl->n > 1 ? lead.take * 4 : 0, .few = more};
     }
 }
 
@@ -666,6 +668,10 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
         ctx->agg_vals = NULL;
     }
     if (lead) lead->again = ok && (lead->part || (part && s->having)) && (int64_t)c.rows.len < most;
+    if (lead && lead->part) {
+        const double rows = (double)sl->src[0].t->rows.len, got = c.rows.len ? (double)c.rows.len : (double)most;
+        lead->next = (int64_t)(rows * 1.25 * (double)most / got) + lead->take * (c.rows.len ? 1 : 4);
+    }
     const bool done = ok && !(lead && lead->again);
     if (done && wins->len) ok = window_finish(s, rcs, ncols, ref, ctx, wins, wrows.items, wrows.len, limit, offset, sink);
     else if (done) ok = collector_finish(&c, limit, offset, sink);

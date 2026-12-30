@@ -112,6 +112,8 @@ uint32_t range_level_bits(const Scan *sc, const RangeLevel *r) {
     return bits;
 }
 
+bool range_level_by_rowid(const RangeLevel *r) { return r->rowid; }
+
 bool range_level_one_side(const RangeLevel *r) { return r->rowid && !(r->lo.key && r->hi.key); }
 
 /* 1: *v is the bound's value, 0: it is NULL, -1: an error. */

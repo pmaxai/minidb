@@ -249,12 +249,13 @@ static bool own_terms(const JoinFill *f, bool lead, Need *need, bool *ok) {
         if (need->make.k || need->make.xp) f->make[k] = need->make;
         return false;
     }
+    if (need->ids && sc->sl->n == 1 && !need->part && (uint64_t)need->nids > most * 4) return false; /* (all that WHERE lets pass) */
     if (need->ids) return sc->lead_all = !need->part, true;
     sc->lead_all = need->n < most || need->n == f->t->root_rows;
     if (sc->lead_all) return true;
     if (!rowid) { /* (a range of rowids, in another order: all of it) */
         sc->lead_all = true;
-        return need->n < f->t->root_rows / 16;
+        return need->n < (sc->sl->n == 1 ? most * 4 : f->t->root_rows / 16);
     }
     if (sc->last_rows) need->from += need->n - most; /* (not all of a range) */
     need->n = most;
@@ -301,7 +302,7 @@ static bool key_values(const JoinFill *f, const JoinKey *x, KeyMap *m) {
  * that keeps none of its rows: few, so that they are read by their rowids,
  * and other tables looked up for them. Also by a column that is equal to one
  * of a table with few rows. */
-static bool own_scanned(const JoinFill *f, Need *need) {
+static bool own_scanned(const JoinFill *f, uint64_t most, Need *need) {
     Scan *sc = f->sc;
     Db *db = sc->ctx->db;
     Table *to = sc->sl->src[f->k].t, *t = to->origin;
@@ -318,7 +319,6 @@ static bool own_scanned(const JoinFill *f, Need *need) {
         need->ids = arena_alloc(sc->ctx->arena, sizeof *need->ids);
         return known;
     }
-    const uint64_t most = cold_index_most(db, t);
     Scan *x = access_alone(sc, f->k);
     Select *q = arena_alloc(sc->ctx->arena, sizeof *q);
     DbError scratch = {0};
@@ -333,7 +333,6 @@ static bool own_scanned(const JoinFill *f, Need *need) {
     x->can_stream = x->any_order = true;
     cold_charge(t, t->root_rows / 2);
     VEC(int64_t) ids = {0};
-    uint64_t seen = 0;
     bool ok = cold_stream_start(x, t, to, 0, t->root_rows), few = true;
     while (ok && few && scan_next(x, &ok)) {
         Value v = v_int(1);
@@ -345,7 +344,7 @@ static bool own_scanned(const JoinFill *f, Need *need) {
             pass = v.type != VT_NULL && keymap_find(&keys, &v, 1) != SIZE_MAX;
         }
         if (pass) vec_push(&ids, x->ctx->rowid);
-        few = ids.len <= most && (++seen < 4096 || ids.len <= seen / 8);
+        few = ids.len <= most; /* (how many were seen is not known: simple terms drop rows as they are read) */
     }
     cold_stream_end(to);
     ok = ok && few;
@@ -358,6 +357,13 @@ static bool own_scanned(const JoinFill *f, Need *need) {
     vec_free(&ids);
     keymap_free(&keys);
     return ok;
+}
+
+bool cold_scanned(Scan *sc, const Expr *where, int k, Need *need) {
+    const JoinFill f = {.sc = sc, .where = where, .k = k, .t = sc->sl->src[k].t->origin, .open = &(bool){true}};
+    const Expr *own = own_expr(&f);
+    /* (what is asked for each of them takes longer than to look it up) */
+    return own && cold_share(sc->ctx, sc->sl->src[k].t, own) < 0.0625 && own_scanned(&f, f.t->root_rows / 8, need);
 }
 
 /* The rows x's key comes from (j < 0: a constant, *n is 1); false: too
@@ -687,7 +693,7 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
                 const Expr *terms = own_expr(&f);
                 tried[k] = true;
                 if (!terms || !(cold_share(sc->ctx, to, terms) < 0.125)) continue;
-                if (make[k].k || make[k].xp || !own_scanned(&f, &need)) {
+                if (make[k].k || make[k].xp || !own_scanned(&f, cold_index_most(db, t), &need)) {
                     if (!cold_give_way(sc, k)) return false;
                     got = k;
                     break;
@@ -719,7 +725,7 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
             const JoinFill f = {sc, where, k, t, open, rows, make, false};
             Need need = {0};
             tried[k] = true;
-            if (make[k].k || make[k].xp || !own_scanned(&f, &need)) continue;
+            if (make[k].k || make[k].xp || !own_scanned(&f, cold_index_most(db, t), &need)) continue;
             need.want = columns_read(sc, k);
             if (!cold_read(db, t, to, &need)) return cold_unreadable(sc);
             got = k;

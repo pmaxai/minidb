@@ -35,6 +35,7 @@ near_caps 2
 mix_scores 3
 first_pages 6
 newest 4
+cold_subs 2
 vec_forms 0
 fts_shapes 4
 keyword_star 4

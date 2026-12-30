@@ -1,0 +1,31 @@
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)", "max(id)", "min(a)"], "rows": [[0, null, null]]}
+{"ok": true, "changes": 5000}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)", "max(id)"], "rows": [[5000, 5004]]}
+{"ok": true, "columns": ["n", "span"], "rows": [[5000, "5-5004"]]}
+{"ok": true, "columns": ["max(a)", "min(a)", "min(b)", "max(b)", "count(*)"], "rows": [[5002, 0, "t0", "t9", 5000]]}
+{"ok": true, "columns": ["max(a) - min(a) + count(*)"], "rows": [[10002]]}
+{"ok": true, "columns": ["max(id)", "a"], "rows": [[5004, 7]]}
+{"ok": true, "columns": ["count(*)", "max(id)"], "rows": [[10, 5004]]}
+{"ok": true, "columns": ["count(*)", "max(id) FILTER (WHERE a < 10)"], "rows": [[5000, 5004]]}
+{"ok": true, "columns": ["count(a)", "max(id)"], "rows": [[5000, 5004]]}
+{"ok": true, "columns": ["count(*)", "max(max(id), 1)"], "rows": [[5000, 5004]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: e.nosuch", "line": 17, "column": 22, "hint": "columns of e: id, a, b, c"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: z.id", "line": 18, "column": 22, "hint": "did you mean 'e'? tables in FROM: e; did you mean 'id'? columns of e: id, a, b, c"}}
+{"ok": true, "columns": ["max(c) = 'Y'", "count(*)"], "rows": [[0, 5000]]}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "min(id)", "max(id)", "min(a)", "min(b)"], "rows": [[5000, 6, 9000, -5, "t0"]]}
+{"ok": true, "columns": ["(SELECT count(*) + max(id) FROM e) - x.id"], "rows": [[13994], [13993]]}
+{"ok": true, "columns": ["count(*)", "max(id)"], "rows": [[1, 1]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["n", "m", "l"], "rows": [[5000, 9000, 6]]}
+{"ok": true, "columns": ["n + m"], "rows": [[14000]]}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["id", "a"], "rows": [[6, 10002], [7, 10002], [8, 56]]}
+{"ok": true, "columns": ["count(*)", "max(id)"], "rows": [[5000, 9000]]}
+{"ok": true, "columns": ["count(*)", "max(id)"], "rows": []}
+{"ok": true, "columns": ["count(*)", "max(id)"], "rows": [[5000, 9000]]}

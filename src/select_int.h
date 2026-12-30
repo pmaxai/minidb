@@ -173,6 +173,8 @@ typedef struct SubHeap {
     VEC(int64_t) numbers; /* the keys that are integers */
     struct TextSet *held; /* another set of the statement (colset.c) */
 } SubHeap;
+/* w's terms without those that hold subqueries (NULL: none is left). */
+Expr *where_plain_terms(Arena *a, Expr *w);
 /* Does e read its own query's row alone (no outer column, no subquery, no
  * window)? */
 bool sub_local(const Expr *e);
@@ -341,7 +343,8 @@ typedef struct GroupLead {
     bool narrowed; /* scan_narrow was called; */
     bool leads;    /* … the scan visits only the first rows of a table in memory; */
     bool part;     /* … there are more rows than those read; */
-    bool again;    /* … and too few groups came of them */
+    bool again;    /* … and too few groups came of them; */
+    int64_t next;  /* … so many rows may give enough of them (of one table) */
     int64_t few;   /* with HAVING: look for the first so many groups before all (0: at all) */
 } GroupLead;
 void lead_groups(GroupLead *l, Scan *sc, const Select *s, const ResultCol *rcs, int ncols, const int *ref, int64_t most);

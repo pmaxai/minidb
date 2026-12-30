@@ -50,12 +50,6 @@ static long long now_ns(void) {
     return (long long)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
 
-static inline void cpu_relax(void) {
-#if defined(__x86_64__) || defined(__i386__)
-    __builtin_ia32_pause();
-#endif
-}
-
 /* Spins until done() or SPIN_NS pass; true if done. */
 static bool spin_until(bool (*done)(unsigned), unsigned arg) {
     long long end = 0;

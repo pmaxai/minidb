@@ -27,14 +27,6 @@ enum {
     SPIN_NS = 100000,    /* the thread stays awake this long after a parse */
 };
 
-static inline void cpu_relax(void) {
-#if defined(__x86_64__) || defined(__i386__)
-    __builtin_ia32_pause();
-#elif defined(__aarch64__)
-    __asm__ __volatile__("yield");
-#endif
-}
-
 enum { NSLOTS = 3 }; /* the statement that runs, the next one and the one after it */
 
 typedef struct Slot {

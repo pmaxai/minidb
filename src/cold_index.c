@@ -11,6 +11,7 @@
 #include "codec.h"
 #include "colidx_file.h"
 #include "colindex.h"
+#include "labels.h"
 #include "store.h"
 
 int cold_unique_ids(int64_t *ids, size_t n) {
@@ -142,7 +143,8 @@ bool cold_index_ids(const ColdIndex *c, Arena *a, Need *need) {
         need->ids = ids;
         need->looked = c->looked;
         need->near = 0;
-        for (int i = 1; i < need->nids; i++) need->near += ids[i] - ids[i - 1] <= 16;
+        const int64_t close = c->t->norowid ? 16 * LABELS_APART : 16;
+        for (int i = 1; i < need->nids; i++) need->near += ids[i] - ids[i - 1] <= close;
     }
     vec_free(&l.ids);
     return ok;
@@ -261,12 +263,25 @@ typedef struct Passing {
     DbError err;
     Arena a;
     Value *vals;
+    bool *reads; /* the columns that WHERE or the next one is about */
     int value;  /* only rows with a value in this column count (min(); -1: all) */
     VEC(int64_t) ids; /* rows that do */
 } Passing;
 
+static void columns_in(const Expr *e, bool *reads, int ncols) {
+    if (!e || e->konst) return;
+    if (e->kind == EX_COLUMN && e->col >= 0 && e->col < ncols) reads[e->col] = true;
+    columns_in(e->a, reads, ncols);
+    columns_in(e->b, reads, ncols);
+    columns_in(e->c, reads, ncols);
+    for (int i = 0; i < e->nargs; i++) columns_in(e->args[i], reads, ncols);
+}
+
 static void passing_begin(Passing *p, Scan *sc, const Table *t, const Expr *where) {
-    *p = (Passing){.t = t, .where = where, .value = sc->order_nulls ? sc->order_by : -1, .vals = xcalloc((size_t)t->ncols + 1, sizeof(Value))};
+    *p = (Passing){.t = t, .where = where, .value = sc->order_nulls ? sc->order_by : -1, .vals = xcalloc((size_t)t->ncols + 1, sizeof(Value)),
+                   .reads = xcalloc((size_t)t->ncols + 1, sizeof(bool))};
+    columns_in(where, p->reads, t->ncols);
+    if (p->value >= 0) p->reads[p->value] = true;
     eval_ctx_for(&p->ctx, sc->ctx->db, NULL, &p->err);
     arena_init(&p->a, 4096);
     eval_borrow(&p->ctx, &p->a);
@@ -283,12 +298,16 @@ static void passing_end(Passing *p, Scan *sc, bool found, Need *need) {
     vec_free(&p->ids);
     arena_free(&p->a);
     free(p->vals);
+    free(p->reads);
 }
 
 static bool passes(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
     Passing *p = ud;
     Dec d = {data, data + len, true};
-    for (int c = 0; c < p->t->ncols; c++) p->vals[c] = stored_value(&d, &p->a, &p->t->cols[c]);
+    for (int c = 0; c < p->t->ncols; c++) {
+        if (p->reads[c] || d.p == d.end) p->vals[c] = stored_value(&d, &p->a, &p->t->cols[c]);
+        else dec_pass(&d);
+    }
     if (p->t->ipk >= 0) p->vals[p->t->ipk] = v_int(rowid);
     p->ctx.row = p->vals;
     p->ctx.rowid = rowid;
@@ -333,7 +352,7 @@ static bool first_passing(Scan *sc, ColdIndex *c, const Expr *where, uint64_t fr
 /* The same in the order of the rowids, among the rows [from, from + n). */
 bool cold_first_rows(Scan *sc, const Table *t, const Expr *where, uint64_t from, uint64_t n, Need *need) {
     if (sc->first_rows <= 0 || !sc->order_rowid || !cold_plain(where)) return false;
-    const uint64_t k = (uint64_t)sc->first_rows, most = t->root_rows / 4;
+    const uint64_t k = (uint64_t)sc->first_rows, most = t->root_rows / 8;
     Passing p;
     passing_begin(&p, sc, t, where);
     uint64_t done = 0;
@@ -488,7 +507,7 @@ bool cold_by_index(Scan *sc, const Table *t, const Expr *where, Need *need) {
     uint32_t tried = 0;
     ColdIndex best = {0};
     int have = -1;
-    const uint64_t most = cold_index_most(db, t);
+    const uint64_t most = sc->look_most ? sc->look_most : cold_index_most(db, t);
     for (int round = 0; round < n; round++) {
         int at = -1;
         for (int i = 0; i < n; i++) {

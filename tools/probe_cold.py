@@ -262,7 +262,7 @@ def same_set(q, x, y):
     # (rows equal in ORDER BY … DESC: an index walked backwards gives them
     # from the last rowid, a range of rowids that is sorted from the first)
     ties = re.search(r"\bid BETWEEN .* ORDER BY \w+ DESC$", q)
-    if ("ORDER BY" in q and not ties) or "LIMIT" in q:
+    if ("ORDER BY" in q and not ties) or ("LIMIT" in q and "LIMIT -1" not in q):
         return False
     x, y = json.loads(x), json.loads(y)
     if "rows" not in x or "rows" not in y:

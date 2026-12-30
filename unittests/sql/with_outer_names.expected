@@ -17,3 +17,9 @@
 {"ok": true, "columns": ["z", "count(*)"], "rows": [[5, 2]]}
 {"ok": true, "columns": ["id", "(SELECT count(*) FROM (SELECT 3 AS y FROM t1 GROUP BY 1))"], "rows": [[1, 1], [2, 1]]}
 {"ok": true, "columns": ["z2"], "rows": [[0]]}
+{"ok": true, "columns": ["x", "y", "z"], "rows": [[0, 0, 0]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 22, "column": 33, "hint": "check the column name and the tables in FROM"}}
+{"ok": true, "columns": ["a"], "rows": [[1]]}
+{"ok": true, "columns": ["a"], "rows": [[1]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 25, "column": 18, "hint": "check the column name and the tables in FROM"}}
+{"ok": true, "columns": ["0 AND max(a)", "a"], "rows": [[0, 2]]}

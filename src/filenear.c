@@ -26,6 +26,7 @@ typedef struct Part {
     double bound; /* none farther is wanted */
     VEC(FileNear) near;
     float *x;     /* one vector, aligned */
+    THREADS_APART;
 } Part;
 
 static int by_distance(const void *a, const void *b) {

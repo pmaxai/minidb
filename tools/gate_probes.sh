@@ -139,6 +139,7 @@ tools/cold_shell.py probe_near_caps.py --rounds 2
 ./minidb-check probe_file_exact.py --rounds 2 --queries 12
 tools/cold_shell.py probe_first_pages.py --rounds 6
 ./minidb probe_newest.py --rounds 4
+./minidb probe_cold_subs.py --rounds 3 --queries 50
 tools/cold_shell.py probe_search_joins.py --rounds 5
 tools/cold_shell.py probe_vec_ranges.py --rounds 3 --queries 30
 tools/cold_shell.py probe_one_row.py --rounds 5
@@ -149,6 +150,7 @@ tools/cold_shell.py probe_fts_shapes.py --rounds 5
 ./minidb-check probe_search_mix.py --queries 150
 ./minidb-check probe_first_pages.py --rounds 2
 ./minidb-check probe_newest.py --rounds 1 --queries 40 --rows 5000
+./minidb-check probe_cold_subs.py --rounds 1 --queries 30
 ./minidb probe_cold_counts.py --rounds 5
 ./minidb-check probe_cold_counts.py --rounds 1
 tools/rowid_shell.py probe_exists_in.py --rounds 3

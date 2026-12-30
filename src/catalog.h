@@ -36,14 +36,15 @@ typedef struct Column {
     char *default_sql; /* DEFAULT expression text (re-parsed per statement), NULL = none */
     Value *fill;       /* ADD COLUMN … DEFAULT: what rows have in it that were stored before and end before it (docs/STORAGE.md; NULL: NULL) */
     char *gen_sql;     /* generated column: expression text, NULL = an ordinary column */
-    bool gen_stored;   /* … written STORED (table_xinfo: hidden 3, else 2; both are stored here) */
     char *gen_model;   /* generated column calling embed(): the model's name and */
     char *gen_fp;      /* weights fingerprint when the column was made (else NULL) */
     int coll;          /* COLLATE of the column (Collation) */
+    bool gen_stored;   /* gen_sql: written STORED (table_xinfo: hidden 3, else 2; both are stored here) */
     char strict;       /* STRICT table: 'i' INT/INTEGER, 'r' REAL, 't' TEXT, 'b' BLOB, 'a' ANY; 0 not strict */
     /* (from here on: what readers note, atomic) */
     uint64_t searched; /* vectors read one by one from the rows for searches (vecnear.c vec_searched) */
-    uint64_t alike;    /* what a sample said of its equal values (joinown.c own_per_key; 0: not asked yet) */
+    uint64_t alike;    /* what a sample said of its equal values (joinown.c own_per_key; 0: not asked yet), */
+    uint64_t found;    /* … and what its index did */
 } Column;
 
 /* PRIMARY KEY / UNIQUE: no two rows with equal, non-NULL values in all of

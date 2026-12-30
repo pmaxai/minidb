@@ -22,7 +22,20 @@ struct JoinTerms {
     uint32_t of_item[TERMS + 1]; /* the bits of WHERE's terms, of each ON's (those of items past that: from tells) */
     const Expr *more[MORE]; /* terms that follow from w[of[i]] and equalities (access_derive) */
     int of[MORE], nmore;    /* (of: -1: which one is not said) */
+    uint32_t makes;         /* the bits of those that make texts or the like for each row */
 };
+
+/* Does computing e take memory, all of which can go when it is done? */
+static bool makes(const Expr *e, bool *plain) {
+    if (!e || e->konst) return false;
+    if (e->sub || e->win || e->kind == EX_MATCH || e->kind == EX_FTS_AUX) return *plain = false;
+    bool any = e->kind == EX_FUNC || e->kind == EX_CAST || (e->kind == EX_BINARY && (e->op == OP_CONCAT || e->op == OP_PTR || e->op == OP_PTR2));
+    any |= makes(e->a, plain);
+    any |= makes(e->b, plain);
+    any |= makes(e->c, plain);
+    for (int i = 0; i < e->nargs; i++) any |= makes(e->args[i], plain);
+    return any;
+}
 
 static bool split(struct JoinTerms *t, const Expr *w, int from) {
     if (!w) return true;
@@ -40,6 +53,8 @@ void access_terms(Scan *sc, const Expr *where) {
     for (int j = 1; j < sc->sl->n && all; j++) all = split(t, sc->items[j].on, j);
     for (int i = 0; i < t->n; i++) {
         if (t->from[i] <= TERMS) t->of_item[t->from[i]] |= 1u << i;
+        bool plain = true;
+        if (makes(t->w[i], &plain) && plain) t->makes |= 1u << i;
     }
     sc->terms = all ? t : NULL;
 }
@@ -86,6 +101,15 @@ bool access_where_holds(const Scan *sc) {
     return t && !sc->rj && !(t->of_item[0] & ~held(sc));
 }
 
+bool access_term_makes(const Scan *sc, uint32_t bit) { return sc->terms && sc->terms->makes & bit; }
+
+static bool test_apart(EvalCtx *ctx, const Expr *w, bool *yes) {
+    const TermArena was = term_arena_begin(ctx);
+    const bool ok = eval_test(ctx, w, false, yes);
+    term_arena_end(ctx, was);
+    return ok;
+}
+
 /* The terms of item (0: WHERE) that do not hold already: 1 all are true, 0
  * not, -1 an error. */
 static int terms_pass(const Scan *sc, EvalCtx *ctx, int item) {
@@ -95,7 +119,7 @@ static int terms_pass(const Scan *sc, EvalCtx *ctx, int item) {
         const int i = __builtin_ctz(left);
         if (i >= t->n) break;
         if (t->from[i] != item) continue;
-        if (!eval_test(ctx, t->w[i], false, &yes)) return -1;
+        if (!(t->makes >> i & 1 ? test_apart(ctx, t->w[i], &yes) : eval_test(ctx, t->w[i], false, &yes))) return -1;
         if (!yes) return 0;
     }
     return 1;
@@ -436,11 +460,19 @@ static bool null_with(const SourceList *sl, int k, const Expr *e) {
     }
 }
 
+/* Is e a column of a table function? (SQLite: of a virtual table, which might compare in its own way.) */
+static bool of_function(const Scan *sc, const Expr *e) {
+    const int k = e && e->kind == EX_COLUMN && !e->depth ? access_src_of_col(sc->sl, e->col) : -1;
+    return k >= 0 && sc->items[k].is_func;
+}
+
 /* Does the condition fail for a row of NULLs of source k? */
-static bool rejects_nulls(const SourceList *sl, int k, const Expr *w) {
+static bool rejects_nulls(const Scan *sc, int k, const Expr *w) {
+    const SourceList *sl = sc->sl;
     if (!w) return false;
-    if (w->kind == EX_BINARY && w->op == OP_AND) return rejects_nulls(sl, k, w->a) || rejects_nulls(sl, k, w->b);
-    if (w->kind == EX_BINARY && w->op == OP_OR) return rejects_nulls(sl, k, w->a) && rejects_nulls(sl, k, w->b);
+    if (w->kind == EX_BINARY && w->op == OP_AND) return rejects_nulls(sc, k, w->a) || rejects_nulls(sc, k, w->b);
+    if (w->kind == EX_BINARY && w->op == OP_OR) return rejects_nulls(sc, k, w->a) && rejects_nulls(sc, k, w->b);
+    if (w->kind == EX_BINARY && w->op >= OP_EQ && w->op <= OP_GE && w->op != OP_IS && w->op != OP_ISNOT && (of_function(sc, w->a) || of_function(sc, w->b))) return false;
     if (w->kind == EX_BINARY && w->op == OP_ISNOT && w->b->kind == EX_LITERAL && w->b->lit.type == VT_NULL) return null_with(sl, k, w->a);
     if (w->kind == EX_BETWEEN && !w->rown) return null_with(sl, k, w->a);
     if (w->kind == EX_IN && !w->rown) return w->nargs > 0 && !w->sub && null_with(sl, k, w->a); /* (NOT IN of nothing is true) */
@@ -451,7 +483,7 @@ static bool rejects_nulls(const SourceList *sl, int k, const Expr *w) {
  * the rows whose items before it are all NULL: then conditions may be
  * checked, and tables ordered, as in any join. */
 void access_drop_right(Scan *sc, const Expr *where) {
-    for (int k = 0; k + 1 < sc->sl->n && sc->rj; k++) sc->rj = !rejects_nulls(sc->sl, k, where);
+    for (int k = 0; k + 1 < sc->sl->n && sc->rj; k++) sc->rj = !rejects_nulls(sc, k, where);
 }
 
 /* A LEFT JOIN whose rows of NULLs WHERE or the ON of an inner join drops
@@ -461,8 +493,8 @@ void access_drop_fills(Scan *sc, const Expr *where) {
     sc->dropped = true;
     for (int k = 1; k < n; k++) {
         if (!sc->fills[k]) continue;
-        bool drops = rejects_nulls(sc->sl, k, where);
-        for (int j = 1; j < n && !drops; j++) drops = !sc->fills[j] && rejects_nulls(sc->sl, k, sc->items[j].on);
+        bool drops = rejects_nulls(sc, k, where);
+        for (int j = 1; j < n && !drops; j++) drops = !sc->fills[j] && rejects_nulls(sc, k, sc->items[j].on);
         if (drops) sc->fills[k] = false;
     }
 }

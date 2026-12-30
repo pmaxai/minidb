@@ -191,18 +191,34 @@ double own_passing(const Scan *sc, const Table *t, const Expr *own) {
 
 double own_share(Scan *sc, int s) { return sc->fills[s] ? 1 : own_passing(sc, sc->sl->src[s].t, access_own_terms(sc, s)); }
 
-/* The share of pairs of rows with equal values in column c, from a sample
- * large enough to tell a thousand rows per key from one, and kept with the
- * column (any thread) until the table has twice or half as many rows. */
-static double equal_pairs(const Table *t, int c) {
-    typedef struct Kept {
-        float rows, share;
-    } Kept;
-    const size_t n = t->rows.len;
+/* An estimate kept with a column (any thread), made when the table had so many rows. */
+typedef struct Kept {
+    float rows, is;
+} Kept;
+
+/* … as long as it has less than `times` as many, and more than 1/times. */
+static bool kept_still(const uint64_t *at, size_t n, double times, double *is) {
     Kept k;
-    uint64_t bits = __atomic_load_n(&t->cols[c].alike, __ATOMIC_RELAXED);
+    const uint64_t bits = __atomic_load_n(at, __ATOMIC_RELAXED);
     memcpy(&k, &bits, sizeof k);
-    if (bits && (double)n < 2.0 * (double)k.rows && (double)n > 0.5 * (double)k.rows) return (double)k.share;
+    *is = (double)k.is;
+    return bits && (double)n < times * (double)k.rows && (double)n * times > (double)k.rows;
+}
+
+static void keep_est(uint64_t *at, size_t n, double is) {
+    const Kept k = {(float)n, (float)is};
+    uint64_t bits;
+    memcpy(&bits, &k, sizeof k);
+    __atomic_store_n(at, bits, __ATOMIC_RELAXED);
+}
+
+/* The share of pairs of rows with equal values in column c, from a sample
+ * large enough to tell a thousand rows per key from one, and kept until the
+ * table has twice or half as many rows. */
+static double equal_pairs(const Table *t, int c) {
+    const size_t n = t->rows.len;
+    double was;
+    if (kept_still(&t->cols[c].alike, n, 2, &was)) return was;
     int64_t *h = xmalloc(sizeof *h * LARGE_SAMPLE);
     size_t m = 0, pairs = 0;
     for (size_t i = 0; i < LARGE_SAMPLE; i++) {
@@ -216,10 +232,9 @@ static double equal_pairs(const Table *t, int c) {
         run = 0;
     }
     free(h);
-    k = (Kept){(float)n, (float)((double)pairs * 2 / ((double)LARGE_SAMPLE * (LARGE_SAMPLE - 1)))};
-    memcpy(&bits, &k, sizeof k);
-    __atomic_store_n(&t->cols[c].alike, bits, __ATOMIC_RELAXED);
-    return (double)k.share;
+    const double share = (double)pairs * 2 / ((double)LARGE_SAMPLE * (LARGE_SAMPLE - 1));
+    keep_est(&t->cols[c].alike, n, share);
+    return share;
 }
 
 double own_per_key(const Table *t, int c, Arena *a) {
@@ -230,8 +245,9 @@ double own_per_key(const Table *t, int c, Arena *a) {
     }
     const TableKey *k = colidx_of(t, c);
     if (k && colidx_built(t, k)) { /* (rows of the keys of some rows: many rows' keys come up more often, so by their inverse) */
-        double sum = 0;
+        double sum = 0, was;
         int tried = 0;
+        if (n > LARGE_TABLE_ROWS && kept_still(&t->cols[c].found, n, 1.1, &was)) return was; /* (a join run for each row asks each time) */
         for (int i = 0; i < 16; i++) {
             const uint32_t *pos;
             size_t m = 0;
@@ -240,7 +256,9 @@ double own_per_key(const Table *t, int c, Arena *a) {
             sum += 1 / (double)m;
             tried++;
         }
-        return tried ? tried / sum : 1;
+        const double per = tried ? tried / sum : 1;
+        if (n > LARGE_TABLE_ROWS) keep_est(&t->cols[c].found, n, per);
+        return per;
     }
     /* the fewer values there are, the more pairs of a sample are equal */
     if (n > SMALL_TABLE) {

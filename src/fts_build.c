@@ -328,6 +328,7 @@ typedef struct WordsJob {
     uint32_t from, to;
     uint64_t places; /* written */
     bool ok, tf_full;
+    THREADS_APART;
 } WordsJob;
 
 static void *words_run(void *job) {
@@ -386,7 +387,7 @@ static bool stored_words(FtsIndex *ix, const FtsFile *file, const size_t *start,
         const uint32_t from = no;
         const uint64_t until = f.all_from + (f.at_words - f.all_from) / (uint64_t)nt * (uint64_t)(i + 1);
         while (ok && no < f.nterms && (i + 1 == nt || w[no].at < until)) no++;
-        jobs[i] = (WordsJob){&f, w, ix->byid.items, start, ids, from, no, 0, ok, false};
+        jobs[i] = (WordsJob){.f = &f, .w = w, .terms = ix->byid.items, .start = start, .ids = ids, .from = from, .to = no, .ok = ok};
     }
     if (ok) threads_run(jobs, sizeof *jobs, nt, words_run);
     uint64_t places = 0;

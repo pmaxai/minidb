@@ -36,6 +36,8 @@ Db *db_open(const char *path, char *errbuf, size_t errlen) {
     hm_init(&db->vindexes, true);
     arena_init(&db->stmt_arena, 64 * 1024);
     arena_init(&db->run_arena, 64 * 1024);
+    arena_init(&db->term_arena, 4 * 1024);
+    arena_alloc_raw(&db->term_arena, 16); /* (so that a block stays) */
     branch_init(db);
     if (path && !store_open(db, errbuf, errlen)) {
         db_close(db);
@@ -261,6 +263,7 @@ void db_close(Db *db) {
     branch_free_all(db);
     arena_free(&db->stmt_arena);
     arena_free(&db->run_arena);
+    arena_free(&db->term_arena);
     commits_free(db);
     free(db->path);
     free(db->open_error);

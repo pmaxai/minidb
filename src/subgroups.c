@@ -1,8 +1,10 @@
 /* Scalar subqueries that aggregate the rows of one key, for all keys at
  * once (select_int.h). */
+#include "cold.h"
 #include "colindex.h"
 #include "functions.h"
 #include "keymap.h"
+#include "nearcap.h"
 #include "select_int.h"
 #include "textset.h"
 #include "vecscan.h"
@@ -72,14 +74,30 @@ static bool holds(const Expr *e, const Select *sub) {
     return false;
 }
 
-/* So many rows of the query around ask for it, for sure: it is all of WHERE,
- * or there is none and ORDER BY or the query's groups go by it (0: not known). */
+Expr *where_plain_terms(Arena *a, Expr *w) {
+    if (w->kind != EX_BINARY || w->op != OP_AND) return cold_plain(w) ? w : NULL;
+    Expr *l = where_plain_terms(a, w->a), *r = where_plain_terms(a, w->b);
+    if (!l || !r) return l ? l : r;
+    Expr *and = arena_alloc(a, sizeof *and);
+    *and = (Expr){.kind = EX_BINARY, .op = OP_AND, .off = w->off, .a = l, .b = r};
+    return and;
+}
+
+/* About so many rows of the query around ask for it: those that WHERE's other
+ * terms let pass; or there is no WHERE, and ORDER BY or the query's groups go
+ * by it (0: not known). */
 static size_t asked(const EvalCtx *ctx, const Select *sub) {
     const Select *s = ctx->sel;
     const SourceList *sl = ctx->scope;
     if (!s || s->nfrom != 1 || !sl || sl->n != 1 || sl->src[0].t->gen) return 0;
     const Expr *w = s->where;
-    bool all = w && !s->limit && !(w->kind == EX_BINARY && w->op == OP_AND) && holds(w, sub);
+    if (w && !s->limit && w->kind == EX_BINARY && w->op == OP_AND && holds(w, sub)) {
+        const Source *src = &sl->src[0];
+        const Expr *own = where_plain_terms(ctx->arena, s->where);
+        const double share = !own ? 1 : src->t->stream ? cold_share(ctx, src->t, own) : share_kept(ctx, src, own);
+        return (size_t)(share * (double)(src->t->stream ? table_rows(src->t) : src->t->rows.len));
+    }
+    bool all = w && !s->limit && holds(w, sub);
     if (!w && s->norder) {
         const int ref = s->order_ref && s->ref_order == s->order ? s->order_ref[0] : -1;
         all = holds(ref >= 0 ? s->res[ref] : s->order[0].e, sub);
@@ -88,6 +106,26 @@ static size_t asked(const EvalCtx *ctx, const Select *sub) {
     for (int i = 0; i < s->nres && !groups && !w && !all; i++) groups = has_aggregate(s->res[i]);
     for (int i = 0; i < s->nres && groups && !w && !all; i++) all = holds(s->res[i], sub);
     return all ? table_rows(sl->src[0].t) : 0;
+}
+
+/* Does e read no other columns of t than the first two items of k? */
+static bool within(const Expr *e, const Table *t, const TableKey *k) {
+    if (!e) return true;
+    if (e->kind == EX_COLUMN && !e->depth) return e->col < 0 || e->col == t->ipk || e->col == t->ncols || e->col == k->cols[0] || (k->n > 1 && e->col == k->cols[1]);
+    if (!within(e->a, t, k) || !within(e->b, t, k) || !within(e->c, t, k)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!within(e->args[i], t, k)) return false;
+    }
+    return true;
+}
+
+/* … and so the whole subquery (its data may be all that is read of a table in the file: cold_cover.h). */
+static bool by_index(const Table *t, const Select *sub) {
+    for (size_t i = 0; i < t->keys.len + t->indexes.len; i++) {
+        const TableKey *k = i < t->keys.len ? &t->keys.items[i] : &t->indexes.items[i - t->keys.len];
+        if (within(sub->cols[0].e, t, k) && within(sub->where, t, k)) return true;
+    }
+    return false;
 }
 
 static SubGroups *plan(const EvalCtx *ctx, const Select *sub) {
@@ -104,8 +142,9 @@ static SubGroups *plan(const EvalCtx *ctx, const Select *sub) {
     }
     if (rows < SUB_GROUPS_ROWS) return g;
     enum { RUN_NS = 400, COLD_NS = 3000 };
+    const int of_file = sub->nfrom == 1 && by_index(sub_table(ctx, sub, 0), sub) ? 60 : 110;
     const bool capped = sub->nfrom == 1 && !cold && g->k.rest && near_capped((EvalCtx *)ctx, &(Source){.t = sub_table(ctx, sub, 0)}, g->k.rest);
-    g->worth = rows < 1024 ? 0 : (int64_t)rows * (cold ? 150 : capped ? 10 : distances(e) || g->k.in->aff >= AFF_NUMERIC ? 20 : 60);
+    g->worth = rows < 1024 ? 0 : (int64_t)rows * (cold ? of_file : capped ? 10 : distances(e) || g->k.in->aff >= AFF_NUMERIC ? 20 : 60);
     if ((int64_t)asked(ctx, sub) * (cold ? COLD_NS : RUN_NS) > g->worth * 3 / 2) g->worth = 0;
     g->state = WAITING;
     return g;

@@ -318,6 +318,7 @@ typedef struct CandJob {
     float *cl;
     size_t nc, cc;
     size_t n4, kept4; /* rows tested in 4-bit, and how many of them went on */
+    THREADS_APART;
 } CandJob;
 
 static inline void cand_add(CandJob *j, size_t i, float lb, float ub) {
@@ -484,8 +485,8 @@ static size_t cand_pass(const VcQuery *vq, const uint32_t *pos, size_t m, size_t
     CandJob *jobs = xmalloc(sizeof *jobs * (size_t)nt);
     float *heaps = xmalloc(sizeof(float) * k * (size_t)nt);
     for (int t = 0; t < nt; t++) {
-        jobs[t] = (CandJob){vq, pos, m * (size_t)t / (size_t)nt, m * (size_t)(t + 1) / (size_t)nt, k, four, below != NULL,
-                            heaps + k * (size_t)t, 0, NULL, NULL, 0, 0, 0, 0};
+        jobs[t] = (CandJob){.vq = vq, .pos = pos, .lo = m * (size_t)t / (size_t)nt, .hi = m * (size_t)(t + 1) / (size_t)nt, .k = k, .four = four, .fixed = below != NULL,
+                            .heap = heaps + k * (size_t)t};
         if (below) jobs[t].heap[jobs[t].nh++] = *below;
     }
     threads_run(jobs, sizeof *jobs, nt, cand_run);

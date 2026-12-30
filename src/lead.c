@@ -28,7 +28,8 @@ static bool unique(const Table *t, int c) {
 
 /* The source that leads for the order of e, *col its column; -1: none can. */
 int lead_source(const Select *s, const SourceList *sl, const Expr *e, const EvalCtx *ctx, int64_t most, int *col) {
-    if (sl->n < 2 || ((const Db *)ctx->db)->plan || most < 1 || most > MOST) return -1;
+    if (!sl->n || ((const Db *)ctx->db)->plan || most < 1 || most > MOST) return -1;
+    if (sl->n == 1 && !sl->src[0].t->origin) return -1; /* (in memory a scan in the order stops early by itself) */
     if (e->kind != EX_COLUMN || e->depth) return -1;
     const int k = access_src_of_col(sl, e->col);
     if (k < 0 || (k && s->from[k].join == JOIN_LEFT)) return -1;
@@ -176,6 +177,8 @@ static bool find_first(Scan *sc, int k, const Expr *e, bool desc, int64_t take, 
 /* … are the rows of the join's outermost table. */
 static void lead_on(Scan *sc, int k, const First *f) {
     Scan *lead = access_alone(sc, k);
+    const Table *t = sc->sl->src[k].t;
+    if (f->e->kind == EX_COLUMN && (f->e->col < 0 || f->e->col == t->ipk)) u32_sort(f->ix, f->n); /* (sorted_prefix knows that order, whatever the direction) */
     lead->ix = f->ix;
     lead->ix_n = f->n;
     lead->narrowed = lead->exact = true;
@@ -272,13 +275,15 @@ static bool lead_first(Scan *sc, const Expr *where, int k, const Expr *e, bool d
 }
 
 /* The rows of sc go into c; *some: enough for `most`, or all there are (all). */
-static bool collect_led(Scan *sc, Select *s, Collector *c, int64_t most, bool all, bool *some) {
+static bool collect_led(Scan *sc, Select *s, const ReadySelect *r, Collector *c, int64_t most, bool all, bool *some) {
     EvalCtx *ctx = sc->ctx;
-    bool ok = true;
+    bool ok = true, sorted = false;
+    const int prefix = c->k ? sorted_prefix(s, sc->sl, r->rcs, r->ref, sc, ctx, most, &sorted) : 0;
     while (ok && scan_next(sc, &ok)) {
         bool pass = true;
         if (!sc->exact) ok = scan_where_ok(sc, ctx, s->where, &pass);
         if (ok && pass) ok = collect_row(c);
+        if (ok && pass && (sorted ? (int64_t)c->rows.len >= most : prefix && collector_past(c, prefix))) break;
     }
     *some = all || (int64_t)c->rows.len >= most;
     return ok;
@@ -314,8 +319,9 @@ int lead_join(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most, Colle
     const int k = lead_source(s, sl, e, ctx, most, &col);
     if (k < 0) return 0;
     const bool mixed = !sl->src[k].t->origin, desc = s->order[0].desc;
+    if (sl->n == 1 && !s->distinct && cold_plain(s->where)) return 0; /* (cold_first_rows, passing_by_order) */
     const int64_t begin = any_cold(sl) ? lead_take(most) : lead_rows_needed(s, sl, ctx, k, most);
-    for (int64_t take = begin; take; take *= 4) {
+    for (int64_t take = begin; take; take = sl->n == 1 && take > begin * 4 ? 0 : take * 4) {
         Scan sc;
         bool some = false, all = false;
         scan_init(&sc, sl, s->from, ctx);
@@ -329,7 +335,7 @@ int lead_join(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most, Colle
             leads = sc.lead;
             all = sc.lead_all;
         }
-        if (sc.failed || (leads && !collect_led(&sc, s, c, most, all, &some))) return -1;
+        if (sc.failed || (leads && !collect_led(&sc, s, r, c, most, all, &some))) return -1;
         if (some) return 1;
         collector_free(c); /* too few came through the join */
         collector_init(c, s, r->rcs, r->ncols, r->ref, ctx, most, 0);
@@ -359,7 +365,7 @@ int lead_scan(Scan *sc, Select *s, const ReadySelect *r, int64_t most, Collector
     bool all, some = false;
     const int64_t begin = s->distinct && r->ncols == 1 ? rows_of_keys(t, col, most, ctx->arena) : lead_take(most);
     for (int64_t take = begin; lead_first(sc, s->where, k, e, s->order[0].desc, take, &all); take *= 4) {
-        if (!collect_led(sc, s, c, most, all, &some)) return -1;
+        if (!collect_led(sc, s, r, c, most, all, &some)) return -1;
         if (some) return 1;
         collector_free(c); /* too few came through the join */
         collector_init(c, s, r->rcs, r->ncols, r->ref, ctx, most, 0);

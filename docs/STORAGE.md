@@ -138,7 +138,8 @@ find, or that the other side's few rows name (few after the conditions on
 that side and its joins with tables already there), by one or two columns (`cold_join.c`). A join with
 `ORDER BY … LIMIT` by a column of one table begins with the first rows of that table in this order
 (`lead.c`), looks up the others for them, and takes eight times as many while too few come
-through; so does `GROUP BY` its rowid with `ORDER BY … LIMIT` by its columns. Rows changed since the index was stored only count if they do not lie behind the part of the
+through; so does `GROUP BY` its rowid with `ORDER BY … LIMIT` by its columns, and one table
+alone, if WHERE has subqueries to run for its rows or groups are wanted in an index's order. Rows changed since the index was stored only count if they do not lie behind the part of the
 index that was read. count(*) of the rows an index names exactly needs no row (`cold_counted`), and
 if no row changed since and the query reads nothing but the index's first two
 columns and the rowid, the rows are made of its entries (`cold_from_entries`).
@@ -148,15 +149,20 @@ a row of a joined table, as `kw.id IS NOT NULL OR mv.id IS NOT NULL` with
 the stage 8 hybrid search reads 60 rows of its table. Phrases are found
 with the places of their words in the stored index, pair by pair, as the
 pair index in memory does. A query that needs all rows once gets them in blocks that
-are not kept, texts read in place in the mapping; if it reads nothing but
+are not kept, texts read in place in the mapping, a large table's by several threads that
+read ahead of the query (`blocks.c`); if it reads nothing but
 the first two columns of an index and has no `LIMIT`, they are made from the
 index's data (`cold_cover.c`; what subqueries read of the row counts, too),
 and so are many rows that a join looks up by their rowids. The hits of a
 frequent word get rows of their own only where they join those of the other
 tables, if the conditions on these leave fewer. A subquery that runs for each
 row of the query around it fills its stand-in anew each time and lets the
-rows go after the run (`cold_release`; its results are copied first). Of a pass for `ORDER BY column DESC LIMIT k` the last rows are looked at first:
-their k best are a bound for all others (`cut_by_last`). When this has cost about
+rows go after the run (`cold_release`; its results are copied first). But where the rows around
+are known, few of a table by their rowids, an index or a pass that keeps those that pass the other conditions,
+the subquery's rows for all their keys are read at once, also those of a second table that joins the
+first, and stay until the statement ends as the tables it reads (`coldhold.c`). Of a pass for `ORDER BY column DESC LIMIT k` the last rows are looked at first:
+their k best are a bound for all others; if these do not pass the conditions (the page before a
+date), those around the best of some rows from everywhere (`cut_by_last`). When this has cost about
 as much as reading the table (`cold_charge`; a pass that reads less than half of the columns counts half), or the query needs more
 (joins on other columns, windows), the table is read into memory as above,
 from 32,000 rows on by several threads, each a part of the tree

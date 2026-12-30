@@ -206,6 +206,7 @@ typedef struct Part {
     uint64_t from, n, got;
     Row **rows; /* the array for all of them */
     bool ok;
+    THREADS_APART;
 } Part;
 
 static bool part_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {

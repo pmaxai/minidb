@@ -204,8 +204,9 @@ static bool rows_soon(const Scan *sc, const Table *t, const Expr *w, int col, bo
  * not by all of them (presorted_scan): ORDER BY day, id over an index on
  * day (0: none). With a LIMIT the scan can end once the first term has
  * gone past the rows kept. An unnarrowed scan is switched to an index on
- * the first term when its first rows are few enough. Joins: 1 when the
- * first term is the outermost table's rowid (the only term: *all). */
+ * the first term when its first rows are few enough. Joins: when the first
+ * term is the outermost table's rowid, and further ones are those of the next
+ * loops (no other term: *all). */
 int sorted_prefix(const Select *s, const SourceList *sl, const ResultCol *rcs, const int *ref, Scan *sc,
                          const EvalCtx *ctx, int64_t keep, bool *all) {
     *all = false;
@@ -216,8 +217,17 @@ int sorted_prefix(const Select *s, const SourceList *sl, const ResultCol *rcs, c
         const Expr *e = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
         if (s->order[0].nulls && (s->order[0].nulls == 1) == desc) return 0; /* (no index has the NULLs at that end) */
         if (e->kind != EX_COLUMN || e->depth != 0 || !scan_join_by(sc, e, desc, keep)) return 0;
-        *all = s->norder == 1;
-        return 1;
+        /* (ORDER BY a.id, b.id, … as the loops go through them) */
+        const int outer = sc->ord ? sc->ord[0] : 0, c = access_level_col(sl, outer, e);
+        const bool rowid = !desc && (c == sl->src[outer].t->ncols || c == sl->src[outer].t->ipk);
+        for (m = 1; rowid && m < s->norder && m < sl->n; m++) {
+            const Expr *x = ref[m] >= 0 ? rcs[ref[m]].e : s->order[m].e;
+            const int k = sc->ord ? sc->ord[m] : m, at = x && x->kind == EX_COLUMN && !x->depth ? access_level_col(sl, k, x) : -1;
+            if (at < 0 || (at != sl->src[k].t->ncols && at != sl->src[k].t->ipk) || s->order[m].desc || s->order[m].nulls || !access_level_by_rowid(sc, k)) break;
+        }
+        if (!rowid) m = 1;
+        *all = s->norder == m;
+        return m;
     }
     Table *t = sl->src[0].t;
     if (t->stream || t->gen || (sc->reverse && !desc)) return 0;

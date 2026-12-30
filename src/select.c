@@ -512,12 +512,14 @@ bool run_select(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) 
         return false;
     }
     const bool memo = db->memo;
+    const uint64_t colds = db->cold_uses;
     if (!run_depth && !outer) db->memo = true; /* (a DML statement's subqueries read data that it changes) */
     run_depth++;
     bool ok = run_select_in(db, s, sink, err, outer);
     if (!ok && db->dry && err->set) s->ran = false; /* (whoever needs its rows, or checks it, says why not) */
     run_depth--;
     db->memo = memo;
+    if (db->reading) cold_rest(db, colds);
     return ok;
 }
 

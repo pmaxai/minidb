@@ -257,11 +257,15 @@ void early_plan(Scan *sc) {
 
 /* False: w is false or NULL for the current rows (ctx: sc's, or that of the
  * terms alone). */
-static bool holds(Scan *sc, EvalCtx *ctx, const Expr *w) {
+static bool holds(Scan *sc, EvalCtx *ctx, const Early *e, const Expr *w) {
     Value v;
-    const bool ok = eval_quiet(ctx, w, &v);
+    TermArena was;
+    const bool apart = access_term_makes(sc, e->bit);
+    if (apart) was = term_arena_begin(ctx);
+    const bool ok = eval_quiet(ctx, w, &v), yes = ok && value_truth(v) == 1;
+    if (apart) term_arena_end(ctx, was);
     if (!ok) sc->early->failed = true;
-    return !ok || value_truth(v) == 1;
+    return !ok || yes;
 }
 
 /* The place of row r's answer; NULL: not kept. */
@@ -286,7 +290,7 @@ static uint8_t *answer_of(const Scan *sc, const Early *e, const Row *r) {
 static bool holds_now(Scan *sc, const Early *e, const Row *r) {
     uint8_t *at = e->own >= 0 && r ? answer_of(sc, e, r) : NULL;
     if (at && *at) return *at == 1;
-    const bool ok = holds(sc, sc->ctx, e->w);
+    const bool ok = holds(sc, sc->ctx, e, e->w);
     if (at && !sc->early->failed) *at = ok ? 1 : 2;
     return ok;
 }
@@ -304,7 +308,7 @@ bool early_row(Scan *sc, const Row *r) {
     for (int i = 0; i < et->n; i++) {
         const Early *e = &et->t[i];
         if (!e->alone || (found & e->bit)) continue;
-        if (!holds(sc, et->ctx, e->alone)) return false;
+        if (!holds(sc, et->ctx, e, e->alone)) return false;
         passed(sc, e);
     }
     return true;
@@ -342,7 +346,7 @@ bool early_start(Scan *sc, int k) {
     struct EarlyTerms *et = sc->early;
     for (int i = 0; i < et->n; i++) {
         if (et->t[i].item != k || !k) continue;
-        if (!holds(sc, sc->ctx, et->t[i].w)) return false;
+        if (!holds(sc, sc->ctx, &et->t[i], et->t[i].w)) return false;
         passed(sc, &et->t[i]);
     }
     return true;

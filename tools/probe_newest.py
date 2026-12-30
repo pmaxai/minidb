@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The first rows in the order of a column that no index has, `ORDER BY
 placed_at DESC LIMIT 20`: dates as texts or numbers, reals, rising with the
-rowid, falling or in no order, some NULL, some equal; alone, with subqueries in
+rowid, falling or in no order, some NULL, some equal; the page before some date; alone, with subqueries in
 the result, of joins, grouped by the rows; conditions on each of the tables;
 pages of 1 to 1,500 rows (laterows.c, lead.c, topkeys.c, cold_stream.c
 cut_by_last). In one process and in a new one for each query. Against sqlite3;
@@ -40,10 +40,10 @@ def setup(r, rows):
         out.append("INSERT INTO i VALUES " + ", ".join(f"({i}, {n}, {r.randint(1, 9)})" for i in ids for n in range(r.randint(0, 3))) + ", (-%d, 0, 1)" % lo)
     if r.random() < 0.6: out.append("CREATE INDEX o_uid ON o(uid)")
     if r.random() < 0.2: out.append("CREATE INDEX o_state ON o(state)")
-    return out
+    return out, at
 
 
-def query(r, rows):
+def query(r, rows, at):
     """The SQL, and how many of the result's first columns are the order's keys."""
     key = r.choice(["o.at", "o.at", "o.at", "o.at", "o.total"])
     down = r.choice([" DESC", " DESC", " DESC", "", " DESC NULLS FIRST", " NULLS LAST"])
@@ -54,6 +54,8 @@ def query(r, rows):
             "(SELECT max(o2.at) FROM o o2 WHERE o2.uid = o.uid AND o2.id < o.id)"]
     own = ["o.state = 'paid'", "o.state <> 'open'", "o.note IS NOT NULL", "o.total > 50", "o.id > %d" % r.randint(1, rows), "o.uid = 3", "o.note LIKE '%gift%'", "o.total > (SELECT avg(total) FROM o)", "o.uid IN (SELECT id FROM u WHERE vip = 1)",
            "EXISTS (SELECT 1 FROM i WHERE i.oid = o.id AND i.qty > 6)", "o.at IS NOT NULL"]
+    page_at = at(r.randint(1, rows))
+    if page_at != "NULL": own += [f"o.at < {page_at}", f"(o.at, o.id) < ({page_at}, {r.randint(1, rows)})", f"o.at <= {page_at}"]
     other = ["u.city = 'Rome'", "u.vip = 1", "u.name LIKE 'user 1%'", "u.id < 10", "u.city <> 'Oslo'"]
     shape = r.randint(0, 9)
     w = [x for x in own if r.random() < 0.1]
@@ -103,10 +105,10 @@ def main():
     for n in range(a.rounds):
         r = random.Random(a.seed * 1000 + n)
         rows = a.rows or r.choice([600, 5000, 12000, 60000])
-        sql = setup(r, rows)
+        sql, at = setup(r, rows)
         lite = sqlite3.connect(":memory:")
         for s in sql: lite.execute(s)
-        qs = [query(r, rows) for _ in range(a.queries)]
+        qs = [query(r, rows, at) for _ in range(a.queries)]
         with tempfile.TemporaryDirectory() as tmp:
             db = os.path.join(tmp, "n.db")
             subprocess.run([a.bin, db], input=";\n".join(sql) + ";\n", capture_output=True, text=True, check=True)

@@ -246,19 +246,38 @@ static const BinOp binops[] = {
 #define PREC_EQ 4
 #define PREC_UNARY 11
 
-/* An integer literal 0 as written (not FALSE, 0.0 or '0'). */
+/* A literal other than NULL (also with a sign), as written. */
+static bool some_literal(const Expr *e) {
+    while (e->kind == EX_UNARY && (e->op == OP_NEG || e->op == OP_POS)) e = e->a;
+    return e->kind == EX_LITERAL && !e->bound && !e->truefalse && e->lit.type != VT_NULL;
+}
+
+/* An integer literal 0 as written (not FALSE, 0.0 or '0'), or `5 IS NULL`, which is that for SQLite. */
 static bool int_zero(const Parser *p, const Expr *e) {
+    if (e->kind == EX_BINARY && e->op == OP_IS && e->b->kind == EX_LITERAL && !e->b->bound && e->b->lit.type == VT_NULL) return some_literal(e->a);
     return e->kind == EX_LITERAL && e->lit.type == VT_INT && e->lit.u.i == 0 &&
            (e->folded || (e->off < p->lx.len && p->lx.src[e->off] >= '0' && p->lx.src[e->off] <= '9'));
 }
 
+/* A function is called in e (not in a subquery of it). */
+static bool calls(const Expr *e) {
+    if (!e) return false;
+    if (e->kind == EX_FUNC || e->kind == EX_LIKE || e->kind == EX_MATCH || (e->kind == EX_BINARY && (e->op == OP_PTR || e->op == OP_PTR2))) return true;
+    if (calls(e->a) || calls(e->b) || calls(e->c)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (calls(e->args[i])) return true;
+    }
+    return false;
+}
+
 static Expr *make_binary(Parser *p, OpKind op, Expr *l, Expr *r) {
-    if (op == OP_AND && (int_zero(p, l) || int_zero(p, r))) {
+    if (op == OP_AND && (int_zero(p, l) || int_zero(p, r)) && !calls(l) && !calls(r)) {
         /* SQLite folds `x AND 0` to 0 while parsing (sqlite3ExprAnd), so
-         * names in x are never resolved: no error for them */
+         * names in x are never resolved: no error for them (unless a
+         * function is called there: since some version after 3.45) */
         Expr *z = new_expr(p, EX_LITERAL, l->off);
         z->lit = v_int(0);
-        z->folded = true;
+        z->folded = z->bound = true; /* (and it is not the number of a column in GROUP BY or ORDER BY) */ /* (and it is not the number of a column in GROUP BY or ORDER BY: SQLite 3.55) */
         z->end = r->end;
         return fin(p, z);
     }

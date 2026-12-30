@@ -2,6 +2,7 @@
 
 #include "aggregate.h"
 #include "bigmem.h"
+#include "blocks.h"
 #include "btree.h"
 #include "codec.h"
 #include "colcache.h"
@@ -10,6 +11,7 @@
 #include "labels.h"
 #include "rowmem.h"
 #include "rows.h"
+#include "threads.h"
 
 #include <string.h>
 
@@ -21,7 +23,12 @@
  * until the statement ends only where the query may keep them, and
  * columns it does not read are not decoded. */
 
-enum { BLOCK = 1024, PAY_CHUNK = 2 << 20, TERMS = 4 };
+#if defined(FROM_FEW_ROWS) || defined(STREAM_SMALL) /* (tools/cold_probes.sh, tools/races.sh) */
+enum { BLOCK = 16, EACH = 2 };
+#else
+enum { BLOCK = 1024, EACH = 16 /* blocks for a thread to read ahead: fewer are not worth it */ };
+#endif
+enum { MOST_AHEAD = 15 /* threads */, SLOTS = 2 * MOST_AHEAD + 4, PAY_CHUNK = 2 << 20, TERMS = 4 };
 enum { COL_UNUSED = 0, COL_READ = 1, COL_KEPT = 2 };
 
 typedef struct PayChunk {
@@ -29,16 +36,29 @@ typedef struct PayChunk {
     size_t n;
 } PayChunk;
 
-struct ColdStream {
-    Table *t;            /* the table in the file */
-    uint64_t next, end;  /* rows still to come */
-    uint8_t *use;        /* per column COL_… */
-    char *rows;          /* the block's rows */
-    size_t row_size;
-    size_t n;
+/* Room for a block of rows (each used by one thread at a time). */
+typedef struct Slot {
+    struct ColdStream *st;
+    char *rows;          /* the block's rows, */
+    Row **row;           /* … each of them, */
+    size_t n;            /* … so many */
     Arena block;         /* copied values of this block */
     PayChunk *pay;       /* … of the statement (bigmem.h) */
     size_t at;
+    THREADS_APART;
+} Slot;
+
+struct ColdStream {
+    Table *t;            /* the table in the file */
+    Db *db;
+    Pager *pager;
+    uint64_t next, end;  /* rows still to come */
+    uint8_t *use;        /* per column COL_… */
+    size_t row_size;
+    Slot slot[SLOTS];    /* the first one, or all when other threads read ahead */
+    int served;          /* blocks so far */
+    Blocks *ahead;       /* … they do, from this row on: */
+    uint64_t ahead_from;
     ColdCover *cover;    /* the columns read come from an index */
     bool light;          /* few columns are read: less than half of what reading the table takes */
     NumTerm term[TERMS]; /* WHERE's first terms, if they are simple: rows that one of them is */
@@ -100,22 +120,22 @@ void cold_columns_used(const Scan *sc, uint8_t *use, int ncols) {
     for (int i = 1; i < sc->sl->n; i++) mark_use(ctx, sc->items[i].on, use, ncols, false);
 }
 
-static void *pay_alloc(struct ColdStream *st, size_t n) {
+static void *pay_alloc(Slot *b, size_t n) {
     n = (n + 15) & ~(size_t)15;
-    if (!st->pay || st->at + n > st->pay->n) {
+    if (!b->pay || b->at + n > b->pay->n) {
         size_t size = n + 64 > PAY_CHUNK ? n + 64 : PAY_CHUNK;
         PayChunk *c = big_alloc(size, 4096);
-        *c = (PayChunk){st->pay, size};
-        st->pay = c;
-        st->at = 64;
+        *c = (PayChunk){b->pay, size};
+        b->pay = c;
+        b->at = 64;
     }
-    void *p = (char *)st->pay + st->at;
-    st->at += n;
+    void *p = (char *)b->pay + b->at;
+    b->at += n;
     return p;
 }
 
-static void *value_room(struct ColdStream *st, int c, size_t n) {
-    return st->use[c] == COL_KEPT ? pay_alloc(st, n) : arena_alloc_raw(&st->block, n);
+static void *value_room(Slot *b, int c, size_t n) {
+    return b->st->use[c] == COL_KEPT ? pay_alloc(b, n) : arena_alloc_raw(&b->block, n);
 }
 
 /* Is x certainly not true for v, the value of its column? (Values of other
@@ -201,9 +221,10 @@ static void simple_terms(struct ColdStream *st, const Scan *sc, const Expr *w, c
 
 /* Rows of a block, in rowid order; in_page: data lies in the mapping. */
 static bool stream_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
-    struct ColdStream *st = ud;
-    int ncols = st->t->ncols;
-    Row *r = (Row *)(void *)(st->rows + st->row_size * st->n++);
+    Slot *b = ud;
+    const struct ColdStream *st = b->st;
+    const int ncols = st->t->ncols, ipk = st->t->ipk;
+    Row *r = b->row[b->n++];
     r->rowid = rowid;
     r->refs = 1;
     r->chunked = 0;
@@ -211,11 +232,16 @@ static bool stream_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t le
     Dec d = {data, data + len, true};
     for (int c = 0; c < ncols; c++) {
         Value *v = &r->vals[c];
+        if (c == ipk) { /* (always there: `rowid` in a subquery may be bound to it) */
+            *v = v_int(rowid);
+            if (d.p != d.end) dec_pass(&d);
+            continue;
+        }
         if (d.p == d.end) { /* (the row is older than the column) */
             if (st->t->cols[c].fill) *v = *st->t->cols[c].fill;
             else memset(v, 0, sizeof *v); /* NULL */
             if (!st->termed[c] || passes_still(st, r, c)) continue;
-            st->n--;
+            b->n--;
             return true;
         }
         if (!st->use[c]) {
@@ -225,7 +251,7 @@ static bool stream_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t le
         }
         if (dec_number(&d, v)) {
             if (!st->termed[c] || passes_still(st, r, c)) continue;
-            st->n--;
+            b->n--;
             return true;
         }
         memset(v, 0, sizeof *v);
@@ -235,19 +261,19 @@ static bool stream_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t le
             if (in_page && ((uintptr_t)f & 3) == 0) {
                 v->u.v = (const float *)(const void *)f;
             } else {
-                float *x = value_room(st, c, sizeof(float) * v->n + 4);
+                float *x = value_room(b, c, sizeof(float) * v->n + 4);
                 memcpy(x, f, sizeof(float) * v->n);
                 v->u.v = x;
             }
             continue;
         }
-        *v = dec_value(&d, &st->block);
+        *v = dec_value(&d, &b->block);
         if (st->termed[c] && d.ok && !passes_still(st, r, c)) {
-            st->n--;
+            b->n--;
             return true;
         }
         if (!in_page && (v->type == VT_TEXT || v->type == VT_BLOB)) {
-            char *x = value_room(st, c, v->n + 1);
+            char *x = value_room(b, c, v->n + 1);
             memcpy(x, v->u.s, v->n);
             v->u.s = x;
         }
@@ -256,89 +282,223 @@ static bool stream_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t le
 }
 
 /* The next rows from an index's data. */
-static void cover_block(struct ColdStream *st, size_t want) {
+static void cover_block(Slot *b, uint64_t from, size_t want) {
+    const struct ColdStream *st = b->st;
     char text[2][8];
     for (size_t i = 0; i < want; i++) {
-        Row *r = (Row *)(void *)(st->rows + st->row_size * st->n);
+        Row *r = b->row[b->n];
         r->refs = 1;
         r->chunked = 0;
-        r->rowid = cold_cover_row(st->cover, st->next + i, r->vals, text);
+        r->rowid = cold_cover_row(st->cover, from + i, r->vals, text);
         bool pass = true;
         for (int c = 0; c < st->t->ncols && pass && st->nterms; c++) pass = !st->termed[c] || passes_still(st, r, c);
         if (!pass) continue;
-        st->n++;
+        b->n++;
         for (int c = 0; c < st->t->ncols; c++) {
             Value *v = &r->vals[c];
-            if (c == st->t->ipk && st->use[c]) *v = v_int(r->rowid);
+            if (c == st->t->ipk) {
+                *v = v_int(r->rowid);
+                continue;
+            }
             if (!st->use[c] || v->type != VT_TEXT) continue;
-            char *x = value_room(st, c, 8);
+            char *x = value_room(b, c, 8);
             memcpy(x, v->u.s, 8);
             v->u.s = x;
         }
     }
 }
 
-/* The next rows; none (to->rows.len 0): there are no more. */
-static bool stream_block(Db *db, Table *to) {
+static void slot_begin(struct ColdStream *st, Slot *b) {
+    b->st = st;
+    b->rows = xcalloc(BLOCK, st->row_size);
+    b->row = xmalloc(sizeof *b->row * BLOCK);
+    for (size_t i = 0; i < BLOCK; i++) b->row[i] = (Row *)(void *)(b->rows + st->row_size * i);
+    arena_init(&b->block, 64 * 1024);
+}
+
+static void slot_end(Slot *b) {
+    if (!b->rows) return;
+    for (PayChunk *c = b->pay, *next; c; c = next) {
+        next = c->next;
+        big_free(c, c->n);
+    }
+    arena_free(&b->block);
+    free(b->row);
+    free(b->rows);
+}
+
+/* BlockRead: the block'th BLOCK rows from st->ahead_from on. */
+static bool read_ahead(void *ud, int slot, uint64_t block) {
+    struct ColdStream *st = ud;
+    Slot *b = &st->slot[slot];
+    const uint64_t from = st->ahead_from + block * BLOCK;
+    b->n = 0;
+    arena_reset(&b->block);
+    return bt_slice(st->pager, st->t->root, from, st->end - from < BLOCK ? st->end - from : BLOCK, stream_row, b);
+}
+
+/* A long way to go: other threads read ahead from here on. (Not at once: the
+ * first rows may be all that is wanted.) */
+static void begin_ahead(struct ColdStream *st) {
+    enum { AFTER = 2 /* blocks */ };
+    const uint64_t blocks = (st->end - st->next + BLOCK - 1) / BLOCK;
+    const uint64_t threads = threads_alone || st->cover ? 1 : (uint64_t)threads_max();
+    if (st->served != AFTER || threads < 2 || blocks < 2 * EACH) return;
+    uint64_t n = threads - 1 < blocks / EACH ? threads - 1 : blocks / EACH;
+    if (n > MOST_AHEAD) n = MOST_AHEAD;
+    const int slots = 2 * (int)n + 4; /* (no more than fit into the caches) */
+    for (int i = 1; i < slots; i++) slot_begin(st, &st->slot[i]);
+    st->ahead_from = st->next;
+    st->ahead = blocks_begin(0, blocks, slots, (int)n, read_ahead, st);
+    st->db->reading++;
+}
+
+void cold_stream_rest(Table *to) {
     struct ColdStream *st = to->stream;
-    to->rows.len = st->n = 0;
-    while (!st->n && st->next < st->end) {
-        arena_reset(&st->block);
+    if (!st || !st->ahead) return;
+    blocks_end(st->ahead);
+    st->ahead = NULL;
+    st->next = st->end;
+    st->db->reading--;
+}
+
+/* The next rows; none (to->rows.len 0): there are no more. */
+static bool stream_block(Table *to) {
+    struct ColdStream *st = to->stream;
+    to->rows.len = 0;
+    while (!to->rows.len && st->next < st->end) {
+        Slot *b = &st->slot[0];
         const uint64_t want = st->end - st->next < BLOCK ? st->end - st->next : BLOCK;
-        if (st->cover) {
-            cover_block(st, (size_t)want);
+        if (!st->ahead) begin_ahead(st);
+        if (!st->cover) cold_charge(st->t, st->light ? want / 2 : want);
+        if (st->ahead) {
+            const int slot = blocks_next(st->ahead);
+            if (slot < 0) return false;
+            b = &st->slot[slot];
         } else {
-            cold_charge(st->t, st->light ? want / 2 : want);
-            if (!bt_slice(db->pager, st->t->root, st->next, want, stream_row, st)) return false;
+            arena_reset(&b->block);
+            b->n = 0;
+            if (st->cover) cover_block(b, st->next, (size_t)want);
+            else if (!bt_slice(st->pager, st->t->root, st->next, want, stream_row, b)) return false;
         }
         st->next += want;
+        st->served++;
+        memcpy(to->rows.items, b->row, sizeof *b->row * b->n);
+        to->rows.len = b->n;
     }
-    to->rows.len = st->n;
     return true;
 }
 
-/* ORDER BY column DESC LIMIT k: the k best of the last rows are a bound for all
- * others, one more term. (The newest rows, wanted most often, come last: each
- * before them would be one of the best so far.) */
+/* ORDER BY column DESC LIMIT k: k rows that are good, before the pass. */
+typedef struct Cut {
+    Scan *sc;
+    struct ColdStream *st;
+    Table *to;
+    const Expr *where;
+    int col;
+    size_t k, have;
+    Value *best; /* the greatest first */
+} Cut;
+
+/* Does r pass WHERE? */
+static bool cut_passes(const Cut *c, const Row *r) {
+    EvalCtx *ctx = c->sc->ctx;
+    Value yes = v_int(1);
+    ctx->row = r->vals;
+    ctx->rowid = r->rowid;
+    return !c->where || (eval_quiet(ctx, c->where, &yes) && value_truth(yes) == 1);
+}
+
+/* The rows [from, from + n) into the stand-in. */
+static bool cut_rows(const Cut *c, uint64_t from, uint64_t n) {
+    c->st->next = from;
+    c->st->end = from + n;
+    c->st->served = 0; /* (no pass yet) */
+    return stream_block(c->to);
+}
+
+/* The best of these rows, as many as there are. */
+static void cut_take(Cut *c) {
+    Arena *a = c->sc->ctx->arena;
+    for (size_t i = c->to->rows.len; i-- > 0;) { /* (the last one first: the others are not as good then) */
+        const Row *r = c->to->rows.items[i];
+        const Value v = r->vals[c->col];
+        if (v.type == VT_NULL || (c->have == c->k && value_compare(v, c->best[c->k - 1]) <= 0)) continue;
+        size_t at = 0;
+        for (size_t hi = c->have; at < hi;) {
+            const size_t mid = (at + hi) / 2;
+            if (value_compare(v, c->best[mid]) > 0) hi = mid;
+            else at = mid + 1;
+        }
+        if (!cut_passes(c, r)) continue;
+        if (c->have < c->k) c->have++;
+        memmove(c->best + at + 1, c->best + at, sizeof *c->best * (c->have - 1 - at));
+        c->best[at] = value_copy(a, v);
+    }
+}
+
+/* Is a row among the few from `at` on that passes and is as good as *best?
+ * It is that now. */
+static bool cut_better(const Cut *c, uint64_t at, Value *best, bool *ok) {
+    enum { FEW = 8 };
+    bool better = false;
+    *ok = *ok && cut_rows(c, at, FEW);
+    for (size_t i = 0; *ok && i < c->to->rows.len; i++) {
+        const Row *r = c->to->rows.items[i];
+        const Value v = r->vals[c->col];
+        if (v.type == VT_NULL || (best->type != VT_NULL && value_compare(v, *best) < 0) || !cut_passes(c, r)) continue;
+        *best = value_copy(c->sc->ctx->arena, v);
+        better = true;
+    }
+    return better;
+}
+
+/* Where the best rows are likely to end, if the last ones do not pass (the page
+ * before a date): as if they lay in their order, tried here and there. 0: not found. */
+static uint64_t cut_place(const Cut *c, uint64_t end, bool *ok) {
+    enum { PLACES = 32 };
+    const uint64_t apart = end / PLACES;
+    Value best = v_null();
+    uint64_t lo = 0, hi = 0;
+    for (uint64_t i = 0; i < PLACES && *ok; i++) {
+        if (cut_better(c, i * apart, &best, ok)) lo = i * apart, hi = lo + apart;
+    }
+    if (hi > end) hi = end;
+    while (*ok && hi > lo + BLOCK / 4) {
+        const uint64_t mid = lo + (hi - lo) / 2;
+        if (cut_better(c, mid, &best, ok)) lo = mid;
+        else hi = mid;
+    }
+    return hi;
+}
+
+/* The k best of the last rows are a bound for all others, one more term. (The
+ * newest rows, wanted most often, come last: each before them would be one of
+ * the best so far.) */
 static bool cut_by_last(Scan *sc, struct ColdStream *st, Table *to, const Expr *where) {
     enum { MOST = 4096 };
     const size_t k = sc->first_rows > 0 && sc->first_rows <= MOST ? (size_t)sc->first_rows : 0, blocks = 1 + 4 * k / BLOCK;
     const uint64_t end = st->end;
     const int col = sc->order_by;
     if (!k || !sc->last_rows || sc->order_rowid || sc->order_coll || col < 0 || col >= to->ncols || !st->use[col] || st->nterms == TERMS || st->next || end < 8 * blocks * BLOCK) return true;
-    EvalCtx *ctx = sc->ctx;
-    const EvalCtx was = *ctx;
-    Value *best = arena_alloc_raw(ctx->arena, sizeof *best * (k + 1));
-    size_t have = 0;
+    const EvalCtx was = *sc->ctx;
+    const uint64_t cost = __atomic_load_n(&st->t->cold_work, __ATOMIC_RELAXED);
+    Cut c = {.sc = sc, .st = st, .to = to, .where = where, .col = col, .k = k, .best = arena_alloc_raw(sc->ctx->arena, sizeof(Value) * (k + 1))};
+    uint64_t top = end;
     bool ok = true;
-    for (size_t b = 1; b <= blocks && ok; b++) {
-        st->next = end - b * BLOCK;
-        st->end = st->next + BLOCK;
-        ok = stream_block(ctx->db, to);
-        for (size_t i = ok ? to->rows.len : 0; i-- > 0;) { /* (the last one first: the others are not as good then) */
-            const Row *r = to->rows.items[i];
-            const Value v = r->vals[col];
-            Value yes = v_int(1);
-            if (v.type == VT_NULL || (have == k && value_compare(v, best[k - 1]) <= 0)) continue;
-            size_t at = 0;
-            for (size_t hi = have; at < hi;) {
-                const size_t mid = (at + hi) / 2;
-                if (value_compare(v, best[mid]) > 0) hi = mid;
-                else at = mid + 1;
-            }
-            ctx->row = r->vals;
-            ctx->rowid = r->rowid;
-            if (where && (!eval_quiet(ctx, where, &yes) || value_truth(yes) != 1)) continue;
-            if (have < k) have++;
-            memmove(best + at + 1, best + at, sizeof *best * (have - 1 - at));
-            best[at] = value_copy(ctx->arena, v);
-        }
+    for (size_t b = 1; b <= blocks && ok && top >= b * BLOCK; b++) {
+        ok = cut_rows(&c, top - b * BLOCK, BLOCK);
+        if (ok) cut_take(&c);
+        if (!ok || c.have || b > 1 || top < end || !where) continue;
+        top = cut_place(&c, end, &ok);
+        b = 0;
     }
     st->end = end;
-    __atomic_sub_fetch(&st->t->cold_work, blocks * BLOCK, __ATOMIC_RELAXED); /* (they come again) */
-    *ctx = was;
-    if (ok && have == k) {
-        st->term[st->nterms++] = (NumTerm){.col = col, .op = OP_GE, .k = best[k - 1]};
+    st->served = 0;
+    __atomic_store_n(&st->t->cold_work, cost, __ATOMIC_RELAXED); /* (they come again) */
+    *sc->ctx = was;
+    if (ok && c.have == k) {
+        st->term[st->nterms++] = (NumTerm){.col = col, .op = OP_GE, .k = c.best[k - 1]};
         st->termed[col] = 1;
     }
     st->next = 0;
@@ -358,11 +518,11 @@ bool cold_stream_start(Scan *sc, Table *t, Table *to, uint64_t from, uint64_t n)
     for (int c = 0; c < to->ncols; c++) used += st->use[c] != 0 && c != to->ipk;
     st->light = used * 2 <= to->ncols;
     st->row_size = (sizeof(Row) + sizeof(Value) * (size_t)to->ncols + 15) & ~(size_t)15;
-    st->rows = xcalloc(BLOCK, st->row_size);
-    arena_init(&st->block, 64 * 1024);
-    rows_reserve(to, BLOCK);
-    for (size_t i = 0; i < BLOCK; i++) to->rows.items[i] = (Row *)(void *)(st->rows + st->row_size * i);
     Db *db = sc->ctx->db;
+    st->db = db;
+    st->pager = db->pager;
+    slot_begin(st, &st->slot[0]);
+    rows_reserve(to, BLOCK);
     if (sc->any_order && !from && n == t->root_rows && sc->first_rows < 0) st->cover = cold_cover_open(db, t, st->use);
     if (st->cover) {
         cold_charge(t, n / 8);
@@ -372,21 +532,17 @@ bool cold_stream_start(Scan *sc, Table *t, Table *to, uint64_t from, uint64_t n)
         sc->nrun = labels_sorted(to, sc->run_cols, 2);
         if (!cut_by_last(sc, st, to, s->where)) return false;
     }
-    return stream_block(db, to);
+    return stream_block(to);
 }
 
 void cold_stream_end(Table *to) {
     struct ColdStream *st = to->stream;
     if (!st) return;
+    cold_stream_rest(to);
     to->stream = NULL;
     to->rows.len = 0; /* (they are not rows of its own) */
-    for (PayChunk *c = st->pay, *next; c; c = next) {
-        next = c->next;
-        big_free(c, c->n);
-    }
+    for (int i = 0; i < SLOTS; i++) slot_end(&st->slot[i]);
     cold_cover_free(st->cover);
-    arena_free(&st->block);
-    free(st->rows);
     free(st->use);
     free(st->termed);
     free(st);
@@ -394,7 +550,7 @@ void cold_stream_end(Table *to) {
 
 bool cold_next(Scan *sc, bool *ok) {
     Table *to = sc->sl->src[0].t;
-    if (stream_block(sc->ctx->db, to)) return to->rows.len > 0;
+    if (stream_block(to)) return to->rows.len > 0;
     *ok = false;
     ((Db *)sc->ctx->db)->load_failed = true;
     return db_error(sc->ctx->err, "internal_error", ERR_AT_STATEMENT, "statement failed");

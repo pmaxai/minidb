@@ -255,6 +255,7 @@ static Table *copy_def(Table *t) {
         memcpy(&c->cols[i], &t->cols[i], offsetof(Column, searched));
         c->cols[i].searched = __atomic_load_n(&t->cols[i].searched, __ATOMIC_RELAXED); /* (others may be reading t) */
         c->cols[i].alike = __atomic_load_n(&t->cols[i].alike, __ATOMIC_RELAXED);
+        c->cols[i].found = __atomic_load_n(&t->cols[i].found, __ATOMIC_RELAXED);
         c->cols[i].name = dup_or_null(t->cols[i].name);
         c->cols[i].decl_type = dup_or_null(t->cols[i].decl_type);
         c->cols[i].default_sql = dup_or_null(t->cols[i].default_sql);

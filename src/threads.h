@@ -15,6 +15,21 @@ int threads_max(void);
  * the other on it, so the program stays within threads_max. */
 extern _Thread_local bool threads_alone;
 
+/* A moment's rest in a loop that waits for another thread. */
+static inline void cpu_relax(void) {
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    __asm__ __volatile__("yield");
+#endif
+}
+
+/* The last member of a job whose thread writes into it row by row: the jobs
+ * beside it in the array lie in other cache lines then. (Two threads that write
+ * into one line take several times as long; whether they did would be a
+ * matter of where malloc has put the array.) */
+#define THREADS_APART char apart[128]
+
 /* Runs fn(jobs + i * job_size) for i in [0, n): job 0 on the calling
  * thread, the others on new threads (a job whose thread cannot start
  * runs on the caller). Returns when all are done. The caller owns jobs. */

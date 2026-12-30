@@ -5,6 +5,7 @@
 #include "bigmem.h"
 #include "btree.h"
 #include "cold_write.h"
+#include "coldhold.h"
 #include "catrec.h"
 #include "codec.h"
 #include "colidx_file.h"
@@ -26,6 +27,7 @@ struct ColdTable {
     uint64_t uid; /* whose */
     uint64_t busy; /* in use by the running statement since then (Db.cold_uses; 0: free) */
     bool named;    /* expressions of the running statement have names of its columns */
+    Select *held;  /* the subquery that it has the rows for (coldhold.h) */
 };
 
 /* Another session is reading all of t, or making its indexes? */
@@ -96,6 +98,7 @@ Table *cold_source(Db *db, Table *t) {
     }
     c->busy = ++db->cold_uses;
     c->named = true;
+    c->held = NULL;
     c->t->origin = t;
     c->t->matched = c->t->replaced = false;
     return c->t;
@@ -245,6 +248,14 @@ bool cold_give_way(Scan *sc, int k) {
 
 bool cold_fill(Scan *sc, const Expr *where) {
     if (sc->sl->n > 1) return cold_fill_join(sc, where);
+    if (!sc->fills) sc->fills = arena_alloc(sc->ctx->arena, sizeof *sc->fills);
+    if (sc->lead) { /* (some of its first rows, for all that WHERE wants) */
+        const bool only = sc->lead_only;
+        sc->lead_only = true;
+        const bool ok = cold_fill_join(sc, where);
+        sc->lead_only = only;
+        if (!ok || sc->lead || only) return ok;
+    }
     Table *to = sc->sl->n ? sc->sl->src[0].t : NULL, *t = to ? to->origin : NULL;
     if (!t || to->cold_work) return true; /* (filled before: a scan run again) */
     if (cold_over(t)) return cold_give_way(sc, 0);
@@ -282,6 +293,9 @@ bool cold_fill(Scan *sc, const Expr *where) {
     } else if (ok && (need.make.k || need.make.xp) && make_index(db, t)) {
         if (!cold_give_way(sc, 0)) return false;
         cold_make_index(db, t, &need.make); /* (stored after the statement) */
+    } else if (ok && !known && where && sc->first_rows < 0 && sc->can_stream && cold_hold_wanted(sc->ctx) && cold_scanned(sc, where, 0, &need)) {
+        cold_charge(t, cold_cost(db, t, &need));
+        ok = cold_read(db, t, to, &need); /* (the rows its subqueries are asked for: coldhold.h) */
     } else if (ok && sc->can_stream && !(known && need.ids) && cold_stream_pays(db, t) && !index_missing(sc, t)) {
         to->cold_work = 1;
         to->last_rowid = t->last_rowid;
@@ -349,10 +363,28 @@ static void stand_in_end(struct ColdTable *c) {
     table_touch(c->t);
 }
 
+void cold_hold_for(Db *db, const Table *to, Select *sub) {
+    for (size_t i = 0; i < db->colds.len; i++) {
+        if (db->colds.items[i].t == to) db->colds.items[i].held = sub;
+    }
+}
+
+/* … before the statement ends. */
+static void stand_in_early(struct ColdTable *c) {
+    if (c->held) cold_hold_lost(c->held);
+    stand_in_end(c);
+}
+
+void cold_rest(Db *db, uint64_t since) {
+    for (size_t i = 0; i < db->colds.len; i++) {
+        if (db->colds.items[i].busy > since) cold_stream_rest(db->colds.items[i].t);
+    }
+}
+
 void cold_release(Db *db, uint64_t since) {
     for (size_t i = 0; i < db->colds.len; i++) {
         struct ColdTable *c = &db->colds.items[i];
-        if (c->busy > since && !c->t->fts) stand_in_end(c);
+        if (c->busy > since && !c->t->fts) stand_in_early(c);
     }
 }
 
@@ -360,7 +392,7 @@ void cold_nest_end(Db *db, uint64_t since) {
     for (size_t i = 0; i < db->colds.len; i++) {
         struct ColdTable *c = &db->colds.items[i];
         if (c->busy <= since) continue;
-        stand_in_end(c);
+        stand_in_early(c);
         c->named = false;
     }
 }

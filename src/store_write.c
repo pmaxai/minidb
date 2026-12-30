@@ -529,7 +529,7 @@ static void branch_written(NewCatalog *nc, uint64_t gen) {
         if (t->root_gen == e->root_gen && t->def_hash == nc->hash[i] && !t->log.len) continue;
         t->root = e->root;
         __atomic_store_n(&t->root_gen, e->root_gen, __ATOMIC_RELEASE);
-        t->root_rows = e->rows;
+        __atomic_store_n(&t->root_rows, e->rows, __ATOMIC_RELAXED); /* (ends.c looks before it has the table) */
         t->def_hash = nc->hash[i];
         t->log_from = end;
         t->log.len = 0;

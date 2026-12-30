@@ -14,6 +14,8 @@ RangeLevel *range_level_for(Scan *sc, int k, const Expr *w);
 uint32_t range_level_bits(const Scan *sc, const RangeLevel *r);
 /* Rowids with a bound on one side only: many rows a round. */
 bool range_level_one_side(const RangeLevel *r);
+/* … a range of rowids (its rows come in their order)? */
+bool range_level_by_rowid(const RangeLevel *r);
 
 /* The level starts anew: the positions [from, to), or a list of them
  * (valid until the next round), or not known. */

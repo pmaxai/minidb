@@ -394,6 +394,8 @@ static void hash_several(Scan *sc, int k, const Expr *where, LevelPath *p) {
     enum { MANY = 16 };
     const Table *t = sc->sl->src[k].t, *o = sc->sl->src[sc->ord ? sc->ord[0] : 0].t;
     if (p->keyed || p->key->konst || (p->kind == LP_INDEX && (p->by || t->rows.len < ROWS_FROM(256) || o->gen || o->stream || ends_early(sc)))) return;
+    const double found = p->kind == LP_INDEX ? own_per_key(t, p->col, sc->ctx->arena) : 0;
+    if (p->kind == LP_INDEX && found < MANY) return;
     LevelPath h = {.kind = LP_SCAN};
     find_hash(sc, k, where, &h);
     if (h.kind != LP_HASH || h.key->konst) return;
@@ -401,8 +403,8 @@ static void hash_several(Scan *sc, int k, const Expr *where, LevelPath *p) {
     hash_also(sc, k, access_cond(sc, where, k, 0), h.hash);
     if (join_hash_keys(h.hash) < 2) return;
     if (p->kind == LP_INDEX) {
-        const double found = own_per_key(t, p->col, sc->ctx->arena), starts = own_share(sc, sc->ord ? sc->ord[0] : 0) * (double)o->rows.len;
-        if (found < MANY || found * starts < MANY * (double)t->rows.len) return;
+        const double starts = own_share(sc, sc->ord ? sc->ord[0] : 0) * (double)o->rows.len;
+        if (found * starts < MANY * (double)t->rows.len) return;
         *p = h;
     }
     p->hash = h.hash;
@@ -477,6 +479,15 @@ void access_plan_join(Scan *sc, const Expr *where) {
 bool access_level_scans(const Scan *sc, int k) {
     if (sc->outer && sc->outer->narrowed && k == (sc->ord ? sc->ord[0] : 0)) return false;
     return !sc->paths || sc->paths[k].kind == LP_SCAN;
+}
+
+bool access_level_by_rowid(const Scan *sc, int k) {
+    Table *t = sc->sl->src[k].t;
+    if (t->gen || t->stream || sc->sl->src[k].lateral || !colidx_rowid_ordered(t) || (sc->backs >> (k & 31) & 1) || (sc->by_key && sc->by_key[k]) || sc->cover_src == k) return false;
+    if (!sc->paths) return true;
+    const LevelPath *p = &sc->paths[k];
+    if (p->by || p->order || p->other) return false;
+    return p->kind == LP_SCAN || p->kind == LP_ROWID || (p->kind == LP_RANGE && range_level_by_rowid(p->range));
 }
 
 /* The first of list's n ascending positions that is not below pos. */

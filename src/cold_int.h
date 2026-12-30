@@ -61,6 +61,9 @@ bool cold_read(Db *db, const Table *t, Table *to, const Need *need);
  * and the scan's limits; false: not known, or too many. *ok = false: the
  * file is damaged. */
 bool cold_find_need(Scan *sc, const Table *t, const Expr *where, Need *need, bool *ok);
+/* cold_join.c: the rows that a pass through source k's table finds for WHERE's terms on
+ * it alone, if they are few. */
+bool cold_scanned(Scan *sc, const Expr *where, int k, Need *need);
 /* Sorts ids and leaves each once; returns how many. */
 int cold_unique_ids(int64_t *ids, size_t n);
 /* cold_index.c: an index of t as it is in the file. */
@@ -129,8 +132,6 @@ bool cold_index_first(ColdIndex *c, Arena *a, uint64_t from, uint64_t to, int i,
 /* The rows of the one source that WHERE can be true for by the index that
  * finds the fewest; false: none can (need->make: one could). */
 bool cold_by_index(Scan *sc, const Table *t, const Expr *where, Need *need);
-/* No subquery in e (nor anything else that could read a table). */
-bool cold_plain(const Expr *e);
 /* Without a WHERE: the first rows in the order the scan asks for. */
 bool cold_by_order(Scan *sc, const Table *t, Need *need);
 /* The first rows in rowid order (Scan.order_rowid) that pass where, among
@@ -153,6 +154,8 @@ bool cold_fill_join(Scan *sc, const Expr *where);
 
 /* cold_stream.c: rows from … from + n − 1 of t pass through to. */
 bool cold_stream_start(Scan *sc, Table *t, Table *to, uint64_t from, uint64_t n);
+/* The other threads that read ahead for it stop; no further rows come. */
+void cold_stream_rest(Table *to);
 void cold_stream_end(Table *to);
 /* Is that cheaper than reading t into memory? */
 bool cold_stream_pays(Db *db, const Table *t);

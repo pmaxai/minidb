@@ -17,3 +17,10 @@ WITH w1(k0) AS (SELECT q3.d FROM t1 AS q2, (SELECT 2 AS d GROUP BY 1) AS q3) SEL
 SELECT 5 AS z, count(*) FROM t1 GROUP BY z;
 SELECT x.id, (SELECT count(*) FROM (SELECT 3 AS y FROM t1 GROUP BY 1)) FROM t1 x;
 SELECT 0 AS z2 FROM t1 WHERE id IN (SELECT count(*) FROM t3 GROUP BY z2);
+-- (SQLite drops what stands beside a condition that is false as written)
+SELECT ('ab' IS NULL AND nosuch) AS x, (nosuch AND -5 ISNULL) AS y, (1 = 2 OR 3 IS NULL) AS z;
+SELECT 1 WHERE NULL IS NULL AND nosuch;
+SELECT 1 AS a GROUP BY (a AND 0);
+SELECT 1 AS a ORDER BY ('x' IS NULL AND a);
+SELECT 0 AND abs(nosuch);
+SELECT 0 AND max(a), a FROM (SELECT 1 AS a UNION ALL SELECT 2);

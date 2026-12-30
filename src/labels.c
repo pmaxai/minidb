@@ -5,10 +5,7 @@
 
 #include "rows.h"
 
-/* Between rows that come one after the other at an end; what a row that
- * comes between two is put behind the first at most, so that others that
- * follow it find room there. */
-#define APART ((int64_t)1 << 20)
+#define APART LABELS_APART
 #define LABEL_MOST ((int64_t)1 << 62)
 
 const TableKey *labels_key(const Table *t) {

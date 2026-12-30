@@ -1,0 +1,22 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 60}
+{"ok": true, "columns": ["count(*)"], "rows": [[38000]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[388]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[52]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[516]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[152]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[1542]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[516]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[192]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[2420]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[441]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[180]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[1, 2], [1, 3], [1, 4]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[59, 60], [58, 59], [58, 60]]}
+{"ok": true, "columns": ["id", "id", "id"], "rows": [[1, 1, 2], [1, 1, 3], [1, 1, 4], [1, 1, 5]]}
+{"ok": true, "columns": ["id", "id", "id"], "rows": [[1, 20, 59], [1, 20, 60], [2, 40, 3], [2, 40, 4]]}
+{"ok": true, "columns": ["id", "id", "id", "id"], "rows": [[3, 5, 1, 1]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["a", "value"], "rows": [[1, 2], [0, 1], [0, 1]]}
+{"ok": true, "columns": ["d", "count(*)"], "rows": [["x", 3]]}

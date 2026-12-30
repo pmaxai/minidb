@@ -77,6 +77,11 @@ FromItem *fold_read_as(Fold *f, const FromItem *it, const Named *n, Select *sub)
  * in the places of their columns instead. */
 bool fold_one_rows(Fold *f, Select *s);
 
+/* ---- ends.c ---- */
+/* s asks a large table for several of count(*), min() and max(), which it
+ * knows without a pass: s has a subquery for each and no FROM. */
+void ends_turn(Db *db, Select *s, Arena *a);
+
 /* ---- fold_union.c ---- */
 /* s asks for totals of a UNION ALL alone: it reads those of its cores now. */
 bool fold_totals(Fold *f, Select *s);

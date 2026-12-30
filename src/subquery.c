@@ -4,6 +4,7 @@
 #include "byrow.h"
 #include "cold.h"
 #include "cold_cover.h"
+#include "coldhold.h"
 #include "colindex.h"
 #include "func_json.h"
 #include "narrow_int.h"
@@ -439,11 +440,16 @@ static Value *for_now(EvalCtx *ctx, const Expr *e, size_t n) {
 static bool subquery_values(EvalCtx *ctx, const Expr *e, size_t max, const Value **vals, size_t *n) {
     Select *sub = e->sub;
     /* (from the second row on: the first run bound it, and told whether it is correlated) */
-    if (e->kind == EX_EXISTS && sub->ready && !sub->xstate && sub->xspent < sub->xagain) {
+    const bool held = sub->ran && sub->correlated && !((Db *)ctx->db)->dry && cold_held(ctx, sub);
+    if (held && sub->ready && !e->rown && !e->setrow && (e->kind == EX_SUBQUERY || e->kind == EX_EXISTS)) {
         const int done = sub_lookup(ctx, e, vals, n);
         if (done) return done > 0;
     }
-    if (e->kind == EX_EXISTS && sub->ran && sub->correlated && sub->xstate >= 0 && !((Db *)ctx->db)->dry &&
+    if (!held && e->kind == EX_EXISTS && sub->ready && !sub->xstate && sub->xspent < sub->xagain) {
+        const int done = sub_lookup(ctx, e, vals, n);
+        if (done) return done > 0;
+    }
+    if (!held && e->kind == EX_EXISTS && sub->ran && sub->correlated && sub->xstate >= 0 && !((Db *)ctx->db)->dry &&
         exists_by_set(ctx, e, vals, n)) {
         return true;
     }
@@ -458,9 +464,9 @@ static bool subquery_values(EvalCtx *ctx, const Expr *e, size_t max, const Value
         *n = sub->once->n;
         return true;
     }
-    if (e->kind == EX_SUBQUERY && sub->ran && sub_groups_find(ctx, e, vals, n)) return true;
-    if ((e->kind == EX_SUBQUERY || (e->kind == EX_EXISTS && sub->xstate < 0)) && sub->ran && sub_ranges_find(ctx, e, vals, n)) return true;
-    if (sub->ready && !e->rown && !e->setrow && (e->kind == EX_SUBQUERY || (e->kind == EX_EXISTS && sub->xstate < 0))) {
+    if (!held && e->kind == EX_SUBQUERY && sub->ran && sub_groups_find(ctx, e, vals, n)) return true;
+    if (!held && (e->kind == EX_SUBQUERY || (e->kind == EX_EXISTS && sub->xstate < 0)) && sub->ran && sub_ranges_find(ctx, e, vals, n)) return true;
+    if (!held && sub->ready && !e->rown && !e->setrow && (e->kind == EX_SUBQUERY || (e->kind == EX_EXISTS && sub->xstate < 0))) {
         const int done = sub_lookup(ctx, e, vals, n);
         if (done) return done > 0;
     }

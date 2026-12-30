@@ -107,13 +107,25 @@ def query(r, tops):
         where = r.choice(["", "", " WHERE d.cat = 2", " WHERE d.id > 200", " WHERE d.ref IS NOT NULL"])
         if r.random() < 0.3: return "SELECT d.id, d.cat, %s AS s FROM docs d%s ORDER BY s%s, d.cat, d.id LIMIT %d OFFSET %d" % (sub, where, way, n, r.choice([0, 3, 20]))
         return "SELECT d.id, round(%s, 5) FROM docs d%s ORDER BY %s%s, d.id LIMIT %d" % (sub, where, sub, way, n)
-    return "SELECT count(*), round(sum(m), 3) FROM (SELECT min(%s) AS m FROM %s%s GROUP BY %s)" % (d, item, where, key)
+    return "SELECT count(*), sum(m) FROM (SELECT min(%s) AS m FROM %s%s GROUP BY %s)" % (d, item, where, key)
 
 
 def same(a, b):
     if isinstance(a, float) or isinstance(b, float):
         return isinstance(a, (int, float)) and isinstance(b, (int, float)) and abs(a - b) <= 3e-5 + 1e-6 * abs(a)
     return a == b
+
+
+def alike(g, want):
+    """Row by row; two neighbours whose distances are the same as 32-bit numbers have them may change places."""
+    row = lambda u, v: len(u) == len(v) and all(map(same, u, v))
+    if len(g) != len(want): return False
+    left = list(want)
+    for u in g:
+        at = next((i for i, v in enumerate(left[:2]) if row(u, v)), None)
+        if at is None or (at and not all(isinstance(x, float) and abs(x - y) < 2e-7 for x, y in zip(left[0], left[1]) if isinstance(x, float))) or (at and not any(isinstance(x, float) for x in left[0])): return False
+        left.pop(at)
+    return True
 
 
 def main():
@@ -155,7 +167,7 @@ def main():
             asked += 1
             want = [list(w) for w in db.execute(x)]
             g = json.loads(line).get("rows")
-            if g is not None and len(g) == len(want) and all(len(u) == len(v) and all(map(same, u, v)) for u, v in zip(g, want)): continue
+            if g is not None and alike(g, want): continue
             wrong += 1
             if wrong <= 5: print("seed %d: %s\n  minidb %s\n  sqlite %s" % (seed, x, line[:300], str(want)[:300]))
     print("%d queries, %d wrong" % (asked, wrong))

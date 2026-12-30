@@ -10,6 +10,11 @@
 
 #include "exec_int.h"
 
+/* Between rows that come one after the other at an end; what a row that
+ * comes between two is put behind the first at most, so that others that
+ * follow it find room there. */
+#define LABELS_APART ((int64_t)1 << 20)
+
 /* Which of the new rows (those with need[i]) share their key: alone[i]: no other new row and no row
  * of the table has row i's; at[i]: the table's row (its position) that has it,
  * SIZE_MAX: none. (So nothing else need look for the PRIMARY KEY.) */

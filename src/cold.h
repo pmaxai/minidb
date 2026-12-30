@@ -41,6 +41,8 @@ bool cold_fill(Scan *sc, const Expr *where);
 /* How many rows of its one table in the file pass WHERE, if an index there
  * tells it without a look at them (before scan_narrow); -1: not so. */
 int64_t cold_counted(Scan *sc, const Expr *where);
+/* No subquery in e (nor anything else that could read a table). */
+bool cold_plain(const Expr *e);
 /* The stand-ins of sc's tables are empty again, also those that rows pass
  * through block by block: another scan of them wants other rows, or all once
  * more (no row of theirs is used any more). */
@@ -62,6 +64,11 @@ bool cold_charge(Table *t, uint64_t rows);
 /* Table.stream: the next rows of the one source, in place of the last
  * ones; false at the end, or with *ok = false on an error. */
 bool cold_next(Scan *sc, bool *ok);
+/* The stand-in to has rows for all runs of sub: told if they go before the statement ends. */
+void cold_hold_for(Db *db, const Table *to, Select *sub);
+/* A query has run: no other thread reads for the stand-ins taken since then any more (a change may follow, and
+ * what they read from goes). The rows that are there stay. */
+void cold_rest(Db *db, uint64_t since);
 /* A subquery has run: the stand-ins taken since Db.cold_uses was `since`
  * are free again (but for fts5 tables). No value may point into them. */
 void cold_release(Db *db, uint64_t since);

@@ -58,6 +58,7 @@ struct Db {
     HashMap vindexes; /* name (case-insensitive) → VecIndex* */
     Arena stmt_arena;
     Arena run_arena;   /* what one run of a correlated subquery needs, … */
+    Arena term_arena;  /* the values made while one condition of a join is tested (joinplan.c) */
     const struct Select *rerun; /* … this one's, which is about to run again (subquery.c run_sub) */
     struct Trig *trig; /* triggers, parsed (trigger.c; NULL: none yet) */
     uint64_t restore_from; /* Table.seq of what a dump being loaded makes: from here on (restore.c) */
@@ -118,6 +119,7 @@ struct Db {
     uint64_t point_uid;
     VEC(struct ColdTable) colds;  /* stand-ins for tables not read yet (cold.h) */
     uint64_t cold_uses;           /* … taken so far */
+    int reading;                  /* … whose rows other threads read ahead of the query (cold_stream.c) */
     VEC(struct SubHeap *) sub_groups; /* of the running statement (subgroups.c, subranges.c) */
     int64_t give_up;              /* joins stop with an error at this time (pipeline_now; 0: never): sub_run_all */
     bool all_ready;               /* every table of the current branch has its rows as of view */
@@ -642,6 +644,7 @@ typedef struct Scan {
                          * pass the conditions on it alone) are read, in the order of its column order_by (the last ones:
                          * last_rows); 0: none */
     int64_t lead_rows;
+    uint64_t look_most; /* tables in the file: so many rows may be looked up by an index (0: as many as take less than all of them) */
     bool lead_all;      /* … and there were no more */
     bool lead_only;     /* … if that cannot be, read nothing (lead 0 then): the caller has another way */
     bool lead_more;     /* … fewer did not suffice: not if an index finds few rows of another table for its conditions */
@@ -1128,6 +1131,24 @@ void access_drop_fills(Scan *sc, const Expr *where);
 /* … Scan.rj of a RIGHT or FULL JOIN whose unmatched rows WHERE drops. */
 void access_drop_right(Scan *sc, const Expr *where);
 uint32_t access_term_bit(const Scan *sc, const Expr *w);
+/* Does testing the condition of that bit make texts or other values that take memory (and nothing that stays)? A join may
+ * test it a billion times: so in an arena of its own, which is emptied right after. */
+bool access_term_makes(const Scan *sc, uint32_t bit);
+typedef struct TermArena {
+    ArenaMark mark;
+    Arena *arena, *keep;
+} TermArena;
+static inline TermArena term_arena_begin(EvalCtx *ctx) {
+    Arena *own = &((Db *)ctx->db)->term_arena;
+    const TermArena was = {arena_mark(own), ctx->arena, ctx->keep};
+    eval_borrow(ctx, own);
+    return was;
+}
+static inline void term_arena_end(EvalCtx *ctx, TermArena was) {
+    ctx->arena = was.arena;
+    ctx->keep = was.keep;
+    arena_release(&((Db *)ctx->db)->term_arena, was.mark);
+}
 bool access_where_holds(const Scan *sc);
 /* Does the row found pass WHERE (*keep)? False: an error in it. Of a join
  * only the terms that do not hold already are tested. */
@@ -1186,6 +1207,8 @@ Expr *select_alone_terms(Scan *sc, int k);
 struct Select *select_alone(Arena *a, const FromItem *item, Expr *own);
 /* Whether join level k has no lookup path (it scans its table). */
 bool access_level_scans(const Scan *sc, int k);
+/* Do the rows of level k's source k, not the outermost, come by ascending rowids for each row of the loops around? */
+bool access_level_by_rowid(const Scan *sc, int k);
 /* One table, not narrowed: visit the rows in the order of the index on
  * col (for ORDER BY col … LIMIT). False if no index is usable. */
 bool scan_index_order(Scan *sc, int col);
