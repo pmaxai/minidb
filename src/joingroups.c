@@ -9,6 +9,7 @@
  * Only where the order of rows does not show (own_order_free), and for
  * aggregates whose states can be added: count, min, max, and sums of
  * integers (or of anything, as long as nothing has to be added). */
+#include "cold.h"
 #include "functions.h"
 #include "rowmem.h"
 #include "rows.h"
@@ -266,6 +267,7 @@ struct JoinGroups *join_groups_begin(Scan *sc, Select *s, Expr *const *calls, co
     }
     if (!ok) {
         groups_free(&j->g);
+        if (file) cold_unfill(x); /* (its rows have passed by; whoever joins them wants them again) */
         return NULL;
     }
     j->where = s->where;

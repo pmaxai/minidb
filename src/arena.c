@@ -36,6 +36,7 @@ void arena_init(Arena *a, size_t block_size) {
     a->head = NULL;
     a->block_size = block_size ? block_size : 64 * 1024;
     a->total = 0;
+    a->clean = false;
 }
 
 enum { LARGE_PAGE = 2 << 20, LARGE_BLOCK = 4 * LARGE_PAGE - (int)sizeof(ArenaBlock) };
@@ -49,6 +50,12 @@ static ArenaBlock *new_block(size_t cap) {
     b->used = 0;
     HIDE(b->data, cap);
     return b;
+}
+
+static void cleared(ArenaBlock *b) {
+    SHOW(b->data, b->cap);
+    memset(b->data, 0, b->cap);
+    HIDE(b->data, b->cap);
 }
 
 /* A block of its own, linked behind the current one so that the current
@@ -80,8 +87,13 @@ void *arena_alloc_raw(Arena *a, size_t n) {
     ArenaBlock *b = a->head;
     if (!b || b->cap - b->used < need) {
         const size_t size = next_size(a);
-        if (need > size / 4) return own_block(a, new_block(need));
+        if (need > size / 4) {
+            b = new_block(need);
+            if (a->clean) cleared(b);
+            return own_block(a, b);
+        }
         b = new_block(size);
+        if (a->clean) cleared(b);
         a->total += size;
         b->next = a->head;
         a->head = b;

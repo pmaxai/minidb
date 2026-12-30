@@ -186,12 +186,16 @@ bool computed_value(Computed *x, ComputedRun *r, const Row *row, Value *v) {
     r->ctx.rowid = row->rowid;
     const bool ok = eval_quiet(&r->ctx, r->e, v);
     if (json_marks_made() != marks) json_marks_drop(marks, any_mark, NULL);
-    if (!ok || (v->type != VT_NULL && v->type != VT_INT && v->type != VT_REAL)) {
-        __atomic_store_n(&x->others, true, __ATOMIC_RELAXED);
-        if (!ok || v->type != VT_TEXT || !text_key(v->u.s, v->n).whole) __atomic_store_n(&x->longer, true, __ATOMIC_RELAXED);
-    }
+    if (!ok || (v->type != VT_NULL && v->type != VT_INT && v->type != VT_REAL)) computed_saw(x, !ok || v->type != VT_TEXT || !text_key(v->u.s, v->n).whole);
     return ok;
 }
+
+void computed_saw(Computed *x, bool longer) {
+    __atomic_store_n(&x->others, true, __ATOMIC_RELAXED);
+    if (longer) __atomic_store_n(&x->longer, true, __ATOMIC_RELAXED);
+}
+
+const Expr *computed_expr(const Computed *x) { return x->run->e; }
 
 void computed_free(Computed *x) {
     if (!x) return;
@@ -221,7 +225,7 @@ static ColCache *copy_of(CacheSet *cs, uint64_t hash, const Expr *e) {
  * is about to be (all, or most) and costs something: then the copy is made
  * on all cores, faster than row after row on one. */
 static bool wanted(CacheSet *cs, const Table *t, const Db *db, uint64_t hash, size_t rows, bool costly) {
-    enum { SHARED = 4 * CC_B };
+    enum { SHARED = ROWS_FROM(4 * CC_B) };
     if (!cs->computed_seen) cs->computed_seen = xcalloc(SEEN, sizeof *cs->computed_seen);
     ComputedSeen *s = cs->computed_seen;
     int i = 0;
@@ -282,6 +286,71 @@ static ColCache *copy_new(CacheSet *cs, const Table *t, const Db *db, uint64_t h
     ColCache *c = cc_new(cs, t, COMPUTED + __atomic_fetch_add(&cs->ncomputed, 1, __ATOMIC_RELAXED));
     c->of = x;
     return c;
+}
+
+/* ---- expressions on another table's row ---- */
+
+/* Does e read that row alone? (*by: the first lookup found) */
+static bool beside(const Expr *e, const Expr **by) {
+    if (!e) return true;
+    if (e->kind == EX_COLUMN) return false;
+    if (e->kind == EX_LOOKUP) {
+        const DimRef *d = e->dim;
+        if (!d || d->hits || d->of || (d->col >= d->t->ncols && d->t->ipk < 0)) return false;
+        if (!*by) *by = e;
+        return d->t == (*by)->dim->t && d->by == (*by)->dim->by && same_expr(e->a, (*by)->a);
+    }
+    if (!beside(e->a, by) || !beside(e->b, by) || !beside(e->c, by)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!beside(e->args[i], by)) return false;
+    }
+    return true;
+}
+
+/* The lookups in e, a tree of our own, become that table's columns. */
+static void on_that_row(Expr *e) {
+    if (!e) return;
+    if (e->kind == EX_LOOKUP) {
+        const DimRef *d = e->dim;
+        e->kind = EX_COLUMN;
+        e->col = d->col < d->t->ncols ? d->col : d->t->ipk;
+        e->depth = 0;
+        e->name = "";
+        e->a = NULL;
+        e->dim = NULL;
+        return;
+    }
+    on_that_row(e->a);
+    on_that_row(e->b);
+    on_that_row(e->c);
+    for (int i = 0; i < e->nargs; i++) on_that_row(e->args[i]);
+}
+
+int computed_beside(const Computed *x, const Expr **by) {
+    *by = NULL;
+    if (!beside(x->run->e, by) || !*by) return -1;
+    Table *t = (*by)->dim->t;
+    bool costly;
+    CacheSet *cs = t->version == (*by)->dim->version && t->rows.len ? cache_use(t) : NULL;
+    if (!cs) return -1;
+    Arena a;
+    arena_init(&a, 4096);
+    Expr *e = tree_copy(&a, x->run->e);
+    on_that_row(e);
+    ColCache *c = NULL;
+    if (suits(e, t, &costly)) {
+        const uint64_t hash = hash_expr(1, e);
+        cache_build_lock(cs);
+        c = copy_of(cs, hash, e);
+        if (!c) c = copy_new(cs, t, x->db, hash, e);
+        if (c) {
+            c->of->used = ++cs->computed_uses;
+            if (!c->of->db) c->of->db = x->db, c->of->run_nr = x->run_nr;
+        }
+        cache_build_unlock(cs);
+    }
+    arena_free(&a);
+    return c ? c->col : -1;
 }
 
 static bool has_vectors(const Table *t) {

@@ -51,5 +51,16 @@ void computed_run_free(ComputedRun *r);
 /* The value for a row, valid until the next one; false: it cannot be had. */
 bool computed_value(Computed *x, ComputedRun *r, const Row *row, Value *v);
 void computed_free(Computed *x);
+/* The expression, bound to the table that has the copy. */
+const Expr *computed_expr(const Computed *x);
+/* An expression that reads one row of another table and nothing else, by
+ * lookups with the same key, strftime('%Y-%m', o.placed_at) beside the lines
+ * of the orders: *by is one of the lookups, and the result the number of that
+ * table's column (a copy) with the expression's value for each of its rows;
+ * -1: it is no such expression, or there is no copy to be had. No build lock
+ * is held. */
+int computed_beside(const Computed *x, const Expr **by);
+/* Some of its values are not numbers; longer: nor texts that their keys tell. */
+void computed_saw(Computed *x, bool longer);
 
 #endif

@@ -7,8 +7,18 @@ CREATE TABLE i (oid INT, line INT, qty INT, PRIMARY KEY (oid, line)) WITHOUT ROW
 WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v < 700) INSERT INTO u SELECT v, 'user ' || v, 'city ' || (v % 6) FROM n;
 WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v < 9000) INSERT INTO o SELECT v, nullif(v * 7 % 710, 4), date('2024-01-01', (v / 30) || ' days'), v % 100 / 4.0, v * 31 % 7 FROM n;
 WITH RECURSIVE n(v) AS (SELECT 3 UNION ALL SELECT v + 1 FROM n WHERE v < 24000) INSERT INTO i SELECT v / 3, v % 3, v % 9 FROM n WHERE v % 7;
+CREATE TABLE w (id INTEGER PRIMARY KEY, code TEXT, g INT, n INT);
+WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v < 9000) INSERT INTO w SELECT v, 'code ' || v, v % 3, iif(v = 8000, 0.5, v % 10) FROM n;
+CREATE TABLE z (code TEXT, x INT);
 CREATE INDEX o_uid ON o (uid, k);
 CREATE INDEX o_at ON o (at);
+-- process
+-- (more keys than the other table's rows let expect: they are grouped after the join)
+SELECT w.g, count(*) FROM w LEFT JOIN z ON z.code = w.code GROUP BY w.g ORDER BY 1;
+-- process
+SELECT w.g, count(*), min(z.x) FROM w LEFT JOIN z ON z.code = w.code AND z.x = 3 WHERE z.x IS NULL GROUP BY w.g ORDER BY 1;
+-- process
+SELECT o.k, sum(w.n), count(*) FROM w JOIN o ON o.id = w.g GROUP BY o.k ORDER BY 1;
 -- process
 SELECT u.city, count(*), sum(o.total) FROM o JOIN u ON u.id = o.uid GROUP BY u.city ORDER BY 2 DESC, 1;
 -- process

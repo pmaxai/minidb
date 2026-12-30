@@ -518,7 +518,7 @@ struct Star *star_alone(const Select *s, const SourceList *sl, EvalCtx *ctx, con
  * few that the conditions on the others leave sooner? */
 static bool loops_pay(Scan *sc, Select *s, int k, const struct Star *star) {
     enum { SCAN_NS = 3, NEAR_NS = 8, ROW_NS = 100 }; /* a row that is tested by the copies, and then by its distance; one that the loops join */
-    double rows, own;
+    double rows = 0, own = 0;
     const double ns = own_least(sc->ctx, s, sc->sl, k, &rows, &own);
     EvalCtx ctx = star->ctx;
     const bool near = near_capped(&ctx, &star->sl.src[0], star->s->where);
@@ -574,7 +574,7 @@ static bool searches(Scan *sc, const Select *s, Map *m, double other_ns, Expr **
             if (c >= 0 && (c == base->ncols || c == base->ipk)) other_ns = fmin(other_ns, (double)narrow_set(sc->ctx, w, &vals) * HIT_NS);
         }
         if (other_ns >= all + listed) { /* (the loops may begin elsewhere, or find few rows for other reasons) */
-            double rows, own;
+            double rows = 0, own = 0;
             const double ns = own_least(sc->ctx, s, sl, m->base, &rows, &own);
             if (!isinf(ns)) other_ns = fmin(other_ns, ns + rows * HIT_NS);
         }

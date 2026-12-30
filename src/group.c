@@ -659,6 +659,7 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     nearest_end(gs.near);
     if (pre) join_groups_end(pre);
     if (gs.lost) { /* (from the rows themselves) */
+        cold_unfill(&sc);
         groups_free(&gs);
         vec_free(&calls);
         s->no_join_groups = true;

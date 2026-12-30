@@ -35,6 +35,8 @@ def setup(r):
     many("p", [f"({pk(i)}, 'thing {i}', 'cat {i % 13}', {r.randint(1, 5000) / 100})" for i in range(1, prods + 1)])
     many("o", [f"({i}, {r.choice(['NULL'] + [r.randint(1, users + 9)] * 60)}, {pk(r.randint(1, prods + 3))}, '2024-{i % 12 + 1:02d}-{i % 28 + 1:02d}', {r.randint(0, 9)}, {r.randint(0, 9999) / 100}, '{'x' * r.randint(0, 40)}')" for i in range(1, orders + 1)])
     many("i", [f"({i}, {n}, {r.randint(1, 9)}, {r.randint(1, 999) / 10})" for i in range(1, orders + 1) for n in range(r.choice([0, 1, 1, 2, 3]))])
+    out.append("CREATE TABLE z(uid INT, total REAL, tag TEXT)")
+    for i in range(r.choice([0, 3, 60])): out.append(f"INSERT INTO z VALUES ({r.choice(['NULL'] + [r.randint(1, users)] * 9)}, {r.randint(0, 9999) / 100}, 't{i % 4}')")
     out += [x for x in ["CREATE INDEX o_u ON o(uid" + r.choice([")", ", at)"]), "CREATE INDEX o_p ON o(pk)", "CREATE INDEX u_city ON u(city)", "CREATE INDEX o_at ON o(at)"] if r.random() < 0.6]
     later = []
     if r.random() < 0.5:
@@ -54,6 +56,15 @@ def of_children(r):
     having = f" HAVING {r.choice([aggs[0] + ' > 1', f'count({whole}) = 0', key + ' IS NOT NULL'])}" if r.random() < 0.4 else ""
     order = r.choice(["1", f"{len(keys) + 1} DESC, 1", f"{len(keys) + 1}, 1"]) + r.choice(["", " LIMIT 10", " LIMIT 700"])
     return f"SELECT {', '.join(keys + aggs)} FROM {d} {r.choice(['LEFT JOIN', 'LEFT JOIN', 'JOIN'])} {f} ON {on}{' WHERE ' + ' AND '.join(w) if w else ''} GROUP BY {key}{having} ORDER BY {order}"
+
+
+def few_partners(r):
+    """The large table has many more keys than the other rows."""
+    key = r.choice(["uid", "total"])
+    group = r.choice(["o.qty", "o.at", "z.tag", f"o.{key}", "o.qty, z.tag"])
+    aggs = r.sample(["count(*)", "sum(o.qty)", "max(o.at)", "min(o.id)", "sum(o.total)", "count(o.uid)"], r.choice([1, 2]))
+    on = f"z.{key} = o.{key}" + r.choice(["", "", " AND z.tag <> 't1'"])
+    return f"SELECT {group}, {', '.join(aggs)} FROM o {r.choice(['LEFT JOIN', 'LEFT JOIN', 'JOIN'])} z ON {on}{r.choice(['', '', ' WHERE o.qty > 1', ' WHERE z.tag IS NULL'])} GROUP BY {group} ORDER BY 1, 2 LIMIT {r.choice([10, 9000])}"
 
 
 def rows_of(r, users, orders, pk):
@@ -77,6 +88,7 @@ def rows_of(r, users, orders, pk):
 
 def query(r, users, orders, pk):
     if r.random() < 0.35: return of_children(r)
+    if r.random() < 0.15: return few_partners(r)
     kind = r.randint(0, 5)
     ou, op, io = "o.uid = u.id", "o.pk = p.pk", "i.oid = o.id"
     left = r.random() < 0.3

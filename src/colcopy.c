@@ -2,6 +2,7 @@
 #include "colcache_int.h"
 #include "colset.h"
 #include "bigmem.h"
+#include "lookupfill.h"
 #include "rowslots.h"
 #include "threads.h"
 
@@ -59,7 +60,7 @@ static void cc_len(ColCache *c, const Table *t) {
 }
 
 /* (own: this thread's, for a copy of computed values that several threads fill) */
-static void cc_read(ColCache *c, size_t i, Row *r, ComputedRun *own) {
+void cc_read(ColCache *c, size_t i, Row *r, ComputedRun *own) {
     row_ref(r);
     if (c->rows[i]) row_unref(c->rows[i]);
     c->rows[i] = r;
@@ -110,7 +111,7 @@ static void cc_join(ColCache *c, size_t b, size_t lo, size_t hi) {
 }
 
 /* Block b's summaries once its rows are read. */
-static void cc_block_done(ColCache *c, const Table *t, size_t b) {
+void cc_block_done(ColCache *c, const Table *t, size_t b) {
     const size_t lo = b * CC_B, hi = lo + CC_B < c->n ? lo + CC_B : c->n;
     c->bnonint[b] = 0;
     c->bsmall[b] = c->bmed[b] = 1;
@@ -317,6 +318,7 @@ ColCache *cc_get(Table *t, int col) {
 bool colcache_view(Table *t, int col, ColView *v) {
     ColCache *c = cc_get(t, col);
     if (!c) return false;
+    if (c->of) cc_first_fill(c, t);
     for (size_t b = 0; b < cc_nblocks(c->n); b++) cc_block(c, t, b);
     *v = (ColView){c->kind, c->iv, c->n};
     return true;
@@ -465,12 +467,22 @@ bool colcache_view_fresh(Table *t, int col, ColView *v) {
     return ok;
 }
 
-static bool view_cheap(CacheSet *cs, Table *t, int col, size_t rows, ColView *v) {
-    if (view_fresh(cs, t, col, v)) return true;
+/* Does c only have to read the rows that changed since, by the table's
+ * notes, and a few blocks (such as the one that rows were added to)? */
+static bool follows(ColCache *c, Table *t, size_t rows) {
+    if (!notes_know(t, c->aligned) || !cc_get(t, c->col)) return false;
+    size_t old = 0;
+    for (size_t b = 0; b < cc_nblocks(c->n); b++) old += c->bver[b] != t->version;
+    return old <= 2 + rows / CC_B;
+}
+
+static bool is_cheap(CacheSet *cs, Table *t, int col, size_t rows) {
     ColCache *c = cc_find(cs, col);
     if (!c && col >= COMPUTED) return false;
+    if (c && c->n && follows(c, t, rows)) return true;
     if (!c) c = cc_new(cs, t, col);
-    return cc_pays(&c->want, &c->want_rows, t, rows) && colcache_view(t, col, v);
+    if ((c->n || c->of) && rows * 2 >= t->rows.len) return true; /* (most rows are about to be read; a column's first copy waits for a second query) */
+    return cc_pays(&c->want, &c->want_rows, t, rows);
 }
 
 bool colcache_view_cheap(Table *t, int col, size_t rows, ColView *v) {
@@ -478,9 +490,9 @@ bool colcache_view_cheap(Table *t, int col, size_t rows, ColView *v) {
     CacheSet *cs = cache_use(t);
     if (!cs) return false;
     cache_build_lock(cs);
-    bool ok = view_cheap(cs, t, col, rows, v);
+    const bool fresh = view_fresh(cs, t, col, v), cheap = !fresh && is_cheap(cs, t, col, rows);
     cache_build_unlock(cs);
-    return ok;
+    return fresh || (cheap && colcache_view(t, col, v));
 }
 
 ColCache *colcache_joined(ColCache *c, ColCache *rest) {
@@ -520,12 +532,16 @@ typedef struct FillJob {
     ColCache *c;
     const Table *t;
     size_t b0, b1;
+    const LookupFill *by; /* not NULL: the values are had that way */
 } FillJob;
 
 static void *cc_fill_run(void *arg) {
     FillJob *j = arg;
     ComputedRun *own = j->c->of ? computed_run(j->c->of) : NULL;
-    for (size_t b = j->b0; b < j->b1; b++) cc_block_read(j->c, j->t, b, own);
+    for (size_t b = j->b0; b < j->b1; b++) {
+        if (j->by) lookup_fill_block(j->by, j->c, j->t, b, own);
+        else cc_block_read(j->c, j->t, b, own);
+    }
     computed_run_free(own);
     return NULL;
 }
@@ -533,21 +549,23 @@ static void *cc_fill_run(void *arg) {
 void cc_first_fill(ColCache *c, const Table *t) {
     const size_t nb = cc_nblocks(c->n), least = c->of ? 2 : 8; /* blocks per thread */
     int nt = threads_shared_jobs();
+    if (!nb || __atomic_load_n(&c->bver[0], __ATOMIC_ACQUIRE) != UINT64_MAX) return; /* (read before) */
+    LookupFill by;
+    const bool at_once = c->of && lookup_fill_ready(&by, c, t);
     if ((size_t)nt > nb / least) nt = (int)(nb / least);
-    if (nb < least * 4 - (c->of ? 4 : 0) || nt < 2) return;
-    if (__atomic_load_n(&c->bver[0], __ATOMIC_ACQUIRE) != UINT64_MAX) return; /* (read before) */
+    if (at_once && nt < 1) nt = 1;
+    if (!at_once && (nb < least * 4 - (c->of ? 4 : 0) || nt < 2)) return;
     cache_build_lock(c->cs);
     bool empty = true;
     for (size_t b = 0; b < nb && empty; b++) empty = c->bver[b] == UINT64_MAX;
-    if (!empty) {
-        cache_build_unlock(c->cs);
-        return;
+    if (empty) {
+        FillJob *jobs = xmalloc(sizeof *jobs * (size_t)nt);
+        for (int k = 0; k < nt; k++) jobs[k] = (FillJob){c, t, nb * (size_t)k / (size_t)nt, nb * (size_t)(k + 1) / (size_t)nt, at_once ? &by : NULL};
+        threads_shared(jobs, sizeof *jobs, nt, cc_fill_run);
+        free(jobs);
     }
-    FillJob *jobs = xmalloc(sizeof *jobs * (size_t)nt);
-    for (int k = 0; k < nt; k++) jobs[k] = (FillJob){c, t, nb * (size_t)k / (size_t)nt, nb * (size_t)(k + 1) / (size_t)nt};
-    threads_shared(jobs, sizeof *jobs, nt, cc_fill_run);
-    free(jobs);
     cache_build_unlock(c->cs);
+    if (at_once) lookup_fill_free(&by);
 }
 
 /* Blocks b0 … b1 of several never-read copies, each row visited once. */

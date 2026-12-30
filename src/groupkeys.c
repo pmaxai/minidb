@@ -55,7 +55,10 @@ typedef struct Ints {
     const uint8_t *kind; /* 0: NULL (NULL: there are none) */
 } Ints;
 
-static uint64_t hash_of_int(const void *ud, size_t x) { return int_hash((uint64_t)((const Ints *)ud)->key[x]); }
+static uint64_t hash_of_int(const void *ud, size_t x) {
+    const Ints *in = ud;
+    return in->kind && !in->kind[x] ? 0 : int_hash((uint64_t)in->key[x]); /* (a NULL's second half is never written) */
+}
 
 typedef struct IntSlot {
     int64_t key;

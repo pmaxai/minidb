@@ -16,6 +16,7 @@ typedef struct Arena {
     ArenaBlock *head;     /* current block, newest first */
     size_t block_size;    /* size of new regular blocks */
     size_t total;         /* bytes of all its blocks (statement memory checks) */
+    bool clean;           /* new blocks are zeros: what lies between two allocations, too (for arena_words) */
 } Arena;
 
 void arena_init(Arena *a, size_t block_size);
@@ -43,7 +44,8 @@ bool arena_holds(const Arena *a, ArenaMark m, const void *p);
  * freed in between): pointers into the arena stay valid. */
 void *arena_save(const Arena *a, size_t *n);
 void arena_restore(Arena *a, const void *image);
-/* Calls fn for each allocated 8-byte word. */
+/* Calls fn for each allocated 8-byte word (of a clean arena: what no one
+ * wrote is 0, not what the memory held before). */
 void arena_words(const Arena *a, void (*fn)(void *ud, void *word), void *ud);
 
 #endif

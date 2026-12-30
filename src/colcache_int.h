@@ -101,8 +101,13 @@ void ordcopy_free(ColCache *c);
 ColCache *cc_get(Table *t, int col);
 /* … its block b read, */
 void cc_block(ColCache *c, const Table *t, size_t b);
-/* … and all of a large copy that was never read, on all cores. */
+/* … and all of a large copy that was never read, on all cores. (No build
+ * lock is held.) */
 void cc_first_fill(ColCache *c, const Table *t);
+/* For lookupfill.c: row r is at place i now, worked out by own; block b's
+ * summaries once its rows are read. */
+void cc_read(ColCache *c, size_t i, Row *r, ComputedRun *own);
+void cc_block_done(ColCache *c, const Table *t, size_t b);
 /* Are the copy's texts with the key k (without i2: its first half) all k's? */
 static inline bool texts_exact(const ColCache *c, const TextKey *k) {
     if (!c->i2) return k->one && !__atomic_load_n(&c->long_text, __ATOMIC_RELAXED);

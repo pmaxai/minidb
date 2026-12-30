@@ -111,6 +111,9 @@ def query(r):
     k = r.random()
     if k < 0.25: return "SELECT %s FROM %s%s" % (", ".join(aggs), frm, w), True
     key = [r.choice(["%s", "%s", "%s", "%s", "upper(%s)", "%s || 'x'", "coalesce(%s, 'none')", "%s IS NULL"]) % some() for _ in range(r.choice([1, 1, 2]))]
+    if not subs and r.random() < 0.25:  # (several columns of one row beside it)
+        key[0] = r.choice({"d": ["d.cat || d.code", "coalesce(d.cat, d.code, 'zz')", "d.price * 2 + d.id", "CASE WHEN d.price > 20 THEN d.cat ELSE d.code END", "ifnull(d.m, d.e)", "round(d.price)"],
+                           "e": ["e.region || e.k", "e.k % 3 + e.id", "coalesce(e.k, -1) > 9"], "f": ["f.name || f.k", "iif(f.e IS NULL, f.name, f.e)", "substr(f.name, 2)"]}[r.choice(use)])
     q = "SELECT %s FROM %s%s GROUP BY %s" % (", ".join(key + aggs), frm, w, ", ".join(key))
     if r.random() < 0.2: q += " HAVING %s" % r.choice(["count(*) > 40", "sum(s.x) > 100", "%s IS NOT NULL" % key[0], "max(s.n) > 90 OR count(*) < 9"])
     if r.random() < 0.12: return "SELECT DISTINCT %s FROM %s%s%s" % (", ".join(key), frm, w, r.choice(["", " ORDER BY 1%s" % (", 2" if len(key) > 1 else "")])), False
@@ -130,7 +133,8 @@ def as_sets(rows):
 
 CHANGES = ["UPDATE d SET cat = 'cat' || (id % 5) WHERE id % 7 = 1", "UPDATE s SET d = d + 1 WHERE id % 11 = 2", "DELETE FROM d WHERE id % 13 = 3", "INSERT OR IGNORE INTO d (id, e, cat, price, code) VALUES (3, 1, 'new', 9.5, 'c99')",
            "UPDATE e SET region = 'r9' WHERE id = 2", "DELETE FROM s WHERE id % 101 = 5", "INSERT INTO s (d, f, code, n, x, w) SELECT d, f, code, n, x, w FROM s LIMIT 50", "UPDATE f SET name = 'n1' WHERE k < 5",
-           "UPDATE d SET code = 'z' || id WHERE id % 9 = 4", "UPDATE s SET code = 'c1', x = x + 1 WHERE id % 50 = 7", "DELETE FROM e WHERE id = 3"]
+           "UPDATE d SET code = 'z' || id WHERE id % 9 = 4", "UPDATE s SET code = 'c1', x = x + 1 WHERE id % 50 = 7", "DELETE FROM e WHERE id = 3",
+           "UPDATE d SET id = 900000 WHERE id = 6", "UPDATE d SET cat = 'cat of more than sixteen bytes' || (id % 3) WHERE id % 20 = 9", "UPDATE d SET cat = CAST('c' || id AS BLOB) WHERE id = 10", "UPDATE d SET e = 2.5 WHERE id = 12", "UPDATE f SET e = NULL WHERE k % 4 = 1"]
 
 
 def main():

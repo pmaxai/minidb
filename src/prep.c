@@ -33,6 +33,7 @@ Prep *prep_new(const char *sql, size_t len) {
     if (len > PREP_MAX_TEXT) return NULL;
     Prep *p = xcalloc(1, sizeof *p);
     arena_init(&p->a, 8 * 1024);
+    p->a.clean = true;
     Params mark = {.sites = &p->sites};
     DbError err = {0};
     p->st = parse_statement_params(&p->a, sql, len, &mark, &err);
