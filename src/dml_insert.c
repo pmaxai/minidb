@@ -545,6 +545,7 @@ bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
     if (triggers && !trig_set_upserts(db, t, ins, &updates, err)) return false;
     FkPlan fk;
     if (!fk_plan(db, t, ST_INSERT, NULL, NULL, ins->conflict, ins->table_off, &fk, err)) return false;
+    if (!fk_parents_ok(db, t, !ins->batch && (ins->select || ins->nrows > 1 || trig_any(&trig)), ins->table_off, err)) return false;
     for (int k = 0; k < ins->nups && fk < FK_AFTER && ins->ups[k].do_update; k++) { /* (what its UPDATE is in for) */
         const Update u = {.table = ins->table, .cols = ins->ups[k].cols, .n = ins->ups[k].n};
         FkPlan then;

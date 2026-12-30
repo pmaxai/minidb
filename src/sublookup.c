@@ -212,6 +212,12 @@ static bool has_distance(const Expr *e) {
     return false;
 }
 
+/* SELECT DISTINCT b … ORDER BY k: of several rows with one b the first that is
+ * come by gives the k, which need not be the smallest. */
+static bool first_of_equals(const Select *sub, const ReadySelect *r) {
+    return sub->distinct && sub->norder && !(r->ref && r->ref[0] == 0 && looks_alike(r->rcs[0].e));
+}
+
 static SubLookup *plan(const EvalCtx *ctx, const Expr *e) {
     const Select *sub = e->sub;
     SubLookup *l = arena_alloc(eval_kept(ctx), sizeof *l);
@@ -231,7 +237,7 @@ static SubLookup *plan(const EvalCtx *ctx, const Expr *e) {
         for (int c = 0; c < l->ncall && !l->one_way; c++) {
             if ((l->kind[c] == AGG_MIN || l->kind[c] == AGG_MAX) && !looks_alike(l->call[c]->args[0])) return l;
         }
-    } else if ((!unique && !order_by(l, sub, r)) || (reads(l->res) & OTHER)) {
+    } else if ((!unique && (first_of_equals(sub, r) || !order_by(l, sub, r))) || (reads(l->res) & OTHER)) {
         return l;
     }
     for (int i = 0; i < l->nrest && !l->near; i++) l->near = has_distance(l->rest[i]);

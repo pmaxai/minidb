@@ -100,7 +100,9 @@ def main():
         if r.random() < 0.6: setup.append("CREATE INDEX n_par ON n(par)")
         qs = [statement(r) for _ in range(a.queries)]
         if r.random() < 0.5:
-            qs += [f"UPDATE n SET k = coalesce(({sub(r, 'n')}), 0) % 6 WHERE id % 3 = 1", "SELECT * FROM n ORDER BY id", f"INSERT INTO e SELECT id, ({sub(r, 't')}) FROM n t WHERE id < 8", "SELECT count(*), sum(b) FROM e"]
+            # (a table of its own: one that the subquery reads, too, SQLite reads as it was at the first run where it makes an automatic index)
+            setup += ["CREATE TABLE m(id INTEGER PRIMARY KEY, par INT, k INT, s TEXT)", "INSERT INTO m SELECT * FROM n"]
+            qs += [f"UPDATE m SET k = coalesce(({sub(r, 'm')}), 0) % 6 WHERE id % 3 = 1", "SELECT * FROM m ORDER BY id", f"INSERT INTO e SELECT id, ({sub(r, 't')}) FROM n t WHERE id < 8", "SELECT count(*), sum(b) FROM e"]
         db = sqlite3.connect(":memory:", isolation_level=None)
         for s in setup: db.execute(s)
         until = [0]

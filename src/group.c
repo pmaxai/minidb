@@ -201,13 +201,6 @@ static bool gives_value(const Expr *w, const Expr *x) {
     return !w->negated && ((a->kind == EX_COLUMN && !a->depth && a->col == x->col) || (b->kind == EX_COLUMN && !b->depth && b->col == x->col));
 }
 
-/* … a list of them. */
-static bool gives_list(const Expr *w, const Expr *x) {
-    if (!w) return false;
-    if (w->kind == EX_BINARY && w->op == OP_AND) return gives_list(w->a, x) || gives_list(w->b, x);
-    return w->kind == EX_IN && gives_value(w, x);
-}
-
 /* An index on t's column col goes down: max() finds the first row with the
  * greatest value at its start, as a scan of the rows does. */
 static bool goes_down(const Table *t, int col) {
@@ -302,6 +295,22 @@ static bool walked_back(const Select *s, const ResultCol *rcs, const int *ref, c
     return turned > 0;
 }
 
+/* The rows come sorted by the groups (o, or that backwards: turned), and the
+ * groups are asked for in this order: the first ones are done first. */
+static bool in_line(const Select *s, const ResultCol *rcs, const int *ref, const GroupOrder *o, bool turned) {
+    if (!o || (s->norder ? s->norder != s->ngroup : o->odd)) return false;
+    for (int j = 0, last = -1; j < o->n; j++) {
+        const int i = o->term[j];
+        if (one_value(s->where, s->group[i])) continue;
+        if (i < last || (!s->norder && o->desc[j])) return false;
+        last = i;
+        if (!s->norder) continue;
+        const Expr *by = ref[i] >= 0 ? rcs[ref[i]].e : s->order[i].e;
+        if (!by || s->order[i].e->kind == EX_COLLATE || s->order[i].nulls || !expr_alike(by, s->group[i]) || s->order[i].desc != (o->desc[j] != turned)) return false;
+    }
+    return true;
+}
+
 /* Can the order of the rows make the groups' order another one than that of
  * the GROUP BY terms, or make the directions of ORDER BY (norder terms, or a
  * window's) count for it? */
@@ -389,7 +398,7 @@ static bool groups_first(Scan *sc, const Select *s, const ResultCol *rcs, const 
     for (int i = 0; i < s->norder; i++) {
         const Expr *o = ref[i] >= 0 ? rcs[ref[i]].e : s->order[i].e, *g = s->group[i];
         if (s->order[i].desc != desc || s->order[i].nulls || o->kind != EX_COLUMN || g->kind != EX_COLUMN || o->depth || g->depth ||
-            o->col != g->col || o->coll) {
+            o->col != g->col || o->coll != g->coll) {
             return false;
         }
     }
@@ -599,7 +608,7 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     Group end = {0};
     bool ended = false;
     const Expr *of = nagg == 1 && calls.items[0]->nargs == 1 ? calls.items[0]->args[0] : NULL;
-    const bool shows = of && !(of->kind == EX_COLUMN && !of->depth && gives_list(s->where, of)) && (bare || expr_collation(of) || expr_affinity_of(of) == AFF_NONE); /* (which of several equal values it is) */
+    const bool shows = of && (bare || expr_collation(of) || expr_affinity_of(of) == AFF_NONE); /* (which of several equal values it is) */
     if (shows && !wins->len && !near && !end_row(s, sl, ctx, calls.items[0], kinds[0], bare, &end, &ended)) {
         vec_free(&calls);
         return false;
@@ -639,17 +648,25 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     if (!first) group_walk(&sc, s, rcs, ref, kinds, nagg, bare, a);
     const GroupOrder *order = lead && lead->part && !s->norder ? NULL : pre ? loops : sc.groups; /* (the first groups by their keys) */
     if (s->of_star) order = s->star_groups;
-    const WindowSpec *first_win = wins->len ? window_first(wins, NULL, NULL) : NULL;
-    if (sl->n == 1 && !first && order_shows(s, sl->src[0].t, first_win ? first_win->npart + first_win->norder : s->norder)) {
+    bool by_index = false; /* SQLite's rows come by an index, which shows */
+    const WindowSpec *first_win = wins->len ? window_first(wins) : NULL;
+    bool line = false;
+    if (sl->n == 1 && !first && (any_coll || order_shows(s, sl->src[0].t, first_win ? first_win->npart + first_win->norder : s->norder))) {
         Scan one;
         scan_init(&one, sl, s->from, ctx);
-        if (!s->of_star) order = access_row_order(&one, s->where).groups;
-        if (sc.planned && !first_win && walked_back(s, rcs, ref, order)) scan_reverse(&sc);
+        const RowOrder rows = access_row_order(&one, s->where);
+        if (!s->of_star) order = rows.groups;
+        by_index = (rows.how == ROWS_BY_INDEX || rows.how == ROWS_BY_SIDES) && sl->src[0].t->rows.len < LARGE_TABLE_ROWS;
+        const bool turned = sc.planned && !first_win && walked_back(s, rcs, ref, order);
+        if (turned) scan_reverse(&sc);
+        line = sc.by_plan && !s->of_star && in_line(s, rcs, ref, order, turned);
     }
     const int64_t wanted = !s->having ? most : lead ? lead->few : 0;
-    const bool ends = !first && !wins->len && !any_coll && !s->distinct && limit > 0 && most < INT64_MAX && wanted > 0;
-    bool first_groups = ends && !(order && order->odd) && groups_first(&sc, s, rcs, ref, wanted);
-    if (ends && !first_groups && !(order && order->odd) && many_left(&sc)) { /* WHERE found the rows in another order: by the groups' instead? */
+    bool ends = !first && !wins->len && !s->distinct && limit > 0 && most < INT64_MAX && wanted > 0;
+    line = line && ends;
+    bool first_groups = line || (ends && !(order && order->odd) && groups_first(&sc, s, rcs, ref, wanted));
+    ends = ends && !any_coll;
+    if (ends && !first_groups && !by_index && !(order && order->odd) && many_left(&sc)) { /* WHERE found the rows in another order: by the groups' instead? */
         Scan by;
         scan_init(&by, sl, s->from, ctx);
         first_groups = groups_first(&by, s, rcs, ref, wanted);
@@ -719,6 +736,7 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
         int width = sl->n == 1 ? sl->src[0].t->ncols : sl->width;
         if (sl->n) ng.row = arena_alloc(a, sizeof(Value) * (size_t)(width + 1)); /* all NULL */
         if (ended) ng = end;
+        else ctx->no_row = true;
         vec_push(&gs.groups, ng);
     }
     Collector c;
@@ -755,6 +773,7 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     const bool done = ok && !(lead && lead->again);
     if (done && wins->len) ok = window_finish(s, rcs, ncols, ref, ctx, wins, wrows.items, wrows.len, limit, offset, sink);
     else if (done) ok = collector_finish(&c, limit, offset, sink);
+    ctx->no_row = false;
     collector_free(&c);
     vec_free(&wrows);
     groups_free(&gs);

@@ -61,6 +61,7 @@ void push_limit(Push *p, bool ordered) {
     }
     if (ordered) q->order = by, q->norder = s->norder;
     q->limit = literal(p->a, n + skip, s->limit);
+    q->limit->bound = true; /* (SQLite's plan knows nothing of it) */
 }
 
 /* Does t say no more than that rn is at most rn_most? */
@@ -132,6 +133,7 @@ void push_lead(Push *p) {
         q->order[0].e = literal(p->a, col + 1, s->limit);
         q->norder = 1;
         q->limit = literal(p->a, most, s->limit);
+        q->limit->bound = true;
         q->no_ties = !alone; /* (which of equal ones come first is this query's matter) */
     }
     q->lead = arena_alloc(p->a, sizeof *q->lead);

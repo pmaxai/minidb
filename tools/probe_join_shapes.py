@@ -55,15 +55,17 @@ class Gen:
         m = 1 if n < 3 or r.random() < 0.7 else 2
         text, cols = self.leaf() if m == 1 else self.group(2)
         left = n - m
+        inside = False  # there are bracketed joins that SQLite makes a table of (all but the first item)
         while left > 0:
             m = 1 if left < 2 or r.random() < 0.65 else 2
             rt, rc = self.leaf() if m == 1 else self.group(m)
+            table, inside = inside, inside or m > 1
             left -= m
             kind = r.choice(['JOIN', 'INNER JOIN', 'LEFT JOIN', 'LEFT JOIN', 'RIGHT JOIN', 'FULL JOIN', 'CROSS JOIN', ','])
             k = r.random()
             if kind == ',' or kind == 'CROSS JOIN' and k < 0.5:
                 text += f" {kind} {rt}" if kind != ',' else f", {rt}"
-            elif k < 0.12:
+            elif k < 0.12 and not (table and m > 1):  # (NATURAL between two of them also goes by "id:1", SQLite's name for a second id)
                 text += f" NATURAL {kind} {rt}"
             elif k < 0.35:
                 common = [c for c in ('id', 'x', 'y') if any(c in cs for _, cs in cols) and any(c in cs for _, cs in rc)]

@@ -295,7 +295,7 @@ static inline bool operand(EvalCtx *ctx, const Expr *e, Value *out) {
             return true;
         }
         if (e->col == -1) {
-            *out = v_int(ctx->rowid);
+            *out = ctx->no_row ? v_null() : v_int(ctx->rowid);
             return true;
         }
     }
@@ -397,7 +397,7 @@ bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out) {
             return true;
         }
         if (c && c->row && e->col == -1) {
-            *out = v_int(c->rowid);
+            *out = c->no_row ? v_null() : v_int(c->rowid);
             return true;
         }
         if (c && e->depth) { /* (a subquery that is only bound: the enclosing query has no row) */

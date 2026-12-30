@@ -286,6 +286,15 @@ bool agg_step(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx) {
     if (call->nargs < 1 && !agg_check_args(call, kind, ctx->err)) return false; /* bind checked the rest */
     Value v;
     const Expr *a = call->args[0];
+    if (a->agg_filter && (kind == AGG_MIN || kind == AGG_MAX)) { /* (a NULL can be the row for bare columns, one that FILTER leaves out not) */
+        bool counts;
+        if (!eval_test(ctx, a->args[0], false, &counts)) return false;
+        if (!counts) {
+            st->hit = false;
+            return true;
+        }
+        a = a->args[1];
+    }
     if (a->kind == EX_COLUMN && a->depth == 0 && a->col >= 0 && ctx->row) v = ctx->row[a->col]; /* (as eval_expr) */
     else if (!eval_expr(ctx, a, &v)) return false;
     if (fast_step(st, kind, call, v)) return true;

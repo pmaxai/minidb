@@ -65,6 +65,7 @@ window 100 --n
 window_lead 10
 union_all 6
 cold_join 4
+null_keys 6
 cold_search 4
 cold_ends 4
 stacked 5

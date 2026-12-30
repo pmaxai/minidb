@@ -151,6 +151,7 @@ struct Expr {
      * 1 + its slot in EvalCtx.win_vals (set by the executor) */
     struct WindowSpec *win;
     int win_slot;
+    bool win_named;        /* … ORDER BY names the result that it is in */
     /* EX_FTS_AUX: FTS_FN_*; fts_slot = the source's MATCH (Source.match,
      * set when that MATCH binds; NULL there = no MATCH); col = where the
      * source's columns start in the row; args[1..] = bm25 weights or
@@ -322,6 +323,7 @@ typedef struct Select {
     OrderTerm *order;
     int norder;
     bool order_idle;       /* a subquery whose ORDER BY decides nothing, as what reads it sorts its rows or joins them: dropped once its names are known */
+    int idle_terms;        /* … a compound's, while it runs without: so many */
     FromItem *from;        /* FROM list (joins in order), nfrom == 0: none */
     int nfrom;
     Expr *where;
@@ -350,7 +352,7 @@ typedef struct Select {
     /* set while running */
     bool correlated;       /* refers to columns of an enclosing query */
     short expected;        /* stored for a FROM item: Table.expected of its result (joincost.c) */
-    bool one_row;          /* a scalar subquery (or a row's): its first row is all that is read */
+    bool one_row;          /* a scalar subquery (or a row's): its first row is all that is read (SQLite plans it with LIMIT 1) */
     bool fold_tried;       /* fold_from has seen it */
     bool never, never_tried; /* it gives no rows, whatever FROM has; norows.c has looked */
     short outermost;       /* 1 + the FROM item that was the outermost loop when it ran last */
@@ -378,6 +380,7 @@ typedef struct Select {
     bool no_ties;          /* its LIMIT is a guess (guess.h): none of the rows that may equal one left out, by its ORDER BY */
     bool *rn_cut;          /* set: there were others */
     bool capped;           /* it runs under a guessed cap on the distance it sorts by (nearcap.h) */
+    bool of_end;           /* asks for min()'s or max()'s row (endrow.c): SQLite's plan takes the values of a list as in their order */
     bool walked;           /* its rows came in the order of its ORDER BY, not by a sort (endrow.c) */
     bool best_only;        /* its groups are worth it only if a search finds the best (groupbest.c): no table is read whole for them */
     struct Select *guess;  /* the subquery in FROM (item guess_item) that gives fewer rows than this query may need (guess.h); */

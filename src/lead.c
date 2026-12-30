@@ -228,9 +228,27 @@ static bool any_cold(const SourceList *sl) {
     return false;
 }
 
+/* The join sc as SQLite's loops go through it, if that may show: a value of
+ * the column that leads finds several rows of a small table. NULL: not. */
+static const Scan *as_planned(const Scan *sc, const Expr *where, int k) {
+    bool small = false;
+    for (int i = 0; i < sc->sl->n; i++) {
+        const Table *t = sc->sl->src[i].t;
+        small = small || (i != k && !t->origin && !t->gen && t->rows.len > 1 && t->rows.len < LARGE_TABLE_ROWS);
+    }
+    if (!small) return NULL;
+    Scan *was = arena_alloc(sc->ctx->arena, sizeof *was);
+    EvalCtx own = *sc->ctx; /* (sc may be running: its row stays) */
+    scan_init(was, sc->sl, sc->items, &own);
+    access_plan_order(was, where);
+    was->ctx = NULL;
+    return was;
+}
+
 /* The same before the join is narrowed, when other tables are still in the
- * file: what is read of them goes by these rows (Scan.led). */
-static bool lead_mixed(Scan *sc, const Expr *where, int k, const Expr *e, bool desc, int64_t take, bool *all) {
+ * file: what is read of them goes by these rows (Scan.led). was: as_planned
+ * (NULL: not asked for yet). */
+static bool lead_mixed(Scan *sc, const Expr *where, int k, const Expr *e, bool desc, int64_t take, const Scan *was, bool *all) {
     if ((uint64_t)take > sc->sl->src[k].t->rows.len / 4 || !bind_unrun(sc->ctx)) return false;
     access_terms(sc, where);
     if (!sc->terms || sc->fills[k]) return false;
@@ -243,7 +261,9 @@ static bool lead_mixed(Scan *sc, const Expr *where, int k, const Expr *e, bool d
     sc->first = sc->led = k + 1;
     sc->led_ix = f.ix;
     sc->led_n = f.n;
+    sc->led_was = was ? was : as_planned(sc, where, k);
     scan_narrow(sc, where);
+    sc->led_was = NULL;
     if (!outermost(sc, k)) return false;
     lead_on(sc, k, &f);
     *all = f.all;
@@ -266,7 +286,7 @@ static bool lead_first(Scan *sc, const Expr *where, int k, const Expr *e, bool d
     scan_init(sc, was.sl, was.items, was.ctx);
     sc->can_cover = was.can_cover;
     sc->can_stream = was.can_stream;
-    if (lead_mixed(sc, where, k, e, desc, take, all)) return true;
+    if (lead_mixed(sc, where, k, e, desc, take, &was, all)) return true;
     const bool failed = sc->failed;
     *sc = was;
     sc->failed = failed;
@@ -329,7 +349,7 @@ int lead_join(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most, Colle
         sc.lead_more = take > lead_take(most);
         bool leads;
         if (mixed) {
-            leads = lead_mixed(&sc, s->where, k, e, desc, take, &all);
+            leads = lead_mixed(&sc, s->where, k, e, desc, take, NULL, &all);
         } else {
             if (lead_with(&sc, e, desc, k, col, take)) scan_narrow(&sc, s->where);
             leads = sc.lead;

@@ -330,7 +330,7 @@ int computed_beside(const Computed *x, const Expr **by) {
     *by = NULL;
     if (!beside(x->run->e, by) || !*by) return -1;
     Table *t = (*by)->dim->t;
-    bool costly;
+    bool costly = false;
     CacheSet *cs = t->version == (*by)->dim->version && t->rows.len ? cache_use(t) : NULL;
     if (!cs) return -1;
     Arena a;

@@ -41,9 +41,9 @@ static bool to_run(Db *db, const FromItem *it) {
 /* Term w of s's WHERE, if it reads nothing of FROM nor of queries around s:
  * is it not true? A copy is bound without them, so a term that names one of
  * their columns fails to bind, and is left to the scan like every error. */
-static bool never_true(Db *db, Expr *w) {
+static bool never_true(Db *db, const Select *s, Expr *w) {
     DbError err = {0};
-    Select none = {0};
+    Select none = {.off = s->off};
     const SourceList sl = {0};
     EvalCtx ctx = {.arena = &db->stmt_arena, .err = &err, .subquery = subquery_hook, .db = db, .sel = &none, .scope = &sl};
     Expr *e = ast_copy_expr(ctx.arena, w, NULL, NULL);
@@ -74,6 +74,6 @@ bool no_rows(Db *db, Select *s) {
     s->never_tried = true;
     const Expr *w[AND_TERMS];
     const int n = narrow_terms(s->where, w, 0);
-    for (int i = 0; i < n && !s->never; i++) s->never = names_none(w[i]) && never_true(db, (Expr *)w[i]);
+    for (int i = 0; i < n && !s->never; i++) s->never = names_none(w[i]) && never_true(db, s, (Expr *)w[i]);
     return s->never;
 }

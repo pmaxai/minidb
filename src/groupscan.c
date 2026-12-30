@@ -65,6 +65,7 @@ static int columns_of(const Expr *e, int *at, int n) {
 /* Everything from column copies, if that can be. */
 static bool from_copies(GroupScan *g, bool *ok) {
     const Table *t = g->sc->sl->n ? g->sc->sl->src[0].t : NULL;
+    if (g->bare_agg >= 0 && g->calls[g->bare_agg]->args[0]->agg_filter) return false; /* (a NULL there does not say whether FILTER left the row out) */
     Arena *a = g->sc->ctx->arena;
     AggState *states = arena_alloc(a, sizeof(AggState) * (size_t)(g->nagg + 1));
     size_t rowpos;
@@ -162,8 +163,9 @@ bool group_rows(GroupScan *g) {
         if (!g->pre || !join_groups_add(g->pre, ctx, gr->states, &g->lost)) ok = step(g, gr);
         if (g->lost) break;
         /* Bare columns as in SQLite: the group's first row, or with min()/
-         * max() the row where the last of them last took a new value. */
-        if (fresh || (g->bare_agg >= 0 && gr->states[g->bare_agg].hit)) {
+         * max() the row where the last of them last took a new value (by an
+         * index without one: the first row). */
+        if (fresh || (g->bare_agg >= 0 && gr->states[g->bare_agg].hit && !(g->one_end && !gr->states[g->bare_agg].count))) {
             if (passing) memcpy(gr->buf, ctx->row, sizeof(Value) * width);
             gr->row = passing ? gr->buf : ctx->row;
             gr->rowid = ctx->rowid;

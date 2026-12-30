@@ -49,6 +49,7 @@ static bool one_value(const Plan *p, int s, int i, uint32_t before) {
 static int sorted_by(const Plan *p, const unsigned char *at, int n, uint32_t before, bool each, uint32_t *back, GroupOrder *g) {
     const Wanted *w = &p->want;
     const uint32_t all = (1u << w->n) - 1;
+    each = each || w->lists;
     uint32_t sat = 0, fixed = 0;
     bool distinct = true; /* no two rows so far alike in the terms so far */
     *back = 0;
@@ -81,6 +82,7 @@ static int sorted_by(const Plan *p, const unsigned char *at, int n, uint32_t bef
                     if (turned >= 0 && turned != back) hit = -1;
                     else turned = back;
                 }
+                if (hit >= 0 && w->ends[hit] && j != l->neq) hit = -1;
                 if (hit < 0) {
                     if (j == 0 || j < nkey) unique = false;
                     break;
@@ -112,7 +114,7 @@ static int sort_cost(const Wanted *w, int rows, int sorted) {
     if (w->limit >= 0) {
         c += sorted ? 16 : 10;
         if (w->limit < rows) rows = w->limit;
-    } else if (w->any && !w->group && rows > 10) {
+    } else if (w->fewer && rows > 10) {
         rows -= 10;
     }
     return c + jc_log(rows);
@@ -177,11 +179,14 @@ static bool search(const Plan *p, int rows, int again, Path *best) {
 
 /* ---- what the query wants sorted ---- */
 
-static void want(Plan *p, const Expr *e, bool desc, const Select *q) {
+static void want(Plan *p, const Expr *e, bool desc, bool ends, const Select *q) {
     Wanted *w = &p->want;
     if (e->kind == EX_LITERAL && e->lit.type == VT_INT && !e->bound && !e->truefalse && e->lit.u.i > 0 && e->lit.u.i <= q->ncols) {
         for (int i = 0; i < q->ncols; i++) {
-            if (q->cols[i].e->kind == EX_STAR) return; /* (its number is another then) */
+            if (q->cols[i].e->kind == EX_STAR) { /* (its number is another then) */
+                w->cut = true;
+                return;
+            }
         }
         e = q->cols[e->lit.u.i - 1].e;
     }
@@ -191,6 +196,7 @@ static void want(Plan *p, const Expr *e, bool desc, const Select *q) {
         return;
     }
     w->desc[w->n] = desc;
+    w->ends[w->n] = ends;
     w->reads[w->n] = access_reads(p->sc->sl, e);
     w->e[w->n++] = e;
 }
@@ -236,9 +242,20 @@ static void want_all(Plan *p, const Select *q) {
             if (src->hidden && src->hidden[c]) continue;
             Expr *e = arena_alloc(p->sc->ctx->arena, sizeof *e);
             *e = (Expr){.kind = EX_COLUMN, .col = src->base + c, .aff = src->t->cols[c].aff, .coll = src->t->cols[c].coll};
-            want(p, e, false, q);
+            want(p, e, false, false, q);
         }
     }
+}
+
+/* SELECT DISTINCT with the same list as ORDER BY, in whatever directions
+ * (NULLs at the usual end): groups for SQLite. */
+static bool distinct_groups(const Select *q) {
+    if (!q->distinct || q->norder != q->nres || !q->res || q->nwin) return false;
+    for (int i = 0; i < q->norder; i++) {
+        const OrderTerm *o = &q->order[i];
+        if (o->nulls == (o->desc ? 1 : 2) || (o->e->kind == EX_COLLATE && q->res[i]->kind != EX_COLLATE) || !expr_alike(order_term(q, i), q->res[i])) return false;
+    }
+    return true;
 }
 
 static void find_wanted(Plan *p) {
@@ -246,29 +263,37 @@ static void find_wanted(Plan *p) {
     Wanted *w = &p->want;
     w->limit = -1;
     if (!q || q->from != p->sc->items) return;
-    if (q->ngroup) {
-        w->any = w->group = true;
-        for (int i = 0; i < q->ngroup; i++) {
+    for (int i = 0; !q->ngroup && i < q->ncols; i++) {
+        if (agg_find(q->cols[i].e)) return; /* one row */
+    }
+    if (q->ngroup || distinct_groups(q)) {
+        w->any = true;
+        w->group = q->ngroup;
+        w->by = q->ngroup ? (const Expr *const *)q->group : q->res;
+        w->nby = q->ngroup ? q->ngroup : q->nres;
+        for (int i = 0; i < w->nby; i++) {
             const int at = w->n;
-            want(p, q->group[i], false, q);
+            want(p, w->by[i], !w->group && q->order[i].desc, false, q);
             if (w->n > at) w->term[at] = i;
         }
         return;
     }
-    for (int i = 0; i < q->ncols; i++) {
-        if (agg_find(q->cols[i].e)) return; /* one row */
-    }
+    w->fewer = q->distinct;
+    w->lists = q->of_end;
     if (q->norder) {
-        for (int i = 0; i < q->norder; i++) want(p, order_term(q, i), q->order[i].desc, q);
+        for (int i = 0; i < q->norder; i++) want(p, order_term(q, i), q->order[i].desc, q->order[i].nulls == (q->order[i].desc ? 1 : 2), q);
     } else if (q->distinct && !never_alike(p, q)) {
         w->any = true;
         for (int i = 0; i < q->ncols; i++) {
-            if (q->cols[i].e->kind != EX_STAR) want(p, q->cols[i].e, false, q);
+            if (q->cols[i].e->kind != EX_STAR) want(p, q->cols[i].e, false, false, q);
             else want_all(p, q);
         }
     }
-    if (q->limit && q->limit->kind == EX_LITERAL && q->limit->lit.type == VT_INT && q->limit->lit.u.i >= 0) w->limit = jc_l((uint64_t)q->limit->lit.u.i);
-
+    const Expr *l = q->limit;
+    if (l && (l->kind != EX_LITERAL || (l->bound && !l->folded) || l->lit.type != VT_INT || l->lit.u.i < 0)) return; /* (not known before) */
+    if (l && q->one_row && l->lit.u.i != 1) return; /* (LIMIT 3 becomes LIMIT 3 <> 0 there) */
+    if (q->one_row) w->limit = 0;
+    else if (l) w->limit = jc_l((uint64_t)l->lit.u.i);
 }
 
 /* ---- the results ---- */
@@ -324,12 +349,13 @@ static void plan_init(Plan *p, const Scan *sc, const Expr *where) {
     p->where = where;
     p->n = sc->sl->n;
     p->nt = p->nl = p->want.n = 0;
-    p->want.any = p->want.group = p->want.cut = p->raw = false;
+    p->want.by = NULL;
+    p->want.any = p->want.group = p->want.fewer = p->want.lists = p->want.cut = p->raw = false;
     p->side = NULL;
     p->own = p->n > 1 && own_order_free(sc);
     for (int k = 0; k < p->n; k++) {
         const Table *t = sc->sl->src[k].t;
-        p->rows[k] = t->auto_index && t->expected ? t->expected - ZERO : N_ROWS;
+        p->rows[k] = t->auto_index && t->expected && !sc->sl->src[k].again ? t->expected - ZERO : N_ROWS;
     }
     p->fixed.sc = sc;
     p->fixed.n = 0;
@@ -429,14 +455,13 @@ static bool plan_best(Plan *p, Path *best) {
 /* The order SQLite's groups come in where the rows come sorted by them, or
  * NULL (then a sorter makes them). */
 static const GroupOrder *group_order(const Plan *p, const Path *best, Arena *a) {
-    const Select *q = p->sc->ctx->sel;
     if (!p->want.group || !p->want.n || p->want.cut || best->sorted != p->want.n) return NULL;
     GroupOrder *g = arena_alloc(a, sizeof *g);
-    g->term = arena_alloc(a, sizeof *g->term * (size_t)q->ngroup);
-    g->desc = arena_alloc(a, sizeof *g->desc * (size_t)q->ngroup);
+    g->term = arena_alloc(a, sizeof *g->term * (size_t)p->want.nby);
+    g->desc = arena_alloc(a, sizeof *g->desc * (size_t)p->want.nby);
     uint32_t back;
     sorted_by(p, best->loop, p->n, 0, false, &back, g);
-    for (int i = 0; i < q->ngroup; i++) { /* (one value, or one for each group so far) */
+    for (int i = 0; i < p->want.nby; i++) { /* (one value, or one for each group so far) */
         bool there = false;
         for (int j = 0; j < g->n; j++) there |= g->term[j] == i;
         if (!there) g->term[g->n++] = i;
@@ -449,9 +474,9 @@ static const GroupOrder *group_order(const Plan *p, const Path *best, Arena *a) 
  * the loops SQLite walks backwards for its directions (a bit each). */
 static uint32_t turned_for_groups(Plan *p, const Path *best) {
     const Select *q = p->sc->ctx->sel;
-    if (!p->want.group || !p->want.n || p->want.cut || best->sorted != p->want.n || q->norder != q->ngroup) return 0;
-    for (int i = 0; i < q->ngroup; i++) {
-        if (q->order[i].nulls || !expr_alike(order_term(q, i), q->group[i])) return 0;
+    if (!p->want.n || p->want.cut || best->sorted != p->want.n || q->norder != p->want.nby) return 0;
+    for (int i = 0; i < p->want.nby; i++) {
+        if (q->order[i].nulls == (q->order[i].desc ? 1 : 2) || !expr_alike(order_term(q, i), p->want.by[i])) return 0;
     }
     const Wanted was = p->want;
     uint32_t back = 0;
@@ -460,6 +485,22 @@ static uint32_t turned_for_groups(Plan *p, const Path *best) {
     const bool sorted = sorted_by(p, best->loop, p->n, 0, false, &back, NULL) == p->want.n;
     p->want = was;
     return sorted ? back : 0;
+}
+
+/* ORDER BY that the last loop alone gives, or GROUP BY with the ORDER BY's
+ * directions: SQLite sorts all the same, but goes through that loop's rows
+ * in its direction (equal ones show it): is it backwards? before: the tables
+ * of the loops before it. */
+static bool last_turned(Plan *p, const Path *best, int n, uint32_t before) {
+    const Select *q = p->sc->ctx->sel;
+    if (best->sorted > 0 || !p->want.n || (p->want.any && !p->want.group)) return false;
+    const Wanted was = p->want;
+    for (int i = 0; p->want.group && i < p->want.n; i++) p->want.desc[i] = q->norder == q->ngroup && q->order[p->want.term[i]].desc;
+    p->want.any = p->want.group = false;
+    uint32_t back = 0;
+    const bool all = sorted_by(p, &best->loop[n - 1], 1, before, true, &back, NULL) == p->want.n;
+    p->want = was;
+    return all && back;
 }
 
 /* How SQLite goes through all rows where we look them up (l.ours). */
@@ -500,7 +541,7 @@ static void plan_order(Scan *sc, const Expr *where) {
     sc->by_key = NULL;
     sc->backs = 0;
     sc->groups = NULL;
-    sc->by_rowids = false;
+    sc->by_rowids = sc->loops_asked = false;
     sc->walk = NULL;
     sc->walk_back = false;
     sc->sides = NULL;
@@ -520,13 +561,14 @@ static void plan_order(Scan *sc, const Expr *where) {
     Path best = {0};
     if (!plan_best(p, &best)) return;
     sc->groups = group_order(p, &best, a);
+    sc->loops_asked = p->want.n && !p->want.any && !p->want.group && !p->want.cut && best.sorted == p->want.n;
     sc->by_rowids = p->l[best.loop[0]].order == BY_ROWID && !(best.turned & 1);
     sc->autos = arena_alloc(a, sizeof *sc->autos * (size_t)n);
     const Loop *first = &p->l[best.loop[0]];
     if (first->order == BY_INDEX && !first->finds && (!first->ranges || but_nulls(p, first))) {
         sc->walk = first->key;
     }
-    const uint32_t turned = p->want.group ? turned_for_groups(p, &best) : p->want.any ? 0 : best.turned; /* (not for DISTINCT, SQLite) */
+    const uint32_t turned = p->want.by ? turned_for_groups(p, &best) : p->want.any ? 0 : best.turned; /* (not for DISTINCT, SQLite) */
     sc->walk_back = first->order == BY_INDEX && (turned & 1);
     uint32_t placed = 0;
     bool moved = false;
@@ -563,12 +605,8 @@ static void plan_order(Scan *sc, const Expr *where) {
             sc->by_key[l->src] = l->key;
         }
     }
-    /* ORDER BY that the last loop alone gives: SQLite sorts all the same, but
-     * goes through that loop's rows in its direction (equal ones show it) */
-    const Loop *last = &p->l[best.loop[n - 1]];
-    uint32_t back = 0;
-    if (sc->by_key && sc->by_key[last->src] && best.sorted <= 0 && p->want.n && !p->want.any &&
-        sorted_by(p, &best.loop[n - 1], 1, placed & ~(1u << last->src), true, &back, NULL) == p->want.n && back) sc->backs |= 1u << last->src;
+    const int last = p->l[best.loop[n - 1]].src;
+    if (sc->by_key && sc->by_key[last] && last_turned(p, &best, n, placed & ~(1u << last))) sc->backs |= 1u << last;
     if (!moved) return;
     sc->ord = ord;
     sc->lvl = lvl;
@@ -615,10 +653,23 @@ static bool has_or(const Expr *w) {
     return w && w->kind == EX_BINARY && (w->op == OP_OR || (w->op == OP_AND && (has_or(w->a) || has_or(w->b))));
 }
 
+/* Do the rows of the one table come as ORDER BY has them? (*ends: but the NULLs, which SQLite reads apart) */
+static bool as_asked(Plan *p, const Path *best, bool back, bool *ends) {
+    *ends = false;
+    if (!p->want.n || p->want.cut || p->want.group || (p->want.any && !p->want.by)) return false;
+    for (int i = 0; i < p->want.n; i++) *ends = *ends || p->want.ends[i];
+    const Wanted was = p->want;
+    uint32_t turned;
+    p->want.any = p->want.lists = false; /* (lists: that would be the rows of each value alone) */
+    const bool sorted = sorted_by(p, best->loop, 1, 0, false, &turned, NULL) == p->want.n && (turned & 1) == back;
+    p->want = was;
+    return sorted;
+}
+
 RowOrder access_row_order(Scan *sc, const Expr *where) {
     static bool none[1];
     const Expr *w = as_written(sc, where);
-    RowOrder o = {ROWS_AS_THEY_ARE, NULL, false, false, false, NULL, NULL};
+    RowOrder o = {.how = ROWS_AS_THEY_ARE};
     const Table *t = sc->sl->src[0].t;
     Select *q = sc->ctx->sel;
     if (!t->indexes.len && !t->keys.len && !t->xindexes.len && !(q && q->ngroup) && !has_or(w)) return o;
@@ -635,14 +686,16 @@ RowOrder access_row_order(Scan *sc, const Expr *where) {
         o.how = l->order == BY_INDEX ? ROWS_BY_INDEX : l->order == BY_ROWID ? ROWS_BY_ROWID : l->order == BY_SIDES ? ROWS_BY_SIDES : ROWS_AS_THEY_ARE;
         o.key = l->key;
         o.sides = l->sides;
-        o.back = (best.turned & 1) && !p.want.any;
+        o.back = (p.want.by && !p.want.group ? turned_for_groups(&p, &best) : p.want.any ? 0 : best.turned) & 1; /* (GROUP BY: group.c) */
         /* rows to be sorted that would come sorted for each value of an IN
          * list are read as if they were not to be */
-        uint32_t back = 0;
-        if (best.sorted <= 0 && p.want.n && !p.want.any && l->order == BY_INDEX && sorted_by(&p, best.loop, 1, 0, true, &back, NULL) == p.want.n) o.back = back & 1;
+        o.back = o.back || (l->order == BY_INDEX && last_turned(&p, &best, 1, 0));
         o.finds = l->finds || l->ranges;
         o.covers = l->order == BY_INDEX && !o.finds && jc_covered(&sc->sl->src[0], l->key);
         o.groups = group_order(&p, &best, a);
+        bool ends;
+        o.asked = as_asked(&p, &best, o.back, &ends);
+        o.sorted = o.asked && !ends;
     }
     if (keep) {
         q->plan = arena_alloc(a, sizeof *q->plan);
@@ -709,6 +762,7 @@ static void take_plan(Scan *sc, const Scan *from) {
     sc->backs = from->backs;
     sc->groups = from->groups;
     sc->by_rowids = from->by_rowids;
+    sc->loops_asked = from->loops_asked;
     sc->terms = from->terms;
     sc->derived = from->derived;
 }

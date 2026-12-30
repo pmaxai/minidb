@@ -528,11 +528,14 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     if (in_place) o = t->rows.len;
     size_t *jof = in_place ? NULL : arena_alloc_raw(a, sizeof(size_t) * (t->rows.len + 1)); /* position → its j */
     for (j = 0; j < n && jof; j++) jof[order[j]] = j;
+    for (size_t r = 0; r < t->rows.len && !in_place && notes; r++) { /* (what refers to a deleted row goes before another one gets its key) */
+        if (sel[r] ? !fresh[jof[r]] && !stays[jof[r]] : gone[r]) fk_row(db, t, t->rows.items[r], NULL, NULL);
+    }
     for (size_t r = 0; r < t->rows.len && !in_place; r++) {
         Row *row = t->rows.items[r];
         if (sel[r]) {
             Row *nr = fresh[jof[r]];
-            if (notes && (nr || !stays[jof[r]])) fk_row(db, t, row, nr, changed);
+            if (notes && nr) fk_row(db, t, row, nr, changed);
             if (nr) {
                 table_log(t, row->rowid);
                 if (nr->rowid != row->rowid) table_log(t, nr->rowid);
@@ -547,7 +550,6 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
                 deleted = true;
             }
         } else if (gone[r]) {
-            if (notes) fk_row(db, t, row, NULL, NULL);
             table_log(t, row->rowid);
             rows_gone(t, row); /* OR REPLACE deleted it */
             deleted = true;

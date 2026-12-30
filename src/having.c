@@ -8,6 +8,7 @@
 #include "eval.h"
 #include "exec_int.h"
 #include "functions.h"
+#include "select_int.h"
 
 /* x and y, alike by their names, read the same columns, and give the same
  * for the same row. */
@@ -23,6 +24,37 @@ static bool same_cols(const Expr *x, const Expr *y) {
 }
 
 bool expr_same(const Expr *x, const Expr *y) { return expr_alike(x, y) && same_cols(x, y); }
+
+static bool windows_in(const Expr *e) {
+    if (!e) return false;
+    if (e->win || windows_in(e->a) || windows_in(e->b) || windows_in(e->c)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (windows_in(e->args[i])) return true;
+    }
+    return false;
+}
+
+bool expr_same_windows(const Expr *x, const Expr *y) {
+    if (!x || !y) return x == y;
+    if (!windows_in(x) || !windows_in(y)) return expr_same(x, y);
+    if (!x->win != !y->win || x->nargs != y->nargs) return false;
+    Expr p = *x, q = *y;
+    if (x->win) {
+        p.win = q.win = NULL;
+        if (!expr_alike(&p, &q) || !window_same(x, y)) return false;
+        for (int i = 0; i < x->nargs; i++) {
+            if (!same_cols(x->args[i], y->args[i])) return false;
+        }
+        return true;
+    }
+    p.a = p.b = p.c = q.a = q.b = q.c = NULL; /* (what stands over them alone) */
+    p.nargs = q.nargs = 0;
+    if (!expr_alike(&p, &q) || !expr_same_windows(x->a, y->a) || !expr_same_windows(x->b, y->b) || !expr_same_windows(x->c, y->c)) return false;
+    for (int i = 0; i < x->nargs; i++) {
+        if (!expr_same_windows(x->args[i], y->args[i])) return false;
+    }
+    return true;
+}
 
 /* e is a GROUP BY term (a BINARY one: others put different values into a
  * group). */

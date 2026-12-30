@@ -32,11 +32,20 @@ done << 'LIST'
 ./minidb probe_index_pick.py --file --rounds 25
 ./minidb probe_index_values.py --file --rounds 25
 ./minidb probe_cold_ends.py --rounds 8
+./minidb probe_cold_where.py --rounds 8
+./minidb-check probe_cold_where.py --rounds 1 --queries 80
 ./minidb probe_index_alter.py --rounds 12
 ./minidb probe_join_groups.py --rounds 8
 ./minidb probe_parents.py --rounds 4
 ./minidb probe_end_rows.py --rounds 60
+./minidb probe_window_steps.py --rounds 50
+./minidb-check probe_window_steps.py --rounds 5 --seed 3
+./minidb probe_fk_replace.py --rounds 60
+./minidb-check probe_fk_replace.py --rounds 8 --seed 5
 ./minidb probe_end_rows.py --rounds 15 --big
+./minidb probe_compound.py --ties --n 4000
+./minidb probe_compound.py --coll --n 1500
+./minidb-check probe_compound.py --ties --n 400 --seed 7
 ./minidb probe_key_filter.py --rounds 5
 ./minidb probe_star_join.py --rounds 5
 ./minidb probe_bulk_keys.py --rounds 60
@@ -163,6 +172,8 @@ tools/rowid_shell.py probe_exists_in.py --rounds 3
 tools/warm_shell.py probe_mixed.py --rounds 12
 tools/warm_shell.py probe_index_values.py --rounds 8
 tools/rowid_shell.py probe_sub_joins.py --rounds 8
+tools/no_id_shell.py probe_end_rows.py --rounds 12
+tools/no_id_shell.py probe_parents.py --rounds 12 --queries 40
 tools/procs_shell.py probe_alter.py --rounds 4
 tools/procs_shell.py probe_txn.py --statements 300
 tools/param_shell.py probe_index_pick.py --rounds 8
@@ -236,6 +247,8 @@ tools/param_shell.py probe_norowid.py --rounds 8
 ./minidb probe_recursion.py --rounds 3
 ./minidb probe_with_again.py --rounds 6
 ./minidb-check probe_with_again.py --rounds 2
+./minidb probe_cte_order.py --rounds 80
+./minidb-check probe_cte_order.py --rounds 8
 ./minidb probe_top_groups.py --rounds 8
 ./minidb probe_col_topk.py --queries 500
 ./minidb-check probe_top_groups.py --seed 2 --rounds 1

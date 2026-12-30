@@ -51,7 +51,8 @@ static bool under_collation(Expr *core, const Expr *x, const EvalCtx *ctx) {
 /* ORDER BY terms that are a column number or a result alias refer to a
  * result column (index >= 0); others are evaluated on the source row. */
 static bool resolve_order(const Select *s, const BindScope *base, const ResultCol *rcs, int ncols,
-                          int *ref, const EvalCtx *rows, DbError *err) {
+                          int *ref, bool rows, const EvalCtx *ctx) {
+    DbError *err = ctx->err;
     for (int i = 0; i < s->norder; i++) {
         Expr *e = s->order[i].e;
         Expr *core = e; /* a column number or alias may carry a COLLATE (SQLite skips it to find them) */
@@ -73,7 +74,9 @@ static bool resolve_order(const Select *s, const BindScope *base, const ResultCo
                 }
             }
         }
-        if (ref[i] >= 0 && e != core && rows && e->coll != expr_collation(rcs[ref[i]].e) && under_collation(core, rcs[ref[i]].e, rows)) ref[i] = -1;
+        const Expr *x = ref[i] >= 0 ? rcs[ref[i]].e : NULL;
+        /* (groups and DISTINCT: a plain column as if it had been named, which for SQLite is no term of GROUP BY's then) */
+        if (x && e != core && (rows ? e->coll != expr_collation(x) : x->kind == EX_COLUMN) && under_collation(core, x, ctx)) ref[i] = -1;
         if (ref[i] >= 0) { /* sorted under the COLLATE, else the result expression's collation */
             if (e == core) e->coll = expr_collation(rcs[ref[i]].e);
             continue;
@@ -84,10 +87,14 @@ static bool resolve_order(const Select *s, const BindScope *base, const ResultCo
         scope.aliases = rcs;
         scope.nalias = ncols;
         if (!bind_scoped(e, &scope, err)) return false;
+        if (rows && e->kind == EX_COLLATE && e->a->kind == EX_COLUMN && e->a->coll == e->coll) { /* (the collation it has anyway) */
+            s->order[i].e = e->a;
+            continue;
+        }
         /* written out again (ORDER BY vec_distance_cosine(emb, '[…]'), or
          * count(*), next to the same in the result): computed once */
-        for (int c = 0; c < ncols && e->kind != EX_COLUMN && e->kind != EX_LITERAL; c++) {
-            if (!expr_same(e, rcs[c].e)) continue;
+        for (int c = ncols; c-- > 0 && e->kind != EX_COLUMN && e->kind != EX_LITERAL;) { /* (SQLite: the last such one) */
+            if (!expr_same_windows(e, rcs[c].e)) continue;
             ref[i] = c;
             break;
         }
@@ -107,6 +114,34 @@ void window_calls(Expr *e, ExprList *out) {
     window_calls(e->b, out);
     window_calls(e->c, out);
     for (int i = 0; i < e->nargs; i++) window_calls(e->args[i], out);
+}
+
+/* The window functions of a query; known: but for those of ORDER BY terms
+ * that name a result. */
+static void windows_of(const Select *s, ReadySelect *r, Arena *a, bool known) {
+    ExprList wins = {0};
+    for (int i = 0; i < r->ncols; i++) window_calls(r->rcs[i].e, &wins);
+    for (int i = 0; i < s->norder; i++) {
+        if (!known || r->ref[i] < 0) window_calls(s->order[i].e, &wins);
+    }
+    if (wins.len) {
+        r->wins.items = arena_alloc(a, sizeof *wins.items * wins.len);
+        memcpy(r->wins.items, wins.items, sizeof *wins.items * wins.len);
+    }
+    r->wins.len = r->wins.cap = wins.len;
+    vec_free(&wins);
+}
+
+static void window_named(Expr *e) {
+    if (!e) return;
+    if (e->kind == EX_FUNC && e->win) {
+        e->win_named = true;
+        return;
+    }
+    window_named(e->a);
+    window_named(e->b);
+    window_named(e->c);
+    for (int i = 0; i < e->nargs; i++) window_named(e->args[i]);
 }
 
 /* What kinds of functions the results and ORDER BY have in them. */
@@ -384,22 +419,18 @@ bool ready_kind(Select *s, EvalCtx *ctx, ReadySelect *r) {
             return false;
         }
     }
-    ExprList wins = {0};
-    for (int i = 0; i < r->ncols; i++) window_calls(r->rcs[i].e, &wins);
-    for (int i = 0; i < s->norder; i++) window_calls(s->order[i].e, &wins);
-    if (wins.len) {
-        r->wins.items = arena_alloc(ctx->arena, sizeof *wins.items * wins.len);
-        memcpy(r->wins.items, wins.items, sizeof *wins.items * wins.len);
-        r->wins.len = r->wins.cap = wins.len;
-    }
-    vec_free(&wins);
+    windows_of(s, r, ctx->arena, false);
     ready_functions(s, r);
     if (!r->wins.len && !r->grouped && !s->norder && !s->distinct) return true;
     r->ref = arena_alloc(ctx->arena, sizeof(int) * (size_t)(s->norder + 1));
     const BindScope base = {r->sl, NULL, 0, ctx->parent, s};
-    const bool ok = resolve_order(s, &base, r->rcs, r->ncols, r->ref, r->grouped || r->wins.len || s->distinct ? NULL : ctx, ctx->err);
+    const bool ok = resolve_order(s, &base, r->rcs, r->ncols, r->ref, !r->grouped && !r->wins.len && !s->distinct, ctx);
     if (ok) {
         r->pins = may_pin(s, r->sl, r->rcs, r->ncols); /* (the functions in ORDER BY are known now) */
+        for (int i = 0; i < s->norder && r->wins.len > 1; i++) {
+            if (r->ref[i] >= 0) window_named(r->rcs[r->ref[i]].e);
+        }
+        if (s->norder && r->wins.len > 1) windows_of(s, r, ctx->arena, true);
         drop_repeated(s, r);
         drop_fixed(s, r);
         if (s->order_idle && !r->wins.len) s->norder = 0;

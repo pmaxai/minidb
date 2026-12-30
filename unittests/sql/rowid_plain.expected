@@ -1,0 +1,24 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["rowid", "a"], "rows": [[12, 4], [17, null], [39, 2], [40, 3], [44, 1]]}
+{"ok": true, "columns": ["rowid", "a"], "rows": [[12, 4], [39, 2], [40, 3]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["rowid", "a"], "rows": [[39, 2], [40, 3], [44, 1]]}
+{"ok": true, "columns": ["min(a)", "rowid"], "rows": [[1, 44]]}
+{"ok": true, "columns": ["rowid", "count(*)"], "rows": [[null, 0]]}
+{"ok": true, "columns": ["min(a)", "rowid + 1"], "rows": [[null, null]]}
+{"ok": true, "columns": ["coalesce(rowid, 'none')", "sum(a)"], "rows": [["none", null]]}
+{"ok": true, "columns": ["count(*)", "(SELECT t.rowid)"], "rows": [[0, null]]}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["rowid", "a", "b", "c"], "rows": [[40, 90, 5, "x"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["r", "v", "r", "v"], "rows": [[17, 3, 17, 3], [12, 4, 12, 4], [40, 5, 40, 5], [39, 6, 39, 6], [44, 7, 44, 7], [17, 3, 12, 3], [12, 3, 17, 3], [12, 1, 8, 1], [12, 1, 12, 1], [12, 1, 40, 1], [40, 1, 8, 1], [40, 1, 12, 1], [40, 1, 40, 1], [39, 2, 39, 2], [8, 1, 8, 1], [8, 1, 12, 1], [8, 1, 40, 1], [12, 3, 12, 3]]}
+{"ok": true, "columns": ["typeof(r)", "r = '12'"], "rows": [["integer", 0], ["integer", 1], ["integer", 0], ["integer", 0], ["integer", 0], ["integer", 1], ["integer", 0], ["integer", 0], ["integer", 0], ["integer", 1]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5000}
+{"ok": true, "changes": 20000}
+{"ok": true, "columns": ["count(*)", "sum(s)"], "rows": [[3000, 108014000]]}
+{"ok": true, "columns": ["b", "s"], "rows": [[15000, 49996], [14994, 49988], [14988, 49980]]}

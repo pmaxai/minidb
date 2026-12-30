@@ -405,10 +405,11 @@ enum { WK_ROW_NUMBER, WK_RANK, WK_DENSE_RANK, WK_PERCENT_RANK, WK_CUME_DIST, WK_
 int window_kind(const Expr *call);
 /* ready.c: the calls of window functions in e, each written once. */
 void window_calls(Expr *e, ExprList *out);
-/* The window that is done first: the last one that no function before it has.
- * seq, again (or NULL): the functions in the order they are done, and which
- * of them have the window of the one before. */
-const WindowSpec *window_first(const ExprList *wins, size_t *seq, bool *again);
+/* The window that is done first: the last one that no function before it has,
+ * or that of the first function, if ORDER BY names what that gives. */
+const WindowSpec *window_first(const ExprList *wins);
+/* Are the windows of two calls one (for SQLite)? */
+bool window_same(const Expr *a, const Expr *b);
 
 /* pinvec.c: in the distances of a bound query, a query vector that is the
  * same for every row of this run (a scalar subquery's, an enclosing

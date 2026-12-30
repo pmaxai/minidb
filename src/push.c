@@ -13,7 +13,7 @@
  *
  * Of a compound each core is told on its own (which core's column a
  * condition is on, its place among the first core's says), and the query's
- * ORDER BY with a LIMIT goes to all of it (compound.c limit_cores).
+ * ORDER BY with a LIMIT goes to all of it (compound.c order_cores).
  *
  * On the syntax tree, once per subquery. The query tests its conditions as
  * ever, so what is left as it was costs time only. */

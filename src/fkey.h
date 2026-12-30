@@ -43,6 +43,10 @@ typedef enum FkPlan { FK_NONE, FK_BEFORE, FK_AFTER, FK_SETS, FK_BY_ROW } FkPlan;
  * conflict clause. False: a foreign key of the table (named at off) cannot be
  * checked (no parent table, no such key). */
 bool fk_plan(Db *db, const Table *t, StmtKind kind, const Update *u, const Expr *where, OnConflict oc, uint32_t off, FkPlan *plan, DbError *err);
+/* INSERT into t, of many rows or with triggers (many): as in SQLite, the
+ * foreign keys that refer to t are looked at then, and those that are
+ * deferred with any: can they be checked? */
+bool fk_parents_ok(Db *db, const Table *t, bool many, uint32_t off, DbError *err);
 /* Enforced, and t has or is meant by a foreign key; its own rows are read
  * for that, too. */
 bool fk_matters(Db *db, const Table *t);

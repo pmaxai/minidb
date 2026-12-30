@@ -182,7 +182,7 @@ bool fold_limit_out(Fold *f, Select *s, Named *n, Expr **limit) {
         }
         ok = !wins.items[i]->win->ref && !wins.items[i]->win->base;
     }
-    const WindowSpec *w = ok && wins.len ? window_first(&wins, NULL, NULL) : NULL;
+    const WindowSpec *w = ok && wins.len ? window_first(&wins) : NULL;
     vec_free(&wins);
     if (!ok || (w && !(w->npart + w->norder))) return false;
     bool several = false;

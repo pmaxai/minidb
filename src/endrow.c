@@ -38,10 +38,19 @@ static bool one_way(const SourceList *sl, const Select *s, const Expr *x, bool b
     return n < 2 && (!n || t->xindexes.len == 0);
 }
 
+static bool may_be_null(const SourceList *sl, const Expr *x) {
+    for (int k = 0; k < sl->n && x->kind == EX_COLUMN && !x->depth; k++) {
+        const int c = access_level_col(sl, k, x);
+        if (c < 0) continue;
+        return !(c == sl->src[k].t->ncols || sl->src[k].t->cols[c].not_null);
+    }
+    return true;
+}
+
 bool end_row(const Select *s, const SourceList *sl, EvalCtx *ctx, const Expr *call, AggKind kind, bool bare, Group *out, bool *found) {
     *found = false;
     const Db *db = ctx->db;
-    if (!sl->n || s->ngroup || s->having || s->correlated || s->outer_aggs || s->of_star || !db || db->plan || db->dry || db->changing || (kind != AGG_MIN && kind != AGG_MAX) || call->nargs != 1 || call->agg_filter) return true;
+    if (!sl->n || s->ngroup || s->having || s->correlated || s->outer_aggs || s->of_star || !db || db->plan || db->dry || db->changing || (kind != AGG_MIN && kind != AGG_MAX) || call->nargs != 1 || call->args[0]->agg_filter) return true;
     double rows = 1; /* (a LIMIT would make other plans; where the join may have very many rows, it is given all the same) */
     for (int i = 0; i < sl->n; i++) {
         if (!plain_table(&sl->src[i])) return true;
@@ -66,7 +75,8 @@ bool end_row(const Select *s, const SourceList *sl, EvalCtx *ctx, const Expr *ca
     q->limit = q->offset = NULL;
     q->norder = 1;
     q->order = arena_alloc(a, sizeof *q->order);
-    q->order[0] = (OrderTerm){.e = (Expr *)x, .desc = kind == AGG_MAX, .nulls = kind == AGG_MIN ? 2 : 0};
+    q->order[0] = (OrderTerm){.e = (Expr *)x, .desc = kind == AGG_MAX, .nulls = kind == AGG_MIN && may_be_null(sl, x) ? 2 : 0};
+    q->of_end = true;
     int ref = n;
     ReadySelect r = {.of = q, .sl = (SourceList *)sl, .rcs = rc, .ncols = n + 1, .ref = &ref};
     EvalCtx own = *ctx;
@@ -76,9 +86,15 @@ bool end_row(const Select *s, const SourceList *sl, EvalCtx *ctx, const Expr *ca
     row_hold(&h, &none, a, n + 1);
     h.sink.begin = nothing;
     bool ok = ready_rows(q, &r, &own, n > 1 && rows < ALL_ROWS ? -1 : 1, 0, &h.sink);
-    if (ok && h.rows.len) { /* (without any value: the last row, unless an index is walked, as here for one table) */
+    if (ok && n == 1 && h.rows.len && h.rows.items[0][n].type == VT_NULL && !q->walked) { /* (then all of them) */
+        row_hold_free(&h);
+        row_hold(&h, &none, a, n + 1);
+        h.sink.begin = nothing;
+        ok = ready_rows(q, &r, &own, -1, 0, &h.sink);
+    }
+    if (ok && h.rows.len) { /* (without any value: the last row, unless an index is walked) */
         Value *row = arena_alloc(a, sizeof *row * (size_t)(sl->width + 1));
-        const bool first = h.rows.items[0][n].type != VT_NULL || n == 1 || q->walked;
+        const bool first = h.rows.items[0][n].type != VT_NULL || q->walked;
         const Value *id = h.rows.items[first ? 0 : h.rows.len - 1];
         bool all = true;
         for (int i = 0; i < n && all; i++) {

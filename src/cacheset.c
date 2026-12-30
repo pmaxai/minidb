@@ -87,6 +87,8 @@ CacheSet *cache_use(const Table *ct) {
     return ok ? cs : NULL;
 }
 
+CacheSet *cache_of(const Table *t) { return set_of((Table *)t); }
+
 CacheSet *cache_peek(const Table *t) {
     return __atomic_load_n(&t->caches, __ATOMIC_ACQUIRE) ? cache_use(t) : NULL;
 }
@@ -163,6 +165,7 @@ void cacheset_release(CacheSet *cs) {
     colcache_free_all(cs->colcache);
     colcache_free_all(cs->retired_copies);
     free(cs->computed_seen);
+    key_orders_free(cs->orders);
     fts_index_free(cs->fts);
     for (size_t i = 0; i < cs->ivf.len; i++) {
         ivf_free(cs->ivf.items[i]->ivf);

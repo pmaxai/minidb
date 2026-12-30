@@ -89,12 +89,17 @@ typedef struct Loop {
 typedef struct Wanted {
     const Expr *e[WANTED];
     bool desc[WANTED];
+    bool ends[WANTED]; /* NULLs at the other end than an index has them: only its first open column gives that */
     uint32_t reads[WANTED];
     int n;
     int term[WANTED]; /* GROUP BY: which of its terms this is */
     bool cut;   /* there are more */
     bool any;   /* GROUP BY, DISTINCT: the terms in any order */
     bool group; /* … each in any direction */
+    const Expr *const *by; /* GROUP BY's terms, or DISTINCT's that SQLite makes groups of (nby of them), else NULL */
+    int nby;
+    bool lists; /* a column that a list of values is looked up for counts as one with one value */
+    bool fewer; /* rows to be sorted are half of them: DISTINCT */
     int limit;  /* L of ORDER BY's constant LIMIT, or -1 */
 } Wanted;
 

@@ -1,0 +1,25 @@
+-- a rowid without a column of its own: in conditions, ORs, joins with sums, WITH tables and upserts
+CREATE TABLE t(a INT, b INT, c TEXT);
+INSERT INTO t(rowid, a, b, c) VALUES (44, 1, 7, 'x'), (39, 2, 6, 'y'), (40, 3, 5, 'x'), (12, 4, 4, 'z'), (17, NULL, 3, 'y');
+SELECT rowid, a FROM t;
+SELECT rowid, a FROM t WHERE rowid = 40 OR rowid = 12 OR rowid = 39;
+CREATE INDEX tb ON t(b, a);
+SELECT rowid, a FROM t WHERE rowid > 38 LIMIT 3;
+SELECT min(a), rowid FROM t WHERE rowid > 38;
+SELECT rowid, count(*) FROM t WHERE a > 9;
+SELECT min(a), rowid + 1 FROM t WHERE a > 9;
+SELECT coalesce(rowid, 'none'), sum(a) FROM t WHERE a > 9 HAVING rowid IS NULL;
+SELECT count(*), (SELECT t.rowid) FROM t WHERE a > 9;
+INSERT INTO t(rowid, a) VALUES (40, 9) ON CONFLICT (rowid) DO UPDATE SET a = excluded.a * 10;
+INSERT INTO t(rowid, a) VALUES (40, 9) ON CONFLICT (oid) DO NOTHING;
+SELECT rowid, * FROM t WHERE rowid = 40;
+CREATE TABLE d(tid INT, v INT);
+INSERT INTO d VALUES (12, 1), (40, 1), (39, 2), (8, 1), (12, 3);
+WITH c(r, v) AS (SELECT rowid, b FROM t UNION ALL SELECT tid, v FROM d) SELECT c.*, x.* FROM c JOIN c x ON c.v = x.v;
+SELECT typeof(r), r = '12' FROM (SELECT rowid AS r FROM t UNION ALL SELECT tid FROM d);
+CREATE TABLE p(a INT, b INT UNIQUE NOT NULL);
+CREATE TABLE q(pb INT, v INT);
+WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000) INSERT INTO p SELECT i % 7, i * 3 FROM n;
+WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000) INSERT INTO q SELECT (i % 5000) * 3 + 3, i FROM n;
+SELECT count(*), sum(s) FROM (SELECT p.b, sum(q.v) AS s FROM p LEFT JOIN q ON q.pb = p.b WHERE p.rowid <= 3000 GROUP BY p.b);
+SELECT p.b, sum(q.v) AS s FROM p LEFT JOIN q ON q.pb = p.b WHERE p.rowid % 2 = 0 GROUP BY p.b ORDER BY s DESC LIMIT 3;

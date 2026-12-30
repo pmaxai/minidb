@@ -22,6 +22,7 @@ struct EvalCtx {
     DbError *err;
     const Value *row;      /* current row for EX_COLUMN (bound by exec) */
     int64_t rowid;
+    bool no_row;           /* … is one of NULLs (count(*) of no rows): its rowid is NULL, too */
     const Value *agg_vals; /* finished aggregates of the current group */
     /* subqueries (set by the executor; NULL in contexts without them) */
     SubqueryFn subquery;

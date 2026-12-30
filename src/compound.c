@@ -1,6 +1,8 @@
 /* Compound SELECTs: UNION [ALL], INTERSECT, EXCEPT (left-associative),
  * with ORDER BY / LIMIT on the combined rows. See exec_int.h. */
 #include "exec_int.h"
+#include "itemcols.h"
+#include "select_int.h"
 #include "setops.h"
 
 #include <stdio.h>
@@ -62,6 +64,7 @@ static bool first_row_only(const Select *w, const RowSink *sink) {
     if (l ? l->kind != EX_LITERAL || l->bound || l->truefalse || l->lit.type != VT_INT || l->lit.u.i != 1 : !sink->one) return false;
     CompoundOp last = CO_UNION_ALL;
     for (const Select *c = w->compound; c->next; c = c->next) {
+        if (last == CO_UNION && c->next_op != CO_UNION) return false; /* (UNION ALLs only before the UNIONs) */
         last = c->next_op;
         if (last != CO_UNION && last != CO_UNION_ALL) return false;
     }
@@ -179,13 +182,17 @@ bool compound_terms(const Select *w, int ncols, const char *const *names, int *r
     return true;
 }
 
-/* ---- the first rows of a compound ----
+/* ---- the first rows of a compound, and which of equal ones ----
  * … UNION ALL … ORDER BY day DESC LIMIT 20: the first 20 of all are among
  * the first 20 of each core, so each is run with that ORDER BY and LIMIT
  * (and may find them through an index). With a UNION after or before a
  * core its rows may be made DISTINCT, and rows equal in the ORDER BY come
  * in the order of all columns. Not when a column has another collation in
- * a core than in the compound. */
+ * a core than in the compound.
+ * SQLite runs the cores with the ORDER BY always, before it merges their
+ * rows. The order they come in decides which of several equal rows is first
+ * or stands for them, and a core may read it from an index (… DESC: its rows
+ * with one value from the last on): exact. Of large tables they are any. */
 typedef struct CoreWas {
     OrderTerm *order;
     int norder;
@@ -226,61 +233,166 @@ static size_t rows_needed(Db *db, const Select *w) {
     return limit <= 0 || limit > MOST || offset > MOST ? 0 : (size_t)(limit + offset);
 }
 
-/* Gives w's cores the ORDER BY and LIMIT; was[i]: what core i had. False:
- * they stay as they are. */
-static bool limit_cores(Db *db, Select *w, size_t need, bool typed, EvalCtx *outer, CoreWas *was) {
-    Arena *a = &db->stmt_arena;
-    int ops = 0, last_union = -1, n = 0;
-    for (const Select *c = w->compound; c; c = c->next, n++) {
-        if (c->nvalues || c->compound || c->norder || c->limit) return false;
-        if (!c->next) break;
-        if (c->next_op != CO_UNION && c->next_op != CO_UNION_ALL) return false;
-        if (c->next_op == CO_UNION) last_union = ops;
-        ops++;
-    }
-    /* a dry run binds the cores: the names and collations of their columns */
-    DbError scratch = {0};
-    RowBuf names = {.a = a, .ncols = -1, .op = "UNION"};
+/* A dry run of the cores: the names and collations of their columns, ref:
+ * those of the ORDER BY terms. */
+static bool cores_bound(Db *db, Select *w, bool typed, EvalCtx *outer, int *ncols, int *ref) {
+    DbError scratch = {0}; /* (the real run reports it) */
+    RowBuf names = {.a = &db->stmt_arena, .ncols = -1, .op = "UNION"};
     bool ok = true;
     db->dry++;
     for (Select *c = w->compound; c && ok; c = c->next) {
         RowSink sink = {.begin = buf_begin, .row = buf_row, .ud = &names, .err = &scratch, .typed = typed};
-        ok = run_select(db, c, &sink, &scratch, outer);
+        ok = run_select(db, c, &sink, &scratch, outer) && c->res && c->nres == names.ncols;
     }
     db->dry--;
     vec_free(&names.rows);
-    int *ref = arena_alloc(a, sizeof(int) * (size_t)(w->norder + 1));
-    if (!ok || names.ncols <= 0 || !compound_terms(w, names.ncols, names.names, ref, &scratch)) return false; /* (the real run reports it) */
-    const int *colls = compound_colls(w->compound, names.ncols, a);
+    *ncols = names.ncols;
+    return ok && names.ncols > 0 && compound_terms(w, names.ncols, names.names, ref, &scratch);
+}
+
+/* Have the cores' columns and the ORDER BY terms the compound's collations? */
+static bool alike_sorted(const Select *w, int ncols, const int *ref, const int *colls) {
     for (const Select *c = w->compound; c; c = c->next) {
-        if (!c->res || c->nres != names.ncols) return false;
-        for (int i = 0; i < names.ncols; i++) {
+        for (int i = 0; i < ncols; i++) {
             if ((core_coll(c, i) > 0 ? core_coll(c, i) : 0) != colls[i]) return false;
         }
     }
     for (int t = 0; t < w->norder; t++) {
         if (w->order[t].e->kind == EX_COLLATE && w->order[t].e->coll != colls[ref[t]]) return false;
     }
-    int norder = w->norder;
-    int *by_col = arena_alloc(a, sizeof(int) * (size_t)(w->norder + names.ncols + 1)); /* the terms' columns, then all others */
-    for (int t = 0; t < w->norder; t++) by_col[t] = ref[t];
-    for (int col = 0; last_union >= 0 && col < names.ncols; col++) {
+    return true;
+}
+
+/* Column e of a small table alone, of no type: has it numbers of one kind? */
+static bool one_kind(Db *db, const Select *c, const Expr *e) {
+    const Table *t = c->nfrom == 1 && e->kind == EX_COLUMN && !e->depth && !expr_collation(e) ? item_table(db, &c->from[0], db->ctes.len) : NULL;
+    if (!t || t->stream || t->gen || e->col < 0 || e->col >= t->ncols) return false;
+    bool ints = false, reals = false;
+    for (size_t i = 0; i < t->rows.len && !(ints && reals); i++) {
+        const ValueType k = t->rows.items[i]->vals[e->col].type;
+        ints |= k == VT_INT;
+        reals |= k == VT_REAL;
+    }
+    return !(ints && reals);
+}
+
+/* May equal rows of a core differ in what they show? ref: the ORDER BY's
+ * columns; all: it goes by all columns in the end. */
+static bool shows_equal(Db *db, const Select *w, int ncols, const int *ref, bool all) {
+    for (int i = 0; i < ncols; i++) {
+        bool by = all;
+        for (int t = 0; t < w->norder; t++) by = by || ref[t] == i;
+        if (!by) return true;
+        for (const Select *c = w->compound; c; c = c->next) {
+            if (!looks_alike(c->res[i]) && !one_kind(db, c, c->res[i])) return true;
+        }
+    }
+    return false;
+}
+
+static bool all_appended(const Select *w) {
+    for (const Select *c = w->compound; c->next; c = c->next) {
+        if (c->next_op != CO_UNION_ALL) return false;
+    }
+    return true;
+}
+
+/* ORDER BY name COLLATE NOCASE over a UNION, INTERSECT or EXCEPT: SQLite
+ * sorts the merged rows once more, as those of a subquery. */
+static bool sorted_again(const Select *w) {
+    bool any = false;
+    for (int t = 0; t < w->norder; t++) any = any || w->order[t].e->kind == EX_COLLATE;
+    return any && !all_appended(w);
+}
+
+/* A INTERSECT B (or EXCEPT) … LIMIT 10 from the first rows of both: what
+ * they give up to the smaller one of the last rows is right. */
+typedef struct FirstOf {
+    size_t most, need;    /* each core is asked for so many rows; so many of the result are wanted */
+    const OrderTerm *by;  /* n terms: the order, by the result columns col */
+    const int *col;
+    int n;
+    size_t got;           /* so many came of them: */
+    bool lacking;         /* … too few */
+} FirstOf;
+
+/* Is row r behind row last in that order? */
+static bool behind(const FirstOf *f, const Value *r, const Value *last) {
+    int c = 0;
+    for (int t = 0; t < f->n && !c; t++) c = compare_keys(&(SortSpec){&f->by[t], 1}, &r[f->col[t]], &last[f->col[t]]);
+    return c > 0;
+}
+
+/* acc: of the rows that `ends`, the last rows of the cores (NULL: it gave all), tell of. */
+static void first_cut(FirstOf *f, RowBuf *acc, Value *const ends[2]) {
+    size_t n = 0;
+    for (size_t i = 0; i < acc->rows.len; i++) {
+        Value *r = acc->rows.items[i];
+        if ((ends[0] && behind(f, r, ends[0])) || (ends[1] && behind(f, r, ends[1]))) continue;
+        acc->rows.items[n++] = r;
+    }
+    f->got = acc->rows.len = n;
+    f->lacking = n < f->need && (ends[0] || ends[1]);
+}
+
+/* Gives w's cores the ORDER BY and LIMIT; was[i]: what core i had. False:
+ * they stay as they are. need: so many rows will do (0: all). */
+static bool order_cores(Db *db, Select *w, size_t need, bool exact, bool typed, EvalCtx *outer, CoreWas *was, FirstOf *f) {
+    Arena *a = &db->stmt_arena;
+    int ops = 0, last_set = -1, ncols;
+    for (const Select *c = w->compound; c; c = c->next) {
+        if (c->nvalues || c->compound || c->norder || c->limit) return false;
+        if (!c->next) break;
+        if (c->next_op != CO_UNION && c->next_op != CO_UNION_ALL && !f) need = 0;
+        if (c->next_op != CO_UNION_ALL) last_set = ops;
+        ops++;
+    }
+    int *ref = arena_alloc(a, sizeof(int) * (size_t)(w->norder + 1)), terms = w->norder;
+    if ((!need && !exact) || !cores_bound(db, w, typed, outer, &ncols, ref)) return false;
+    const int *colls = compound_colls(w->compound, ncols, a);
+    exact = exact && shows_equal(db, w, ncols, ref, last_set >= 0);
+    if (exact && f) return false;
+    if (!alike_sorted(w, ncols, ref, colls)) need = 0;
+    if (exact && last_set >= 0) need = 0; /* (its first rows without the equal ones may be read another way) */
+    if (exact && sorted_again(w)) terms = 0;
+    if (!need && !exact) return false;
+    int norder = terms, i = 0;
+    int *by_col = arena_alloc(a, sizeof(int) * (size_t)(terms + ncols + 1)); /* the terms' columns, then all others */
+    for (int t = 0; t < terms; t++) by_col[t] = ref[t];
+    for (int col = 0; last_set >= 0 && col < ncols; col++) {
         bool named = false;
-        for (int t = 0; t < w->norder; t++) named = named || ref[t] == col;
+        for (int t = 0; t < terms; t++) named = named || ref[t] == col;
         if (!named) by_col[norder++] = col;
     }
-    int i = 0;
+    if (f) {
+        OrderTerm *by = arena_alloc(a, sizeof *by * (size_t)norder);
+        for (int t = 0; t < norder; t++) {
+            if (t < terms) by[t] = w->order[t];
+            Expr *x = arena_alloc(a, sizeof *x);
+            x->coll = colls[by_col[t]];
+            by[t].e = x;
+        }
+        f->by = by, f->col = by_col, f->n = norder;
+    }
     for (Select *c = w->compound; c; c = c->next, i++) {
         was[i] = (CoreWas){c->order, c->norder, c->limit, c->distinct};
         OrderTerm *by = arena_alloc(a, sizeof *by * (size_t)norder);
         for (int t = 0; t < norder; t++) {
-            if (t < w->norder) by[t] = w->order[t];
+            if (t < terms) by[t] = w->order[t];
             by[t].e = number(a, by_col[t] + 1);
+            if (!exact) continue;
+            Expr *x = arena_alloc(a, sizeof *x); /* (each has one for SQLite, and so is no term of the core's GROUP BY) */
+            x->kind = EX_COLLATE;
+            x->a = by[t].e;
+            x->coll = t < terms && w->order[t].e->kind == EX_COLLATE ? w->order[t].e->coll : colls[by_col[t]];
+            by[t].e = x;
         }
         c->order = by;
         c->norder = norder;
+        if (!need) continue;
         c->limit = number(a, (int64_t)need);
-        c->distinct = c->distinct || (last_union >= 0 && i <= last_union + 1); /* (a UNION at or after it) */
+        c->limit->bound = true; /* (as if nobody knew it before: SQLite plans a core without it) */
+        c->distinct = c->distinct || (last_set >= 0 && i <= last_set + 1); /* (a UNION at or after it) */
     }
     return true;
 }
@@ -294,13 +406,6 @@ static void cores_back(Select *w, const CoreWas *was) {
     }
 }
 
-static bool all_appended(const Select *w) {
-    for (const Select *c = w->compound; c->next; c = c->next) {
-        if (c->next_op != CO_UNION_ALL) return false;
-    }
-    return true;
-}
-
 static bool finish(Db *db, Arena *a, Select *w, RowBuf *acc, const int *colls, RowSink *sink, DbError *err) {
     EvalCtx ctx;
     eval_ctx_for(&ctx, db, NULL, err);
@@ -308,6 +413,10 @@ static bool finish(Db *db, Arena *a, Select *w, RowBuf *acc, const int *colls, R
     if (w->limit && !eval_limit(&ctx, w->limit, &limit)) return false;
     if (w->offset && !eval_limit(&ctx, w->offset, &offset)) return false;
     if (offset < 0) offset = 0;
+    if (w->idle_terms) { /* (no names that are unknown, all the same) */
+        const Select named = {.order = w->order, .norder = w->idle_terms, .compound = w->compound};
+        if (!compound_terms(&named, acc->ncols, acc->names, arena_alloc(a, sizeof(int) * (size_t)(named.norder + 1)), err)) return false;
+    }
     size_t n = acc->rows.len;
     SortRow *rows = arena_alloc_raw(a, sizeof(SortRow) * (n + 1));
     for (size_t i = 0; i < n; i++) rows[i].vals = acc->rows.items[i];
@@ -329,6 +438,12 @@ static bool finish(Db *db, Arena *a, Select *w, RowBuf *acc, const int *colls, R
             }
         }
         sort_rows(rows, n, terms, w->norder);
+    }
+    for (int c = 0; c < acc->ncols && sorted_again(w); c++) { /* (what a subquery's REAL column gives) */
+        for (size_t i = 0; i < n && acc->aff[c] == AFF_REAL; i++) {
+            Value *v = &rows[i].vals[c];
+            if (v->type == VT_INT) *v = v_real((double)v->u.i);
+        }
     }
     sink->aff = acc->aff;
     bool begun = sink->begin(sink, acc->ncols, acc->names);
@@ -424,7 +539,7 @@ static const char **compound_types(const Select *first, const char *const *decl0
 
 void compound_affinities(const Select *first, int ncols, int *affs, Arena *a) { compound_types(first, NULL, ncols, affs, a); }
 
-static bool run_cores(Db *db, Select *w, size_t need, bool again, RowSink *sink, DbError *err, EvalCtx *outer);
+static bool run_cores(Db *db, Select *w, size_t need, bool again, FirstOf *f, RowSink *sink, DbError *err, EvalCtx *outer);
 
 /* A correlated compound runs again, but its cores bind once more only: from
  * the third run on they are as they were (select_ready). Not the cores as
@@ -441,42 +556,77 @@ static void cores_later(Db *db, Select *w) {
     }
 }
 
-bool compound_again(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer) {
+static bool again_in_order(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer) {
     db->rerun = NULL;
     size_t need = first_row_only(w, sink) ? 1 : !w->norder && all_appended(w) ? rows_needed(db, w) : 0;
     if (!w->norder && !w->limit && !w->offset && all_appended(w) && (sink->one || sink->few)) need = 1;
-    return run_cores(db, w, need, true, sink, err, outer);
+    return run_cores(db, w, need, true, NULL, sink, err, outer);
 }
 
-bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer) {
+/* May it show in which order the cores' equal rows come? */
+static bool order_shows(Db *db, const Select *w) {
+    return (w->norder || !all_appended(w)) && !query_reads_large(db, &db->stmt_arena, w, db->ctes.len);
+}
+
+static bool run_in_order(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer) {
     const bool one = first_row_only(w, sink), appended = !w->norder && all_appended(w);
     size_t need = one ? 1 : db->dry ? 0 : rows_needed(db, w);
     if (appended && !db->dry && !w->limit && !w->offset && (sink->one || sink->few)) need = 1; /* (EXISTS, a scalar subquery) */
     if (appended && need && !(outer && w->correlated)) { /* (each core knows, too, that a few rows will do) */
         for (Select *c = w->compound; c; c = c->next) {
-            if (!c->values && !c->compound && !c->limit) c->limit = number(&db->stmt_arena, (int64_t)need), c->limit->bound = true;
+            if (c->values || c->compound || c->limit) continue;
+            c->limit = number(&db->stmt_arena, (int64_t)need);
+            c->limit->bound = true;
+            c->limit->folded = c == w->compound; /* (SQLite plans the first core with it, the others as if there were none) */
         }
-        const bool ok = run_cores(db, w, need, false, sink, err, outer);
+        const bool ok = run_cores(db, w, need, false, NULL, sink, err, outer);
         for (Select *c = w->compound; c; c = c->next) {
             if (c->limit && c->limit->bound) c->limit = NULL;
         }
         cores_later(db, w);
         return ok;
     }
-    if (one || !need || appended) {
-        const bool ok = run_cores(db, w, need, false, sink, err, outer);
+    const bool exact = !one && !appended && !db->dry && !(outer && w->correlated) && order_shows(db, w);
+    if (one || appended || (outer && w->correlated) || (!need && !exact)) {
+        const bool ok = run_cores(db, w, one || appended ? need : 0, false, NULL, sink, err, outer);
         cores_later(db, w);
         return ok;
     }
     int n = 0;
     for (const Select *c = w->compound; c; c = c->next) n++;
     CoreWas *was = arena_alloc(&db->stmt_arena, sizeof *was * (size_t)n);
-    const bool given = !(outer && w->correlated) && limit_cores(db, w, need, sink->typed, outer, was);
-    const bool ok = run_cores(db, w, 0, false, sink, err, outer);
+    const CompoundOp op = w->compound->next_op;
+    for (size_t most = need * 4 + 60; n == 2 && need && op != CO_UNION && op != CO_UNION_ALL && most <= 1 << 16; most *= 16) {
+        FirstOf f = {.most = most, .need = need};
+        if (!order_cores(db, w, most, exact, sink->typed, outer, was, &f)) break;
+        const bool ok = run_cores(db, w, 0, false, &f, sink, err, outer);
+        cores_back(w, was);
+        if (!ok || !f.lacking) {
+            cores_later(db, w);
+            return ok;
+        }
+        if (f.got * 8 < need) break; /* (they have few rows in common) */
+    }
+    const bool given = order_cores(db, w, need, exact, sink->typed, outer, was, NULL);
+    const bool ok = run_cores(db, w, 0, false, NULL, sink, err, outer);
     if (given) cores_back(w, was);
     cores_later(db, w);
     return ok;
 }
+
+/* … without an ORDER BY that decides nothing (Select.order_idle). */
+static bool ordered(bool run(Db *, Select *, RowSink *, DbError *, EvalCtx *), Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer) {
+    if (!w->order_idle || !w->norder) return run(db, w, sink, err, outer);
+    w->idle_terms = w->norder;
+    w->norder = 0;
+    const bool ok = run(db, w, sink, err, outer);
+    w->norder = w->idle_terms;
+    w->idle_terms = 0;
+    return ok;
+}
+
+bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer) { return ordered(run_in_order, db, w, sink, err, outer); }
+bool compound_again(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer) { return ordered(again_in_order, db, w, sink, err, outer); }
 
 /* As SQLite counts them: UNION and UNION ALL give both sides' rows,
  * EXCEPT and INTERSECT the right one's; it sees a LIMIT on UNION ALL. */
@@ -492,8 +642,9 @@ static short cores_expected(const Select *w) {
 }
 
 /* need: the first so many rows of the cores one after another are the
- * result (0: all are combined as their operators say). */
-static bool run_cores(Db *db, Select *w, size_t need, bool again, RowSink *sink, DbError *err, EvalCtx *outer) {
+ * result (0: all are combined as their operators say). f: from the first
+ * rows of two (f->lacking: nothing was given, they do not suffice). */
+static bool run_cores(Db *db, Select *w, size_t need, bool again, FirstOf *f, RowSink *sink, DbError *err, EvalCtx *outer) {
     Arena *a = again ? &db->run_arena : &db->stmt_arena;
     RowBuf acc = {.a = a, .ncols = -1, .op = "UNION", .enough = need};
     RowSink ask = {.begin = buf_begin, .row = buf_row, .ud = &acc, .err = err, .typed = sink->typed};
@@ -504,6 +655,7 @@ static bool run_cores(Db *db, Select *w, size_t need, bool again, RowSink *sink,
         if (c->next_op != CO_UNION_ALL) sets = at + 1;
     }
     for (Select *c = core; c && sets > 0; c = c->next, sets--) c->as_set = 2;
+    if (!w->norder) core->one_row = w->one_row && all_appended(w);
     if (again) db->rerun = core;
     bool ok = run_select(db, core, &ask, err, outer) || (acc.rows.len && !err->set);
     size_t have = acc.rows.len;
@@ -538,6 +690,15 @@ static bool run_cores(Db *db, Select *w, size_t need, bool again, RowSink *sink,
         }
         for (int i = 0; i < acc.ncols; i++) own[i] = core->res && i < core->nres ? expr_own_collation(core->res[i]) : -1;
     }
+    Value *ends[2] = {0};
+    if (f && ok && bufs.len == 1) {
+        const RowBuf *side[2] = {&acc, &bufs.items[0]};
+        for (int i = 0; i < 2; i++) ends[i] = side[i]->rows.len >= f->most ? side[i]->rows.items[side[i]->rows.len - 1] : NULL;
+        for (int i = core->next_op == CO_EXCEPT; i < 2; i++) { /* (all of the other side, and it does not go further than this one) */
+            const RowBuf *all = side[1 - i];
+            if (ends[i] && !ends[1 - i] && (!all->rows.len || !behind(f, all->rows.items[all->rows.len - 1], ends[i]))) ends[i] = NULL;
+        }
+    }
     size_t b = 0;
     bool distinct = false, appended = false; /* a UNION, INTERSECT or EXCEPT; a UNION ALL after it */
     for (; core->next && b < bufs.len; core = core->next, b++) {
@@ -550,6 +711,13 @@ static bool run_cores(Db *db, Select *w, size_t need, bool again, RowSink *sink,
     /* with any of them SQLite merges sorted inputs: all rows come in order
      * of all columns, also as the ties of an ORDER BY (3.55) */
     if (ok && appended) rows_sort(&(SetOrder){acc.ncols, colls}, acc.rows.items, acc.rows.len);
+    if (f && ok) {
+        first_cut(f, &acc, ends);
+        if (f->lacking) {
+            vec_free(&acc.rows);
+            return true;
+        }
+    }
     /* SQLite: a compound subquery compares with its rightmost core's affinity */
     w->res0 = core->res0;
     w->res = core->res;

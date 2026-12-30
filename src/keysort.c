@@ -7,7 +7,7 @@
 #include "bigmem.h"
 #include "colindex.h"
 
-enum { FEW = 24, SOME = 200, BYTES = 7, DEEP = 9 * BYTES, AHEAD = 8 };
+enum { FEW = 24, SOME = 200, BYTES = 7, DEEP = 9 * BYTES, AHEAD = 8, RUNS = 4 };
 
 /* A text or blob of up to 7 bytes is all in its prefix (colidx_prefix). */
 static bool all_in(uint64_t p) { return (p >> 62) == 1 && (p & 31) < 8; }
@@ -40,12 +40,26 @@ static void merge(KeyAt *a, size_t n, KeyAt *tmp) {
     }
 }
 
+/* Rows that are sorted, or a few times one after another (the cores of a
+ * compound, each by an index), are joined. */
+static bool by_runs(KeyAt *a, size_t n, KeyAt *tmp) {
+    size_t from[RUNS], runs = 0;
+    for (size_t i = 1; i < n; i++) {
+        if (a[i - 1].p <= a[i].p) continue;
+        if (runs == RUNS) return false;
+        from[runs++] = i;
+    }
+    for (size_t r = 0; r < runs; r++) join_runs(a, from[r], r + 1 < runs ? from[r + 1] : n, tmp);
+    return true;
+}
+
 /* A byte at a time from the right, those that differ. */
 static void by_prefix(KeyAt *a, size_t n, KeyAt *tmp) {
     if (n <= SOME) {
         merge(a, n, tmp);
         return;
     }
+    if (by_runs(a, n, tmp)) return;
     uint32_t count[8][256] = {{0}};
     for (size_t i = 0; i < n; i++) {
         for (int b = 0; b < 8; b++) count[b][a[i].p >> (8 * b) & 255]++;

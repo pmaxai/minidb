@@ -77,12 +77,12 @@ def query(r, key):
     if r.random() < 0.35: return chain(r, key)
     on = r.choice(["c.pid = p.id", "c.pid = p.id", "p.id = c.pid", "c.fk = p.code", "p.code = c.fk"])
     own = ["c.v > 4", "c.w <> 'w3'", "c.id > 700", "c.m IS NOT NULL"]
-    of_p = ["p.g < 5", "p.x > 1", "p.name <> 'name 7'", "p.id IS NOT NULL", "p.id > %s" % key(9), "p.g = 2", "p.code IS NOT NULL"]
+    of_p = ["p.g < 5", "p.x > 1", "p.name <> 'name 7'", "p.id IS NOT NULL", "p.id > %s" % key(9), "p.g = 2", "p.code IS NOT NULL"] + (["p.id % 3 > 0"] if key(1) == "1" else [])
     if r.random() < 0.25: on += " AND " + r.choice(own)
     if r.random() < 0.05: on += " AND " + r.choice(of_p)
     aggs = r.sample(["count(*)", "count(c.id)", "count(c.m)", "sum(c.v)", "sum(c.r)", "avg(c.v)", "total(c.r)", "min(c.w)", "max(c.r)", "max(c.m)", "min(c.m)", "count(1)", "count(DISTINCT c.v)", "sum(DISTINCT c.v)", "count(*) FILTER (WHERE c.v > 9)", "sum(c.v * 2)", "coalesce(sum(c.v), 0)", "max(c.r) - min(c.r)", "sum(1)",
                      "count(DISTINCT c.w)", "sum(c.v) FILTER (WHERE c.v > 3)", "sum(p.g)"] if r.random() < 0.2 else ["count(*)", "count(c.id)", "count(c.m)", "sum(c.v)", "sum(c.r)", "avg(c.v)", "total(c.r)", "min(c.w)", "max(c.r)", "max(c.m)", "coalesce(sum(c.v), 0)"], r.choice([1, 1, 2, 3]))
-    group = r.choice(["p.id", "p.id", "p.id", "p.id, p.name", "p.g, p.id", "p.rowid", "p.code", "p.id, c.w", "p.g"])
+    group = r.choice(["p.id", "p.id", "p.id", "p.id, p.name", "p.g, p.id", "p.rowid", "p.code", "p.code", "p.id, c.w", "p.g"])
     if "rowid" in group and key(1) != "1": group = "p.id"
     more = r.sample(["p.name", "p.g", "p.x", "p.code", "upper(p.name)", "p.x * 2"], r.choice([0, 1, 1, 2])) if group.startswith("p.id") or group == "p.g, p.id" else []
     cols = group.split(", ") + more + aggs
@@ -122,6 +122,7 @@ def main():
                 lite.execute(s)
                 script.append(s)
             q, ordered = query(r, lambda k: key(k * gap))
+            if "WITHOUT ROWID" in load[0]: q = q.replace("p.rowid", "p.id")
             try:
                 x = norm(lite.execute(q).fetchall(), not ordered)
             except sqlite3.Error:

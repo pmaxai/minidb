@@ -390,6 +390,18 @@ bool scan_rowid_bounds(Scan *sc, Table *t, const Expr *where, int64_t *lo, int64
     return rowid_bounds(sc->ctx, t, where, lo, hi);
 }
 
+bool scan_rowids_alone(const Table *t, const Expr *w) {
+    if (w && w->kind == EX_BINARY && w->op == OP_AND) return scan_rowids_alone(t, w->a) && scan_rowids_alone(t, w->b);
+    const Expr *of[3] = {w ? w->a : NULL, w ? w->b : NULL, w && w->kind == EX_BETWEEN ? w->c : NULL};
+    if (!w || w->negated || w->rown || (w->kind != EX_BETWEEN && !(w->kind == EX_BINARY && w->op >= OP_LT && w->op <= OP_GE))) return false;
+    int bounds = 0;
+    for (int i = 0; i < 3; i++) {
+        if (of[i] && of[i]->kind == EX_LITERAL && of[i]->lit.type == VT_INT) bounds++;
+        else if (of[i] && !(of[i]->kind == EX_COLUMN && !of[i]->depth && (of[i]->col == -1 || of[i]->col == t->ipk) && (!i || w->kind == EX_BINARY))) return false;
+    }
+    return bounds == (w->kind == EX_BETWEEN ? 2 : 1);
+}
+
 static const Expr *rowid_in_term(const Expr *w, const Table *t) {
     if (w && w->kind == EX_BINARY && w->op == OP_AND) {
         const Expr *e = rowid_in_term(w->a, t);

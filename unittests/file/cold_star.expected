@@ -52,3 +52,5 @@
 {"ok": true, "changes": 4992}
 {"ok": true, "columns": ["k", "count(bm25(f))", "count(*)"], "rows": [[0, 475, 475], [1, 476, 476], [2, 476, 476]]}
 {"ok": true, "columns": ["count(*)", "sum(f.rank < 0)"], "rows": [[1448, 1448]]}
+{"ok": true, "columns": ["id", "id", "id"], "rows": [[1, null, 3], [2, null, 3], [3, null, 3]]}
+{"ok": true, "columns": ["uid", "count(d.id)", "count(*)"], "rows": [[null, 13, 13], [0, 12, 12], [1, 13, 13]]}

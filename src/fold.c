@@ -572,8 +572,10 @@ static bool order_goes(const Select *q, bool joined) {
 void fold_idle_order(const Select *q, Select *sub) {
     const bool joined = q && q->nfrom > 1;
     if (!sub->norder || sub->limit || sub->offset || !q || !(joined || (q->norder && !q->order_idle)) || !order_goes(q, joined)) return;
-    bool own = any_order(sub->having); /* (SQLite looks at the subquery's aggregates, too) */
-    for (int i = 0; i < sub->ncols && own; i++) own = any_order(sub->cols[i].e);
+    const Select *last = sub->compound ? sub->compound : sub;
+    while (sub->compound && last->next) last = last->next;
+    bool own = any_order(last->having); /* (SQLite looks at the subquery's aggregates, too) */
+    for (int i = 0; i < last->ncols && own; i++) own = any_order(last->cols[i].e);
     for (int i = 0; i < sub->norder && own; i++) own = any_order(sub->order[i].e);
     sub->order_idle = own;
 }

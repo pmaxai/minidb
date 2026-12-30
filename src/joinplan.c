@@ -213,17 +213,17 @@ static bool is_indexed(const SourceList *sl, const Expr *col) {
 }
 
 static bool same_pair(const Expr *w, const Expr *x, const Expr *y) {
-    return w->kind == EX_BINARY && w->op == OP_EQ && ((expr_alike(w->a, x) && expr_alike(w->b, y)) || (expr_alike(w->a, y) && expr_alike(w->b, x)));
+    return w->kind == EX_BINARY && (w->op == OP_EQ || w->op == OP_IS) && ((expr_alike(w->a, x) && expr_alike(w->b, y)) || (expr_alike(w->a, y) && expr_alike(w->b, x)));
 }
 
-/* a.x = b.y AND b.y = c.z (or an expression on other tables) gives a.x = c.z:
- * a loop over a needs c alone. at: the column in w that eq[0..neq) have
+/* a.x = b.y AND b.y = c.z (or an expression on other tables; <, <=, >, >=
+ * too) gives a.x = c.z: a loop over a needs c alone. at: the column in w that eq[0..neq) have
  * others for; chain: the terms found so far. */
 static Expr *derive_equal(Scan *sc, const Expr *w, const Expr *at, const Expr *other, const Expr *const *eq, int neq, Expr *chain) {
     const SourceList *sl = sc->sl;
     struct JoinTerms *t = sc->terms;
-    const uint32_t there = access_reads(sl, other);
-    if (!there || there == UINT32_MAX || expr_has_subquery(other)) return chain;
+    const uint32_t there = access_reads(sl, other) | (w->kind == EX_BETWEEN ? access_reads(sl, w->c) : 0);
+    if (!there || there == UINT32_MAX || expr_has_subquery(other) || (w->kind == EX_BETWEEN && expr_has_subquery(w->c))) return chain;
     const Expr *reach[TERMS + 1] = {at};
     int n = 1;
     for (int r = 0; r < n; r++) {
@@ -233,7 +233,7 @@ static Expr *derive_equal(Scan *sc, const Expr *w, const Expr *at, const Expr *o
             for (int x = 0; x < n && !known; x++) known = reach[x]->col == to->col;
             if (known || n > TERMS || t->nmore == MORE) continue;
             reach[n++] = to;
-            if (there >> access_src_of_col(sl, to->col) & 1 || (!is_indexed(sl, to) && !(plain_col(other) && is_indexed(sl, other)))) continue;
+            if (there >> access_src_of_col(sl, to->col) & 1 || (!is_indexed(sl, to) && !((w->op == OP_EQ || w->op == OP_IS) && plain_col(other) && is_indexed(sl, other)))) continue;
             for (int x = 0; x < t->n + t->nmore && !known; x++) known = same_pair(x < t->n ? t->w[x] : t->more[x - t->n], to, other);
             if (known) continue;
             Expr *e = arena_alloc(sc->ctx->arena, sizeof *e);
@@ -290,7 +290,9 @@ void access_derive(Scan *sc) {
     }
     for (int i = 0; i < t->n; i++) {
         const Expr *w = t->w[i];
-        if (sc->fills[t->from[i]] || w->kind != EX_BINARY || w->op != OP_EQ || w->coll || w->konst) continue;
+        if (sc->fills[t->from[i]]) continue;
+        if (w->kind == EX_BETWEEN && !w->negated && !w->rown && !w->coll_lo && !w->coll_hi && plain_col(w->a)) chain = derive_equal(sc, w, w->a, w->b, eq, neq, chain);
+        if (w->kind != EX_BINARY || (w->op != OP_EQ && w->op != OP_IS && !(w->op >= OP_LT && w->op <= OP_GE)) || w->coll || w->rown || w->konst) continue;
         if (plain_col(w->a)) chain = derive_equal(sc, w, w->a, w->b, eq, neq, chain);
         if (plain_col(w->b)) chain = derive_equal(sc, w, w->b, w->a, eq, neq, chain);
     }
@@ -510,4 +512,18 @@ const Expr *access_cond(const Scan *sc, const Expr *where, int k, int j) {
     if (j == 0) return sc->fills[k] || sc->rj ? NULL : where;
     if (j == k) return sc->items[k].on;
     return sc->fills[k] || sc->fills[j] || sc->rj ? NULL : sc->items[j].on;
+}
+
+/* Another table leads than SQLite's loops begin with (lead.c): the rows of
+ * the others come as those loops have them all the same. */
+void access_order_as(Scan *sc, const Scan *was) {
+    const int first = was->ord ? was->ord[0] : 0;
+    sc->autos = was->autos;
+    sc->by_key = was->by_key;
+    sc->backs = was->backs;
+    if (!was->walk || sc->sl->src[first].t->rows.len >= LARGE_TABLE_ROWS) return;
+    sc->by_key = arena_alloc(sc->ctx->arena, sizeof *sc->by_key * (size_t)sc->sl->n);
+    for (int k = 0; was->by_key && k < sc->sl->n; k++) sc->by_key[k] = was->by_key[k];
+    sc->by_key[first] = was->walk;
+    if (was->walk_back) sc->backs |= 1u << first;
 }

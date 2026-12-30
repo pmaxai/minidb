@@ -212,7 +212,7 @@ static bool in_index(const SourceList *sl, int s, const TableKey *k, const Expr 
 /* Is w = (or <, ...) between two columns (one may be of a query around this
  * one)? For SQLite that is two conditions, one for each. BETWEEN is three. */
 static int copies(const Plan *p, const Expr *w) {
-    if (w->kind == EX_BETWEEN && !w->negated && !w->rown) return 2;
+    if (w->kind == EX_BETWEEN && !w->negated && !w->rown) return 2 + (w->b->kind == EX_COLUMN && !jc_is_fixed(p, w->b)) + (w->c->kind == EX_COLUMN && !jc_is_fixed(p, w->c));
     if (jc_is_null(w) && w->op == OP_ISNOT) return w->a->kind == EX_COLUMN && !w->a->depth; /* (… also x > NULL) */
     if (w->kind != EX_BINARY || !(w->op == OP_EQ || (w->op >= OP_LT && w->op <= OP_GE))) return 0;
     return w->a->kind == EX_COLUMN && w->b->kind == EX_COLUMN && !jc_is_fixed(p, w->b);

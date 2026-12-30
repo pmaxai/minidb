@@ -372,7 +372,7 @@ static struct JoinGroups *chain_begin(Scan *sc, struct Star *st, const AggKind *
         return NULL;
     }
     j->parents = access_alone(sc, 0);
-    j->kept = kept;
+    j->kept = access_rebased(a, kept, &sc->sl->src[0]); /* (its rowid is no column of a row by itself) */
     j->key = key;
     j->all = true;
     return j;
@@ -440,7 +440,7 @@ struct JoinGroups *join_groups_begin(Scan *sc, Select *s, Expr *const *calls, co
     }
     if (p.key) {
         j->parents = access_alone(sc, 0);
-        j->kept = p.where;
+        j->kept = access_rebased(a, p.where, &sl->src[0]);
         j->key = p.key;
         j->all = sc->fills[1];
         return j;

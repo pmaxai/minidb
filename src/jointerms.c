@@ -14,6 +14,11 @@ static bool is_fixed(const FixedCols *f, const Expr *e, bool side) {
 
 static bool is_comparison(const Expr *e) { return e->kind == EX_BINARY && (e->op == OP_IS || e->op == OP_EQ || e->op == OP_NE || (e->op >= OP_LT && e->op <= OP_GE)); }
 
+/* The source that e, a column of this query, is of. */
+static int source_of(const SourceList *sl, const Expr *e) {
+    return sl->n == 1 && e->col == -1 ? 0 : access_src_of_col(sl, e->col); /* (-1: the rowid of the only table) */
+}
+
 /* x IS NULL, x IS NOT NULL. */
 bool jc_is_null(const Expr *w) {
     return w->kind == EX_BINARY && (w->op == OP_IS || w->op == OP_ISNOT) && w->b->kind == EX_LITERAL && w->b->lit.type == VT_NULL && !w->b->bound;
@@ -24,7 +29,7 @@ bool jc_is_null(const Expr *w) {
  * subquery: there it was not known to be such a column. */
 static bool never_null(const Scan *sc, const Expr *w) {
     if (!jc_is_null(w) || w->a->kind != EX_COLUMN || w->a->depth || w->a->as) return false;
-    const int s = access_src_of_col(sc->sl, w->a->col);
+    const int s = source_of(sc->sl, w->a);
     if (s < 0 || (sc->fills && sc->fills[s])) return false;
     const Table *t = sc->sl->src[s].t;
     const int c = jc_column(sc->sl, s, w->a);
@@ -38,7 +43,7 @@ static uint32_t reads_but(const SourceList *sl, const Expr *e, const FixedCols *
     if (!e || e->konst || (f && (is_fixed(f, e, false) || never_null(f->sc, e)))) return 0;
     if (e->kind == EX_COLUMN) {
         if (e->depth) return 0;
-        const int s = e->col < 0 ? 0 : access_src_of_col(sl, e->col); /* (-1: the rowid of the only table) */
+        const int s = source_of(sl, e);
         return s < 0 ? 0 : 1u << s;
     }
     if (e->kind == EX_MATCH && e->a && e->b && expr_fixed(e->b)) return reads_but(sl, e->a, NULL);
@@ -93,8 +98,9 @@ void jc_find_fixed(Plan *p, const Expr *w) {
 
 /* The column of source s that e is (its number of columns: the rowid), or -1. */
 int jc_column(const SourceList *sl, int s, const Expr *e) {
-    const int c = access_level_col(sl, s, e);
-    return c >= 0 && c == sl->src[s].t->ipk ? sl->src[s].t->ncols : c;
+    const int c = access_level_col(sl, s, e), ncols = sl->src[s].t->ncols;
+    if (sl->n == 1 && e->kind == EX_COLUMN && !e->depth && e->col == -1) return ncols;
+    return c >= 0 && c == sl->src[s].t->ipk ? ncols : c;
 }
 
 /* Is e a subquery that is not the same value all the time? */
@@ -133,7 +139,7 @@ static void add_handle(const Plan *p, Term *t, Handle *h, const Expr *e, int how
     const SourceList *sl = p->sc->sl;
     e = bare(e);
     if (e->kind != EX_COLUMN || e->depth) return;
-    const int s = access_src_of_col(sl, e->col);
+    const int s = source_of(sl, e);
     if (s < 0 || (need >> s & 1) || (p->sc->fills[s] ? t->outer != s : t->outer)) return;
     const int c = jc_column(sl, s, e);
     const bool rowid = c == sl->src[s].t->ncols;
@@ -304,7 +310,7 @@ static int list_sides(const Expr *w, const Expr **at, int n) {
 /* The table of the column that e is, or -1. */
 static int column_of(const Plan *p, const Expr *e) {
     e = bare(e);
-    return e->kind == EX_COLUMN && !e->depth ? access_src_of_col(p->sc->sl, e->col) : -1;
+    return e->kind == EX_COLUMN && !e->depth ? source_of(p->sc->sl, e) : -1;
 }
 
 /* Is side w `c = value` without a conversion of the value? */
@@ -345,6 +351,9 @@ static Expr *as_list(const Plan *p, const Expr *w) {
         tries++;
         while (m < n && (value[m] = value_for(at[m], first[i])) != NULL) m++;
         if (m < n) continue;
+        int twins = 0;
+        for (int j = 0; j < n; j++) twins += has_twin(p, at[j]);
+        if (twins && twins < n && jc_column(p->sc->sl, s, first[i]) == p->sc->sl->src[s].t->ncols) return NULL; /* (one lookup after the other costs SQLite a bit less) */
         Arena *a = p->sc->ctx->arena;
         Expr *in = arena_alloc(a, sizeof *in);
         *in = (Expr){.kind = EX_IN, .a = (Expr *)first[i], .args = arena_alloc(a, sizeof *in->args * (size_t)n), .nargs = n, .coll = at[0]->coll, .off = w->off, .end = w->end};
@@ -432,7 +441,7 @@ static void equal_lists(Plan *p, int own, int from) {
 /* Is b among the columns that term i, column = column, says equal? *z: the other one. */
 static bool says_equal(const Plan *p, int i, const Handle *b, const Handle **z) {
     const Term *t = &p->t[i];
-    if (t->derived || t->outer || t->h[0].how != H_EQ || t->h[1].how != H_EQ || t->h[0].coll || t->h[0].other || t->h[0].is) return false;
+    if (t->derived || t->outer || t->h[0].how != H_EQ || t->h[1].how != H_EQ || t->h[0].coll || t->h[0].other) return false;
     for (int s = 0; s < 2; s++) {
         if (t->h[s].src != b->src || t->h[s].col != b->col) continue;
         *z = &t->h[!s];
@@ -460,12 +469,28 @@ static void equal_twins(Plan *p, int own) {
     }
 }
 
+/* x BETWEEN a.y AND b.z finds rows of a and of b, too: a.y <= x, b.z >= x. */
+static void between_columns(Plan *p, int of) {
+    const Expr *w = p->t[of].w;
+    if (w->kind != EX_BETWEEN || w->negated || w->rown) return;
+    for (int i = 0; i < 2 && p->nt < TERMS; i++) {
+        const Expr *c = i ? w->c : w->b;
+        if (column_of(p, c) < 0) continue;
+        Expr *x = arena_alloc(p->sc->ctx->arena, sizeof *x);
+        *x = (Expr){.kind = EX_BINARY, .op = i ? OP_GE : OP_LE, .a = (Expr *)c, .b = w->a, .coll = i ? w->coll_hi : w->coll_lo, .off = w->off, .end = w->end};
+        add_derived(p, x, p->t[of].outer);
+        p->t[p->nt - 1].h[1] = (Handle){0};
+        p->t[p->nt - 1].of = of + 1;
+    }
+}
+
 void jc_more_terms(Plan *p) {
     const int own = p->nt;
     equal_twins(p, own);
     for (int i = 0; i < own; i++) {
         const Expr *w = p->t[i].w;
         if (p->t[i].derived) continue;
+        between_columns(p, i);
         if (w->kind == EX_IN && w->rown) in_columns(p, i);
         if (!is_or(w)) continue;
         const Expr *in = as_list(p, w);

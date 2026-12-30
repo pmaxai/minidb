@@ -918,7 +918,7 @@ SELECT title FROM books;
 ```
 
 - The parent's columns must be its `PRIMARY KEY` or `UNIQUE` together (else
-  the first change of either table says `foreign key mismatch`); a row with a
+  the first change of a key of either table says `foreign key mismatch`); a row with a
   `NULL` among its own columns refers to nothing.
 - Checked when the statement is over (so a statement may insert a child
   before its parent), `RESTRICT` at once, `DEFERRABLE INITIALLY DEFERRED` at

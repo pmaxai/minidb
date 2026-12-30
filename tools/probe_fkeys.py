@@ -50,6 +50,8 @@ def tables(r):
     out.append(c + ");")
     out.append("CREATE TABLE g(id INTEGER PRIMARY KEY, cid%s%s %s, pid %s);" % (r.choice(["", " INT"]), d(), refs(r, "c(id)"), refs(r, "p(id)") if r.random() < 0.4 else ""))
     out.append("CREATE TABLE s(id INTEGER PRIMARY KEY, up INT%s %s, n);" % (r.choice(["", "", " DEFAULT 1"]), refs(r, r.choice(["s", "s(id)"]))))
+    if r.random() < 0.1: # (no such key: whoever touches a key there is told so)
+        out.append("CREATE TABLE h(x %s);" % refs(r, r.choice(["p(a)", "p(b)", "c(a)", "c(pid)", "g(cid)", "s(n)", "s(rowid)"])))
     for t, cols in (("c", ["pid", "pk", "a, b"]), ("g", ["cid"]), ("s", ["up"])):
         for x in cols:
             if r.random() < 0.3:
@@ -213,7 +215,7 @@ def main():
             if ahead and q.startswith("SELECT changes()"):
                 got["rows"][0][1] += ahead
                 same = got["rows"] == want
-            if want == "no such table: main." + str(want)[-1:] and "TRIGGER" in "".join(s[:20]):
+            if (want == "no such table: main." + str(want)[-1:] or (not same and "foreign key mismatch" in str(want))) and "TRIGGER" in "".join(s[:20]):
                 break  # (SQLite looks at all statements of the triggers first)
             if not same and last.startswith("DROP TABLE") and q.startswith("SELECT changes()"):
                 break  # (whether SQLite empties a table with deferred keys first depends on its count)

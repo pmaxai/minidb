@@ -1,0 +1,20 @@
+-- Several windows: SQLite computes the last one first, but one that ORDER BY names before all others (window.c window_steps)
+CREATE TABLE t(id INTEGER PRIMARY KEY, k INT, b INT);
+INSERT INTO t(k,b) VALUES (6,1),(9,2),(6,0),(9,1);
+SELECT id, group_concat(id) OVER (), row_number() OVER (ORDER BY k DESC) FROM t;
+SELECT id, group_concat(id) OVER (), row_number() OVER (ORDER BY k DESC) FROM t ORDER BY 1;
+SELECT id, group_concat(id) OVER (), row_number() OVER (ORDER BY k DESC) FROM t ORDER BY 2;
+SELECT id, group_concat(id) OVER (), row_number() OVER (ORDER BY k DESC) FROM t ORDER BY 3;
+SELECT id, group_concat(id) OVER () AS g, row_number() OVER (ORDER BY k DESC) AS r FROM t ORDER BY g;
+SELECT id, group_concat(id) OVER () AS g, row_number() OVER (ORDER BY k DESC) AS r FROM t ORDER BY r;
+SELECT id, group_concat(id) OVER () AS g, row_number() OVER (ORDER BY k DESC) AS r FROM t ORDER BY group_concat(id) OVER ();
+SELECT id, group_concat(id) OVER (ORDER BY b) AS g, row_number() OVER (ORDER BY k DESC) AS r FROM t ORDER BY 2;
+SELECT id, group_concat(id) OVER (ORDER BY b) AS g, row_number() OVER (ORDER BY k DESC) AS r FROM t ORDER BY 3;
+SELECT id, group_concat(id) OVER (ORDER BY b) AS g, row_number() OVER (ORDER BY k DESC) AS r FROM t ORDER BY id;
+SELECT id, group_concat(id) OVER (ORDER BY b) AS g, row_number() OVER (ORDER BY k DESC) AS r, group_concat(id) OVER (ORDER BY b DESC) FROM t ORDER BY 2;
+SELECT id, group_concat(id) OVER (ORDER BY b) AS g, row_number() OVER (ORDER BY k DESC) AS r, group_concat(id) OVER (ORDER BY b DESC) FROM t ORDER BY 3;
+SELECT id, group_concat(id) OVER (ORDER BY b) AS g, row_number() OVER (ORDER BY k DESC) AS r, group_concat(id) OVER (ORDER BY b DESC) FROM t ORDER BY 4;
+SELECT id, group_concat(id) OVER (ORDER BY b) AS g, row_number() OVER (ORDER BY k DESC) AS r, group_concat(id) OVER (ORDER BY b DESC) FROM t;
+SELECT id, row_number() OVER (PARTITION BY b), row_number() OVER (PARTITION BY b), row_number() OVER (ORDER BY id) FROM t ORDER BY row_number() OVER (PARTITION BY b);
+SELECT id, lag(id) OVER (ORDER BY b) || 'x' AS l, group_concat(id) OVER (ORDER BY k) || 'x' FROM t ORDER BY lag(id) OVER (ORDER BY b) || 'x';
+SELECT k, sum(k) OVER (ORDER BY max(id)) || 'x', lag(max(id)) OVER (PARTITION BY k) FROM t GROUP BY k ORDER BY sum(k) OVER (ORDER BY max(id)) || 'x';

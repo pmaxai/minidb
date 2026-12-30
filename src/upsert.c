@@ -137,8 +137,9 @@ static bool target_cols(const Table *t, const Upsert *u, int *cols, const TableK
     *match = NULL;
     for (int i = 0; i < u->ntarget; i++) {
         cols[i] = table_find_column(t, u->target[i]);
-        if (cols[i] < 0 && names_rowid(t, u->target[i])) cols[i] = t->ipk;
-        if (cols[i] < 0) {
+        if (cols[i] < 0 && names_rowid(t, u->target[i])) {
+            cols[i] = t->ipk; /* (or -1: a rowid without a column) */
+        } else if (cols[i] < 0) {
             db_error(err, "no_such_column", u->target_offs[i], "no such column: %s", u->target[i]);
             column_list_hint(err, t, u->target[i]);
             return false;

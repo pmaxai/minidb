@@ -72,6 +72,8 @@ typedef struct JoinKey {
     int col, coll, j;
 } JoinKey;
 
+static const KeyRows *passing(const JoinFill *f, int j);
+
 static int join_keys(const JoinFill *f, const Expr *w, JoinKey *out) {
     const SourceList *sl = f->sc->sl;
     const Expr *t[AND_TERMS];
@@ -91,6 +93,16 @@ static int join_keys(const JoinFill *f, const Expr *w, JoinKey *out) {
         }
     }
     return n;
+}
+
+/* The rows x's key comes from: those of source x->j that can be in a result.
+ * A LEFT JOIN's that found none is a row of NULLs, of which coalesce(q, 3)
+ * makes a key, too: row[n - 1] is NULL then. */
+static const KeyRows *rows_of_key(const JoinFill *f, const JoinKey *x, size_t *n) {
+    const KeyRows *k = passing(f, x->j);
+    *n = k->n;
+    if (f->sc->fills[x->j] && x->key->kind != EX_COLUMN) k->row[(*n)++] = NULL;
+    return k;
 }
 
 /* The value of x's key now, as the comparison converts it. */
@@ -128,8 +140,6 @@ static int terms_on(const JoinFill *f, int j, const Expr **w) {
 static bool same_kind(const Expr *a, const Expr *b) {
     return a->kind == EX_COLUMN && b->kind == EX_COLUMN && ((a->aff >= AFF_NUMERIC && b->aff >= AFF_NUMERIC) || (a->aff == AFF_TEXT && b->aff == AFF_TEXT));
 }
-
-static const KeyRows *passing(const JoinFill *f, int j);
 
 /* Leaves those rows of source j whose side of the equality w is the other
  * one's for some row of source i. */
@@ -286,10 +296,11 @@ static bool fewest_keys(const JoinFill *f, JoinKey *key) {
 /* Their values; false: one fails (the join reports it). */
 static bool key_values(const JoinFill *f, const JoinKey *x, KeyMap *m) {
     Scan *sc = f->sc;
-    const KeyRows *r = passing(f, x->j);
+    size_t n;
+    const KeyRows *r = rows_of_key(f, x, &n);
     const bool rowid = x->col == f->t->ncols || x->col == f->t->ipk;
     bool ok = true, fresh;
-    for (size_t i = 0; i < r->n && ok; i++) {
+    for (size_t i = 0; i < n && ok; i++) {
         Value v;
         scan_fill(sc, x->j, r->row[i]);
         ok = key_now(sc->ctx, x, rowid, &v);
@@ -366,11 +377,10 @@ bool cold_scanned(Scan *sc, const Expr *where, int k, Need *need) {
     return own && cold_share(sc->ctx, sc->sl->src[k].t, own) < 0.0625 && own_scanned(&f, f.t->root_rows / 8, need);
 }
 
-/* The rows x's key comes from (j < 0: a constant, *n is 1); false: too
- * many to look up a value of each. */
-static bool key_rows(const JoinFill *f, int j, const Row *const **row, size_t *n) {
-    const KeyRows *k = j >= 0 ? passing(f, j) : NULL;
-    *n = k ? k->n : 1;
+/* … (a constant's: *n is 1); false: too many to look up a value of each. */
+static bool key_rows(const JoinFill *f, const JoinKey *x, const Row *const **row, size_t *n) {
+    const KeyRows *k = x->j >= 0 ? rows_of_key(f, x, n) : NULL;
+    if (!k) *n = 1;
     *row = k ? k->row : NULL;
     return *n * cold_descent(f->sc->ctx->db, f->t) <= f->t->root_rows;
 }
@@ -379,7 +389,7 @@ static bool by_rowid(const JoinFill *f, const JoinKey *x, Need *need) {
     Scan *sc = f->sc;
     size_t n, m = 0;
     const Row *const *row;
-    if (!key_rows(f, x->j, &row, &n)) return false;
+    if (!key_rows(f, x, &row, &n)) return false;
     int64_t *ids = arena_alloc_raw(sc->ctx->arena, sizeof *ids * (n + 1));
     for (size_t i = 0; i < n; i++) {
         if (row) scan_fill(sc, x->j, row[i]);
@@ -398,12 +408,13 @@ static bool by_rowid(const JoinFill *f, const JoinKey *x, Need *need) {
 static bool by_index(const JoinFill *f, const Index *ix, const JoinKey *x, const JoinKey *y, Need *need) {
     Scan *sc = f->sc;
     EvalCtx *ctx = sc->ctx;
-    const int j = x->j >= 0 ? x->j : y ? y->j : -1;
+    const JoinKey *of = x->j >= 0 || !y ? x : y;
+    const int j = of->j;
     size_t n, m = 0;
     const Row *const *row;
     ColdIndex c;
     const bool star = sc->star_src == f->k + 1; /* (whose rows can pass by, instead) */
-    if (!key_rows(f, j, &row, &n) || (star && j >= 0 && n >= table_rows(sc->sl->src[j].t)) || !cold_index_open(ctx->db, f->t, ix, &c)) return false;
+    if (!key_rows(f, of, &row, &n) || (star && j >= 0 && n >= table_rows(sc->sl->src[j].t)) || !cold_index_open(ctx->db, f->t, ix, &c)) return false;
     KeyPair *p = arena_alloc_raw(ctx->arena, sizeof *p * (n + 1));
     for (size_t i = 0; i < n; i++) {
         if (row) scan_fill(sc, j, row[i]);

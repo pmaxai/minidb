@@ -101,7 +101,7 @@ bool presorted_index(const Select *s, const SourceList *sl, const ResultCol *rcs
 
 /* Do the first rows of the index order the scan is in (a 32nd of all) hold
  * one more than so many different keys (columns c) in rows that pass w? */
-static bool keys_soon(const Scan *sc, const Table *t, const Expr *w, const int *c, int n, bool desc, int64_t keys) {
+static bool keys_soon(const Scan *sc, const Table *t, const Expr *w, const Expr *const *cols, const int *c, int n, bool desc, int64_t keys) {
     EvalCtx *ctx = sc->ctx;
     const EvalCtx was = *ctx;
     DbError scratch = {0};
@@ -114,10 +114,10 @@ static bool keys_soon(const Scan *sc, const Table *t, const Expr *w, const int *
         Value v;
         ctx->row = r->vals;
         ctx->rowid = r->rowid;
-        if (!eval_expr(ctx, w, &v)) break;
-        if (value_truth(v) != 1) continue;
+        if (w && !eval_expr(ctx, w, &v)) break;
+        if (w && value_truth(v) != 1) continue;
         bool same = last;
-        for (int k = 0; same && k < n; k++) same = c[k] >= 0 && value_compare(r->vals[c[k]], last->vals[c[k]]) == 0;
+        for (int k = 0; same && k < n; k++) same = c[k] >= 0 && value_compare_coll(r->vals[c[k]], last->vals[c[k]], cols[k]->coll) == 0;
         found += !same;
         last = r;
     }
@@ -130,16 +130,27 @@ bool scan_first_keys(Scan *sc, const Expr *const *cols, int n, bool desc, int64_
     Table *t = sc->sl->src[0].t;
     if (t->stream || t->gen || t->origin || t->rows.len < ROWS_FROM(1024)) return false;
     int *c = arena_alloc(sc->ctx->arena, sizeof(int) * (size_t)n);
+    bool plain = true;
     for (int i = 0; i < n; i++) {
         const Expr *e = cols[i];
-        if (e->kind != EX_COLUMN || e->depth != 0 || e->coll) return false;
+        if (e->kind != EX_COLUMN || e->depth != 0) return false;
+        plain = plain && !e->coll;
         c[i] = e->col;
+    }
+    if (!plain) { /* (an index with these collations) */
+        const Scan was = *sc;
+        if (!sc->narrowed && scan_order_index(sc, where, cols, n, true) && !sc->one_value && sc->ix && keys_soon(sc, t, where, cols, c, n, desc, keys)) {
+            if (desc) scan_reverse(sc);
+            return true;
+        }
+        *sc = was;
+        return false;
     }
     if (sc->narrowed || c[0] < 0 || c[0] == t->ipk) {
         if (!scan_sorted_by(sc, c, n)) return false;
     } else {
         if (!scan_index_order(sc, c[0])) return false;
-        if (!scan_sorted_by(sc, c, n) || (where ? !keys_soon(sc, t, where, c, n, desc, keys)
+        if (!scan_sorted_by(sc, c, n) || (where ? !keys_soon(sc, t, where, cols, c, n, desc, keys)
                                                 : colidx_first_keys(t, c[0], desc, (size_t)keys, t->rows.len / 16) == SIZE_MAX)) {
             sc->ix = NULL; /* back to a plain scan */
             sc->ix_n = 0;

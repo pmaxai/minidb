@@ -450,6 +450,20 @@ static bool order_of(Rec *rc, const Select *w, const char *const *names) {
     return true;
 }
 
+/* SQLite expects as many rows as one step gives (of a table of any size);
+ * for UNION an eighth of them, as for DISTINCT. LIMIT stands for the last
+ * recursive select alone. */
+static short rows_expected(const Rec *rc) {
+    short all = 0;
+    for (const Select *s = rc->first_step; s; s = s->next) {
+        short e = s->expected;
+        if (e && rc->distinct) e = (short)(e - 30);
+        if (!s->next) e = expected_limit(e, rc->c->sel->limit);
+        all = s == rc->first_step ? e : expected_sum(all, e);
+    }
+    return all;
+}
+
 /* One row out of the queue, or many: added (or skipped for OFFSET) and
  * given to the recursive select(s). False on an error. rc->done when no
  * row can come any more. */
@@ -482,9 +496,10 @@ static bool gen_more(Rec *rc) {
         return true;
     }
     if (rc->steps++ >= CTE_MAX_STEPS) return too_long(rc, CTE_MAX_STEPS, "steps");
-    RowSink step_sink = {.begin = step_begin, .row = step_row, .ud = rc, .err = rc->err};
+    RowSink step_sink = {.begin = step_begin, .row = step_row, .ud = rc, .err = rc->err, .typed = !rc->stepped};
     const bool ok = run_steps(rc, &step_sink);
     if (ok && !rc->stepped) {
+        rc->result->expected = rows_expected(rc);
         rc->stepped = rc->plain = true;
         for (const Select *s = rc->first_step; s; s = s->next) rc->plain = rc->plain && plain_step(c, s);
         rc->batch = !rc->plain && batch_step(rc, rc->first_step);

@@ -48,6 +48,7 @@ typedef struct CacheSet {
     int ncomputed;                      /* copies of them made so far (atomic), */
     uint64_t computed_uses;             /* … asked for so often */
     struct FtsIndex *fts;
+    struct KeyOrders *orders; /* keyorder.c: small tables' rows in the order of their indexes (build) */
     VEC(IvfSlot *) ivf;
     VEC(struct Ivf *) retired; /* cache_retire (mu) */
     struct ColCache *retired_copies; /* cache_retire_copy (mu) */
@@ -60,6 +61,8 @@ void cache_end(void);
 /* A statement inside another: how many are held; those held since go. */
 size_t cache_held(void);
 void cache_end_to(size_t n);
+/* t's set without holding it: for what is guarded by the build lock alone. */
+CacheSet *cache_of(const Table *t);
 /* The set if it has been made (cache_use would return it), for uses that
  * must not make one; does not wait. */
 CacheSet *cache_peek(const Table *t);
@@ -85,5 +88,8 @@ void cache_searched(Table *t);
 /* t's set for another version of t. */
 CacheSet *cacheset_share(Table *t);
 void cacheset_release(CacheSet *cs);
+
+/* keyorder.c */
+void key_orders_free(struct KeyOrders *o);
 
 #endif

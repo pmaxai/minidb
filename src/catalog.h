@@ -265,6 +265,7 @@ typedef struct Table {
     size_t sorted_len;  /* … only from this position on */
     bool unsteady;      /* a view's rows: they differ from run to run (random()) */
     short expected;     /* … 1000 + 10 * log2 of the rows SQLite expects in it (Select.expected; 0: not known) */
+    uint32_t made_for, made_in; /* a WITH table's: 1 + where the FROM item is that it was made for (Source.again); … the query around that item's (0: none) */
     bool auto_index;    /* statement temp table (CTE / FROM subquery result): joins may add
                            plain indexes on their own (access.c), lookups from 16 rows */
     bool of_step;       /* the rows that a step of WITH RECURSIVE reads: SQLite makes no automatic index on them */

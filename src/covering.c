@@ -11,44 +11,6 @@
  * gives the order asked for, or that holds every column the query reads, so
  * rows come in that index's order (forwards or backwards) and stay in it
  * where ORDER BY has ties; so do ours. Which index: joincost.c. */
-/* For the qsort below (one statement at a time). */
-static _Thread_local const Table *cw_table;
-static _Thread_local const TableKey *cw_key;
-
-static int by_columns(const Row *x, const Row *y, const TableKey *k, const bool *desc) {
-    for (int j = 0; j < k->n; j++) {
-        int col = k->cols[j];
-        Value u = col == cw_table->ipk ? v_int(x->rowid) : x->vals[col];
-        Value v = col == cw_table->ipk ? v_int(y->rowid) : y->vals[col];
-        int c = value_compare_coll(u, v, key_coll(cw_table, k, j));
-        if (c) return desc && desc[j] ? -c : c;
-    }
-    return 0;
-}
-
-static int cw_cmp(const void *a, const void *b) {
-    const Row *x = cw_table->rows.items[*(const uint32_t *)a], *y = cw_table->rows.items[*(const uint32_t *)b];
-    int c = by_columns(x, y, cw_key, cw_key->desc);
-    if (!c && labels_forward(cw_table, cw_key)) c = by_columns(x, y, labels_key(cw_table), NULL);
-    if (c) return c;
-    return (x->rowid > y->rowid) - (x->rowid < y->rowid);
-}
-
-void rows_by_key(const Table *t, const TableKey *k, uint32_t *pos, size_t n) {
-    cw_table = t;
-    cw_key = k;
-    qsort(pos, n, sizeof *pos, cw_cmp);
-}
-
-bool rows_in_key_order(const Table *t, const TableKey *k, const uint32_t *pos, size_t n) {
-    cw_table = t;
-    cw_key = k;
-    for (size_t i = 1; i < n; i++) {
-        if (cw_cmp(&pos[i - 1], &pos[i]) > 0) return false;
-    }
-    return true;
-}
-
 void scan_by_key(Scan *sc, const TableKey *k) {
     const Table *t = sc->sl->src[0].t;
     const size_t n = sc->ix ? sc->ix_n : sc->end - sc->next;
@@ -76,14 +38,6 @@ static bool plain_walk(Table *t, const TableKey *k) {
     return key && nkey == k->n && memcmp(key, k->cols, sizeof(int) * (size_t)nkey) == 0;
 }
 
-const uint32_t *key_order(Arena *a, const Table *t, const TableKey *k) {
-    const size_t n = t->rows.len;
-    uint32_t *pos = arena_alloc_raw(a, sizeof *pos * (n + 1));
-    for (size_t i = 0; i < n; i++) pos[i] = (uint32_t)i;
-    rows_by_key(t, k, pos, n);
-    return pos;
-}
-
 void scan_by_rowid(Scan *sc) {
     uint32_t *pos = arena_alloc_raw(sc->ctx->arena, sizeof *pos * (sc->ix_n + 1));
     memcpy(pos, sc->ix, sizeof *pos * sc->ix_n);
@@ -101,6 +55,7 @@ static void one_table(Scan *sc, Table *t, const Select *s) {
     const size_t n = sc->ix ? sc->ix_n : sc->narrowed ? sc->end - sc->next : t->rows.len;
     if (n < 2 || t->stream || t->gen) return;
     const RowOrder o = access_row_order(sc, s->where);
+    sc->loops_asked = o.asked;
     if (sc->failed || o.how == ROWS_AS_THEY_ARE) return;
     if (((sc->xp && sc->xp->x && !sc->xp->plain.n) || sc->xp_desc) && sc->ix && (o.how == ROWS_BY_ROWID || !o.finds)) return; /* (an index on an expression found them, which that knows nothing of) */
     sc->picked = false; /* (this index is to stay: scan_order_index) */
@@ -142,6 +97,8 @@ static void one_table(Scan *sc, Table *t, const Select *s) {
     if (o.back) scan_reverse(sc);
     if (!o.finds || walked) sc->order_col = o.key->cols[0]; /* (for EXPLAIN) */
     sc->covering = o.covers;
+    sc->as_asked = o.sorted;
+    sc->by_plan = true;
 }
 
 void scan_covering(Scan *sc, const Select *s) {
@@ -227,7 +184,14 @@ static bool outer_walk(Scan *sc, int k, const Expr *e, bool desc) {
     Scan *o = sc->outer ? sc->outer : sc->own || !e->coll ? NULL : access_alone(sc, k); /* (no conditions: an index with its collation) */
     if (!o || o->reverse) return false;
     const Expr *by = access_rebased(sc->ctx->arena, e, &sc->sl->src[k]);
+    const Table *t = sc->sl->src[k].t;
+    const Scan was = *o;
     if (!scan_order_index(o, sc->own, &by, 1, true)) return false;
+    /* (a small table: rows with one value are to come as from SQLite's index, or, if it uses none, by rowid) */
+    if (t->rows.len <= SMALL && (sc->walk ? !rows_in_key_order(t, sc->walk, o->ix, o->ix_n) : (o->xp ? o->xp->n : o->ix_nkey) > o->ix_neq + 1)) {
+        *o = was;
+        return false;
+    }
     if (desc) scan_reverse(o);
     sc->outer = o;
     return true;

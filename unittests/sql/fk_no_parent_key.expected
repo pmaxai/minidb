@@ -1,0 +1,60 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"g\" referencing \"d\"", "line": 5, "column": 13, "hint": "expected columns of d that are its PRIMARY KEY or UNIQUE: correct REFERENCES in g, or CREATE UNIQUE INDEX on them"}}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"g\" referencing \"d\"", "line": 8, "column": 13, "hint": "expected columns of d that are its PRIMARY KEY or UNIQUE: correct REFERENCES in g, or CREATE UNIQUE INDEX on them"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"g\" referencing \"d\"", "line": 9, "column": 13, "hint": "expected columns of d that are its PRIMARY KEY or UNIQUE: correct REFERENCES in g, or CREATE UNIQUE INDEX on them"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"g\" referencing \"d\"", "line": 10, "column": 13, "hint": "expected columns of d that are its PRIMARY KEY or UNIQUE: correct REFERENCES in g, or CREATE UNIQUE INDEX on them"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"h\" referencing \"e\"", "line": 14, "column": 13, "hint": "expected columns of e that are its PRIMARY KEY or UNIQUE: correct REFERENCES in h, or CREATE UNIQUE INDEX on them"}}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"h\" referencing \"e\"", "line": 16, "column": 8, "hint": "expected columns of e that are its PRIMARY KEY or UNIQUE: correct REFERENCES in h, or CREATE UNIQUE INDEX on them"}}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"h\" referencing \"e\"", "line": 18, "column": 13, "hint": "expected columns of e that are its PRIMARY KEY or UNIQUE: correct REFERENCES in h, or CREATE UNIQUE INDEX on them"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"h\" referencing \"e\"", "line": 19, "column": 13, "hint": "expected columns of e that are its PRIMARY KEY or UNIQUE: correct REFERENCES in h, or CREATE UNIQUE INDEX on them"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"h\" referencing \"e\"", "line": 20, "column": 13, "hint": "expected columns of e that are its PRIMARY KEY or UNIQUE: correct REFERENCES in h, or CREATE UNIQUE INDEX on them"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"s\" referencing \"s\"", "line": 22, "column": 13, "hint": "expected columns of s that are its PRIMARY KEY or UNIQUE: correct REFERENCES in s, or CREATE UNIQUE INDEX on them"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"s\" referencing \"s\"", "line": 23, "column": 13, "hint": "expected columns of s that are its PRIMARY KEY or UNIQUE: correct REFERENCES in s, or CREATE UNIQUE INDEX on them"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"s\" referencing \"s\"", "line": 26, "column": 13, "hint": "expected columns of s that are its PRIMARY KEY or UNIQUE: correct REFERENCES in s, or CREATE UNIQUE INDEX on them"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"q\" referencing \"p\"", "line": 31, "column": 13, "hint": "expected columns of p that are its PRIMARY KEY or UNIQUE: correct REFERENCES in q, or CREATE UNIQUE INDEX on them"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"q\" referencing \"p\"", "line": 32, "column": 13, "hint": "expected columns of p that are its PRIMARY KEY or UNIQUE: correct REFERENCES in q, or CREATE UNIQUE INDEX on them"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"q\" referencing \"p\"", "line": 33, "column": 8, "hint": "expected columns of p that are its PRIMARY KEY or UNIQUE: correct REFERENCES in q, or CREATE UNIQUE INDEX on them"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"q\" referencing \"p\"", "line": 34, "column": 19, "hint": "expected columns of p that are its PRIMARY KEY or UNIQUE: correct REFERENCES in q, or CREATE UNIQUE INDEX on them"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"q\" referencing \"p\"", "line": 35, "column": 14, "hint": "expected columns of p that are its PRIMARY KEY or UNIQUE: correct REFERENCES in q, or CREATE UNIQUE INDEX on them"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"q\" referencing \"p\"", "line": 37, "column": 13, "hint": "expected columns of p that are its PRIMARY KEY or UNIQUE: correct REFERENCES in q, or CREATE UNIQUE INDEX on them"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"q2\" referencing \"p2\"", "line": 40, "column": 13, "hint": "expected columns of p2 that are its PRIMARY KEY or UNIQUE: correct REFERENCES in q2, or CREATE UNIQUE INDEX on them"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"q2\" referencing \"p2\"", "line": 43, "column": 13, "hint": "expected columns of p2 that are its PRIMARY KEY or UNIQUE: correct REFERENCES in q2, or CREATE UNIQUE INDEX on them"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"q3\" referencing \"p3\"", "line": 47, "column": 13, "hint": "expected columns of p3 that are its PRIMARY KEY or UNIQUE: correct REFERENCES in q3, or CREATE UNIQUE INDEX on them"}}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"q3\" referencing \"p3\"", "line": 49, "column": 8, "hint": "expected columns of p3 that are its PRIMARY KEY or UNIQUE: correct REFERENCES in q3, or CREATE UNIQUE INDEX on them"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"q3\" referencing \"p3\"", "line": 50, "column": 8, "hint": "expected columns of p3 that are its PRIMARY KEY or UNIQUE: correct REFERENCES in q3, or CREATE UNIQUE INDEX on them"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"q3\" referencing \"p3\"", "line": 52, "column": 13, "hint": "expected columns of p3 that are its PRIMARY KEY or UNIQUE: correct REFERENCES in q3, or CREATE UNIQUE INDEX on them"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"q3\" referencing \"p3\"", "line": 58, "column": 13, "hint": "expected columns of p3 that are its PRIMARY KEY or UNIQUE: correct REFERENCES in q3, or CREATE UNIQUE INDEX on them"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}

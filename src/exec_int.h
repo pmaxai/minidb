@@ -469,6 +469,7 @@ typedef struct Source {
     const char *indexed_by;  /* the only index its rows are to be read by ("": none; FromItem.indexed_by), or NULL */
     const struct Flat *flat; /* a folded subquery: the columns that names reach (not t's) */
     bool part;        /* a further table of one: no name reaches it */
+    bool again;       /* a WITH table that was made for another FROM item: SQLite has forgotten how many rows it expects */
     bool by_name;     /* only name.column reaches it (excluded): not the rowid alone either (see hidden) */
     bool *used;       /* per column: the query names it (FromItem.used; not the rowid; what subqueries name once they are bound) */
 } Source;
@@ -509,6 +510,8 @@ bool expr_alike(const Expr *x, const Expr *y);
 /* … and both bound, on the same columns, without a random() in it: the same
  * value for the same row (having.c). */
 bool expr_same(const Expr *x, const Expr *y);
+/* … also with window functions in them: the same over the same window. */
+bool expr_same_windows(const Expr *x, const Expr *y);
 /* Column c's expression, to be bound where its name `as` (NULL: a *) stands
  * (a query `depth` levels further in than the one that reads the subquery). */
 Expr *flat_column(const Flat *f, int c, const Expr *as, uint32_t off, uint32_t end, int depth);
@@ -610,6 +613,9 @@ typedef struct Scan {
     bool picked;        /* one source: narrowed by scan_pick (ixpick.c), */
     bool by_own;        /* … by an index that SQLite does not have; */
     bool in_order;      /* … the order of the rows matters (UPDATE OR IGNORE): the index is built if it is not there yet */
+    bool by_plan;       /* … covering.c: its rows come in the order of SQLite's index */
+    bool as_asked;      /* covering.c: its rows come in the order of ORDER BY, by SQLite's index */
+    bool loops_asked;   /* … those of SQLite's plan do, also of a join */
     bool one_value;     /* … scan_order_index: WHERE gives all terms one value, any order will do */
     bool only_used;     /* … scan_order_index: only an index that also finds the rows by conditions, few or all that pass */
     size_t note_at;     /* … EXPLAIN's line of it */
@@ -652,6 +658,7 @@ typedef struct Scan {
     int led;            /* joins: 1 + the source, in memory, of which only the rows led_ix lead (0: none), set before */
     const uint32_t *led_ix; /* … scan_narrow: tables in the file are read for these only (lead.c) */
     size_t led_n;
+    const struct Scan *led_was; /* … the join as SQLite has it, while this one is planned */
     struct Scan *outer; /* joins: the outermost table's rows, found as a scan of that table alone (access_plan_outer; NULL: paths) */
     struct SemiFilter *semi; /* joins: level-0 rows that may match (access_plan_semi) */
     const uint32_t *semi_ix; /* … listed from column copies: level 0 walks only these (NULL = all) */
@@ -710,7 +717,7 @@ typedef struct Scan {
     /* one source without WHERE: only the first (last) so many rows in rowid
      * order are looked at (-1 = not known); set before scan_narrow */
     int64_t first_rows;
-    int64_t skip_rows;  /* … of which the caller skips the first ones (OFFSET, no WHERE); */
+    int64_t skip_rows;  /* … of which the caller skips the first ones (OFFSET, no WHERE but for bounds on the rowid); */
     int64_t skipped;    /* … so many of those were not read and will not come (after scan_narrow) */
     bool last_rows;
     int order_by;       /* … in the order of this column (-1: rowid order; ties by rowid), */
@@ -774,7 +781,7 @@ int64_t scan_skip(Scan *sc, int64_t n);
 void scan_by_key(Scan *sc, const TableKey *k);
 /* The rows found by an index in the order of the table. */
 void scan_by_rowid(Scan *sc);
-/* … and n row positions of t. */
+/* keyorder.c: … and n row positions of t. */
 void rows_by_key(const Table *t, const TableKey *k, uint32_t *pos, size_t n);
 bool rows_in_key_order(const Table *t, const TableKey *k, const uint32_t *pos, size_t n);
 /* Every row's position in the order of index k (equal keys by rowid). */
@@ -796,6 +803,8 @@ void sub_groups_free(Db *db);
  * source): bounds (lo > hi: none), or a sorted list from an IN (of a
  * subquery: only with subs); false if there is no such term. */
 bool scan_rowid_bounds(Scan *sc, Table *t, const Expr *where, int64_t *lo, int64_t *hi);
+/* Is WHERE no more than such bounds, integers? (Then the first rows are found by their places.) */
+bool scan_rowids_alone(const Table *t, const Expr *where);
 bool scan_rowid_list(Scan *sc, Table *t, const Expr *where, bool subs, const int64_t **ids, int *n);
 /* `rank MATCH 'bm25(10.0, 5.0)'` (or = …) in WHERE, before it is bound: what
  * the column rank of that fts5 table is in this query (FromItem.rank_w); the
@@ -1076,6 +1085,8 @@ typedef struct RowOrder {
     bool back;
     bool finds;  /* the key finds rows for WHERE (else it is walked) */
     bool covers; /* … walked, and holds all that is read */
+    bool asked;  /* … and gives all of ORDER BY; */
+    bool sorted; /* … as our rows come, too (not with the NULLs at the other end) */
     const GroupOrder *groups; /* GROUP BY: rows come sorted by it (NULL: SQLite sorts them) */
     const Expr *sides; /* ROWS_BY_SIDES: the OR (joinsides.c) */
 } RowOrder;
@@ -1194,6 +1205,8 @@ const uint32_t *early_list(Scan *sc, int k, uint32_t terms, const uint32_t *orde
 int access_on_passes(Scan *sc, int item);
 /* … for joins that are all inner: a.x = b.y and b.y < 5 give a.x < 5 (Scan.derived). */
 void access_derive(Scan *sc);
+/* joinplan.c: the rows of sc's loops in the order that the plan `was` has them in. */
+void access_order_as(Scan *sc, const Scan *was);
 /* joinplan.c, after access_plan_join: the terms on the outermost table alone
  * may find its rows as in a query of one table (rowids, indexes, column
  * copies): Scan.outer. */

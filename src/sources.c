@@ -100,6 +100,10 @@ static Table *cte_table(Db *db, Cte *c, const FromItem *it, EvalCtx *ctx, bool l
     ctes_show(db, hidden);
     c->busy = false;
     if (!db->dry) c->table = t; /* a dry run's empty result is not the CTE's */
+    if (!db->dry && t) {
+        t->made_for = it->off + 1;
+        t->made_in = ctx->parent && ctx->parent->sel ? ctx->parent->sel->off + 1 : 0;
+    }
     return t;
 }
 
@@ -507,6 +511,7 @@ static bool open_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
         sl->src[k].flat = it->flat;
         sl->src[k].indexed_by = it->indexed_by;
         sl->src[k].part = it->part;
+        sl->src[k].again = t->made_for && t->made_for != it->off + 1 && t->made_in != s->off + 1; /* (a subquery in WHERE comes later in SQLite) */
         sl->src[k].t = t;
         sl->src[k].name = it->alias ? it->alias : t->name;
         if (it->sub && !it->alias) sl->src[k].name = "";

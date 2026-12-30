@@ -46,7 +46,7 @@ static int frame_of(const Expr *call, bool *own) {
 }
 
 /* Are the windows of two calls one for SQLite (sqlite3WindowCompare)? */
-static bool same_window(const Expr *a, const Expr *b) {
+bool window_same(const Expr *a, const Expr *b) {
     const WindowSpec *x = a->win, *y = b->win;
     bool owna, ownb;
     if (x->npart != y->npart || x->norder != y->norder || frame_of(a, &owna) != frame_of(b, &ownb)) return false;
@@ -61,21 +61,48 @@ static bool same_window(const Expr *a, const Expr *b) {
     return true;
 }
 
-const WindowSpec *window_first(const ExprList *wins, size_t *seq, bool *again) {
+/* seq: which call is computed when, again: in the order that the one before it
+ * has; wins->len: none, only the order of the first one's window. Returns
+ * how many steps, at most one more than calls. */
+static size_t window_steps(const ExprList *wins, const WindowSpec **firsts, size_t *seq, bool *again) {
     size_t n = 0;
     const WindowSpec *first = NULL;
+    bool named = false, others = false;
+    for (size_t i = 0; i < wins->len; i++) {
+        if (window_same(wins->items[i], wins->items[0])) named |= wins->items[i]->win_named;
+        else others = true;
+    }
+    /* ORDER BY 2, a call with the window of the first one, among other windows:
+     * what it sorts by, and shows, is computed before all others then */
+    const bool early = named && others;
+    if (early) first = wins->items[0]->win;
+    for (size_t i = 0; i < wins->len && early && seq; i++) {
+        if (!wins->items[i]->win_named || !window_same(wins->items[i], wins->items[0])) continue;
+        again[n] = n > 0;
+        seq[n++] = i;
+    }
     for (size_t w = wins->len; w-- > 0;) {
         const WindowSpec *win = wins->items[w]->win;
         bool known = false;
-        for (size_t i = 0; i < w && !known; i++) known = same_window(wins->items[i], wins->items[w]);
+        for (size_t i = 0; i < w && !known; i++) known = window_same(wins->items[i], wins->items[w]);
         if (known) continue;
         if (!first) first = win;
+        bool more = false;
         for (size_t i = w; seq && i < wins->len; i++) {
-            if (i > w && !same_window(wins->items[i], wins->items[w])) continue;
-            again[n] = i > w;
+            if ((i > w && !window_same(wins->items[i], wins->items[w])) || (early && !w && wins->items[i]->win_named)) continue;
+            again[n] = more;
             seq[n++] = i;
+            more = true;
         }
+        if (seq && !more) again[n] = false, seq[n++] = wins->len;
     }
+    *firsts = first;
+    return n;
+}
+
+const WindowSpec *window_first(const ExprList *wins) {
+    const WindowSpec *first;
+    window_steps(wins, &first, NULL, NULL);
     return first;
 }
 
@@ -517,16 +544,18 @@ bool window_finish(Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
     Value *vals = arena_alloc_raw(a, sizeof(Value) * (n * nw + 1));
     uint32_t *start = arena_alloc_raw(a, sizeof *start * (n + 1));
     for (size_t r = 0; r < n; r++) start[r] = (uint32_t)r;
-    size_t *seq = arena_alloc_raw(a, sizeof(size_t) * nw);
-    bool *again = arena_alloc_raw(a, sizeof(bool) * nw), one = true;
-    window_first(wins, seq, again);
-    for (size_t q = 1; q < nw; q++) one = one && again[q]; /* (one order: the values lie in it, too) */
+    size_t *seq = arena_alloc_raw(a, sizeof(size_t) * (nw + 1));
+    bool *again = arena_alloc_raw(a, sizeof(bool) * (nw + 1)), one = true;
+    const WindowSpec *first;
+    const size_t nstep = window_steps(wins, &first, seq, again);
+    for (size_t q = 1; q < nstep; q++) one = one && again[q]; /* (one order: the values lie in it, too) */
     WinOrder o = {.idx = start};
-    for (size_t q = 0; ok && q < nw; q++) {
-        const Expr *call = wins->items[seq[q]];
+    for (size_t q = 0; ok && q < nstep; q++) {
+        const Expr *call = wins->items[seq[q] < nw ? seq[q] : 0];
         const WindowSpec *win = call->win;
         if (!again[q] && !win_order(ctx, win, window_terms(win, a), rows, n, o.idx, &o)) ok = false;
         if (!ok || !n) break;
+        if (seq[q] == nw) continue;
         const WinRun w = {.ctx = ctx, .win = win, .call = call, .rows = rows, .idx = o.idx, .edge = o.edge, .by = o.by,
                           .arg = reads_argument(call, window_kind(call)) ? win_column(ctx, call->args[0], rows, n) : NULL,
                           .out = vals + seq[q], .step = nw, .by_row = !one};
@@ -559,7 +588,7 @@ static bool windowed(Select *s, const SourceList *sl, ResultCol *rcs, int ncols,
     size_t enough = SIZE_MAX;
     WinNeed need;
     const bool part = window_need(s, sl, rcs, ref, wins, limit, offset, ctx->arena, &need);
-    if (sl->n > 1 && star_likely(sl) && !(part && window_leads(s, ctx, &need))) { /* (else the first rows of all may do) */
+    if (sl->n > 1 && star_likely(sl) && reads_large(sl) && !(part && window_leads(s, ctx, &need))) { /* (else the first rows of all may do) */
         Scan of;
         scan_init(&of, sl, s->from, ctx);
         of.sorts = true;
@@ -580,7 +609,7 @@ static bool windowed(Select *s, const SourceList *sl, ResultCol *rcs, int ncols,
         }
     }
     Scan sc;
-    const WindowSpec *w = window_first(wins, NULL, NULL);
+    const WindowSpec *w = window_first(wins);
     scan_to_sort(&sc, s, sl, ctx, window_terms(w, ctx->arena), w->npart + w->norder);
     while (ok && rows.len < enough && scan_next(&sc, &ok)) {
         bool keep = true;

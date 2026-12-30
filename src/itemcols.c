@@ -151,10 +151,14 @@ static const Column *stored_in(const Look *l, const Select *q, const FromItem *i
     Named n;
     if (!named(l, q, it, sees, &n)) return NULL;
     if (n.t) {
-        const int c = table_find_column(n.t, name);
-        *has = c >= 0;
+        static char text[] = "rowid";
+        static const Column rowid = {.name = text, .aff = AFF_INTEGER, .not_null = true};
+        int c = table_find_column(n.t, name);
+        const bool is_rowid = c < 0 && names_rowid(n.t, name);
+        if (is_rowid) c = n.t->ipk;
+        *has = c >= 0 || is_rowid;
         *t = n.t;
-        return c >= 0 ? &n.t->cols[c] : NULL;
+        return c >= 0 ? &n.t->cols[c] : is_rowid ? &rowid : NULL;
     }
     ItemCols own;
     if (!columns(l, q, it, sees, &own)) return NULL;

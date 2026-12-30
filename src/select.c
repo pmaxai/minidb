@@ -230,7 +230,7 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
             sc.first_rows = limit + offset; /* ORDER BY the rowid */
             sc.last_rows = s->order[0].desc;
             sc.order_rowid = true;
-            if (!s->where && !keep) sc.skip_rows = offset;
+            if (!keep && (!s->where || scan_rowids_alone(sl->src[0].t, s->where))) sc.skip_rows = offset;
         } else if (!s->order[0].nulls) {
             const int coll = expr_collation(e);
             while (e->kind == EX_COLLATE) e = e->a;
@@ -290,20 +290,21 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
     const int64_t most = limit > INT64_MAX - offset ? INT64_MAX : limit + offset; /* LIMIT 9223372036854775807 OFFSET 3 */
     if (limit >= 0 && !scan_rank_topk(&sc, s, rcs, ref, most)) ok = false;
     if (ok && limit >= 0 && !scan_vec_topk(&sc, s, rcs, ref, most)) ok = false;
-    bool presorted = ok && limit >= 0 && presorted_index(s, sl, rcs, ref, &sc, ctx);
+    bool presorted = ok && !s->distinct && sc.as_asked; /* (as SQLite's index has them) */
+    presorted = presorted || (ok && limit >= 0 && !s->of_end && presorted_index(s, sl, rcs, ref, &sc, ctx));
     if (ok && limit >= 0 && !presorted && !scan_col_topk(&sc, s, rcs, ref, most)) ok = false;
     /* DESC also without LIMIT: ties then come as from SQLite's index walk */
-    presorted = presorted || (ok && (limit >= 0 || any_desc(s)) && presorted_scan(s, sl, rcs, ref, &sc, ctx));
+    presorted = presorted || (ok && (limit >= 0 || any_desc(s)) && !s->of_end && presorted_scan(s, sl, rcs, ref, &sc, ctx));
     EmbedRows er;
     er_init(&er, r, ctx);
     bool all = false;
-    const int prefix = ok && !presorted && limit > 0 && c.k && !er.on ? sorted_prefix(s, sl, rcs, ref, &sc, ctx, most, &all) : 0;
+    const int prefix = ok && !presorted && limit > 0 && c.k && !er.on && !s->of_end ? sorted_prefix(s, sl, rcs, ref, &sc, ctx, most, &all) : 0;
     presorted = presorted || all;
-    const bool first = ok && !presorted && limit > 0 && !er.on && distinct_first(s, rcs, ncols, ref, &sc, most);
+    const bool first = ok && !presorted && limit > 0 && !er.on && ((s->distinct && sc.as_asked) || distinct_first(s, rcs, ncols, ref, &sc, most));
     if (ok && !presorted && !first && !prefix && limit > 0 && !er.on && s->norder && shown) {
         scan_top_keys(&sc, s->where, ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e, &s->order[0], most, s->distinct ? TOP_VALUES : s->norder > 1 ? TOP_EQUALS : TOP_ROWS);
     }
-    s->walked = presorted;
+    s->walked = presorted || sc.loops_asked;
     if (presorted && !s->distinct) collector_sorted(&c);
     if (s->distinct) plan_note(ctx->db, "USE TEMP B-TREE FOR DISTINCT");
     if (s->norder && !presorted) {
@@ -583,7 +584,7 @@ static bool select_plain(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t 
     if (limit >= 0 && limit < INT64_MAX - offset) sc.first_rows = limit + offset;
     sc.may_stop = limit >= 0 || sink->few;
     sc.enough = sink->ends;
-    if (r->sl->n == 1 && !s->where) sc.skip_rows = offset;
+    if (r->sl->n == 1 && (!s->where || (offset && scan_rowids_alone(r->sl->src[0].t, s->where)))) sc.skip_rows = offset;
     sc.can_cover = true;
     sc.can_stream = !r->embeds; /* (rows of embed() wait in batches) */
     sc.any_order = r->sl->n == 1 && limit < 0 && !offset; /* (only large tables stream) */

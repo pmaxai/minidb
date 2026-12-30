@@ -1,0 +1,37 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["d", "id"], "rows": [[2.0, 1], [2, 2], [2.0, 1], [2, 2], [1.0, 5], [1, 6], [1.0, 5], [1, 6], [-1, 3], [-1.0, 4], [-1, 3], [-1.0, 4]]}
+{"ok": true, "columns": ["d", "id"], "rows": [[2.0, 1], [2, 2], [2.0, 1]]}
+{"ok": true, "columns": ["d", "id"], "rows": [["A", 6], ["a", 5], ["a", 5], ["B", 4], ["b", 3], ["B", 4], ["x", 2], ["X", 1], ["x", 2], ["X", 1]]}
+{"ok": true, "columns": ["d"], "rows": [["X"], ["b"], ["a"], [2.0], [1.0], [-1]]}
+{"ok": true, "columns": ["d"], "rows": [[1], [2], ["a"], ["b"], ["X"]]}
+{"ok": true, "columns": ["d", "b"], "rows": [[-1.0, 2], [1, "x"], [2, 1]]}
+{"ok": true, "columns": ["d", "b"], "rows": [[-1.0, 2], [2, 1]]}
+{"ok": true, "columns": ["d", "b"], "rows": [["b", 3], ["a", 1], [1, "x"], [2, "y"]]}
+{"ok": true, "columns": ["d", "b"], "rows": [[1.0, "x"], [2.0, "y"]]}
+{"ok": true, "columns": ["d", "b"], "rows": [[1, "x"], [2, "y"]]}
+{"ok": true, "columns": ["d", "b"], "rows": [[-1.0, 2], [1, "x"], [2, 1]]}
+{"ok": true, "columns": ["d", "b"], "rows": [[2.0, 1], [1.0, "x"], [-1, 2]]}
+{"ok": true, "columns": ["d", "b"], "rows": [[2.0, 1], [1.0, "x"], [-1, 2]]}
+{"ok": true, "columns": ["d", "b"], "rows": [[2.0, 1], [1.0, "x"], [-1, 2]]}
+{"ok": true, "columns": ["d", "b"], "rows": [[2.0, 1], [1.0, "x"]]}
+{"ok": true, "columns": ["d", "b"], "rows": [[-1.0, 2], [2, 1]]}
+{"ok": true, "columns": ["d", "b"], "rows": [["X", 2], ["a", 1], ["b", 3]]}
+{"ok": true, "columns": ["b", "d"], "rows": [[2, "X"], [3, "b"], [1, "a"]]}
+{"ok": true, "columns": ["d", "count(*)", "max(id)"], "rows": [["A", 2, 6], ["B", 2, 4], ["x", 2, 2]]}
+{"ok": true, "columns": ["d", "b"], "rows": [[-1, 2], [1.0, "x"], [2.0, 1]]}
+{"ok": true, "columns": ["b", "d"], "rows": [["A", 1], ["B", 3], ["x", 2]]}
+{"ok": true, "columns": ["k", "(SELECT group_concat(b || d) FROM (SELECT DISTINCT d AS b, b AS d FROM n WHERE k <= i.k ORDER BY 1 COLLATE NOCASE))"], "rows": [[4, "A1,b3"], [8, "A1,b3,x2"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["b", "d", "id"], "rows": [[1, null, 4], [2, null, 3], [2, "a", 1], [2, "A", 2]]}
+{"ok": true, "columns": ["b", "d", "id"], "rows": [[1, null, 4], [2, null, 3], [2, "a", 1], [2, "A", 2]]}
+{"ok": true, "columns": ["b", "d", "id"], "rows": [[2, "A", 2], [2, "a", 1], [2, null, 3], [1, null, 4]]}

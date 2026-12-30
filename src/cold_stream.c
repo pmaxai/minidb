@@ -29,7 +29,7 @@ enum { BLOCK = 16, EACH = 2 };
 #else
 enum { BLOCK = 1024, EACH = 16 /* blocks for a thread to read ahead: fewer are not worth it */ };
 #endif
-enum { MOST_AHEAD = 15 /* threads */, SLOTS = 2 * MOST_AHEAD + 4, PAY_CHUNK = 2 << 20, TERMS = 4 };
+enum { MOST_AHEAD = 15 /* threads */, SLOTS = 2 * MOST_AHEAD + 4, PAY_CHUNK = 2 << 20, TERMS = 4, SIDES = 12 };
 enum { COL_UNUSED = 0, COL_READ = 1, COL_KEPT = 2 };
 
 typedef struct PayChunk {
@@ -66,6 +66,8 @@ struct ColdStream {
     NumTerm term[TERMS]; /* WHERE's first terms, if they are simple: rows that one of them is */
     int nterms;          /* … false for do not come */
     uint8_t *termed;     /* … per column: it is in one */
+    NumTerm side[SIDES]; /* … and the sides of an OR, or the values of a list: rows that none of them is true for */
+    int nsides, side_end; /* … do not come (known before column side_end; -1: no such term) */
 };
 
 /* Functions that never return (part of) an argument. */
@@ -193,13 +195,15 @@ static void *value_room(Slot *b, int c, size_t n) {
 }
 
 /* Is x certainly not true for v, the value of its column? (Values of other
- * kinds than the constant, and NULLs, are for the evaluator.) */
+ * kinds than the constant are for the evaluator.) */
 static inline bool is_false(const NumTerm *x, const Value *v) {
     int c;
     if (v->type == VT_INT && x->k.type == VT_INT) {
         c = (v->u.i > x->k.u.i) - (v->u.i < x->k.u.i);
     } else if (x->k.type == VT_NULL) { /* IS (NOT) NULL */
         return (v->type == VT_NULL) != (x->op == OP_EQ);
+    } else if (v->type == VT_NULL) {
+        return true;
     } else if ((v->type == VT_TEXT && x->k.type == VT_TEXT) ||
                ((v->type == VT_INT || v->type == VT_REAL) && (x->k.type == VT_INT || x->k.type == VT_REAL))) {
         c = value_compare(*v, x->k);
@@ -221,6 +225,14 @@ static inline bool is_false(const NumTerm *x, const Value *v) {
 static inline bool passes_still(const struct ColdStream *st, const Row *r, int c) {
     for (int i = 0; i < st->nterms; i++) {
         if (st->term[i].col == c && is_false(&st->term[i], &r->vals[c])) return false;
+    }
+    return true;
+}
+
+/* … all columns before side_end have: is no side of the OR true? */
+static bool no_side(const struct ColdStream *st, const Row *r) {
+    for (int i = 0; i < st->nsides; i++) {
+        if (!is_false(&st->side[i], &r->vals[st->side[i].col])) return false;
     }
     return true;
 }
@@ -255,21 +267,49 @@ static bool never_fails(const Expr *e) {
     return true;
 }
 
+/* Can is_false tell of the column of x? */
+static bool tells(const struct ColdStream *st, const NumTerm *x, const Table *to) {
+    return !x->tree && x->col >= 0 && x->col < to->ncols && x->col != to->ipk && st->use[x->col];
+}
+
+/* w's sides, if is_false knows all of them. */
+static bool or_sides(struct ColdStream *st, const Scan *sc, const Expr *w, const Table *to) {
+    if (w->kind == EX_BINARY && w->op == OP_OR) return or_sides(st, sc, w->a, to) && or_sides(st, sc, w->b, to);
+    if (w->kind == EX_IN && (w->sub || w->negated || w->rown || !w->nargs || w->a->kind != EX_COLUMN)) return false;
+    for (int i = 0; i < (w->kind == EX_IN ? w->nargs : 1); i++) {
+        const Expr one = {.kind = EX_BINARY, .op = OP_EQ, .a = w->a, .b = w->kind == EX_IN ? w->args[i] : NULL, .coll = w->coll, .off = w->off};
+        if (st->nsides == SIDES) return false;
+        NumTerm *x = &st->side[st->nsides++];
+        *x = (NumTerm){0};
+        if (!colcache_term(sc->ctx, w->kind == EX_IN ? &one : w, to, x) || !tells(st, x, to)) return false;
+        if (x->col >= st->side_end) st->side_end = x->col + 1;
+    }
+    return true;
+}
+
 /* The terms of w that is_false knows (up to one that could be an error for a
  * row that a later one rejects). */
 static void simple_terms(struct ColdStream *st, const Scan *sc, const Expr *w, const Table *to) {
     const Expr *t[AND_TERMS];
     st->termed = xcalloc((size_t)to->ncols + 1, 1);
     const int n = narrow_terms(between_split(sc->ctx->arena, w), t, 0);
+    st->side_end = -1;
+    bool sided = false;
     for (int i = 0; i < n && st->nterms < TERMS; i++) {
         NumTerm *x = &st->term[st->nterms];
         *x = (NumTerm){0};
-        if (colcache_term(sc->ctx, t[i], to, x) && !x->tree && x->col >= 0 && x->col < to->ncols && x->col != to->ipk && st->use[x->col]) {
+        if (colcache_term(sc->ctx, t[i], to, x) && tells(st, x, to)) {
             st->termed[x->col] = 1;
             st->nterms++;
-        } else if (!never_fails(t[i])) {
-            return;
+            continue;
         }
+        if (!sided && ((t[i]->kind == EX_BINARY && t[i]->op == OP_OR) || t[i]->kind == EX_IN)) {
+            sided = or_sides(st, sc, t[i], to);
+            if (sided) continue;
+            st->nsides = 0;
+            st->side_end = -1;
+        }
+        if (!never_fails(t[i])) return;
     }
 }
 
@@ -285,6 +325,10 @@ static bool stream_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t le
     bool in_page = bt_in_page(len);
     Dec d = {data, data + len, true};
     for (int c = 0; c < ncols; c++) {
+        if (c == st->side_end && no_side(st, r)) {
+            b->n--;
+            return true;
+        }
         Value *v = &r->vals[c];
         if (c == ipk) { /* (always there: `rowid` in a subquery may be bound to it) */
             *v = v_int(rowid);
@@ -332,6 +376,7 @@ static bool stream_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t le
             v->u.s = x;
         }
     }
+    if (st->side_end == ncols && d.ok && no_side(st, r)) b->n--;
     return d.ok;
 }
 
@@ -346,7 +391,7 @@ static void cover_block(Slot *b, uint64_t from, size_t want) {
         r->rowid = cold_cover_row(st->cover, from + i, r->vals, text);
         bool pass = true;
         for (int c = 0; c < st->t->ncols && pass && st->nterms; c++) pass = !st->termed[c] || passes_still(st, r, c);
-        if (!pass) continue;
+        if (!pass || (st->side_end >= 0 && no_side(st, r))) continue;
         b->n++;
         for (int c = 0; c < st->t->ncols; c++) {
             Value *v = &r->vals[c];

@@ -422,6 +422,7 @@ static bool fewer(const Scan *sc, int k, const struct SidesLevel *sides, const L
 }
 
 void access_plan_join(Scan *sc, const Expr *where) {
+    if (sc->led_was) access_order_as(sc, sc->led_was);
     const SourceList *sl = sc->sl;
     LevelPath *paths = arena_alloc(sc->ctx->arena, sizeof(LevelPath) * (size_t)sl->n);
     bool any = false;
@@ -677,10 +678,19 @@ void access_level_start(Scan *sc, int k) {
     } else if (p->mode == LM_ALL || (p->mode == LM_RANGE && p->to - p->from > 1)) {
         const size_t from = p->mode == LM_ALL ? 0 : p->from, n = p->mode == LM_ALL ? t->rows.len : p->to - p->from;
         if (!p->walk) p->walk = key ? key_order(sc->ctx->arena, t, key) : all_rows(sc->ctx->arena, t->rows.len);
-        if (key && p->mode == LM_RANGE) return;
+        if (key && p->mode == LM_RANGE) { /* (found by their rowids) */
+            if (n > p->room) p->sorted = arena_alloc_raw(sc->ctx->arena, sizeof *p->sorted * (p->room = t->rows.len));
+            p->n = 0;
+            for (size_t i = 0; i < t->rows.len; i++) {
+                p->sorted[p->n] = p->walk[i];
+                p->n += p->walk[i] - (uint32_t)from < n;
+            }
+            p->list = p->sorted;
+        } else {
+            p->list = p->walk + from;
+            p->n = n;
+        }
         p->mode = LM_LIST;
-        p->list = p->walk + from;
-        p->n = n;
     } else {
         return;
     }

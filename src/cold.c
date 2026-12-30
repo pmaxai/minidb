@@ -165,6 +165,19 @@ bool cold_read(Db *db, const Table *t, Table *to, const Need *need) {
     return ok;
 }
 
+/* Of the rows need->from … those that a LIMIT asks for, without those that an OFFSET leaves out (the tree
+ * knows its rows by position). */
+static void first_ones(Scan *sc, Need *need) {
+    const uint64_t n = (uint64_t)sc->first_rows < need->n ? (uint64_t)sc->first_rows : need->n;
+    if (sc->last_rows) need->from += need->n - n;
+    need->n = n;
+    if (sc->skip_rows <= 0) return;
+    const uint64_t skip = (uint64_t)sc->skip_rows < n ? (uint64_t)sc->skip_rows : n;
+    need->n -= skip;
+    if (!sc->last_rows) need->from += skip;
+    sc->skipped = (int64_t)skip;
+}
+
 bool cold_find_need(Scan *sc, const Table *t, const Expr *where, Need *need, bool *ok) {
     Db *db = sc->ctx->db;
     memset(need, 0, sizeof *need);
@@ -173,14 +186,8 @@ bool cold_find_need(Scan *sc, const Table *t, const Expr *where, Need *need, boo
         if (need->ends) return true;
         if (sc->first_rows < 0) return false;
         if (sc->order_by >= 0) return cold_by_order(sc, t, need);
-        need->n = (uint64_t)sc->first_rows < t->root_rows ? (uint64_t)sc->first_rows : t->root_rows;
-        need->from = sc->last_rows ? t->root_rows - need->n : 0;
-        if (sc->skip_rows > 0) { /* (OFFSET: the tree knows its rows by position) */
-            const uint64_t skip = (uint64_t)sc->skip_rows < need->n ? (uint64_t)sc->skip_rows : need->n;
-            need->n -= skip;
-            if (!sc->last_rows) need->from += skip;
-            sc->skipped = (int64_t)skip;
-        }
+        need->n = t->root_rows;
+        first_ones(sc, need);
         return true;
     }
     Table *to = sc->sl->src[0].t;
@@ -194,6 +201,10 @@ bool cold_find_need(Scan *sc, const Table *t, const Expr *where, Need *need, boo
     uint64_t end;
     *ok = bt_rank(db->pager, t->root, lo, false, &need->from) && bt_rank(db->pager, t->root, hi, true, &end);
     need->n = *ok && end > need->from ? end - need->from : 0;
+    if (sc->first_rows >= 0 && sc->order_by < 0 && scan_rowids_alone(to, where)) {
+        first_ones(sc, need);
+        return true;
+    }
     if (need->n > 1024) { /* (many: an index may know fewer) */
         Need other = {0};
         if (cold_by_index(sc, t, where, &other) && cold_cost(db, t, &other) < need->n) *need = other;

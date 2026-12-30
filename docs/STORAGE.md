@@ -152,7 +152,8 @@ the stage 8 hybrid search reads 60 rows of its table. Phrases are found
 with the places of their words in the stored index, pair by pair, as the
 pair index in memory does. A query that needs all rows once gets them in blocks that
 are not kept, texts read in place in the mapping, a large table's by several threads that
-read ahead of the query (`blocks.c`); if it reads nothing but
+read ahead of the query (`blocks.c`). Rows that WHERE's comparisons of a column with a constant, the sides of an `OR` of such or
+the values of a list turn away leave no copy (`cold_stream.c`). If it reads nothing but
 the first two columns of an index and has no `LIMIT`, they are made from the
 index's data (`cold_cover.c`; what subqueries read of the row counts, too),
 and so are many rows that a join looks up by their rowids. The hits of a

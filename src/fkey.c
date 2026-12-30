@@ -169,12 +169,25 @@ static bool any_set(const bool *set, const int *cols, int n) {
     return !set;
 }
 
+/* Does the statement set (NULL: all) a column that r names, whose parent has no such key? */
+static bool names_set(const Table *t, const FkRef *r, const bool *set) {
+    const ForeignKey *f = ref_key(r);
+    for (int i = 0; set && f->to && i < f->n; i++) {
+        const int c = table_find_column(t, f->to[i]);
+        if (c >= 0 && set[c]) return true;
+    }
+    for (size_t k = 0; set && !f->to && k < t->keys.len; k++) {
+        if (t->keys.items[k].primary && any_set(set, t->keys.items[k].cols, t->keys.items[k].n)) return true;
+    }
+    return !set || (!f->to && t->ipk >= 0 && set[t->ipk]);
+}
+
 /* Does the statement touch a key at all? Then, as in SQLite, all foreign
  * keys of a table that refers to itself are looked at. Needs find_refs. */
 static bool touches(const struct FkState *s, const Table *t, const bool *set) {
     bool yes = !set;
     for (size_t i = 0; i < t->fkeys.len && !yes; i++) yes = any_set(set, t->fkeys.items[i].cols, t->fkeys.items[i].n);
-    for (size_t i = 0; i < s->refs.len && !yes; i++) yes = !s->refs.items[i].cols || any_set(set, s->refs.items[i].cols, ref_key(&s->refs.items[i])->n);
+    for (size_t i = 0; i < s->refs.len && !yes; i++) yes = s->refs.items[i].cols ? any_set(set, s->refs.items[i].cols, ref_key(&s->refs.items[i])->n) : names_set(t, &s->refs.items[i], set);
     return yes;
 }
 
@@ -260,7 +273,22 @@ static bool actions_ok(Db *db, const Table *t, const bool *set, uint32_t off, in
         if (a->child == t) continue; /* (its own were looked at) */
         fk_count_refs(db, a->child);
         if (a->child->fkeys.len > 1 && !own_ok(db, a->child, a->set, off, &any, err)) return false;
+        const struct FkState *s = db->fk;
+        for (size_t k = 0; k < s->refs.len; k++) {
+            if (!s->refs.items[k].cols && touches(s, a->child, a->set)) return fk_mismatch(s->refs.items[k].child->name, ref_key(&s->refs.items[k]), off, err);
+        }
         if (!actions_ok(db, a->child, a->set, off, level + 1, err)) return false;
+    }
+    return true;
+}
+
+bool fk_parents_ok(Db *db, const Table *t, bool many, uint32_t off, DbError *err) {
+    if (!fk_on(db) || t->view_sql || t->fts || db->fk->dropping) return true;
+    const struct FkState *s = db->fk;
+    fk_count_refs(db, t);
+    for (size_t i = 0; i < s->refs.len; i++) {
+        const FkRef *r = &s->refs.items[i];
+        if (!r->cols && (many || ref_key(r)->deferred || s->defer)) return fk_mismatch(r->child->name, ref_key(r), off, err);
     }
     return true;
 }
@@ -275,10 +303,11 @@ bool fk_plan(Db *db, const Table *t, StmtKind kind, const Update *u, const Expr 
     bool own = false, refs = false, itself = false, acts = false;
     fk_count_refs(db, t);
     if (t->fkeys.len && !s->dropping && !own_ok(db, t, set, off, &own, err)) return false;
+    const bool touched = kind == ST_UPDATE && touches(s, t, set);
     for (size_t i = 0; i < s->refs.len; i++) {
         const FkRef *r = &s->refs.items[i];
         const ForeignKey *f = ref_key(r);
-        const bool changes = kind == ST_DELETE || (kind == ST_UPDATE && (!r->cols || any_set(set, r->cols, f->n)));
+        const bool changes = kind == ST_DELETE || (kind == ST_UPDATE && (r->cols ? any_set(set, r->cols, f->n) : touched)); /* (SQLite then looks for all their keys) */
         if (!changes && !replaces) continue;
         if (!r->cols && s->dropping) continue;
         if (!r->cols) return fk_mismatch(r->child->name, f, off, err);
@@ -371,7 +400,7 @@ void fk_row(Db *db, const Table *t, Row *old, Row *now, const bool *changed) {
         FkRef *r = &s->refs.items[i];
         const ForeignKey *f = ref_key(r);
         if (!r->cols) {
-            if (!s->bad.set && !s->dropping) fk_mismatch(r->child->name, f, ERR_AT_STATEMENT, &s->bad);
+            if (!s->bad.set && !s->dropping && (!now || touches(s, t, changed))) fk_mismatch(r->child->name, f, ERR_AT_STATEMENT, &s->bad);
             continue;
         }
         Value *v = room(s, f->n);
@@ -387,7 +416,8 @@ void fk_row(Db *db, const Table *t, Row *old, Row *now, const bool *changed) {
         /* (CASCADE and SET NULL leave no row with that key) */
         if (!r->plain || has_triggers(db, r->child) || (action != FK_CASCADE && action != FK_SET_NULL)) note(put_off(db, f) ? &s->soon : &s->now, r->child->name, r->fk, v, f->n);
         if (action == FK_NO_ACTION) continue;
-        if (!r->moves) {
+        /* (UPDATE OR REPLACE deletes rows, too: what these ask for is done before) */
+        if (!r->moves || s->moves.items[r->moves - 1].update != (now != NULL)) {
             vec_push(&s->moves, ((FkMoves){xstrndup(t->name, strlen(t->name)), xstrndup(r->child->name, strlen(r->child->name)), r->fk, now != NULL, {0}, {0}}));
             r->moves = s->moves.len;
         }

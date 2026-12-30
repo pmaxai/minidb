@@ -79,3 +79,7 @@ INSERT INTO f (rowid, body) SELECT id, CASE id % 3 WHEN 0 THEN 'alpha beta' WHEN
 -- process
 SELECT o.k, count(bm25(f)), count(*) FROM o JOIN f ON f.rowid = o.id WHERE f MATCH 'alpha OR gamma' AND o.k < 3 GROUP BY o.k ORDER BY 1;
 SELECT count(*), sum(f.rank < 0) FROM f, o WHERE f MATCH 'alpha' AND o.id = f.rowid AND o.total > 3;
+-- process: a LEFT JOIN by a key that a row without a partner has, too
+SELECT o.id, a.id, d.id FROM o LEFT JOIN u a ON a.id = -o.id LEFT JOIN u d ON d.id = coalesce(a.id, 3) ORDER BY o.id LIMIT 3;
+-- process
+SELECT o.uid, count(d.id), count(*) FROM o LEFT JOIN u a ON a.id = -o.id LEFT JOIN w d ON d.id = coalesce(a.id, 3) GROUP BY o.uid ORDER BY 1 LIMIT 3;
