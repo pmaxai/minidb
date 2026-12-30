@@ -21,7 +21,7 @@ struct ColdCover {
     const Table *t;
     int col[2], aff[2]; /* -1: none */
     bool sorted;        /* the entries are in the index's order (else it is followed by the rows changed since) */
-    bool once;          /* a value comes once (Entries.id: none) */
+    int once;           /* a value comes once (Entries.id: none; 2: how many rows it stands for) */
     char name[64];
     Entries e;
 };
@@ -150,6 +150,7 @@ bool cold_prefixes_readable(const uint64_t *p, size_t n, int aff, bool ints) {
 static bool fill_once(ColdCover *c, const ColdIndex *ci) {
     enum { BATCH = 1024, FEW = 4 };
     const uint64_t n = ci->f.n;
+    const bool count = c->once == 2;
     uint64_t p[BATCH], last = 0;
     size_t cap = 0;
     bool ok = true;
@@ -158,11 +159,14 @@ static bool fill_once(ColdCover *c, const ColdIndex *ci) {
         if (c->e.n + m > cap) {
             cap = cap ? 2 * cap : 4 * BATCH;
             c->e.p[0] = mem_realloc(c->e.p[0], sizeof *p * cap);
+            if (count) c->e.id = mem_realloc(c->e.id, sizeof *c->e.id * (cap + 1));
         }
         ok = colidx_file_read(&ci->f, at, m, p, NULL, NULL);
         for (size_t i = 0; i < m && ok; i++) {
+            const bool new = p[i] != last || !(at + i);
             c->e.p[0][c->e.n] = p[i];
-            c->e.n += p[i] != last || !(at + i);
+            if (count && new) c->e.id[c->e.n] = (int64_t)(at + i); /* (its first entry) */
+            c->e.n += new;
             last = p[i];
         }
         at += m;
@@ -170,7 +174,8 @@ static bool fill_once(ColdCover *c, const ColdIndex *ci) {
     }
     ok = ok && cold_prefixes_readable(c->e.p[0], c->e.n, c->aff[0], ci->f.flags & CF_INTS);
     if (!ok) entries_free(&c->e);
-    c->sorted = c->once = ok;
+    if (ok && count) c->e.id[c->e.n] = (int64_t)n;
+    c->sorted = ok;
     return ok;
 }
 
@@ -178,10 +183,9 @@ static bool fill_once(ColdCover *c, const ColdIndex *ci) {
  * be had. */
 static bool fill(Db *db, ColdCover *c, const Table *t, ColdIndex *ci, bool two, bool second) {
     const size_t n = (size_t)ci->f.n;
-    if (c->once) {
-        c->once = false;
-        if (n && !two && !second && ci->made >= t->root_gen && n == t->root_rows) return fill_once(c, ci);
-    }
+    if (c->once && n && !two && !second && ci->made >= t->root_gen && n == t->root_rows) return fill_once(c, ci);
+    if (c->once == 2) return false; /* (the rows are to be counted) */
+    c->once = 0;
     Entries was;
     entries_make(&was, n, two);
     was.n = n;
@@ -216,7 +220,7 @@ static bool has_item(const TableKey *k, int i, const int *col, int n) {
     return i < k->n && (k->cols[i] == col[0] || (n == 2 && k->cols[i] == col[1]));
 }
 
-ColdCover *cold_cover_open(Db *db, const Table *t, const uint8_t *use, bool once) {
+ColdCover *cold_cover_open(Db *db, const Table *t, const uint8_t *use, int once) {
     int col[2] = {-1, -1}, n = 0;
     for (int i = 0; i < t->ncols; i++) {
         if (!use[i] || i == t->ipk) continue;
@@ -291,6 +295,8 @@ int64_t cold_cover_row(const ColdCover *c, size_t i, Value *vals, char (*text)[8
 
 size_t cold_cover_count(const ColdCover *c) { return c->e.n; }
 
+int64_t cold_cover_alike(const ColdCover *c, int64_t rowid) { return c->once == 2 ? c->e.id[rowid] - c->e.id[rowid - 1] : 1; }
+
 bool cold_cover_ids(Db *db, const Table *t, Need *need, Arena *a) {
     if (!need->want || !need->ids || need->nids < 1 || need->in || t->part) return false;
     uint8_t *use = arena_alloc(a, (size_t)t->ncols + 1);
@@ -301,7 +307,7 @@ bool cold_cover_ids(Db *db, const Table *t, Need *need, Arena *a) {
     }
     const int64_t first = need->ids[0], last = need->ids[need->nids - 1];
     if (!n || n > 2 || (uint64_t)last - (uint64_t)first > 4 * t->root_rows) return false;
-    ColdCover *c = cold_cover_open(db, t, use, false);
+    ColdCover *c = cold_cover_open(db, t, use, 0);
     if (!c) return false;
     const size_t span = (size_t)(last - first) + 1;
     uint32_t *at = arena_alloc(a, sizeof *at * span); /* (1 + its entry) */

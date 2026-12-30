@@ -101,6 +101,46 @@ static bool all_of_left(const Select *s, const ReadySelect *r, const SourceList 
     return yes;
 }
 
+/* e where the right table has no partner: its columns are NULL. NULL: not to be had so. */
+static Expr *without_right(Arena *a, const SourceList *sl, const Expr *e) {
+    if (of_left(sl, e)) return (Expr *)e;
+    if (e->sub || e->win || e->kind == EX_STAR || e->kind == EX_MATCH || e->kind == EX_FTS_AUX || (e->kind == EX_FUNC && !e->fdef)) return NULL;
+    Expr *o = arena_alloc(a, sizeof *o);
+    if (e->kind == EX_COLUMN) {
+        if (access_reads(sl, e) != OF_RIGHT) return NULL; /* (the left one's rowid by a number of the join) */
+        *o = (Expr){.kind = EX_LITERAL, .lit = v_null(), .konst = true, .bound = true, .off = e->off, .end = e->end, .name = e->name, .table = e->table, .aff = e->aff, .coll = e->coll, .has_coll = e->has_coll};
+        return o;
+    }
+    *o = *e;
+    if (e->cache) o->cache = &o->cache_store;
+    if (e->in) o->in = arena_alloc(a, sizeof *o->in);
+    o->a = e->a ? without_right(a, sl, e->a) : NULL;
+    o->b = e->b ? without_right(a, sl, e->b) : NULL;
+    o->c = e->c ? without_right(a, sl, e->c) : NULL;
+    if ((e->a && !o->a) || (e->b && !o->b) || (e->c && !o->c)) return NULL;
+    if (e->nargs) o->args = arena_alloc(a, sizeof *o->args * (size_t)e->nargs);
+    for (int i = 0; i < e->nargs; i++) {
+        if (!(o->args[i] = without_right(a, sl, e->args[i]))) return NULL;
+    }
+    return o;
+}
+
+/* The results and ORDER BY so; false: they are what they were. */
+static bool nothing_right(Arena *a, const SourceList *sl, const Select *s, const ReadySelect *r, ResultCol **rcs, OrderTerm **order) {
+    *rcs = arena_alloc(a, sizeof **rcs * (size_t)(r->ncols + 1));
+    *order = arena_alloc(a, sizeof **order * (size_t)(s->norder + 1));
+    for (int i = 0; i < r->ncols; i++) {
+        (*rcs)[i] = r->rcs[i];
+        if (!((*rcs)[i].e = without_right(a, sl, r->rcs[i].e))) return false;
+    }
+    for (int i = 0; i < s->norder; i++) {
+        (*order)[i] = s->order[i];
+        if (r->ref && r->ref[i] >= 0) continue;
+        if (!((*order)[i].e = without_right(a, sl, s->order[i].e))) return false;
+    }
+    return true;
+}
+
 /* GROUP BY and HAVING, which bind when the groups are made. */
 static bool groups_bound(Select *s, const ReadySelect *r, const EvalCtx *ctx) {
     if (!r->grouped) return true;
@@ -167,7 +207,10 @@ bool anti_join(Select *s, const ReadySelect *r, EvalCtx *ctx, AntiJoin *x) {
         else if (!of_left(sl, w)) return false;
         else rest = also(a, rest, (Expr *)w);
     }
-    if (null < 0 || !groups_bound(s, r, ctx) || !all_of_left(s, r, sl)) return false;
+    if (null < 0 || !groups_bound(s, r, ctx)) return false;
+    ResultCol *rcs = r->rcs;
+    OrderTerm *order = s->order;
+    if (!all_of_left(s, r, sl) && (r->grouped || !nothing_right(a, sl, s, r, &rcs, &order))) return false;
     Expr *key = arena_alloc(a, sizeof *key), *some = arena_alloc(a, sizeof *some), *none = arena_alloc(a, sizeof *none);
     *key = *out;
     *none = (Expr){.kind = EX_UNARY, .op = OP_NOT, .a = some, .off = s->where->off, .end = s->where->end, .bound = true};
@@ -176,12 +219,14 @@ bool anti_join(Select *s, const ReadySelect *r, EvalCtx *ctx, AntiJoin *x) {
     *x->s = *s;
     x->s->where = also(a, rest, none);
     x->s->nfrom = 1;
+    x->s->order = order;
     x->s->plan = NULL;
     x->s->ready = NULL;
     x->s->by_row = false;
     x->src = sl->src[0];
     x->sl = (SourceList){.src = &x->src, .n = 1, .width = left->ncols + 1};
     x->r = *r;
+    x->r.rcs = rcs;
     x->r.of = x->s;
     x->r.sl = &x->sl;
     x->ctx = *ctx;

@@ -146,6 +146,7 @@ bool access_local_to(const SourceList *sl, int k, const Expr *e) {
     if (!e || e->konst) return true;
     if (e->kind == EX_COLUMN) return e->depth > 0 || access_src_of_col(sl, e->col) == k;
     if (e->sub || e->kind == EX_SUBQUERY || e->kind == EX_EXISTS || e->win || e->kind == EX_MATCH) return false;
+    if (e->kind == EX_FTS_AUX && e->fts_slot != &sl->src[k].match) return false; /* (a search's rank, of that table's rows) */
     if (!access_local_to(sl, k, e->a) || !access_local_to(sl, k, e->b) || !access_local_to(sl, k, e->c)) return false;
     for (int i = 0; i < e->nargs; i++) {
         if (!access_local_to(sl, k, e->args[i])) return false;

@@ -677,6 +677,8 @@ typedef struct Scan {
     size_t cc_end, cc_step;     /* the scan's end (positions, or entries of ix); entries of the next block of ix */
     bool counts;        /* joins: the last level's rows are only counted (joincount.c): one comes for all that its lookup finds, … */
     size_t alike;       /* … standing for so many (1 when it is a row of its own) */
+    bool can_count;     /* one table: a row may stand for several, too, */
+    bool counted;       /* … and does (cold_stream_alike) */
     int first;          /* joins: 1 + the source that has to be the outermost (0: any; before scan_narrow) */
     bool sorts;         /* joins: the caller sorts the rows (join_sorted) if the loops get an order of their own by the
                          * tables' sizes (joinown.c), */

@@ -54,7 +54,9 @@ def values_of(r, users, orders, text):
     key = (lambda i: f"'k{i:05d}'") if text else str
     t, c = r.choice([("o", "uk"), ("o", "uk"), ("i", "pid"), ("i", "oid"), ("i", "qty"), ("u", "k"), ("p", "id"), ("o", "id"), ("o", "at")])
     own = r.choice(["", "", "", f" WHERE {c} IS NOT NULL", f" WHERE {c} > {key(r.randint(1, 300))}", f" WHERE {c} <> {key(3)} AND {c} IS NOT 7", " WHERE rowid > 40" if t != "i" else f" WHERE {c} < {key(40)}"])
-    kind = r.randint(0, 9)
+    kind = r.randint(0, 11)
+    if kind == 10: return f"SELECT {r.choice([c, 'length(' + c + ')', c + ' IS NULL', c + ' || 1'])} AS x, count(*) AS n{r.choice(['', f', max({c})', f', count({c}), count(DISTINCT {c})', f', count({c} IS NULL)'])} FROM {t}{own} GROUP BY 1{r.choice(['', ' HAVING count(*) > 2', ' HAVING n < 3'])} ORDER BY {r.choice(['n DESC, 1', '1', 'n, x'])}{r.choice(['', ' LIMIT 20'])}"
+    if kind == 11: return f"SELECT count(*), count({c}), min({c}), count(DISTINCT {c}) FROM {t}{own}" if r.random() < 0.5 else f"SELECT {c} FROM {t}{own} {r.choice(['EXCEPT', 'INTERSECT', 'UNION'])} SELECT {r.choice(['uk FROM o', 'pid FROM i', 'k FROM u WHERE id > 40', 'qty FROM i'])} ORDER BY 1{r.choice(['', ' LIMIT 9'])}"
     if kind == 0: return f"SELECT DISTINCT {c} FROM {t}{own} ORDER BY 1"
     if kind == 1: return f"SELECT DISTINCT {c}, {c} IS NULL FROM {t}{own} ORDER BY {c} DESC LIMIT 20"
     if kind == 2: return f"SELECT count(DISTINCT {c}), min({c}), max({c}), {r.choice([f'sum(DISTINCT length({c}))', f'count(DISTINCT {c} || 1)', 'count(*)', f'count({c})', f'max(DISTINCT {c}) IS NULL', '5'])} FROM {t}{own}"

@@ -77,9 +77,10 @@ static bool returns_new(const char *name) {
     return false;
 }
 
-/* How e uses the columns of the one source (keep: its value may be
- * kept). */
-static void mark_use(EvalCtx *ctx, const Expr *e, uint8_t *use, int ncols, bool keep) {
+/* How e uses the columns of the one source: its value may be kept, or it is
+ * worked out for a group when the rows are gone. */
+enum { NOW = 0, KEEPS = 1, LATER = 2 };
+static void mark_use(EvalCtx *ctx, const Expr *e, uint8_t *use, int ncols, int keep) {
     if (!e || e->konst) return;
     if (e->kind == EX_COLUMN) {
         uint8_t u = keep ? COL_KEPT : COL_READ;
@@ -88,17 +89,18 @@ static void mark_use(EvalCtx *ctx, const Expr *e, uint8_t *use, int ncols, bool 
     }
     const bool listed = e->sub && (e->sub->ran || check_unrun(ctx, (Expr *)e)) && e->sub->ran && !e->sub->no_memo;
     if ((e->sub && !listed) || e->win || e->kind == EX_STAR || e->kind == EX_MATCH || e->kind == EX_FTS_AUX) memset(use, COL_KEPT, (size_t)ncols);
-    for (int i = 0; listed && i < e->sub->nouter; i++) mark_use(ctx, e->sub->outer[i], use, ncols, true);
+    for (int i = 0; listed && i < e->sub->nouter; i++) mark_use(ctx, e->sub->outer[i], use, ncols, KEEPS);
+    const int own = keep == LATER ? LATER : NOW; /* (what makes a new value) */
     switch (e->kind) {
-    case EX_BINARY: keep = keep && (e->op == OP_PTR || e->op == OP_PTR2); break;
+    case EX_BINARY: keep = keep && (e->op == OP_PTR || e->op == OP_PTR2) ? keep : own; break;
     case EX_IN:
     case EX_LIKE:
-    case EX_BETWEEN: keep = false; break;
+    case EX_BETWEEN: keep = own; break;
     case EX_FUNC:
-        if (e->fdef ? returns_new(e->name) : true) keep = false;
+        if (e->fdef && returns_new(e->name)) keep = own;
         if (!e->fdef) { /* an aggregate: numbers come out of these, others keep values */
             AggKind k = aggregate_kind(e);
-            keep = !(k == AGG_COUNT || k == AGG_COUNT_STAR || k == AGG_SUM || k == AGG_TOTAL || k == AGG_AVG) || e->distinct;
+            keep = !(k == AGG_COUNT || k == AGG_COUNT_STAR || k == AGG_SUM || k == AGG_TOTAL || k == AGG_AVG) || e->distinct ? KEEPS : NOW;
         }
         break;
     default: break;
@@ -107,54 +109,68 @@ static void mark_use(EvalCtx *ctx, const Expr *e, uint8_t *use, int ncols, bool 
     mark_use(ctx, e->b, use, ncols, keep);
     mark_use(ctx, e->c, use, ncols, keep);
     for (int i = 0; i < e->nargs; i++) mark_use(ctx, e->args[i], use, ncols, keep);
-    for (int i = 0; i < e->nagg_order; i++) mark_use(ctx, e->agg_order[i].e, use, ncols, true);
+    for (int i = 0; i < e->nagg_order; i++) mark_use(ctx, e->agg_order[i].e, use, ncols, KEEPS);
 }
 
 void cold_columns_used(const Scan *sc, uint8_t *use, int ncols) {
     EvalCtx *ctx = sc->ctx;
     const Select *s = ctx->sel;
-    for (int i = 0; i < s->ncols; i++) mark_use(ctx, s->cols[i].e, use, ncols, true);
-    for (int i = 0; i < s->norder; i++) mark_use(ctx, s->order[i].e, use, ncols, true);
-    for (int i = 0; i < s->ngroup; i++) mark_use(ctx, s->group[i], use, ncols, true);
-    mark_use(ctx, s->having, use, ncols, true);
-    mark_use(ctx, s->where, use, ncols, false);
-    for (int i = 1; i < sc->sl->n; i++) mark_use(ctx, sc->items[i].on, use, ncols, false);
+    bool grouped = s->ngroup || s->having;
+    for (int i = 0; i < s->ncols && !grouped; i++) grouped = agg_find(s->cols[i].e) != NULL;
+    for (int i = 0; i < s->norder && !grouped; i++) grouped = agg_find(s->order[i].e) != NULL;
+    const int shown = grouped ? LATER : KEEPS;
+    for (int i = 0; i < s->ncols; i++) mark_use(ctx, s->cols[i].e, use, ncols, shown);
+    for (int i = 0; i < s->norder; i++) mark_use(ctx, order_term(s, i), use, ncols, shown);
+    for (int i = 0; i < s->ngroup; i++) mark_use(ctx, s->group[i], use, ncols, KEEPS);
+    mark_use(ctx, s->having, use, ncols, shown);
+    mark_use(ctx, s->where, use, ncols, NOW);
+    for (int i = 1; i < sc->sl->n; i++) mark_use(ctx, sc->items[i].on, use, ncols, NOW);
 }
 
-/* e gives the same for rows with the same values (*all: an aggregate, which such a row more does not change). */
-static bool by_values(const Expr *e, int ipk, bool *all) {
+/* What of a query makes no difference between a row and several with the same values. */
+typedef struct Alike {
+    int ipk;
+    bool all;    /* aggregates that such a row more does not change, */
+    bool counts; /* … and count(): it has to know how many there are */
+} Alike;
+
+/* e gives the same for rows with the same values. */
+static bool by_values(const Expr *e, Alike *k) {
     if (!e || e->konst) return true;
     if (e->sub || e->win || e->kind == EX_STAR || e->kind == EX_MATCH || e->kind == EX_FTS_AUX) return false;
-    if (e->kind == EX_COLUMN) return e->depth > 0 || (e->col >= 0 && e->col != ipk);
+    if (e->kind == EX_COLUMN) return e->depth > 0 || (e->col >= 0 && e->col != k->ipk);
     if (e->kind == EX_FUNC && e->fdef && e->fdef->nondet) return false;
     if (e->kind == EX_FUNC && !e->fdef) {
-        const AggKind k = aggregate_kind(e);
-        if (!e->distinct && k != AGG_MIN && k != AGG_MAX) return false;
-        *all = true;
+        const AggKind is = aggregate_kind(e);
+        const bool counts = !e->distinct && (is == AGG_COUNT || is == AGG_COUNT_STAR);
+        if (!e->distinct && is != AGG_MIN && is != AGG_MAX && !counts) return false;
+        k->all = true;
+        k->counts = k->counts || counts;
     }
     for (int i = 0; i < e->nargs; i++) {
-        if (!by_values(e->args[i], ipk, all)) return false;
+        if (!by_values(e->args[i], k)) return false;
     }
     for (int i = 0; i < e->nagg_order; i++) {
-        if (!by_values(e->agg_order[i].e, ipk, all)) return false;
+        if (!by_values(e->agg_order[i].e, k)) return false;
     }
-    return by_values(e->a, ipk, all) && by_values(e->b, ipk, all) && by_values(e->c, ipk, all);
+    return by_values(e->a, k) && by_values(e->b, k) && by_values(e->c, k);
 }
 
-/* Would one of the rows that have the same values in the columns read do for all of them? */
-static bool once_does(const Select *s, int ipk) {
-    bool all = false;
+/* Would one of the rows that have the same values in the columns read do for all of them? (1; 2: if it is known how many they are) */
+static int once_does(const Scan *sc, const Select *s, int ipk) {
+    Alike k = {.ipk = ipk};
     for (int i = 0; i < s->ncols; i++) {
-        if (!by_values(s->cols[i].e, ipk, &all)) return false;
+        if (!by_values(s->cols[i].e, &k)) return 0;
     }
     for (int i = 0; i < s->norder; i++) {
-        if (!by_values(s->order[i].e, ipk, &all)) return false;
+        if (!by_values(order_term(s, i), &k)) return 0;
     }
     for (int i = 0; i < s->ngroup; i++) {
-        if (!by_values(s->group[i], ipk, &all)) return false;
+        if (!by_values(s->group[i], &k)) return 0;
     }
-    if (!by_values(s->having, ipk, &all) || !by_values(s->where, ipk, &all) || s->nwin) return false;
-    return all || s->ngroup || s->having || s->distinct || (s->as_set && !s->limit && !s->offset);
+    if (!by_values(s->having, &k) || !by_values(s->where, &k) || s->nwin) return 0;
+    if (k.counts) return sc->can_count ? 2 : 0;
+    return k.all || s->ngroup || s->having || s->distinct || (s->as_set && !s->limit && !s->offset);
 }
 
 static void *pay_alloc(Slot *b, size_t n) {
@@ -560,7 +576,12 @@ bool cold_stream_start(Scan *sc, Table *t, Table *to, uint64_t from, uint64_t n)
     st->pager = db->pager;
     slot_begin(st, &st->slot[0]);
     rows_reserve(to, BLOCK);
-    if (sc->any_order && !from && n == t->root_rows && sc->first_rows < 0) st->cover = cold_cover_open(db, t, st->use, once_does(s, to->ipk));
+    if (sc->any_order && !from && n == t->root_rows && sc->first_rows < 0) {
+        const int once = once_does(sc, s, to->ipk);
+        st->cover = cold_cover_open(db, t, st->use, once);
+        sc->counted = once == 2 && st->cover;
+        if (once == 2 && !st->cover) st->cover = cold_cover_open(db, t, st->use, 0);
+    }
     if (st->cover) {
         st->end = cold_cover_count(st->cover);
         cold_charge(t, (n + st->end) / 16);
@@ -585,6 +606,8 @@ void cold_stream_end(Table *to) {
     free(st->termed);
     free(st);
 }
+
+size_t cold_stream_alike(const Table *to, int64_t rowid) { return (size_t)cold_cover_alike(to->stream->cover, rowid); }
 
 bool cold_stream_by_rowid(const Table *to) { return !to->stream || !to->stream->cover; }
 

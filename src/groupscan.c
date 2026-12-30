@@ -1,4 +1,5 @@
 /* The rows of a scan into groups (select_int.h GroupScan). */
+#include "cold.h"
 #include "functions.h"
 #include "keymap.h"
 #include "select_int.h"
@@ -88,7 +89,7 @@ static bool from_copies(GroupScan *g, bool *ok) {
 /* The current row into group gr. */
 static bool step(GroupScan *g, Group *gr) {
     EvalCtx *ctx = g->sc->ctx;
-    const size_t alike = g->counts ? g->sc->alike : 1;
+    const size_t alike = g->counts || g->sc->counted ? g->sc->alike : 1;
     for (int i = 0; i < g->nagg; i++) {
         AggState *st = &gr->states[i];
         const int64_t before = st->count;
@@ -103,7 +104,7 @@ static bool step(GroupScan *g, Group *gr) {
 /* No groups, nothing but count(*), and no row left to test: one row tells
  * the bare columns' values, the others are only counted. */
 static bool only_counts(const GroupScan *g) {
-    if (g->s->ngroup || g->bare_agg >= 0 || g->one_end || (g->s->where && !g->sc->exact)) return false;
+    if (g->s->ngroup || g->sc->counted || g->bare_agg >= 0 || g->one_end || (g->s->where && !g->sc->exact)) return false;
     for (int i = 0; i < g->nagg; i++) {
         if (g->kinds[i] != AGG_COUNT_STAR) return false;
     }
@@ -136,6 +137,7 @@ bool group_rows(GroupScan *g) {
     bool same = false;
     while (ok && (g->near ? nearest_next(g->near, &ok) : scan_next(sc, &ok))) {
         bool keep = true;
+        if (sc->counted) sc->alike = cold_stream_alike(one, ctx->rowid);
         if (!sc->exact && !g->near) ok = scan_where_ok(sc, ctx, s->where, &keep);
         if (!ok || !keep) continue;
         same = nreads > 0 && g->groups.len > 0;

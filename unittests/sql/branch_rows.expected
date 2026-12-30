@@ -1,0 +1,21 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 9000}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "max(id)", "sum(qty)", "(SELECT name FROM items ORDER BY id DESC LIMIT 1)"], "rows": [[9001, 9102, 220575, "x"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 699}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "max(id)", "sum(qty)", "sum(length(name))"], "rows": [[9700, 20699, 237726, 46583]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)", "max(id)", "sum(qty)", "sum(length(name))"], "rows": [[9000, 9000, 220500, 43893]]}

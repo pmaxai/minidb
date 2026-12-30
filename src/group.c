@@ -153,6 +153,9 @@ static bool bare_column(const Expr *e, const Select *s) {
         return true;
     }
     if (e->kind == EX_STAR || e->sub) return true;
+    for (int i = 0; i < s->ngroup && e->kind != EX_COLUMN; i++) {
+        if (s->group[i]->kind != EX_COLUMN && expr_alike(e, s->group[i])) return false;
+    }
     if (bare_column(e->a, s) || bare_column(e->b, s) || bare_column(e->c, s)) return true;
     for (int i = 0; i < e->nargs; i++) {
         if (bare_column(e->args[i], s)) return true;
@@ -551,7 +554,7 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     }
     Scan sc;
     scan_init(&sc, sl, s->from, ctx);
-    sc.can_stream = sc.can_cover = !wins->len;
+    sc.can_stream = sc.can_cover = sc.can_count = !wins->len;
     sc.end_rows = !wins->len && !s->ngroup && sl->n == 1 && rowid_ends(calls.items, kinds, nagg, sl->src[0].t->ipk);
     const int64_t most = limit > INT64_MAX - offset ? INT64_MAX : limit + offset;
     bool near_all = false;

@@ -36,11 +36,20 @@ typedef struct ReadySelect {
     struct ReadySelect *as; /* it runs as this one, of another Select (antijoin.h) */
     bool made;            /* it reads json_each and the like, or a correlated subquery in FROM: rows made in each run */
 } ReadySelect;
-/* select.c: may s (a compound: all its cores) run again as it is bound? */
+/* rerun.c: may s (a compound: all its cores) run again as it is bound? */
 bool select_ready(const Select *s);
 /* It reads rows that are made in each run; those of this run go. */
 bool ready_makes_rows(const Select *s);
 void ready_put_away(const Select *s);
+/* Can it, after the first run that made r? (r->made: some of its rows are made
+ * in each run; those of the first one stay, ready_keep_first.) */
+bool ready_can_again(Db *db, const Select *s, ReadySelect *r);
+void ready_keep_first(Db *db, const Select *s);
+bool ready_again(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer);
+/* select.c, for it: a VALUES list's rows; LIMIT and OFFSET; the sink's begin. */
+bool values_rows(Select *s, EvalCtx *ctx, const ReadySelect *r, RowSink *sink, bool bind, bool *more);
+bool ready_limits(const Select *s, EvalCtx *ctx, int64_t *limit, int64_t *offset);
+bool ready_begin(const ReadySelect *r, RowSink *sink);
 /* subquery.c: run_select, and what the run took goes with it if s is ready
  * (the sink copies what it keeps). */
 bool select_run(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer);
@@ -336,6 +345,9 @@ int64_t lead_rows_needed(const Select *s, const SourceList *sl, EvalCtx *ctx, in
 /* The first rows in ORDER BY's order of a join of tables in the
  * file, into c: 1; 0: not this way (c is empty), -1: an error. */
 int lead_join(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most, Collector *c);
+/* The same for a LIMIT without ORDER BY: rows of the first ones of the table that SQLite's
+ * loops begin with go to sink. */
+int lead_plain(const Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t offset, RowSink *sink);
 /* So many rows lead at first (four times as many while too few come through). */
 static inline int64_t lead_take(int64_t most) { return most + most / 2 + 12; }
 /* … of tables in memory: sc is the join's scan, narrowed; if 0, it still is. */

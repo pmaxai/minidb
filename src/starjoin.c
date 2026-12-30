@@ -629,7 +629,7 @@ struct Star *star_of(Scan *sc, int k, double near_ns, const Select *s, const Res
         if ((!fts && !ordinary(&sl->src[i]) && !from_file(sc, i)) || table_rows(sl->src[i].t) > table_rows(large)) return NULL;
         search = search || fts;
     }
-    if (search && s->correlated) return NULL; /* (found anew in each run) */
+    if (search && (s->correlated || large->origin)) return NULL; /* (found anew in each run; its hits are known by the large table's rows) */
     Arena *a = sc->ctx->arena;
     Map m = {.a = a, .ctx = sc->ctx, .wins = wins, .win = arena_alloc(a, sizeof(Expr *) * (wins->len + 1)), .sl = sl, .base = k, .known = 1u << k};
     const Expr *w, *used[SOURCES] = {0};

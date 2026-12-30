@@ -109,7 +109,11 @@ def main():
                     db.execute(b.sql).fetchall()
                 except (sqlite3.Error, OverflowError, ValueError):
                     pass
-            out = subprocess.run([a.bin, "--json"], input=text, capture_output=True, text=True, errors="replace", timeout=300).stdout.splitlines()
+            p = subprocess.run([a.bin, "--json"], input=text, capture_output=True, text=True, errors="replace", timeout=300)
+            if p.returncode < 0 or "Sanitizer" in p.stderr:
+                bad += 1
+                print(f"{os.path.basename(path)}: crash ({p.returncode}) {p.stderr[:300]}")
+            out = p.stdout.splitlines()
             if len(out) != len(want):
                 continue  # (a keyword came out: the statement is another one)
             for w, o in zip(want, out):

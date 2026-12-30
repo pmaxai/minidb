@@ -14,10 +14,12 @@
 typedef struct ColdCover ColdCover;
 
 /* use[c]: column c of t is read. once: one row for all that have the same
- * values will do (with another rowid). NULL: no index will do. */
-ColdCover *cold_cover_open(Db *db, const Table *t, const uint8_t *use, bool once);
+ * values will do (with another rowid; 2: if cold_cover_alike tells how many
+ * they are). NULL: no index will do. */
+ColdCover *cold_cover_open(Db *db, const Table *t, const uint8_t *use, int once);
 /* How many rows it has. */
 size_t cold_cover_count(const ColdCover *c);
+int64_t cold_cover_alike(const ColdCover *c, int64_t rowid);
 /* How many columns (col[0], col[1]) the rows are sorted by. */
 int cold_cover_sorted(const ColdCover *c, int *col);
 /* The rowid of row i, and its values into vals (of the

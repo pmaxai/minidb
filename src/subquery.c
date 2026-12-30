@@ -242,7 +242,8 @@ static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off, bool *later) {
     d->cols = arena_alloc(ctx->arena, sizeof *d->cols);
     d->cols[0] = (ResultCol){(Expr *)in, NULL, "k"};
     d->ncols = 1;
-    d->any_order = d->as_set = true;
+    d->any_order = true;
+    d->as_set = 1;
     ListSink ls = {.max = 0, .one_col = true, .off = off};
     DbError scratch = {0};
     RowSink sink = {.begin = list_begin, .row = list_row, .ud = &ls, .err = &scratch};
@@ -499,7 +500,7 @@ static bool subquery_values(EvalCtx *ctx, const Expr *e, size_t max, const Value
     const int64_t start = timed ? pipeline_now() : 0;
     const uint64_t colds = ((Db *)ctx->db)->cold_uses;
     sub->any_order = e->kind == EX_IN || e->kind == EX_EXISTS;
-    sub->as_set = e->kind == EX_IN;
+    if (!sub->as_set) sub->as_set = e->kind == EX_IN;
     sub->no_values = e->kind == EX_EXISTS;
     if (!sub->ran) limit_of_none(e);
     SubRun r = run_begin(ctx->db, sub);

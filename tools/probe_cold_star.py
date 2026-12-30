@@ -56,6 +56,25 @@ def of_children(r):
     return f"SELECT {', '.join(keys + aggs)} FROM {d} {r.choice(['LEFT JOIN', 'LEFT JOIN', 'JOIN'])} {f} ON {on}{' WHERE ' + ' AND '.join(w) if w else ''} GROUP BY {key}{having} ORDER BY {order}"
 
 
+def rows_of(r, users, orders, pk):
+    """The rows of a join as they are, all of them (in any order) or as many as a LIMIT wants; those without a partner."""
+    if r.random() < 0.4:
+        d, f, on, c = r.choice([("u", "o", "o.uid = u.id", ["o.id", "o.uid", "o.at"]), ("p", "o", "o.pk = p.pk", ["o.pk", "o.id"]), ("o", "i", "i.oid = o.id", ["i.oid", "i.qty"]), ("o", "u", "u.id = o.uid", ["u.name", "u.id"]), ("o", "p", "p.pk = o.pk", ["p.pk", "p.price"])])
+        key = {"u": "u.id", "p": "p.pk", "o": "o.id"}[d]
+        null = {"o.uid = u.id": "o.id", "o.pk = p.pk": "o.id", "i.oid = o.id": "i.oid", "u.id = o.uid": "u.id", "p.pk = o.pk": "p.pk"}[on]
+        more = r.choice(["", f" AND {key} > {pk(9) if d == 'p' else 9}", f" AND coalesce({c[1]}, 1) = 1"])
+        if r.random() < 0.3: on += f" AND {c[0]} IS NOT NULL"
+        cols = [key] + r.sample(c + [f"coalesce({c[1]}, 'none')", f"{c[0]} IS NULL", f"{d}.rowid" if d != "i" else key], 2)
+        return f"SELECT {', '.join(cols)} FROM {d} LEFT JOIN {f} ON {on} WHERE {null} IS NULL{more}", r.choice(["", "", " LIMIT 5", " LIMIT 300"])
+    frm = r.choice(["o JOIN u ON u.id = o.uid", "u JOIN o ON u.id = o.uid", "o LEFT JOIN u ON u.id = o.uid", "o LEFT JOIN p ON p.pk = o.pk LEFT JOIN u ON u.id = o.uid", "o JOIN p ON o.pk = p.pk", "i JOIN o ON o.id = i.oid", "i JOIN o ON o.id = i.oid JOIN u ON u.id = o.uid", "u JOIN o ON o.uid = u.id JOIN i ON i.oid = o.id"])
+    there = [t for t in "uopi" if f"{t} " in frm.split(" ON ")[0] or f"JOIN {t} " in frm]
+    cols = {"u": ["u.name", "u.id", "u.age", "upper(u.city)"], "o": ["o.id", "o.at", "o.note", "o.total * 2"], "p": ["p.title", "p.price"], "i": ["i.oid", "i.line", "i.qty"]}
+    conds = {"u": ["u.age > 30", "u.city = 'Rome'", "u.id < 40"], "o": ["o.qty > 7", "o.total < 20", f"o.id > {orders - 300}"], "p": ["p.price > 40", "p.cat = 'cat 3'"], "i": ["i.qty > 6", "i.line = 0"]}
+    pick = [r.choice(cols[t]) for t in there for _ in range(r.choice([1, 2]))]
+    w = [r.choice(conds[t]) for t in there if r.random() < 0.35]
+    return f"SELECT {', '.join(pick)} FROM {frm}{' WHERE ' + ' AND '.join(w) if w else ''}", r.choice(["", "", " LIMIT 5", " LIMIT 40 OFFSET 3", " LIMIT 900"])
+
+
 def query(r, users, orders, pk):
     if r.random() < 0.35: return of_children(r)
     kind = r.randint(0, 5)
@@ -86,6 +105,17 @@ def query(r, users, orders, pk):
     return f"SELECT {', '.join(group + aggs)} FROM {frm}{w} GROUP BY {', '.join(group)}{having}{order}"
 
 
+def enough(got, all_, limit):
+    """Rows of a LIMIT without ORDER BY: any of them, but as many as there are."""
+    n, skip = ([int(x) for x in limit.replace(" LIMIT ", "").split(" OFFSET ")] + [0])[:2]
+    left = {}
+    for x in all_: left[repr(x)] = left.get(repr(x), 0) + 1
+    for x in got:
+        if left.get(repr(x), 0) < 1: return False
+        left[repr(x)] -= 1
+    return len(got) == max(0, min(n, len(all_) - skip))
+
+
 def same(a, b):
     num = lambda x, y: x == y or (isinstance(x, (int, float)) and isinstance(y, (int, float)) and abs(x - y) < 1e-8 * (abs(x) + 1))
     return len(a) == len(b) and all(len(x) == len(y) and all(num(p, q) for p, q in zip(x, y)) for x, y in zip(a, b))
@@ -110,13 +140,14 @@ def main():
             for part in (sql, later):
                 if part: subprocess.run([a.bin, db], input=";\n".join(part) + ";\n", capture_output=True, text=True, check=True)
             for _ in range(a.queries):
-                q = query(r, users, orders, pk)
-                want = [list(x) for x in lite.execute(q)]
+                rows, limit = rows_of(r, users, orders, pk) if r.random() < 0.25 else (None, "")
+                q = rows + limit if rows else query(r, users, orders, pk)
+                want = [list(x) for x in lite.execute(rows or q)]
                 out = subprocess.run([a.bin, "--json", db], input=(q + ";\n") * 3, capture_output=True, text=True).stdout.splitlines()
                 for i, how in enumerate(("first", "second", "third")):
                     asked += 1
                     got = json.loads(out[i]) if i < len(out) else {"ok": False}
-                    if got["ok"] and same(got["rows"], want): continue
+                    if got["ok"] and (enough(got["rows"], want, limit) if limit else same(sorted(got["rows"], key=repr), sorted(want, key=repr)) if rows else same(got["rows"], want)): continue
                     bad += 1
                     print(f"seed {a.seed} round {n}, {how}: {q}")
                     print("  minidb", str(got.get("rows", got))[:300])

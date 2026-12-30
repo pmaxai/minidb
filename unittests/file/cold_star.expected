@@ -31,3 +31,18 @@
 {"ok": true, "columns": ["count(DISTINCT uid)"], "rows": [[709]]}
 {"ok": true, "columns": ["city", "count(*)"], "rows": [["city 9", 12], ["city 4", 1459]]}
 {"ok": true, "columns": ["id"], "rows": [[9500], [8998]]}
+{"ok": true, "columns": ["id", "name"], "rows": [[1, "user 7"], [2, "user 14"], [3, "user 21"]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[40]]}
+{"ok": true, "columns": ["id", "id", "coalesce(o.at, 'none')"], "rows": [[4, null, "none"], [9, null, "none"]]}
+{"ok": true, "columns": ["count(*)", "sum(length(x))"], "rows": [[8849, 141584]]}
+{"ok": true, "columns": ["uid", "n"], "rows": [[null, 13], [1, 13], [2, 13]]}
+{"ok": true, "columns": ["uid % 5", "count(*)", "count(uid)", "count(DISTINCT uid)"], "rows": [[null, 13, 0, 0], [0, 1801, 1801, 143], [1, 1800, 1800, 142], [2, 1800, 1800, 142], [3, 1800, 1800, 142], [4, 1774, 1774, 140]]}
+{"ok": true, "columns": ["uid"], "rows": [[null], [0], [701], [702], [703], [704], [705], [706], [707], [708], [709], [800]]}
+{"ok": true, "columns": ["uid"], "rows": [[19], [18], [17], [16]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4400}
+{"ok": true, "columns": ["count(*)", "count(DISTINCT x)", "sum(n)"], "rows": [[3000, 3000, 4400]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4992}
+{"ok": true, "columns": ["k", "count(bm25(f))", "count(*)"], "rows": [[0, 475, 475], [1, 476, 476], [2, 476, 476]]}
+{"ok": true, "columns": ["count(*)", "sum(f.rank < 0)"], "rows": [[1448, 1448]]}

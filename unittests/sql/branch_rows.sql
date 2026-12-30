@@ -1,0 +1,22 @@
+-- a dropped branch's array of rows is used again: rows that came after it was made are not in it
+CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, qty INTEGER);
+WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<9000) INSERT INTO items SELECT i, 'n'||i, i%50 FROM c;
+CREATE BRANCH dev;
+CREATE BRANCH exp1 FROM main;
+INSERT INTO items VALUES (9101, 'parcel', 37), (9102, 'x', 38);
+USE BRANCH dev;
+DELETE FROM items WHERE id = 7;
+USE BRANCH main;
+DROP BRANCH dev;
+DELETE FROM items WHERE id = 4000;
+SELECT count(*), max(id), sum(qty), (SELECT name FROM items ORDER BY id DESC LIMIT 1) FROM items;
+CREATE BRANCH b2;
+INSERT INTO items SELECT id + 20000, name, qty FROM items WHERE id < 700;
+USE BRANCH b2;
+UPDATE items SET qty = 0 WHERE id BETWEEN 100 AND 105;
+USE BRANCH main;
+DROP BRANCH b2;
+UPDATE items SET qty = qty + 1 WHERE id = 3000;
+SELECT count(*), max(id), sum(qty), sum(length(name)) FROM items;
+USE BRANCH exp1;
+SELECT count(*), max(id), sum(qty), sum(length(name)) FROM items;

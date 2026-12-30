@@ -498,6 +498,12 @@ static bool run_cores(Db *db, Select *w, size_t need, bool again, RowSink *sink,
     RowBuf acc = {.a = a, .ncols = -1, .op = "UNION", .enough = need};
     RowSink ask = {.begin = buf_begin, .row = buf_row, .ud = &acc, .err = err, .typed = sink->typed};
     Select *core = w->compound;
+    int sets = 0, at = 0; /* the cores up to the one behind the last operator that is no UNION ALL: equal rows count once */
+    for (const Select *c = core; c->next && !need; c = c->next) {
+        at++;
+        if (c->next_op != CO_UNION_ALL) sets = at + 1;
+    }
+    for (Select *c = core; c && sets > 0; c = c->next, sets--) c->as_set = 2;
     if (again) db->rerun = core;
     bool ok = run_select(db, core, &ask, err, outer) || (acc.rows.len && !err->set);
     size_t have = acc.rows.len;

@@ -46,3 +46,26 @@ SELECT count(*) FROM u WHERE id NOT IN (SELECT uid FROM o WHERE uid IS NOT NULL)
 SELECT count(DISTINCT uid) FROM o;
 SELECT u.city, count(*) FROM o JOIN u ON u.id = o.uid GROUP BY u.city ORDER BY 2, 1 LIMIT 2;
 SELECT id FROM o WHERE k = 2 ORDER BY k DESC, id DESC LIMIT 2;
+-- process
+SELECT o.id, u.name FROM o JOIN u ON u.id = o.uid LIMIT 3;
+SELECT count(*) FROM (SELECT o.id, i.qty FROM i JOIN o ON o.id = i.oid WHERE o.k = 3 LIMIT 40);
+-- process
+SELECT u.id, o.id, coalesce(o.at, 'none') FROM u LEFT JOIN o ON o.uid = u.id WHERE o.id IS NULL ORDER BY u.id;
+SELECT count(*), sum(length(x)) FROM (SELECT o.at || u.city AS x FROM o JOIN u ON u.id = o.uid);
+-- process
+SELECT uid, count(*) AS n FROM o GROUP BY uid ORDER BY n DESC, uid LIMIT 3;
+SELECT uid % 5, count(*), count(uid), count(DISTINCT uid) FROM o GROUP BY 1;
+-- process
+SELECT uid FROM o EXCEPT SELECT id FROM u;
+SELECT uid FROM o WHERE uid < 20 INTERSECT SELECT oid FROM i ORDER BY 1 DESC LIMIT 4;
+-- groups by what is made of long texts, whose bytes are gone with their block
+CREATE TABLE big (id INTEGER PRIMARY KEY, b TEXT);
+WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v < 4400) INSERT INTO big SELECT v, printf('%05d', v % 3000) || CASE v % 4 WHEN 0 THEN hex(zeroblob(2100)) ELSE '' END FROM n;
+-- process
+SELECT count(*), count(DISTINCT x), sum(n) FROM (SELECT substr(b, 1, 5) || 'z' AS x, count(*) AS n FROM big GROUP BY substr(b, 1, 5) || 'z');
+-- a keyword search beside the large table: its ranks, and totals of them
+CREATE VIRTUAL TABLE f USING fts5(body);
+INSERT INTO f (rowid, body) SELECT id, CASE id % 3 WHEN 0 THEN 'alpha beta' WHEN 1 THEN 'beta gamma' ELSE 'delta' END FROM o WHERE id < 5000;
+-- process
+SELECT o.k, count(bm25(f)), count(*) FROM o JOIN f ON f.rowid = o.id WHERE f MATCH 'alpha OR gamma' AND o.k < 3 GROUP BY o.k ORDER BY 1;
+SELECT count(*), sum(f.rank < 0) FROM f, o WHERE f MATCH 'alpha' AND o.id = f.rowid AND o.total > 3;

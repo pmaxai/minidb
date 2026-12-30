@@ -27,7 +27,7 @@ static ExprNode *node(Build *b, NodeKind kind, const ExprNode *l, const ExprNode
     n->b = r;
     if (kind != EN_COL) {
         n->k = arena_alloc_raw(b->ctx->arena, CC_B);
-        n->v = arena_alloc_raw(b->ctx->arena, CC_B * sizeof *n->v);
+        n->v = arena_alloc(b->ctx->arena, CC_B * sizeof *n->v); /* (0 beside a NULL: topkeys.c looks at both at once) */
     }
     return n;
 }

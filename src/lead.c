@@ -345,6 +345,48 @@ int lead_join(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most, Colle
     return 0;
 }
 
+/* … by the rowids of source k. */
+static int lead_by(const Select *s, const ReadySelect *r, EvalCtx *ctx, int k, int64_t limit, int64_t offset, RowSink *sink) {
+    const Source *src = &r->sl->src[k];
+    Arena *a = ctx->arena;
+    if (src->t->fts || src->t->gen || src->t->stream) return 0;
+    Select *t = arena_alloc(a, sizeof *t);
+    Expr *id = arena_alloc(a, sizeof *id);
+    int *ref = arena_alloc(a, sizeof *ref);
+    *id = (Expr){.kind = EX_COLUMN, .name = "rowid", .col = src->base + src->t->ncols, .aff = AFF_INTEGER};
+    *t = *s;
+    t->order = arena_alloc(a, sizeof *t->order);
+    t->order[0].e = id;
+    t->norder = 1;
+    ref[0] = -1;
+    ReadySelect by = *r;
+    by.of = t;
+    by.ref = ref;
+    EvalCtx in = *ctx;
+    in.sel = t;
+    Collector c;
+    collector_init(&c, t, r->rcs, r->ncols, ref, &in, limit, offset);
+    int got = lead_join(t, &by, &in, limit + offset, &c);
+    if (got > 0 && !collector_finish(&c, limit, offset, sink)) got = -1;
+    collector_free(&c);
+    return got;
+}
+
+int lead_plain(const Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t offset, RowSink *sink) {
+    const SourceList *sl = r->sl;
+    const Db *db = ctx->db;
+    if (sl->n < 2 || limit < 1 || limit > MOST - offset || r->embeds || s->correlated || s->norder || !any_cold(sl) || db->plan || db->dry) return 0;
+    Scan sc;
+    scan_init(&sc, sl, s->from, ctx);
+    if (sc.rj || !bind_unrun(ctx)) return sc.rj ? 0 : -1;
+    access_terms(&sc, s->where);
+    access_plan_order(&sc, s->where);
+    /* the table that SQLite's loops begin with, or else the one that ours do */
+    const int own = sc.ord ? sc.ord[0] : 0, its = sc.sqlite_ord ? sc.sqlite_ord[0] : own;
+    const int got = lead_by(s, r, ctx, its, limit, offset, sink);
+    return got || own == its ? got : lead_by(s, r, ctx, own, limit, offset, sink);
+}
+
 /* So many rows have the first `most` values of column col, which is all that
  * is asked for (a DISTINCT of it, or groups by it). */
 static int64_t rows_of_keys(const Table *t, int col, int64_t most, Arena *a) {

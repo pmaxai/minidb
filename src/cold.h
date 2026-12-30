@@ -66,6 +66,8 @@ bool cold_charge(Table *t, uint64_t rows);
 bool cold_next(Scan *sc, bool *ok);
 /* The rows that pass through the stand-in come in the order of their rowids. */
 bool cold_stream_by_rowid(const Table *to);
+/* So many rows this one stands for (Scan.counted). */
+size_t cold_stream_alike(const Table *to, int64_t rowid);
 /* Is a pass through t, whose rows are not kept, cheaper than reading it into memory? */
 bool cold_stream_pays(Db *db, const Table *t);
 /* The stand-in to has rows for all runs of sub: told if they go before the statement ends. */

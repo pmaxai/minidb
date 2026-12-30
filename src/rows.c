@@ -29,8 +29,10 @@ typedef struct Spare {
     Row **mem;    /* its beginning (NULL: none) */
     size_t room;  /* rows */
     bool later;   /* it was made from its holder's, and differs in diff and what the */
-    Pieces diff;  /* … holder wrote since it got it (late); else its holder was made from
+    Pieces diff;  /* … holder wrote since it got it (late), and in all places from had on, which the
+                   * holder filled later than it was made; else its holder was made from
                    * it, and they differ in what the holder wrote since */
+    size_t had;
 } Spare;
 
 typedef struct RowBuf {
@@ -44,6 +46,7 @@ typedef struct RowBuf {
      * one, only the rows in own are this one's */
     VEC(Row *) own;
     size_t chain_own;      /* own rows here and up the chain */
+    size_t first;          /* so many places, the gap's too, it was copied with from the parent's */
     int depth;
     const Table *tail;     /* the only table that sees the last rows, if known */
     size_t tail_from;      /* … from this position on */
@@ -129,6 +132,7 @@ static bool give(RowBuf *b) {
     } else if (p && p->users && !b->moved && !p->spare.mem) {
         s.later = true;
         s.diff = b->since;
+        s.had = b->first;
         p->spare = s;
         p->late = (Pieces){0};
     } else {
@@ -224,6 +228,7 @@ static Row **take_spare(const RowBuf *b, size_t n, size_t *room) {
         const size_t lo = (size_t)diff.at[i] * PIECE;
         if (lo < end) memcpy(s.mem + lo, from + lo, sizeof(Row *) * (end - lo < PIECE ? end - lo : PIECE));
     }
+    if (s.later && s.had < end && !diff.wild) memcpy(s.mem + s.had, from + s.had, sizeof(Row *) * (end - s.had));
 #ifdef __SANITIZE_ADDRESS__
     if (n && memcmp(s.mem + b->gap, b->items, sizeof(Row *) * n) != 0) {
         fprintf(stderr, "rows: a spare array of %zu rows is not equal to the version's\n", n);
@@ -266,6 +271,7 @@ static void rows_fork(Table *t, size_t cap) {
     f->depth = b->depth + 1;
     f->chain_own = b->chain_own;
     f->moved = moved;
+    f->first = gap + n;
     pthread_mutex_lock(&mu);
     b->holders++;
     b->child = f;
