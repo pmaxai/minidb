@@ -734,7 +734,8 @@ mod pi`, trigonometric and hyperbolic, `degrees radians`), `char`,
 or `DELETE`; 0 after a failed one, but `OR FAIL` counts the rows it kept), `total_changes()`, `sqlite_version()`
 (the SQLite minidb follows). `WITH x AS [NOT] MATERIALIZED (…)`, `FROM t
 INDEXED BY i` (the index must exist) and `NOT INDEXED` are hints: they decide
-the order rows come in without `ORDER BY`, as in SQLite; `ANALYZE`, `VACUUM` and `REINDEX` do nothing (`VACUUM INTO` is
+the order rows come in without `ORDER BY`, as in SQLite; so do `unlikely(x)`, `likely(x)` and
+`likelihood(x, 0.1)`, which give `x`; `ANALYZE`, `VACUUM` and `REINDEX` do nothing (`VACUUM INTO` is
 refused):
 
 ```

@@ -9,7 +9,7 @@ text models that turn text into vectors without any outside service,
 branches for trying changes safely, a server for many clients, and error
 messages that say how to fix the problem.
 
-## State (2026-12-29 20:40 UTC)
+## State (2026-12-31 08:50 UTC)
 
 All public tests pass, in the fast build and in the checking build
 (sanitizers), with every switchable method:
@@ -74,7 +74,8 @@ with an older version at 02:00 UTC on 2026-12-29, lowest to highest, 2 cores, In
 2.30GHz with AVX-512, VNNI and AMX, database file; also in
 `perf/results.csv`). The machine is noisy (±25% between runs and hours;
 in the evening it was a tenth to a half slower, for the older version, too);
-compare only runs made together.
+compare only runs made together. A single run at 08:50 UTC on 2026-12-31 gave
+the same within an eighth.
 
 | Benchmark | Time |
 |---|---|

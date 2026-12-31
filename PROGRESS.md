@@ -1,25 +1,27 @@
 # Progress
-Updated: 2026-12-31 08:48 UTC
+Updated: 2026-12-31 08:52 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/index_numbers-idle merged as default 06:10 UTC 25 Dec)
-Last run: unfinished: this run is still working (08:48 UTC 31 Dec); everything so far is pushed and passed the gate
+Last run: finished (08:52 UTC 31 Dec); everything is pushed and passed the gate. No exploration of its own is open.
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
 tools/races.sh (in the gate), tools/small_limits.sh, tools/few_rows.sh and
 tools/arm64.sh ok; no gcc-12 here (tools/warnings.sh and tools/macos.sh instead: ok).
-Benchmarks (02:00 UTC 29 Dec, medians of 3; at 20:10 UTC equal to an older build in turn, 2 cores, Intel Xeon @ 2.30GHz,
-AVX-512 + AMX), full size, all ok: vec1m_r95 0.005 s (recall 0.972) | r99
-0.004 (0.998) | exact 0.006 | vec_index_query 0.005 (0.979) | keyword 0.014 |
-hybrid 0.010 | embed_docs_minilm 1.9 | embed_docs_potion 0.024 | load_rows 0.31 |
-join3 0.007 | group_by 0.047 | server lookups 8 clients 1.7 million/s |
-server_commit_8 1.7-3.2x one client. README.md has the table.
+Benchmarks (08:50 UTC 31 Dec, one full-size run, 2 cores, Intel Xeon @ 2.30GHz, AVX-512 + AMX), all ok:
+vec1m_r95 0.004 s (recall 0.972) | r99 0.004 (0.998) | exact 0.005 | vec_index_query 0.005 (0.979) |
+keyword 0.014 | hybrid 0.009 | embed_docs_minilm 1.8 | embed_docs_potion 0.027 | load_rows 0.30 |
+join3 0.005 | group_by 0.047 | server lookups 8 clients 1.9 million/s | server_commit_8 3.1x one
+client. README.md has the table (three runs of 29 Dec).
 
 ## Current task
-None open. Next: more of what `tools/speed_fuzz.py --items --file --ratio 1.6` lists (a process per query: IN (SELECT …) and EXISTS that find
-no rows, EXCEPT … ORDER BY … LIMIT, correlated subqueries over many outer rows).
+None open. Next: more of what `tools/speed_fuzz.py --items --file --ratio 1.6` lists (a process per query:
+ORDER BY an expression with an index beside conditions on other columns, DISTINCT … LIMIT OFFSET beside NOT IN,
+IN (SELECT …) that finds no rows). `tools/variant_scripts.py` and probes through `tools/variant_shell.py`
+found the most wrong answers on 31 Dec: worth a run with new seeds after changes to fold*.c, bind.c, compound.c.
+The next reflection is due 10 commits after ca3a48e (6 with this one).
 
 ## Done (latest 10, newest first)
 - 08:48 UTC (31 Dec) speed step. The first rows by an index beside a list from a subquery, in a process that has not read the table yet: `SELECT … FROM orders o JOIN users u … WHERE o.user_id NOT IN (SELECT id FROM users WHERE blocked) ORDER BY o.placed_at DESC LIMIT 10` read the whole large table (NOT EXISTS did not). Rows are tested where they lie in the file; the list is read once a row passes the other conditions, so that it costs nothing where none does (cold_index.c `passable`, `passing_again`). 60,000 and 20,000 rows, whole processes: a join 8.7 -> 1.8 ms, one table 7.3 -> 1.8, IN of nearly all rows 17 -> 2.7 (sqlite3 without starting a process 0.6, 0.6, 34). 500 random queries: none slower. tools/probe_lead_items.py asks for them now. The quick benchmarks before and after the package of 07:46 UTC: no change beyond noise (9 full-size runs of the lookups within 3%, instructions within 1%). That package's commit had nine scratch files of the test stand-ins at the top level (*.lite, *.views): taken out in 3a00d8d, and the stand-ins no longer take the value of --branch for a file's name. Rows without ORDER BY beside unlikely(x), likely(x) and likelihood(x, 0.1), tables of up to 4,096 rows: what they say counts in the planner now, as in SQLite (jointerms.c `with_odds`).
