@@ -1,0 +1,28 @@
+-- ORDER BY terms of a compound that name columns of a view that computes them
+CREATE TABLE tree(id INTEGER PRIMARY KEY, up INT, name TEXT);
+INSERT INTO tree VALUES (1,NULL,'a'),(2,1,'B'),(3,1,'c'),(4,2,'A'),(5,2,'b');
+CREATE VIEW v AS SELECT id, up, coalesce(name, NULL) AS name FROM tree;
+CREATE VIEW w AS SELECT id, up, name FROM tree;
+SELECT id, name COLLATE NOCASE FROM v UNION SELECT 9, 'x' ORDER BY name, 1;
+SELECT id, name COLLATE NOCASE FROM w UNION SELECT 9, 'x' ORDER BY name, 1;
+SELECT id, name COLLATE NOCASE FROM tree UNION SELECT 9, 'x' ORDER BY name, 1;
+SELECT id, upper(name) FROM v UNION SELECT 9, 'x' ORDER BY upper(name), 1;
+SELECT id, upper(name) FROM tree UNION SELECT 9, 'x' ORDER BY upper(name), 1;
+SELECT id, upper(name) FROM w UNION SELECT 9, 'x' ORDER BY upper(name) DESC, 1;
+WITH RECURSIVE r(k, p, n) AS (SELECT id, name COLLATE NOCASE, 0 FROM v WHERE id = 1 UNION ALL SELECT t.id, t.name, n + 1 FROM r JOIN v t ON t.up = r.k ORDER BY name DESC, 1) SELECT * FROM r;
+WITH RECURSIVE r(k, p, n) AS (SELECT id, name COLLATE NOCASE, 0 FROM w WHERE id = 1 UNION ALL SELECT t.id, t.name, n + 1 FROM r JOIN w t ON t.up = r.k ORDER BY name DESC, 1) SELECT * FROM r;
+WITH RECURSIVE r(k, p, n) AS (SELECT id, name COLLATE NOCASE, 0 FROM tree WHERE id = 1 UNION ALL SELECT t.id, t.name, n + 1 FROM r JOIN tree t ON t.up = r.k ORDER BY name DESC, 1) SELECT * FROM r;
+WITH RECURSIVE r(k, p, n) AS (SELECT id, name, 0 FROM v WHERE id = 1 UNION ALL SELECT t.id, t.name, n + 1 FROM r JOIN v t ON t.up = r.k ORDER BY name DESC, 1) SELECT * FROM r;
+WITH RECURSIVE r(k, p, n) AS (SELECT id, upper(name), 0 FROM v WHERE id = 1 UNION ALL SELECT t.id, t.name, n + 1 FROM r JOIN v t ON t.up = r.k ORDER BY upper(name) DESC, 1) SELECT * FROM r;
+WITH RECURSIVE r(k, p, n) AS (SELECT id, upper(name), 0 FROM w WHERE id = 1 UNION ALL SELECT t.id, t.name, n + 1 FROM r JOIN v t ON t.up = r.k ORDER BY upper(name) DESC, 1) SELECT * FROM r;
+WITH RECURSIVE r(k, p, n) AS (SELECT id, upper(name), 0 FROM w WHERE id = 1 UNION ALL SELECT t.id, t.name, n + 1 FROM r JOIN v t ON t.up = r.k ORDER BY upper(up) DESC, 1) SELECT * FROM r;
+SELECT 1 AS q, 'x' AS r UNION SELECT id, name FROM v ORDER BY name, 1;
+SELECT 1 AS q, 2 AS s, 'x' AS r UNION SELECT * FROM v ORDER BY name, 1;
+SELECT 1 AS q, 2 AS s, 'x' AS r UNION SELECT * FROM v ORDER BY v.name, 1;
+SELECT 1 AS q, 'x' AS r UNION ALL SELECT id, name || 'y' FROM v ORDER BY name || 'y', 1;
+SELECT 1 AS q, 'x' AS r UNION ALL SELECT id, name || 'y' FROM v ORDER BY name, 1;
+SELECT 1 AS q, 'x' AS r UNION ALL SELECT id, name || 'y' FROM v ORDER BY up, 1;
+SELECT id, up FROM v UNION ALL SELECT id, up + 1 FROM v ORDER BY up + 1, id;
+SELECT id, up FROM v UNION ALL SELECT id, up + 1 FROM v ORDER BY v.up + 1, id LIMIT 3;
+SELECT * FROM (SELECT id, name AS n FROM v UNION ALL SELECT id, coalesce(name, NULL) FROM v ORDER BY coalesce(name, NULL), 1 LIMIT 4);
+SELECT id, name FROM v UNION ALL SELECT id, name FROM tree ORDER BY coalesce(name, NULL), 1 LIMIT 4;

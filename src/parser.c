@@ -58,7 +58,7 @@ Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err) {
 }
 
 Stmt *parse_kept(Arena *a, const char *text, bool temp, DbError *err) {
-    Parser p = {.a = a, .err = err, .stored = !temp};
+    Parser p = {.a = a, .err = err, .kept = true, .stored = !temp};
     lexer_init(&p.lx, text, strlen(text));
     Stmt *st = parse_statement_p(&p);
     if (st) count_reads(&p);

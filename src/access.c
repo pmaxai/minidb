@@ -28,6 +28,7 @@ static bool num_aff(int a) {
 
 /* Affinity of an expression for comparisons (-1 = none), as eval.c. */
 int access_expr_aff(const Expr *e) {
+    while (e->kind == EX_COLLATE) e = e->a;
     if (e->kind == EX_COLUMN) return e->aff;
     if (e->kind == EX_CAST) return e->cast_aff;
     return e->kind == EX_SUBQUERY ? expr_affinity_of(e) : -1;

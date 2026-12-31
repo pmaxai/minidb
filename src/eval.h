@@ -84,6 +84,9 @@ int expr_own_collation(const Expr *e);
  * CAST's target, COLLATE's operand's, a scalar subquery's first column's
  * once it ran; -1: none. */
 int expr_affinity_of(const Expr *e);
+/* e, a comparison, bound: an integer in it that every row's text is compared
+ * with is written as one once (Expr.digits). */
+void compare_digits(Expr *e);
 /* A hash of v, a value of either side of left = right: sides that compare
  * equal (after the comparison's conversions, under coll) have the same
  * hash. False for NULL, which equals nothing. */

@@ -1,0 +1,18 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: t.g", "line": 4, "column": 1, "hint": "table t already has a row with t.g = \"3\""}}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["a", "b", "g"], "rows": [[3, "K9", "k9"], [4, "K1", "k1"], [503, "503", "503"], [504, "504", "504"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["id", "b", "n"], "rows": [[1, 9, 0], [2, -7, 0], [3, 5, 0], [4, -3, 0], [5, 1, null]]}
+{"ok": true, "changes": 5}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["id", "b", "n"], "rows": [[1, 10, 0], [2, -6, 0], [3, 6, 0], [4, -2, 0], [5, 1, null]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "b", "n"], "rows": [[1, 10, 0], [2, -6, 0], [3, 6, 0], [4, -2, 0], [5, 1, null]]}

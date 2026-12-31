@@ -460,6 +460,9 @@ INSERT INTO u (email) VALUES ('ann@X.org');
 - The same for an index on an expression, with a collation (`email TEXT
   COLLATE NOCASE UNIQUE`: `WHERE email = 'ann@X.org'`) and a partial one:
   their values are computed once and kept in memory next to the table.
+  With `CREATE INDEX i ON t(lower(name))` also `ORDER BY lower(name) LIMIT
+  10`, `min(lower(name))`, `max(…)` and the first groups of `GROUP BY
+  lower(name) LIMIT 10` read only the rows they need, from the file, too.
 - Joins: each table after the first finds its rows through an equality
   term of its `ON` (or of `WHERE`, unless it is a `LEFT JOIN`) whose other
   side is a constant or a column of an earlier table, using the rowid or
@@ -499,7 +502,7 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   SQLite would read the table by: one that finds the rows `WHERE` asks
   for, gives `ORDER BY`'s order (also backwards) or holds every column the
   query reads (EXPLAIN: `SCAN t USING COVERING INDEX i`), also an index with
-  `DESC`; so do the rows that `UPDATE OR IGNORE` changes, one after the
+  `DESC`, on expressions or a partial one; so do the rows that `UPDATE OR IGNORE` changes, one after the
   other, and those of each table of a join; for tables of up to 4096 rows.
   Window functions read their rows in the same way. Groups without
   `ORDER BY` come sorted by the `GROUP BY` terms, or in the order of an
@@ -510,7 +513,9 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   later `ON` drops is an inner join), and a table SQLite would read
   through an automatic index (no index of its own on the joined column)
   gives its rows in that index's order (tables up to 4096 rows): the
-  joined columns, then the others the query reads. So rows without
+  joined columns, then the others the query reads. `RIGHT` and `FULL JOIN`s
+  run as written, the rows without a partner last, by the index that SQLite
+  finds them with. So rows without
   `ORDER BY`, ties and `group_concat` come as from SQLite, as far as SQL
   leaves them open. A query of counts, sums, `min` and `max`, whole or by
   groups, cannot show that order: from 4096 rows on it starts from the

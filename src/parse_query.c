@@ -348,6 +348,7 @@ static Select *parse_core_rest(Parser *p, Select *s);
 static Select *parse_core(Parser *p) {
     Select *s = arena_alloc(p->a, sizeof(Select));
     s->off = p->prev.off;
+    s->kept = p->kept;
     if (accept_kw(p, "DISTINCT")) s->distinct = true;
     else accept_kw(p, "ALL");
     if (!parse_result_cols(p, &s->cols, &s->ncols)) return NULL;
@@ -522,6 +523,7 @@ static bool parse_order_limit(Parser *p, Select *s) {
 static Select *parse_values_core(Parser *p) {
     Select *s = arena_alloc(p->a, sizeof(Select));
     s->off = p->prev.off;
+    s->kept = p->kept;
     VEC(Expr **) rows = {0};
     for (;;) {
         uint32_t row_off = p->tok.off;
@@ -681,6 +683,7 @@ static Select *parse_compound(Parser *p, Select *s) {
         /* the compound's ORDER BY and LIMIT apply to the combined rows */
         Select *w = arena_alloc(p->a, sizeof(Select));
         w->compound = s;
+        for (; s; s = s->next) s->core = true;
         s = w;
     }
     if (!parse_order_limit(p, s)) return NULL;

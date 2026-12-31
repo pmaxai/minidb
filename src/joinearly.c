@@ -55,6 +55,8 @@ struct EarlyTerms {
     Early late[TERMS];  /* with subqueries, not tested yet */
     int nlate;
     EvalCtx *ctx;       /* for the terms alone: its row is the table's */
+    uint64_t tried[LEVELS];      /* rows that did not pass at a level before any did */
+    uint32_t asked;              /* … the levels whose table was asked whether any can */
     uint64_t made[LEVELS], look; /* rows per level; the next look at late at so many of the last … */
     uint64_t tested[LEVELS], look_on; /* … or of a level with an ON: rows that this was tested on */
 };
@@ -328,6 +330,29 @@ bool early_where(Scan *sc, int L, const Row *r) {
     return true;
 }
 
+/* After so many rows of level L that did not pass: can none, by what it is
+ * asked of its table alone? Then the join has no rows. (The planner begins
+ * with such a table, unless it does not see the condition: what the sides of
+ * an OR have in common, as SQLite.) */
+static bool none_can(Scan *sc, int L) {
+    enum { MANY = 4096 };
+    struct EarlyTerms *et = sc->early;
+    const int k = sc->ord ? sc->ord[L] : L;
+    const Table *t = sc->sl->src[k].t;
+    if (++et->tried[L] < MANY || et->tried[L] < t->rows.len || (et->asked >> L & 1)) return false;
+    et->asked |= 1u << L;
+    if (sc->fills[k] || t->gen || t->stream || sc->sl->src[k].lateral || et->strict) return false;
+    const Expr *own = access_own_plain(sc, k);
+    if (!own || !early_plain(own) || may_fail(own, t)) return false;
+    for (size_t i = 0; i < t->rows.len; i++) {
+        Value v;
+        et->ctx->row = t->rows.items[i]->vals;
+        et->ctx->rowid = t->rows.items[i]->rowid;
+        if (!eval_quiet(et->ctx, own, &v) || value_truth(v) == 1) return false;
+    }
+    return true;
+}
+
 bool early_pass(Scan *sc, int L, const Row *r) {
     struct EarlyTerms *et = sc->early;
     const uint32_t found = access_held_found(sc);
@@ -335,7 +360,10 @@ bool early_pass(Scan *sc, int L, const Row *r) {
     for (int i = 0; i < et->n; i++) {
         const Early *e = &et->t[i];
         if (e->level != L || (e->where && !where) || e->item || e->alone || (found & e->bit)) continue;
-        if (!holds_now(sc, e, r)) return false;
+        if (!holds_now(sc, e, r)) {
+            if (!et->made[L]) sc->hopeless = none_can(sc, L);
+            return false;
+        }
         passed(sc, e);
     }
     et->made[L]++;

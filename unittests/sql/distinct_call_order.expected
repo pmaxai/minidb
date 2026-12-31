@@ -1,0 +1,13 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6}
+{"ok": true, "columns": ["group_concat(DISTINCT cat)"], "rows": [["b,a,c"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["group_concat(DISTINCT cat)"], "rows": [["a,b,c"]]}
+{"ok": true, "columns": ["group_concat(DISTINCT cat)"], "rows": [["a,b"]]}
+{"ok": true, "columns": ["json_group_array(DISTINCT cat) FILTER (WHERE price > 2)"], "rows": [["[null,\"a\",\"b\"]"]]}
+{"ok": true, "columns": ["group_concat(DISTINCT cat)", "count(*)"], "rows": [["b,a", 5]]}
+{"ok": true, "columns": ["price", "group_concat(DISTINCT cat)"], "rows": [[5, "b,a"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["group_concat(DISTINCT lower(cat))"], "rows": [["a,b"]]}
+{"ok": true, "columns": ["group_concat(DISTINCT cat)"], "rows": [["a,b"]]}

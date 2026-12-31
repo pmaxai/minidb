@@ -118,6 +118,7 @@ static Select *sel(const Copy *c, const Select *s) {
     for (; s; s = s->next) {
         Select *o = copy_of(c, s, sizeof *o);
         o->cols = results(c, s->cols, s->ncols);
+        o->again = NULL;
         o->order = terms(c, s->order, s->norder);
         o->from = from(c, s->from, s->nfrom);
         o->where = ex(c, s->where);

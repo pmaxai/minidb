@@ -51,8 +51,8 @@ static bool item(ColdLook *l, int i, Value *v) {
     return true;
 }
 
-static bool compare(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
-    ColdLook *l = ud;
+/* The columns that the index reads go to l->vals. */
+static bool read_row(ColdLook *l, int64_t rowid, const uint8_t *data, uint32_t len) {
     const Table *t = l->c->t;
     Dec d = {data, data + len, true};
     for (int c = 0; c < l->upto; c++) {
@@ -64,6 +64,17 @@ static bool compare(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) 
     if (t->ipk >= 0) l->vals[t->ipk] = v_int(rowid);
     l->ctx.row = l->vals;
     l->ctx.rowid = rowid;
+    return true;
+}
+
+bool cold_look_item(ColdLook *l, int i, int64_t rowid, const uint8_t *data, uint32_t len, Value *v) {
+    arena_reset(&l->a);
+    return read_row(l, rowid, data, len) && item(l, i, v);
+}
+
+static bool compare(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
+    ColdLook *l = ud;
+    if (!read_row(l, rowid, data, len)) return false;
     l->found = true;
     l->cmp = 0;
     for (int i = l->from; i < l->n && !l->cmp; i++) {

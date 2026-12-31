@@ -55,7 +55,15 @@ static bool sorted_fast(const Table *t, const TableKey *k, uint32_t *pos, size_t
     return true;
 }
 
+/* An index on expressions: the rows of its value table stand for the table's. */
+static void to_values(const Table **t, const TableKey **k) {
+    if (!(*k)->values) return;
+    *t = (*k)->values;
+    *k = (*k)->over;
+}
+
 void rows_by_key(const Table *t, const TableKey *k, uint32_t *pos, size_t n) {
+    to_values(&t, &k);
     if (n > 16 && sorted_fast(t, k, pos, n)) return;
     cw_table = t;
     cw_key = k;
@@ -63,6 +71,7 @@ void rows_by_key(const Table *t, const TableKey *k, uint32_t *pos, size_t n) {
 }
 
 bool rows_in_key_order(const Table *t, const TableKey *k, const uint32_t *pos, size_t n) {
+    to_values(&t, &k);
     cw_table = t;
     cw_key = k;
     for (size_t i = 1; i < n; i++) {
@@ -98,6 +107,7 @@ static void all_rows_by_key(const Table *t, const TableKey *k, uint32_t *pos) {
 
 const uint32_t *key_order(Arena *a, const Table *t, const TableKey *k) {
     enum { FEW = 64, MANY = 8192, KEPT = 8 };
+    to_values(&t, &k);
     const size_t n = t->rows.len;
     uint32_t *pos = arena_alloc_raw(a, sizeof *pos * (n + 1));
     CacheSet *cs = n >= FEW && n <= MANY && !t->origin ? cache_of(t) : NULL;

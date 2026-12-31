@@ -28,11 +28,16 @@ static bool rowid_clause(const Table *t, const Upsert *u) {
 /* SQLite (of the tests, up to 3.54) looks for the rowid before it gives a new
  * row's values their columns' types, unless a CHECK or a generated column
  * needs them first: after a conflict on the rowid excluded.* has the values
- * as given. */
+ * as given. (Not here if a subquery reads them: lookups take a column's values to have its type.) */
 static bool shows_given(const Table *t, const Insert *ins) {
     bool any = false;
     for (int k = 0; k < ins->nups; k++) any |= ins->ups[k].do_update && rowid_clause(t, &ins->ups[k]);
     for (int c = 0; c < t->ncols; c++) any = any && !t->cols[c].gen_sql;
+    for (int k = 0; k < ins->nups && any; k++) {
+        const Upsert *u = &ins->ups[k];
+        for (int i = 0; i < u->n && any; i++) any = !expr_has_subquery(u->exprs[i]);
+        any = any && !(u->where && expr_has_subquery(u->where));
+    }
     return any && !t->nchecks;
 }
 
@@ -414,6 +419,7 @@ bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
         return !err->set;
     }
     const bool undo = b->rows.len > 1 || cold;
+    const int64_t top = b->t->last_rowid;
     if (undo) txn_stmt_begin(db);
     bool ok = true, stay = false; /* stay: FAIL keeps the rows before the failing one */
     Table *in = cold ? upsert_stand_in(db, b, tname, &ok, err) : NULL;
@@ -526,7 +532,12 @@ bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
     }
     if (in && table_sort_pending()) db_sort_tables(db);
     if (in) cold_write_done(db, in, ok || stay);
-    if (undo) txn_stmt_end(db, ok || stay);
+    if (undo) {
+        txn_stmt_end(db, ok || stay);
+    } else if (!ok) { /* (the number was not used after all) */
+        Table *t = db_table(db, tname);
+        if (t && t->autoinc) t->last_rowid = top;
+    }
     db->partial |= stay && changes > 0;
     if (ok) out_changes(out, changes);
     else out->changes = changes;

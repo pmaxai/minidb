@@ -43,6 +43,7 @@ typedef struct Parser {
     struct Expr *json;  /* … the last one that makes JSON, with */
     int json_inside;    /* … so many of them inside, itself too */
     bool in_trigger; /* RAISE() may stand here */
+    bool kept;   /* the kept text of a view or trigger */
     bool stored; /* the kept text of a stored view or trigger: its tables are stored ones */
 } Parser;
 

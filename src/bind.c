@@ -2,8 +2,10 @@
 #include "exec_int.h"
 #include "fold_int.h"
 #include "aggregate.h"
+#include "ast_copy.h"
 #include "functions.h"
 #include "fts_query.h"
+#include "parser.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -273,9 +275,23 @@ static bool bind_outer(Expr *e, const BindScope *sc, int k, int c, DbError *err)
     return true;
 }
 
+static Expr *from_result(const Expr *x, const EvalCtx *o, int depth);
+
+static Expr *result_name(void *ud, const Expr *e) { return e->star ? NULL : from_result(e, ud, 0); }
+
 /* A copy of x, of the result of query o `depth` levels out, whose columns
- * say whose they are; NULL: it has subqueries, aggregates or windows. */
+ * say whose they are; NULL: it has aggregates or windows, or a subquery
+ * that fold_sub.c does not take. */
 static Expr *from_result(const Expr *x, const EvalCtx *o, int depth) {
+    if (x->sub && o->db) {
+        Db *db = o->db;
+        int nodes = 0;
+        Expr *c = fold_take_sub(&(SubTaking){db, o->arena, db->ctes.len, &nodes, result_name, (void *)o, true, o->sel && o->sel->nfrom && o->sel->from[0].stored}, x);
+        if (!c) return NULL;
+        c->a = NULL;
+        fold_placed(c, x->off, x->end, depth);
+        return !x->a || (c->a = from_result(x->a, o, depth)) ? c : NULL;
+    }
     if (x->sub || x->win || x->rown || x->kind == EX_FTS_AUX || x->kind == EX_MATCH || (x->kind == EX_FUNC && aggregate_kind(x) != AGG_NONE)) return NULL;
     Expr *e = arena_alloc(o->arena, sizeof *e);
     *e = *x;
@@ -289,9 +305,14 @@ static Expr *from_result(const Expr *x, const EvalCtx *o, int depth) {
         const EvalCtx *of = o;
         for (int i = 1; i < d; i++) of = of->parent;
         const SourceList *sl = of->scope;
-        if (sl->src[k].flat) return flat_column(sl->src[k].flat, c, e, e->off, e->end, depth + d - 1);
+        if (sl->src[k].flat) {
+            e = flat_column(sl->src[k].flat, c, e, e->off, e->end, depth + d - 1);
+            fold_outwards(e, d - 1);
+            return e;
+        }
         e->star = c < 0 ? -1 : c + 1;
         e->star_src = k;
+        e->star_out = d - 1;
         e->star_depth = depth + d - 1;
         return e;
     }
@@ -309,14 +330,25 @@ Expr *bind_result_again(const Expr *x, const EvalCtx *o) { return from_result(x,
 /* e, in a subquery, may name a result column of the query o around it, as
  * bind_alias says; not in its result columns themselves. */
 static bool outer_alias(Expr *e, const BindScope *sc, const EvalCtx *o, int depth) {
-    const Select *q = o->sel;
+    Select *q = o->sel;
     const ResultCol *rc = NULL;
     for (int i = 0; q && !e->table && i < q->ncols; i++) {
         const ResultCol *x = &q->cols[i];
-        if (sc->sel && sc->sel->off >= x->e->off && sc->sel->off < x->e->end) return false;
+        if (sc->sel && !sc->sel->kept && sc->sel->off >= x->e->off && sc->sel->off < x->e->end) return false;
         if (!rc && x->alias && x->e->kind != EX_STAR && same_name(x->alias, e->name)) rc = x;
     }
-    Expr *y = rc ? from_result(rc->e, o, depth) : NULL;
+    Expr *y = NULL;
+    if (rc && fold_has_sub(rc->e)) { /* (its names, bound by now, as they were written) */
+        DbError scratch = {0};
+        if (!q->again) q->again = arena_alloc(o->arena, sizeof *q->again * (size_t)q->ncols);
+        Expr **again = &q->again[rc - q->cols];
+        const Expr *x = *again || !rc->text ? NULL : parse_expression(o->arena, rc->text, strlen(rc->text), &scratch);
+        if (x) *again = from_result(x, o, 0);
+        if (*again) y = ast_copy_expr(o->arena, *again, NULL, NULL);
+        fold_placed(y, e->off, e->end, depth);
+    } else if (rc) {
+        y = from_result(rc->e, o, depth);
+    }
     if (y) *e = *y, fold_no_number(e);
     return y;
 }
@@ -716,6 +748,7 @@ bool bind_scoped(Expr *e, const BindScope *sc, DbError *err) {
      * calls of (all deterministic) scalar functions with constant
      * arguments, e.g. vector('[…]') or embed('text') in a search. */
     bind_collation(e);
+    if (e->kind == EX_BINARY && e->op >= OP_EQ && e->op <= OP_GE && e->a && e->b) compare_digits(e);
     switch (e->kind) {
     case EX_COLLATE:
     case EX_UNARY:

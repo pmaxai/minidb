@@ -5,12 +5,13 @@ or in another minidb: prints the ones that are slower (measured again before),
 and wrong answers. Finds the plans that nobody thought of.
 
     tools/speed_fuzz.py [--bin B] [--seed S] [--rounds N] [--queries N] [--ratio R]
-                        [--against OTHER_MINIDB] [--least MS] [--file]
+                        [--against OTHER_MINIDB] [--least MS] [--file] [--items]
 
 --file: the tables are in a file, which each query opens anew: a process of
 its own here (without what a process takes that asks for nothing), a new
 connection there. A query is listed if it takes R times as long as there (default 2.5) and MS
-milliseconds (default 3). sqlite3 is stopped after 3 seconds a query."""
+milliseconds (default 3). sqlite3 is stopped after 3 seconds a query.
+--items: also expressions such as lower(s), with indexes on them and partial ones."""
 import argparse
 import json
 import os
@@ -25,7 +26,10 @@ NA, NB, NC = 60000, 20000, 2000
 INDEXES = ["a(bid)", "a(k)", "a(s)", "a(t, d)", "a(x)", "a(d)", "a(k, x)", "a(n)", "b(cid)", "b(name)", "b(q, w)", "c(label)", "c(z)"]
 
 
-def setup(seed):
+ITEMS = ["a(lower(s))", "a(k * 2)", "a(coalesce(n, 0))", "a(substr(d, 1, 7))", "a(x) WHERE t = 'open'", "a(d) WHERE n IS NOT NULL", "a(substr(d, 1, 7), k)", "b(lower(name))", "b(name COLLATE NOCASE)", "b(q + cid)", "b(w) WHERE q > 7"]
+
+
+def setup(seed, items=False):
     q = random.Random(5)
     out = ["CREATE TABLE a(id INTEGER PRIMARY KEY, bid INTEGER, k INTEGER, s TEXT, t TEXT, x REAL, d TEXT, n INTEGER)",
            "CREATE TABLE b(id INTEGER PRIMARY KEY, cid INTEGER, name TEXT, q INTEGER, w REAL)",
@@ -37,11 +41,11 @@ def setup(seed):
     for t, v in rows.items():
         out += ["INSERT INTO %s VALUES %s" % (t, ",".join(v[i:i + 1000])) for i in range(0, len(v), 1000)]
     r = random.Random(seed)
-    return out + ["CREATE INDEX i%d ON %s" % (i, x) for i, x in enumerate(r.sample(INDEXES, r.randint(0, 8)))]
+    return out + ["CREATE INDEX i%d ON %s" % (i, x) for i, x in enumerate(r.sample(INDEXES + (ITEMS if items else []), r.randint(0, 8)))]
 
 
 class Queries:
-    def __init__(self, seed):
+    def __init__(self, seed, items=False):
         r = self.r = random.Random(seed)
         self.values = {
             "a.id": lambda: str(r.randint(1, NA)), "a.bid": lambda: str(r.randint(1, NB)), "a.k": lambda: str(r.randint(0, 99)), "a.s": lambda: "'s%d'" % r.randint(0, 5000),
@@ -49,9 +53,12 @@ class Queries:
             "a.n": lambda: str(r.randint(0, 10**6)), "b.id": lambda: str(r.randint(1, NB)), "b.cid": lambda: str(r.randint(1, NC)), "b.name": lambda: "'name %d'" % r.randint(0, NB),
             "b.q": lambda: str(r.randint(0, 9)), "b.w": lambda: "%.2f" % r.uniform(0, 10), "c.id": lambda: str(r.randint(1, NC)), "c.label": lambda: "'label %d'" % r.randint(0, 49),
             "c.z": lambda: str(r.randint(0, 6))}
+        if items:
+            self.values.update({"lower(a.s)": self.values["a.s"], "a.k * 2": lambda: str(r.randint(0, 198)), "coalesce(a.n, 0)": self.values["a.n"], "substr(a.d, 1, 7)": lambda: "'2024-%02d'" % r.randint(1, 12),
+                                "lower(b.name)": self.values["b.name"], "b.name COLLATE NOCASE": self.values["b.name"], "b.q + b.cid": lambda: str(r.randint(0, NC))})
 
     def cols(self, tables):
-        return [c for c in self.values if c[0] in tables]
+        return [c for c in self.values if (c[0] if c[1] == "." else c[c.index(".") - 1]) in tables]
 
     def cond(self, tables, depth=0):
         r = self.r
@@ -191,6 +198,7 @@ class Sqlite:
         self.d.set_progress_handler(lambda: time.time() > self.stop, 10000)
 
     def load(self, stmts):
+        self.stop = time.time() + 600
         for s in stmts:
             self.d.execute(s)
 
@@ -214,6 +222,7 @@ def main():
     ap.add_argument("--bin", default=os.path.join(ROOT, "minidb"))
     ap.add_argument("--against")
     ap.add_argument("--file", action="store_true")
+    ap.add_argument("--items", action="store_true")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--rounds", type=int, default=1)
     ap.add_argument("--queries", type=int, default=250)
@@ -227,9 +236,9 @@ def main():
             ours, other = MinidbFile(a.bin, own[0]), MinidbFile(a.against, own[1]) if a.against else SqliteFile(own[1])
         else:
             ours, other = Minidb(a.bin), Minidb(a.against) if a.against else Sqlite()
-        ours.load(setup(seed))
-        other.load(setup(seed))
-        qs, total, slower, wrong = Queries(seed), [0, 0], 0, 0
+        ours.load(setup(seed, a.items))
+        other.load(setup(seed, a.items))
+        qs, total, slower, wrong = Queries(seed, a.items), [0, 0], 0, 0
         for _ in range(a.queries):
             q = qs.query()
             (y, got), (x, want) = ours.ask(q), other.ask(q)

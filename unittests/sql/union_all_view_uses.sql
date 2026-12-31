@@ -1,0 +1,23 @@
+-- Queries on a UNION ALL view: aggregates of theirs in subqueries, ORDER BY in compounds of them, INDEXED BY
+CREATE TABLE o(id INTEGER PRIMARY KEY, cust TEXT, amt INT);
+INSERT INTO o VALUES (1, 'a', 7), (2, 'b', 14), (3, 'a', 1);
+CREATE TABLE c(name TEXT, amt INT);
+INSERT INTO c VALUES ('Ann', 3), ('Bob', 40);
+CREATE VIEW v AS SELECT * FROM o WHERE id % 2 = 0 UNION ALL SELECT * FROM o WHERE id % 2 = 1;
+SELECT (SELECT (SELECT sum(o.amt))) FROM v AS o;
+SELECT (SELECT sum(o.amt)) FROM v AS o;
+SELECT (SELECT sum(amt)) FROM v;
+SELECT (SELECT name FROM c WHERE (SELECT sum(o.amt)) > 7) FROM v AS o;
+SELECT (SELECT sum(amt) FROM c) FROM v AS o;
+SELECT id, (SELECT sum(c.amt) FROM c WHERE c.amt > o.amt) FROM v AS o ORDER BY id;
+SELECT cust, (SELECT max(o.amt) FROM c) FROM v AS o GROUP BY cust ORDER BY 1;
+SELECT (SELECT max(o.amt + c.amt) FROM c) FROM v AS o ORDER BY 1;
+SELECT (SELECT max(o.amt) + min(c.amt) FROM c) FROM v AS o ORDER BY 1;
+SELECT id FROM v AS o WHERE (SELECT count(*) FROM c WHERE c.amt > o.amt) > 1 ORDER BY id;
+WITH RECURSIVE r(k) AS (SELECT id FROM v t UNION ALL SELECT k + 10 FROM r WHERE k < 25 ORDER BY t.id DESC LIMIT 6) SELECT * FROM r;
+WITH RECURSIVE r(k) AS (SELECT id FROM v t UNION ALL SELECT k + 10 FROM r WHERE k < 25 ORDER BY id DESC LIMIT 6) SELECT * FROM r;
+SELECT id, amt + 1 FROM v UNION ALL SELECT 9, 9 ORDER BY v.id DESC;
+SELECT id, amt + 1 FROM v UNION ALL SELECT 9, 9 ORDER BY amt + 1 DESC, 1;
+SELECT 9, 9 UNION SELECT id, amt + 1 FROM v ORDER BY amt + 1 DESC, 1;
+SELECT * FROM v INDEXED BY nosuch;
+SELECT * FROM v NOT INDEXED ORDER BY id;

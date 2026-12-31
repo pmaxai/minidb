@@ -1,6 +1,8 @@
 /* What WHERE and ON can find rows by, for the planner of loops (joincost.c). */
 #include "functions.h"
+#include "inset.h"
 #include "joincost_int.h"
+#include "xvals.h"
 
 /* Has e, a column, a constant's value by another condition? (side: it is one
  * of a comparison) */
@@ -30,9 +32,9 @@ bool jc_is_null(const Expr *w) {
 static bool never_null(const Scan *sc, const Expr *w) {
     if (!jc_is_null(w) || w->a->kind != EX_COLUMN || w->a->depth || w->a->as) return false;
     const int s = source_of(sc->sl, w->a);
-    if (s < 0 || (sc->fills && sc->fills[s])) return false;
+    if (s < 0 || (sc->fills && sc->fills[s]) || (sc->sl->n > 1 && sc->items[s].join == JOIN_LEFT)) return false; /* (SQLite: also of a LEFT JOIN that turned out to be none) */
     const Table *t = sc->sl->src[s].t;
-    const int c = jc_column(sc->sl, s, w->a);
+    const int c = jc_column(sc, s, w->a);
     return c == t->ncols || (c >= 0 && t->cols[c].not_null);
 }
 
@@ -97,7 +99,9 @@ void jc_find_fixed(Plan *p, const Expr *w) {
 }
 
 /* The column of source s that e is (its number of columns: the rowid), or -1. */
-int jc_column(const SourceList *sl, int s, const Expr *e) {
+int jc_column(const Scan *sc, int s, const Expr *e) {
+    const SourceList *sl = sc->sl;
+    if (e->kind != EX_COLUMN) return jc_item(sc, s, e);
     const int c = access_level_col(sl, s, e), ncols = sl->src[s].t->ncols;
     if (sl->n == 1 && e->kind == EX_COLUMN && !e->depth && e->col == -1) return ncols;
     return c >= 0 && c == sl->src[s].t->ipk ? ncols : c;
@@ -119,14 +123,15 @@ static bool has_sub(const Expr *e) {
 
 /* SQLite makes no automatic index on a column that an index starts with
  * already (though its collation may not fit). */
-static bool leads(const Table *t, int c) {
+static bool leads(const Scan *sc, int s, int c) {
+    Table *t = sc->sl->src[s].t;
     for (size_t k = 0; k < t->keys.len; k++) {
         if (t->keys.items[k].cols[0] == c) return true;
     }
     for (size_t k = 0; k < t->indexes.len; k++) {
         if (t->indexes.items[k].cols[0] == c) return true;
     }
-    return false;
+    return !t->origin && xpath_has(sc->ctx->db, t, c, false);
 }
 
 static const Expr *bare(const Expr *e) { /* (w has the collation) */
@@ -138,13 +143,15 @@ static const Expr *bare(const Expr *e) { /* (w has the collation) */
 static void add_handle(const Plan *p, Term *t, Handle *h, const Expr *e, int how, uint32_t need, bool conv) {
     const SourceList *sl = p->sc->sl;
     e = bare(e);
-    if (e->kind != EX_COLUMN || e->depth) return;
-    const int s = source_of(sl, e);
+    int item = -1, s = 0;
+    while (e->kind != EX_COLUMN && item < 0 && s < sl->n) item = jc_item(p->sc, s++, e);
+    if (e->kind == EX_COLUMN ? e->depth : item < 0) return;
+    s = item >= 0 ? s - 1 : source_of(sl, e);
     if (s < 0 || (need >> s & 1) || (p->sc->fills[s] ? t->outer != s : t->outer)) return;
-    const int c = jc_column(sl, s, e);
+    const int c = item >= 0 ? item : jc_column(p->sc, s, e);
     const bool rowid = c == sl->src[s].t->ncols;
     *h = (Handle){.src = s, .col = c, .how = how, .need = need, .index = rowid || !conv, .coll = t->w->kind == EX_BETWEEN ? t->w->coll_lo : t->w->coll,
-                   .autos = how == H_EQ && !rowid && !conv && !t->derived && !sl->src[s].t->of_step && !leads(sl->src[s].t, c)};
+                   .autos = how == H_EQ && item < 0 && !rowid && !conv && !t->derived && !sl->src[s].t->of_step && !leads(p->sc, s, c) && !(c < sl->src[s].t->ncols && sl->src[s].t->cols[c].worked)};
 }
 
 /* The same for every row, as SQLite finds before it plans? */
@@ -205,6 +212,19 @@ static uint32_t reads(const Plan *p, const Term *t, const Expr *e) { return read
 
 static uint32_t side_reads(const Plan *p, const Term *t, const Expr *e) { return !t->outer && jc_is_fixed(p, e) ? 0 : reads(p, t, e); }
 
+/* Does a comparison with other change x's values first, so that no index has them? */
+static bool converted(const Expr *x, const Expr *other) {
+    x = bare(x);
+    return access_conv_col(x->kind == EX_COLUMN ? x->aff : expr_affinity_of(x), other);
+}
+
+/* … with the values of a subquery (x IN (SELECT …))? */
+static bool in_converted(const Expr *x, const Select *q) {
+    if (!q || !q->res || q->nres != 1) return false;
+    const int own = expr_affinity_of(bare(x)), with = in_affinity(own, expr_affinity_of(q->res[0]));
+    return with == AFF_TEXT ? own != AFF_TEXT : is_numeric_aff(with) && !is_numeric_aff(own);
+}
+
 static void find_handles(const Plan *p, Term *t) {
     const Expr *w = t->w;
     const bool eq = access_is_equal(w);
@@ -212,8 +232,8 @@ static void find_handles(const Plan *p, Term *t) {
         if (has_sub(w->a) || has_sub(w->b)) return;
         const uint32_t ra = side_reads(p, t, w->a), rb = side_reads(p, t, w->b);
         const bool less = w->op == OP_LT || w->op == OP_LE;
-        add_handle(p, t, &t->h[0], w->a, eq ? H_EQ : less ? H_BELOW : H_ABOVE, rb, bare(w->a)->kind == EX_COLUMN && access_conv_col(bare(w->a)->aff, w->b));
-        if (t->outer || !jc_is_fixed(p, bare(w->b))) add_handle(p, t, &t->h[1], w->b, eq ? H_EQ : less ? H_ABOVE : H_BELOW, ra, bare(w->b)->kind == EX_COLUMN && access_conv_col(bare(w->b)->aff, w->a));
+        add_handle(p, t, &t->h[0], w->a, eq ? H_EQ : less ? H_BELOW : H_ABOVE, rb, converted(w->a, w->b));
+        if (t->outer || !jc_is_fixed(p, bare(w->b))) add_handle(p, t, &t->h[1], w->b, eq ? H_EQ : less ? H_ABOVE : H_BELOW, ra, converted(w->b, w->a));
         t->h[0].other = other_affinity(w->a, w->b);
         t->h[1].other = other_affinity(w->b, w->a);
         t->h[0].is = t->h[1].is = eq && w->op == OP_IS;
@@ -224,16 +244,20 @@ static void find_handles(const Plan *p, Term *t) {
         t->h[0].is = !null;
         t->h[0].other = !null && other_affinity(w->a, w->b);
         t->h[0].autos &= !null;
+        if (null && w->op == OP_ISNOT && t->h[0].col == p->sc->sl->src[t->h[0].src].t->ncols) t->h[0] = (Handle){0}; /* (the rowid: SQLite looks for none) */
         if (null && w->a->kind == EX_COLUMN) t->h[0].coll = expr_collation(w->a), t->h[0].index = true;
     } else if (w->kind == EX_BETWEEN && !w->negated && !w->rown && w->coll_lo == w->coll_hi && !has_sub(w)) {
-        add_handle(p, t, &t->h[0], w->a, H_BETWEEN, reads(p, t, w->b) | reads(p, t, w->c), false);
+        const uint32_t lo = reads(p, t, w->b), hi = reads(p, t, w->c);
+        add_handle(p, t, &t->h[0], w->a, H_BETWEEN, lo | hi, false);
+        if (!t->h[0].how) add_handle(p, t, &t->h[0], w->a, H_ABOVE, lo, false); /* (the other bound is of the same table) */
+        if (!t->h[0].how) add_handle(p, t, &t->h[0], w->a, H_BELOW, hi, false);
     } else if (starts_alike(w)) {
         add_handle(p, t, &t->h[0], w->a, H_BETWEEN, 0, false);
         t->h[0].coll = w->glob ? COLL_BINARY : COLL_NOCASE;
     } else if (w->kind == EX_IN && !w->negated && !w->rown) {
         uint32_t need = w->sub ? access_sub_reads(p->sc->sl, w->sub) : 0;
         for (int i = 0; i < w->nargs; i++) need |= reads(p, t, w->args[i]);
-        add_handle(p, t, &t->h[0], w->a, one_listed(w) ? H_EQ : H_IN, need, false);
+        add_handle(p, t, &t->h[0], w->a, one_listed(w) ? H_EQ : H_IN, need, in_converted(w->a, w->sub));
         if (one_listed(w)) return;
         t->h[0].many = w->sub ? 46 : jc_l((uint64_t)w->nargs);
     }
@@ -279,6 +303,7 @@ void jc_add_terms(Plan *p, const Expr *w, int outer, bool derived) {
         t->small = v && v->type == VT_INT && v->u.i >= -1 && v->u.i <= 1;
     }
     find_handles(p, t);
+    t->eq = t->eq || (t->h[0].how == H_EQ && t->h[0].col > p->sc->sl->src[t->h[0].src].t->ncols) || (t->h[1].how == H_EQ && t->h[1].col > p->sc->sl->src[t->h[1].src].t->ncols);
     for (int x = 0; x < 2 && derived; x++) { /* (a = b and b = 1 is a = 1 already, where b is fixed; then what else equals b is not known to equal a) */
         const Handle *h = &t->h[x];
         for (int i = 0; i < 2 * (p->nt - 1) && h->how == H_EQ; i++) {
@@ -353,7 +378,7 @@ static Expr *as_list(const Plan *p, const Expr *w) {
         if (m < n) continue;
         int twins = 0;
         for (int j = 0; j < n; j++) twins += has_twin(p, at[j]);
-        if (twins && twins < n && jc_column(p->sc->sl, s, first[i]) == p->sc->sl->src[s].t->ncols) return NULL; /* (one lookup after the other costs SQLite a bit less) */
+        if (twins && twins < n && jc_column(p->sc, s, first[i]) == p->sc->sl->src[s].t->ncols) return NULL; /* (one lookup after the other costs SQLite a bit less) */
         Arena *a = p->sc->ctx->arena;
         Expr *in = arena_alloc(a, sizeof *in);
         *in = (Expr){.kind = EX_IN, .a = (Expr *)first[i], .args = arena_alloc(a, sizeof *in->args * (size_t)n), .nargs = n, .coll = at[0]->coll, .off = w->off, .end = w->end};
@@ -383,7 +408,7 @@ static void in_both(Plan *p, const Expr *x, const Expr *y, int outer) {
     } else if (y->kind == EX_BINARY && y->op == OP_AND) {
         in_both(p, x, y->a, outer);
         in_both(p, x, y->b, outer);
-    } else if (compares(x) && compares(y) && x->coll == y->coll && expr_alike(x->a, y->a) && expr_alike(x->b, y->b)) {
+    } else if (compares(x) && compares(y) && x->coll == y->coll && expr_same(x->a, y->a) && expr_same(x->b, y->b)) {
         const bool lx = x->op == OP_LT || x->op == OP_LE, ly = y->op == OP_LT || y->op == OP_LE, ex = x->op == OP_EQ, ey = y->op == OP_EQ;
         if (x->op == y->op) {
             add_derived(p, x, outer);

@@ -215,7 +215,7 @@ def main():
             if ahead and q.startswith("SELECT changes()"):
                 got["rows"][0][1] += ahead
                 same = got["rows"] == want
-            if (want == "no such table: main." + str(want)[-1:] or (not same and "foreign key mismatch" in str(want))) and "TRIGGER" in "".join(s[:20]):
+            if (want == "no such table: main." + str(want)[-1:] or (isinstance(want, str) and "foreign key mismatch" in want)) and "TRIGGER" in "".join(s[:20]):
                 break  # (SQLite looks at all statements of the triggers first)
             if not same and last.startswith("DROP TABLE") and q.startswith("SELECT changes()"):
                 break  # (whether SQLite empties a table with deferred keys first depends on its count)

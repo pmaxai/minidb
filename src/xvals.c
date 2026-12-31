@@ -194,15 +194,27 @@ const XPath *xpaths_of(Db *db, Table *t, int *n) {
     return b->p;
 }
 
+bool xpath_has(Db *db, Table *t, int c, bool anywhere) {
+    int n = 0;
+    const XPath *x = t->xindexes.len ? xpaths_of(db, t, &n) : NULL;
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; x[i].x && j < (anywhere ? x[i].n : 1); j++) {
+            if (x[i].e[j]->kind == EX_COLUMN && x[i].e[j]->col == c) return true;
+        }
+    }
+    return false;
+}
+
 bool xpath_same(const Expr *e, const Expr *item, int base) {
     if (!e || !item) return e == item;
     if (e->kind != item->kind) return false;
     if (e->kind == EX_COLUMN) return e->depth == 0 && item->col >= 0 && e->col == item->col + base;
     if (e->op != item->op || e->negated != item->negated || e->glob != item->glob || e->cast_aff != item->cast_aff || e->coll != item->coll ||
         e->nargs != item->nargs || e->distinct != item->distinct || e->star_arg != item->star_arg || e->fdef != item->fdef || e->rown != item->rown ||
-        e->sub || item->sub || e->win || item->win || e->agg_out || e->nagg_order || item->nagg_order) {
+        e->sub || item->sub || e->win || item->win || e->agg_out || e->nagg_order || item->nagg_order || e->kind == EX_MATCH || e->kind == EX_FTS_AUX) {
         return false;
     }
+    if (e->kind == EX_LOOKUP && !dim_same(e->dim, item->dim)) return false;
     if (e->kind == EX_LITERAL) return e->lit.type == item->lit.type && value_compare(e->lit, item->lit) == 0;
     if (e->kind == EX_FUNC && !e->fdef) return false;
     if (e->kind == EX_CAST && (!e->name != !item->name || (e->name && ascii_casecmp_n(e->name, strlen(e->name), item->name, strlen(item->name)) != 0))) return false;

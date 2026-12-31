@@ -1,0 +1,25 @@
+-- columns with one name from two views: not the same expression
+CREATE TABLE t0 (id INTEGER PRIMARY KEY, d, k INT);
+CREATE TABLE u0 (id INTEGER PRIMARY KEY, d, k INT);
+INSERT INTO t0 VALUES (1, 2, 1), (2, 2, 1), (3, 5, 2), (4, 1, 2), (5, 9, 1);
+INSERT INTO u0 VALUES (1, 7, 1), (2, 3, 1), (3, 4, 2), (4, 8, 2), (5, 3, 2), (6, 6, 1);
+CREATE VIEW t AS SELECT * FROM t0;
+CREATE VIEW u AS SELECT * FROM u0;
+SELECT t.id, u.id, count(*) OVER (PARTITION BY t.d), count(*) OVER (PARTITION BY u.d) FROM t JOIN u ON u.k = t.k ORDER BY 1, 2;
+SELECT t.id, u.id, sum(t.id) OVER (ORDER BY t.d), sum(t.id) OVER (ORDER BY u.d) FROM t JOIN u ON u.k = t.k ORDER BY 1, 2;
+SELECT t.id, u.id, row_number() OVER (ORDER BY t.d, u.d, t.id), rank() OVER (ORDER BY u.d) FROM t JOIN u ON u.k = t.k ORDER BY u.d, 3;
+SELECT t.d, u.d, count(*) FROM t JOIN u ON u.k = t.k GROUP BY t.d, u.d ORDER BY u.d, t.d;
+SELECT t.d, u.d, count(*) FROM t JOIN u ON u.k = t.k GROUP BY t.d, u.d ORDER BY u.d DESC, t.d DESC;
+SELECT t.d + 1, count(*), max(u.d + 1) FROM t JOIN u ON u.k = t.k GROUP BY t.d + 1 ORDER BY max(u.d + 1), 1;
+SELECT max(t.d), max(u.d), min(t.d), min(u.d) FROM t JOIN u ON u.k = t.k;
+SELECT t.k, max(t.d) FROM t JOIN u ON u.k = t.k GROUP BY t.k HAVING max(u.d) > 7 ORDER BY max(u.d);
+SELECT t.k, sum(t.d) FROM t JOIN u ON u.k = t.k GROUP BY t.k HAVING sum(u.d) > 40 ORDER BY sum(u.d);
+SELECT DISTINCT t.d, u.d FROM t JOIN u ON u.k = t.k ORDER BY u.d, t.d;
+SELECT DISTINCT t.d || '' AS a, u.d || '' AS b FROM t JOIN u ON u.k = t.k ORDER BY u.d || '', t.d || '';
+SELECT t.d, u.d FROM t JOIN u ON u.k = t.k WHERE t.d > 2 AND u.d > 2 AND (t.d = 5 OR u.d = 3) ORDER BY t.d, u.d;
+SELECT t.d, u.d FROM t JOIN u ON u.k = t.k WHERE t.d < 3 OR u.d < 4 ORDER BY t.d, u.d;
+SELECT group_concat(DISTINCT t.d), group_concat(DISTINCT u.d) FROM t JOIN u ON u.k = t.k;
+SELECT t.d, max(u.d), CASE t.d WHEN 2 THEN u.d ELSE t.d END FROM t JOIN u ON u.k = t.k GROUP BY t.d;
+SELECT t.d, u.d, lag(t.d) OVER (ORDER BY t.id, u.id), lag(u.d) OVER (ORDER BY t.id, u.id) FROM t JOIN u ON u.k = t.k ORDER BY t.id, u.id;
+SELECT x.d, y.d FROM t x JOIN t y ON x.k = y.k AND x.d < y.d ORDER BY y.d, x.d;
+SELECT x.d, y.d, count(*) FROM t x JOIN t y ON x.k = y.k GROUP BY y.d, x.d ORDER BY x.d DESC, y.d;

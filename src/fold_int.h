@@ -41,6 +41,8 @@ typedef struct SubTaking {
     int *nodes;
     Expr *(*column)(void *ud, const Expr *e);
     void *ud;
+    bool as_text; /* e, as it is written, is to stand in a query further in: it may read views and WITH tables, too; */
+    bool stored;  /* … it is a view's text (FromItem.stored) */
 } SubTaking;
 /* A copy of e, a subquery, EXISTS or IN (SELECT …), but for its left side. */
 Expr *fold_take_sub(const SubTaking *t, const Expr *e);
@@ -66,6 +68,8 @@ bool fold_subs_named(const Select *s, Expr *where, const char *table, const char
  * smallest of all. The same where a window function sorts them. n->q becomes
  * the query without its LIMIT, *limit that; false: not so. */
 bool fold_limit_out(Fold *f, Select *s, Named *n, Expr **limit);
+bool fold_first_out(Fold *f, const Select *s, Named *n, Expr **limit);
+bool fold_window_reads(Fold *f, Select *s);
 /* The names in q's FROM mean the same in s (q was found with `scope` WITH
  * tables in sight). */
 bool fold_same_names(const Db *db, const Select *q, size_t scope);

@@ -1,0 +1,25 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 12}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id"], "rows": [[6], [7], [9], [10]]}
+{"ok": true, "columns": ["id"], "rows": [[9], [10], [6], [7]]}
+{"ok": true, "columns": ["id"], "rows": [[6], [7], [9], [10]]}
+{"ok": true, "columns": ["lower(m.s)"], "rows": [["s4"], ["s4"], ["s3"], ["s3"]]}
+{"ok": true, "columns": ["s"], "rows": [["s4"], ["s4"], ["s3"], ["s3"]]}
+{"ok": true, "columns": ["s"], "rows": [["s4"], ["s4"], ["s3"], ["s3"]]}
+{"ok": true, "columns": ["s"], "rows": [["s4"], ["s4"], ["s3"], ["s3"]]}
+{"ok": true, "columns": ["s"], "rows": [["s4"], ["s4"], ["s3"], ["s3"]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [4], [6], [7], [9], [10]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [4], [6], [7], [9], [10]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [6], [7], [9], [10]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [4], [6], [7], [9], [10]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [4], [6], [7], [9], [10]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [4], [6], [7], [9], [10]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [4], [6], [7], [9], [10]]}
+{"ok": true, "columns": ["n", "s", "id"], "rows": [[3, "s4", 1], [0, "s4", 4], [4, "s4", 6], [1, "s4", 7], [3, "s3", 9], [1, "s3", 10]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [4], [6], [7], [9], [10]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [4], [6], [7], [9], [10]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [4], [6], [7], [9], [10]]}
+{"ok": true, "columns": ["id"], "rows": [[6], [9]]}
+{"ok": true, "changes": 0}

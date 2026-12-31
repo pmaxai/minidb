@@ -209,6 +209,18 @@ bool sets_unique(Db *db, Table *t, const int *cols, int n) {
     return yes;
 }
 
+/* The columns an UPDATE changes: those it sets, and the generated ones that
+ * read one of them. NULL: *err. */
+static const bool *columns_changed(Db *db, Table *t, const SourceList *sl, const int *target, int n, DbError *err) {
+    bool *set = arena_alloc(&db->stmt_arena, (size_t)t->ncols + 1), any = false;
+    for (int i = 0; i < n; i++) set[target[i]] = true;
+    for (int c = 0; c < t->ncols; c++) any |= t->cols[c].gen_sql != NULL;
+    Cons cs;
+    if (any && !cons_prepare(db, t, sl, &cs, err)) return NULL;
+    for (int g = 0; any && g < cs.ngens; g++) set[cs.gen_order[g]] |= cons_gen_reads(&cs, cs.gen_order[g], set);
+    return set;
+}
+
 bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err) {
     Arena *a = &db->stmt_arena;
     SourceList sl;
@@ -320,9 +332,9 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
             for (int j = 0; j < own->n; j++) two_pass |= own->cols[j] == target[i];
         }
     }
-    for (int k = 0; k < nkey && !two_pass; k++) {
-        for (int i = 0; i < u->n; i++) two_pass |= key[k] == target[i];
-    }
+    const bool *set = nkey && !two_pass ? columns_changed(db, t, &sl, target, u->n, err) : NULL;
+    if (nkey && !two_pass && !set) return false;
+    for (int k = 0; k < nkey && !two_pass; k++) two_pass = set[key[k]];
     if (two_pass) in_table_order(a, order, n, t->rows.len);
     db->rows_first = two_pass;
     /* embed() texts of the SET expressions computed together first */

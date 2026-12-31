@@ -181,7 +181,7 @@ static Expr *take_sub(const Taking *t, const Expr *e, int height) {
     if (!t->subs) return NULL;
     Expr *left = e->a ? take(t, e->a, height + 1) : NULL;
     if (e->a && !left) return NULL;
-    Expr *c = fold_take_sub(&(SubTaking){t->f->db, t->f->a, t->scope, &t->f->nodes, t->r ? sub_column : NULL, (void *)t}, e);
+    Expr *c = fold_take_sub(&(SubTaking){t->f->db, t->f->a, t->scope, &t->f->nodes, t->r ? sub_column : NULL, (void *)t, false, false}, e);
     if (c) c->a = left;
     return c;
 }
@@ -390,7 +390,7 @@ static bool foldable(const Select *q) {
 /* Column c of r. */
 static Expr *reached(Fold *f, const Reach *r, int c) {
     const Taking all = {f, NULL, 0, true, NULL, 0};
-    if (r->sub) return take(&all, r->sub->cols[c], 0);
+    if (r->sub) return fold_as_column(f->a, take(&all, r->sub->cols[c], 0));
     Expr *e = arena_alloc(f->a, sizeof *e);
     e->kind = EX_COLUMN;
     e->name = r->t->cols[c].name;
@@ -595,10 +595,10 @@ void fold_from(Db *db, Select *s, Arena *a, const EvalCtx *outer) {
     if (s->nested) return;
     Fold f = {.db = db, .a = a, .outer = outer};
     if (!fold_one_rows(&f, s) && !any) return;
-    if (fold_totals(&f, s) || fold_rows(&f, s)) return;
+    if (fold_totals(&f, s) || fold_rows(&f, s) || fold_window_reads(&f, s)) return;
     FromItem *items = arena_alloc(a, sizeof *items * (size_t)(s->nfrom + ITEMS * s->nfrom));
     int n = 0;
-    bool folded = false;
+    bool folded = false, union_limit = false, first = false;
     Named out;
     Expr *limit = NULL;
     if (fold_limit_out(&f, s, &out, &limit)) {
@@ -609,6 +609,9 @@ void fold_from(Db *db, Select *s, Arena *a, const EvalCtx *outer) {
             if (!window) s->limit = limit, limit = NULL;
         }
         if (window) return;
+        union_limit = out.q->compound;
+    } else if (fold_first_out(&f, s, &out, &limit)) {
+        first = true;
     } else {
         limit = NULL;
     }
@@ -619,10 +622,10 @@ void fold_from(Db *db, Select *s, Arena *a, const EvalCtx *outer) {
         f.nodes = 0;
         items[n] = *it;
         Expr *where = s->where;
-        if (!fold_named(&f, it, db->ctes.len, &named) || !named.q || (limit && !(named = out).q) || !fold_query(&f, &named, 1, &sub) || tested_often(s, where, it->alias ? it->alias : it->sub ? "" : it->name, &sub) ||
+        if ((it->indexed_by && *it->indexed_by) || !fold_named(&f, it, db->ctes.len, &named) || !named.q || (limit && !(named = out).q) || !fold_query(&f, &named, 1, &sub) || tested_often(s, where, it->alias ? it->alias : it->sub ? "" : it->name, &sub) ||
             (sub.norder && !order_goes(s, s->nfrom > 1)) || !splice(&f, it, &sub, n, it->on, &items[n], &where)) {
             items[n] = *it;
-            if (limit && fold_same_names(db, out.q, out.scope)) { /* (what cannot be merged is read without its LIMIT) */
+            if (limit && !first && fold_same_names(db, out.q, out.scope)) { /* (what cannot be merged is read without its LIMIT) */
                 items[n] = *fold_read_as(&f, it, &out, (Select *)out.q);
                 s->limit = limit;
                 s->from = items;
@@ -644,6 +647,7 @@ void fold_from(Db *db, Select *s, Arena *a, const EvalCtx *outer) {
             s->norder = sub.norder;
         }
     }
+    if (!folded && union_limit) fold_rows(&f, s); /* (its LIMIT is that of s now) */
     if (!folded) return;
     s->from = items;
     s->nfrom = n;

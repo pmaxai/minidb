@@ -737,7 +737,7 @@ static double least_of(EvalCtx *ctx, const Select *s, const SourceList *sl, int 
     if (sc.failed || !access_reorders(&sc)) return INFINITY;
     access_drop_fills(&sc, s->where);
     access_terms(&sc, s->where);
-    access_derive(&sc);
+    access_derive(&sc, NULL);
     if (!plain_tables(&sc) || !best_order(&o, &sc, sets_count(&sc), false, best, &least)) return INFINITY;
     *own = sl->src[src].t->fts ? o.first[src] : o.rows[src] * o.pass[src];
     cost(&o, best, rows);

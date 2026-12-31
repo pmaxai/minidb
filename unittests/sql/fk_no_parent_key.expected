@@ -58,3 +58,10 @@
 {"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"q3\" referencing \"p3\"", "line": 58, "column": 13, "hint": "expected columns of p3 that are its PRIMARY KEY or UNIQUE: correct REFERENCES in q3, or CREATE UNIQUE INDEX on them"}}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 2}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"gh\" referencing \"gc\"", "line": 64, "column": 13, "hint": "expected columns of gc that are its PRIMARY KEY or UNIQUE: correct REFERENCES in gh, or CREATE UNIQUE INDEX on them"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "foreign key mismatch - \"gh\" referencing \"gc\"", "line": 65, "column": 1, "hint": "expected columns of gc that are its PRIMARY KEY or UNIQUE: correct REFERENCES in gh, or CREATE UNIQUE INDEX on them"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}

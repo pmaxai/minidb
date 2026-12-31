@@ -7,6 +7,7 @@
 #include "colindex.h"
 #include "exec_int.h"
 #include "narrow_int.h"
+#include "xvals.h"
 
 #include <string.h>
 
@@ -199,32 +200,41 @@ static bool can_look_up(const SourceList *sl, const Expr *col) {
 }
 
 /* Is the column in an index, behind others perhaps (a.k = b.k AND a.j < 5)? */
-static bool is_indexed(const SourceList *sl, const Expr *col) {
+static bool is_indexed(const Scan *sc, const Expr *col) {
+    const SourceList *sl = sc->sl;
     if (can_look_up(sl, col)) return true;
     const int s = access_src_of_col(sl, col->col);
-    const Table *t = s < 0 ? NULL : sl->src[s].t;
+    Table *t = s < 0 ? NULL : sl->src[s].t;
     for (size_t i = 0; t && i < t->keys.len + t->indexes.len; i++) {
         const TableKey *k = i < t->keys.len ? &t->keys.items[i] : &t->indexes.items[i - t->keys.len];
         for (int j = 0; j < k->n; j++) {
             if (k->cols[j] == col->col - sl->src[s].base) return true;
         }
     }
-    return false;
+    return t && !t->origin && xpath_has(sc->ctx->db, t, col->col - sl->src[s].base, true);
 }
 
 static bool same_pair(const Expr *w, const Expr *x, const Expr *y) {
-    return w->kind == EX_BINARY && (w->op == OP_EQ || w->op == OP_IS) && ((expr_alike(w->a, x) && expr_alike(w->b, y)) || (expr_alike(w->a, y) && expr_alike(w->b, x)));
+    return w->kind == EX_BINARY && (w->op == OP_EQ || w->op == OP_IS) && ((expr_same(w->a, x) && expr_same(w->b, y)) || (expr_same(w->a, y) && expr_same(w->b, x)));
+}
+
+/* Is w one of the terms of where (NULL: not asked)? */
+static bool written_in(const Expr *where, const Expr *w) {
+    if (!where || w == where) return true;
+    if (where->kind == EX_BINARY && where->op == OP_AND) return written_in(where->a, w) || written_in(where->b, w);
+    return expr_alike(where, w);
 }
 
 /* a.x = b.y AND b.y = c.z (or an expression on other tables; <, <=, >, >=
  * too) gives a.x = c.z: a loop over a needs c alone. at: the column in w that eq[0..neq) have
  * others for; chain: the terms found so far. */
-static Expr *derive_equal(Scan *sc, const Expr *w, const Expr *at, const Expr *other, const Expr *const *eq, int neq, Expr *chain) {
+static Expr *derive_equal(Scan *sc, const Expr *written, const Expr *w, const Expr *at, const Expr *other, const Expr *const *eq, int neq, Expr *chain) {
     const SourceList *sl = sc->sl;
     struct JoinTerms *t = sc->terms;
     const uint32_t there = access_reads(sl, other) | (w->kind == EX_BETWEEN ? access_reads(sl, w->c) : 0);
     if (!there || there == UINT32_MAX || expr_has_subquery(other) || (w->kind == EX_BETWEEN && expr_has_subquery(w->c))) return chain;
     const Expr *reach[TERMS + 1] = {at};
+    bool hidden[TERMS + 1] = {w->factored || !written_in(written, w)}; /* (what the sides of an OR have in common led there: the planner is not to know, as SQLite) */
     int n = 1;
     for (int r = 0; r < n; r++) {
         for (int j = 0; j < 2 * neq; j++) {
@@ -232,14 +242,17 @@ static Expr *derive_equal(Scan *sc, const Expr *w, const Expr *at, const Expr *o
             bool known = from->col != reach[r]->col;
             for (int x = 0; x < n && !known; x++) known = reach[x]->col == to->col;
             if (known || n > TERMS || t->nmore == MORE) continue;
+            hidden[n] = hidden[r] || eq[j / 2]->factored;
+            const bool factored = hidden[n];
             reach[n++] = to;
-            if (there >> access_src_of_col(sl, to->col) & 1 || (!is_indexed(sl, to) && !((w->op == OP_EQ || w->op == OP_IS) && plain_col(other) && is_indexed(sl, other)))) continue;
+            if (there >> access_src_of_col(sl, to->col) & 1 || (!is_indexed(sc, to) && !((w->op == OP_EQ || w->op == OP_IS) && plain_col(other) && is_indexed(sc, other)))) continue;
             for (int x = 0; x < t->n + t->nmore && !known; x++) known = same_pair(x < t->n ? t->w[x] : t->more[x - t->n], to, other);
             if (known) continue;
             Expr *e = arena_alloc(sc->ctx->arena, sizeof *e);
             *e = *w;
             e->a = (Expr *)(at == w->a ? to : other);
             e->b = (Expr *)(at == w->a ? other : to);
+            e->factored = factored;
             chain = and_also(sc->ctx->arena, chain, e);
             t->of[t->nmore] = -1;
             t->more[t->nmore++] = e;
@@ -248,7 +261,7 @@ static Expr *derive_equal(Scan *sc, const Expr *w, const Expr *at, const Expr *o
     return chain;
 }
 
-void access_derive(Scan *sc) {
+void access_derive(Scan *sc, const Expr *written) {
     const SourceList *sl = sc->sl;
     struct JoinTerms *t = sc->terms;
     sc->derived = NULL;
@@ -267,6 +280,7 @@ void access_derive(Scan *sc) {
         Expr *const *at = sc->fills[t->from[i]] || equal_cols(sl, t->w[i]) ? NULL : const_term(t->w[i]);
         if (!at) continue;
         const Expr *reach[TERMS + 1] = {*at}; /* the columns equal to it */
+        bool hidden[TERMS + 1] = {t->w[i]->factored || (!t->from[i] && !written_in(written, t->w[i]))};
         int n = 1;
         for (int r = 0; r < n; r++) {
             for (int j = 0; j < neq; j++) {
@@ -275,12 +289,15 @@ void access_derive(Scan *sc) {
                     bool known = from->col != reach[r]->col;
                     for (int x = 0; x < n && !known; x++) known = reach[x]->col == to->col;
                     if (known || n > TERMS || t->nmore == MORE) continue;
+                    hidden[n] = hidden[r] || eq[j]->factored;
+                    const bool factored = hidden[n];
                     reach[n++] = to;
-                    if (!is_indexed(sl, to)) continue;
+                    if (!is_indexed(sc, to)) continue;
                     Expr *w = arena_alloc(a, sizeof *w);
                     *w = *t->w[i];
                     if (at == &t->w[i]->a) w->a = (Expr *)to;
                     else w->b = (Expr *)to;
+                    w->factored = factored;
                     chain = and_also(a, chain, w);
                     t->of[t->nmore] = i;
                     t->more[t->nmore++] = w;
@@ -289,12 +306,12 @@ void access_derive(Scan *sc) {
         }
     }
     for (int i = 0; i < t->n; i++) {
-        const Expr *w = t->w[i];
+        const Expr *w = t->w[i], *own = t->from[i] ? NULL : written;
         if (sc->fills[t->from[i]]) continue;
-        if (w->kind == EX_BETWEEN && !w->negated && !w->rown && !w->coll_lo && !w->coll_hi && plain_col(w->a)) chain = derive_equal(sc, w, w->a, w->b, eq, neq, chain);
+        if (w->kind == EX_BETWEEN && !w->negated && !w->rown && !w->coll_lo && !w->coll_hi && plain_col(w->a)) chain = derive_equal(sc, own, w, w->a, w->b, eq, neq, chain);
         if (w->kind != EX_BINARY || (w->op != OP_EQ && w->op != OP_IS && !(w->op >= OP_LT && w->op <= OP_GE)) || w->coll || w->rown || w->konst) continue;
-        if (plain_col(w->a)) chain = derive_equal(sc, w, w->a, w->b, eq, neq, chain);
-        if (plain_col(w->b)) chain = derive_equal(sc, w, w->b, w->a, eq, neq, chain);
+        if (plain_col(w->a)) chain = derive_equal(sc, own, w, w->a, w->b, eq, neq, chain);
+        if (plain_col(w->b)) chain = derive_equal(sc, own, w, w->b, w->a, eq, neq, chain);
     }
     sc->derived = chain;
 }
@@ -481,6 +498,19 @@ static bool rejects_nulls(const Scan *sc, int k, const Expr *w) {
     return null_with(sl, k, w);
 }
 
+/* … as SQLite sees it (right: w is on the right of an AND, or a part of
+ * something else): x IS NOT NULL counts only where it is all of the
+ * conditions or on the left of an AND, and inside an OR both sides of an AND
+ * have to fail. */
+static bool drops_nulls(const Scan *sc, int k, const Expr *w, bool right, bool inside) {
+    if (!w) return false;
+    if (w->kind == EX_BINARY && (w->op == OP_AND || w->op == OP_OR)) {
+        if (w->op == OP_OR || inside) return drops_nulls(sc, k, w->a, true, true) && drops_nulls(sc, k, w->b, true, true);
+        return drops_nulls(sc, k, w->a, false, false) || drops_nulls(sc, k, w->b, true, false);
+    }
+    return !(right && w->kind == EX_BINARY && w->op == OP_ISNOT) && rejects_nulls(sc, k, w);
+}
+
 /* A FULL JOIN is a LEFT JOIN and a RIGHT JOIN an inner join if WHERE drops
  * the rows whose items before it are all NULL: then conditions may be
  * checked, and tables ordered, as in any join. */
@@ -492,11 +522,13 @@ void access_drop_right(Scan *sc, const Expr *where) {
  * is an inner join: its table may be looped over first, too. */
 void access_drop_fills(Scan *sc, const Expr *where) {
     const int n = sc->dropped ? 0 : sc->sl->n;
+    bool small = true; /* (then the order of the rows is SQLite's) */
+    for (int k = 0; k < n; k++) small = small && sc->sl->src[k].t->rows.len <= 4096;
     sc->dropped = true;
     for (int k = 1; k < n; k++) {
         if (!sc->fills[k]) continue;
-        bool drops = rejects_nulls(sc, k, where);
-        for (int j = 1; j < n && !drops; j++) drops = !sc->fills[j] && rejects_nulls(sc, k, sc->items[j].on);
+        bool drops = small ? drops_nulls(sc, k, where, false, false) : rejects_nulls(sc, k, where);
+        for (int j = 1; j < n && !drops; j++) drops = !sc->fills[j] && (small ? drops_nulls(sc, k, sc->items[j].on, true, false) : rejects_nulls(sc, k, sc->items[j].on));
         if (drops) sc->fills[k] = false;
     }
 }

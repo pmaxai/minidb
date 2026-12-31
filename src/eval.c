@@ -188,7 +188,19 @@ void compare_affinity_of(EvalCtx *ctx, int fa, int fb, Value *a, Value *b) {
 }
 
 static void compare_affinity(EvalCtx *ctx, const Expr *e, Value *a, Value *b) {
+    if (e->a->ndigits && b->type == VT_TEXT && a->type == VT_INT && a->u.i == e->a->digits_of) *a = v_text(e->a->digits, e->a->ndigits);
+    if (e->b->ndigits && a->type == VT_TEXT && b->type == VT_INT && b->u.i == e->b->digits_of) *b = v_text(e->b->digits, e->b->ndigits);
     compare_affinity_of(ctx, expr_affinity(e->a), expr_affinity(e->b), a, b);
+}
+
+void compare_digits(Expr *e) {
+    Expr *side[2] = {e->a, e->b};
+    for (int i = 0; i < 2; i++) {
+        Expr *n = side[i];
+        if (n->kind != EX_LITERAL || n->lit.type != VT_INT || in_affinity(expr_affinity(e->a), expr_affinity(e->b)) != AFF_TEXT) continue;
+        n->digits_of = n->lit.u.i;
+        n->ndigits = (unsigned char)fmt_i64(n->digits, n->lit.u.i);
+    }
 }
 
 Value compare_coll(EvalCtx *ctx, OpKind op, Value a, Value b, int coll) {

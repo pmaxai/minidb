@@ -156,11 +156,26 @@ static Select *without_limit(Fold *f, const Select *q, size_t scope, int level, 
     return all;
 }
 
+/* Is ORDER BY's term e a result column of s, for SQLite? */
+static bool in_result(const Select *s, const Expr *e) {
+    const Expr *x = e;
+    int64_t num;
+    while (x->kind == EX_COLLATE) x = x->a;
+    if (term_number(x, &num)) return true;
+    for (int i = 0; i < s->ncols; i++) {
+        const ResultCol *rc = &s->cols[i];
+        if (rc->e->kind == EX_STAR ? e->kind == EX_COLUMN : expr_alike(e, rc->e) || (rc->alias && x->kind == EX_COLUMN && !x->table && same(rc->alias, x->name))) return true;
+    }
+    return false;
+}
+
 /* The one thing s reads is a query with a LIMIT, but no ORDER BY, and s sorts
  * its rows (SELECT * FROM (SELECT v FROM t LIMIT 3) ORDER BY v): in SQLite,
  * which merges the two, the LIMIT counts the sorted rows then: the three
- * smallest of all. The same where a window function sorts them. *q becomes the
- * query without its LIMIT, *limit that; false: not so. */
+ * smallest of all. The same where a window function sorts them. Without either
+ * it is a matter of which rows are the first ones: those of an index that has
+ * the columns of s, if not all of the query. *q becomes the query without its
+ * LIMIT, *limit that; false: not so. */
 bool fold_limit_out(Fold *f, Select *s, Named *n, Expr **limit) {
     const FromItem *it = &s->from[0];
     if (s->nfrom != 1 || s->where || !fold_named(f, it, f->db->ctes.len, n) || !n->q) return false;
@@ -169,7 +184,7 @@ bool fold_limit_out(Fold *f, Select *s, Named *n, Expr **limit) {
     ExprList wins = {0};
     for (int i = 0; i < s->ncols; i++) window_calls(s->cols[i].e, &wins);
     for (int i = 0; i < s->norder; i++) window_calls(s->order[i].e, &wins);
-    bool ok = wins.len || (s->norder && !s->limit && !s->offset && !s->distinct && !s->one_row);
+    bool ok = wins.len || (!s->core && !s->limit && !s->offset && !s->distinct && !s->one_row);
     for (size_t i = 0; i < wins.len && ok; i++) {
         const char *name = wins.items[i]->win->ref;
         if (name) { /* OVER w: a call with what w is */
@@ -191,10 +206,9 @@ bool fold_limit_out(Fold *f, Select *s, Named *n, Expr **limit) {
     const int terms = w ? w->npart + w->norder : s->norder;
     const OrderTerm *by = w ? window_terms(w, f->a) : s->order;
     for (int i = 0; i < terms && several; i++) { /* (SQLite: only columns, then) */
-        int64_t num;
         const Expr *e = by[i].e;
-        while (e->kind == EX_COLLATE) e = e->a;
-        if (e->kind != EX_COLUMN && !(!w && term_number(e, &num))) return false;
+        while (w && e->kind == EX_COLLATE) e = e->a;
+        if (w ? e->kind != EX_COLUMN : !in_result(s, e)) return false;
     }
     n->q = all;
     if (!w) return true;
@@ -218,4 +232,88 @@ bool fold_limit_out(Fold *f, Select *s, Named *n, Expr **limit) {
     some->limit = *limit;
     n->q = some;
     return true;
+}
+
+/* Does e call a function, or a subquery? */
+static bool calls(const Expr *e) {
+    if (!e) return false;
+    if (e->sub || e->kind == EX_FUNC || e->kind == EX_LIKE || e->kind == EX_MATCH || e->kind == EX_FTS_AUX || e->op == OP_PTR || e->op == OP_PTR2) return true;
+    if (calls(e->a) || calls(e->b) || calls(e->c)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (calls(e->args[i])) return true;
+    }
+    return false;
+}
+
+/* The one thing s reads is a query with ORDER BY and LIMIT, and s passes its
+ * rows on as they come: both are those of s in SQLite, which merges the two
+ * (what s does not read may then decide which index is walked, and so which of
+ * equal rows come first), unless s calls functions, which are to run for the
+ * first rows only. As fold_limit_out. */
+bool fold_first_out(Fold *f, const Select *s, Named *n, Expr **limit) {
+    if (s->nfrom != 1 || s->where || s->norder || s->limit || s->offset || s->one_row || s->core || !one_by_one(s)) return false;
+    if (!fold_named(f, &s->from[0], f->db->ctes.len, n) || !n->q || n->q->compound || !n->q->norder || !n->q->limit || n->q->offset || !one_by_one(n->q)) return false;
+    for (int i = 0; i < s->ncols; i++) {
+        if (calls(s->cols[i].e)) return false;
+    }
+    Select *all = arena_alloc(f->a, sizeof *all);
+    *all = *n->q;
+    *limit = all->limit;
+    all->limit = NULL;
+    n->q = all;
+    return true;
+}
+
+/* Collects the columns that s names (of the one thing it reads); false: * or a subquery. */
+static bool named_one(void *ud, Expr **at) {
+    ExprList *cols = ud;
+    if ((*at)->sub || (*at)->kind == EX_STAR) return false;
+    if ((*at)->kind != EX_COLUMN) return fold_below(*at, named_one, ud);
+    for (size_t i = 0; i < cols->len; i++) {
+        if (same(cols->items[i]->name, (*at)->name)) return true;
+    }
+    if (same((*at)->name, "rowid") || same((*at)->name, "oid") || same((*at)->name, "_rowid_")) return false;
+    vec_push(cols, *at);
+    return true;
+}
+
+/* s has windows of all rows, OVER (), and reads the first rows of a query: in
+ * SQLite a query of its own reads the columns that s names, and is merged with
+ * that one, by the two above. */
+bool fold_window_reads(Fold *f, Select *s) {
+    FromItem *it = &s->from[0];
+    Named n;
+    if (s->nfrom != 1 || s->where || aggregates(s) || !fold_named(f, it, f->db->ctes.len, &n) || !n.q || !n.q->limit) return false;
+    ExprList wins = {0}, cols = {0};
+    for (int i = 0; i < s->ncols; i++) window_calls(s->cols[i].e, &wins);
+    bool ok = wins.len > 0;
+    for (size_t i = 0; i < wins.len; i++) {
+        const WindowSpec *w = wins.items[i]->win;
+        ok = ok && !w->ref && !w->base && !w->npart && !w->norder;
+    }
+    vec_free(&wins);
+    for (int i = 0; i < s->ncols && ok; i++) ok = named_one(&cols, &s->cols[i].e);
+    for (int i = 0; i < s->norder && ok; i++) {
+        const size_t had = cols.len;
+        ok = named_one(&cols, &s->order[i].e);
+        for (size_t k = had; k < cols.len && ok; k++) { /* (the name of a result?) */
+            for (int j = 0; j < s->ncols && ok; j++) ok = !(s->cols[j].alias && same(s->cols[j].alias, cols.items[k]->name));
+        }
+    }
+    if (ok && cols.len) {
+        Select *some = arena_alloc(f->a, sizeof *some);
+        some->off = n.q->off;
+        some->ncols = (int)cols.len;
+        some->cols = arena_alloc(f->a, sizeof *some->cols * cols.len);
+        for (size_t i = 0; i < cols.len; i++) some->cols[i] = (ResultCol){.e = fold_copy(f->db, f->a, cols.items[i], true), .alias = cols.items[i]->name};
+        some->nfrom = 1;
+        some->from = arena_alloc(f->a, sizeof *some->from);
+        some->from[0] = *it;
+        n.cols = NULL;
+        s->from = fold_read_as(f, it, &n, some);
+    } else {
+        ok = false;
+    }
+    vec_free(&cols);
+    return ok;
 }

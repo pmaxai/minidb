@@ -315,7 +315,7 @@ bool fk_plan(Db *db, const Table *t, StmtKind kind, const Update *u, const Expr 
         itself |= r->child == t;
         acts |= (changes && fk_action_of(s, f, kind == ST_UPDATE) != FK_NO_ACTION) || (replaces && fk_action_of(s, f, false) != FK_NO_ACTION);
     }
-    if (acts && !s->dropping) {
+    if (acts) { /* (DROP TABLE, too, forgives only the foreign keys of its own table) */
         const bool ok = actions_ok(db, t, kind == ST_DELETE || replaces ? NULL : set, off, 0, err);
         fk_count_refs(db, t);
         if (!ok) return false;

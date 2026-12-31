@@ -30,6 +30,12 @@ static bool unique(const Table *t, int c) {
 int lead_source(const Select *s, const SourceList *sl, const Expr *e, const EvalCtx *ctx, int64_t most, int *col) {
     if (!sl->n || ((const Db *)ctx->db)->plan || most < 1 || most > MOST) return -1;
     if (sl->n == 1 && !sl->src[0].t->origin) return -1; /* (in memory a scan in the order stops early by itself) */
+    for (int k = 0; k < sl->n && e->kind != EX_COLUMN && !e->konst; k++) { /* (an item of an index in the file) */
+        Table *t = sl->src[k].t;
+        if (!t->origin || t->origin->part || t->cold_work || !t->xindexes.len || (k && s->from[k].join == JOIN_LEFT) || !access_local_to(sl, k, e)) continue;
+        *col = ORDER_ITEM;
+        return ix_has_item(ctx, t, access_rebased(ctx->arena, e, &sl->src[k])) ? k : -1;
+    }
     if (e->kind != EX_COLUMN || e->depth) return -1;
     const int k = access_src_of_col(sl, e->col);
     if (k < 0 || (k && s->from[k].join == JOIN_LEFT)) return -1;
@@ -45,14 +51,37 @@ const Expr *lead_term(const Select *s, const ResultCol *rcs, const int *ref) {
     return ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
 }
 
-static bool lead_with(Scan *sc, const Expr *e, bool desc, int k, int col, int64_t take) {
+bool order_then_rowid(const Select *s, const SourceList *sl, const ResultCol *rcs, const int *ref, int k) {
+    const Table *t = sl->src[k].t;
+    if (s->norder == 1) return true; /* (then as they come) */
+    if (s->order[0].desc != s->order[1].desc || t->norowid) return false;
+    const Expr *e = ref[1] >= 0 ? rcs[ref[1]].e : s->order[1].e;
+    if (e->kind != EX_COLUMN || e->depth) return false;
+    const int c = sl->n == 1 && e->col == -1 ? t->ncols : access_level_col(sl, k, e);
+    return c >= 0 && (c == t->ncols || c == t->ipk);
+}
+
+/* values: the rows with so many values of e will be needed; ties: … or only `take` rows (order_then_rowid). */
+static bool lead_with(Scan *sc, const Select *s, const Expr *e, bool desc, int k, int col, int64_t take, bool ties, int64_t values) {
     if ((uint64_t)take > sc->sl->src[k].t->origin->root_rows / 16) return false;
     sc->lead = 1 + k;
     sc->lead_rows = take;
     sc->order_by = col;
+    sc->order_e = col == ORDER_ITEM ? access_rebased(sc->ctx->arena, e, &sc->sl->src[k]) : NULL;
     sc->order_coll = expr_collation(e);
     sc->last_rows = desc;
-    return true;
+    sc->order_ties = ties;
+    if (s->where || ties || col == sc->sl->src[k].t->ncols || col == sc->sl->src[k].t->ipk) return true;
+    Scan *x = access_alone(sc, k); /* (all rows with these values: are they many?) */
+    x->first_rows = take;
+    x->last_rows = desc;
+    x->order_by = col;
+    x->order_e = sc->order_e;
+    x->order_coll = sc->order_coll;
+    if (!cold_order_wide(x, sc->sl->src[k].t->origin, values)) return true;
+    sc->lead = 0;
+    sc->order_by = -1;
+    return false;
 }
 
 /* ---- in memory ---- */
@@ -309,6 +338,22 @@ static bool collect_led(Scan *sc, Select *s, const ReadySelect *r, Collector *c,
     return ok;
 }
 
+/* Is each subquery in e the values of a list, the same for all rows? */
+static bool subs_fixed(const Expr *e) {
+    if (!e) return true;
+    if (e->sub && (e->sub->correlated || e->kind != EX_IN)) return false;
+    if (!subs_fixed(e->a) || !subs_fixed(e->b) || !subs_fixed(e->c)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!subs_fixed(e->args[i])) return false;
+    }
+    return true;
+}
+
+const Expr *lead_own_terms(const Scan *sc, int k) {
+    const Expr *own = access_own_terms(sc, k);
+    return subs_fixed(own) ? own : access_own_plain(sc, k);
+}
+
 /* About so many of k's rows, the first ones, it takes until `most` come through
  * the join, as far as the other tables' own conditions tell; 0: too many, or
  * not to be told. */
@@ -324,7 +369,8 @@ int64_t lead_rows_needed(const Select *s, const SourceList *sl, EvalCtx *ctx, in
     for (int i = 0; i < sl->n; i++) {
         const Table *t = sl->src[i].t;
         if (t->gen || t->stream || t->fts || sl->src[i].lateral) return 0;
-        if (i != k && !sc.fills[i]) share *= share_kept(ctx, &sl->src[i], access_own_plain(&sc, i));
+        if (i == k || sc.fills[i]) continue;
+        share *= share_kept(ctx, &sl->src[i], lead_own_terms(&sc, i));
     }
     const Table *t = sl->src[k].t;
     const double need = (double)most * MORE / share, rows = t->origin ? (double)t->origin->root_rows : (double)t->rows.len;
@@ -351,9 +397,10 @@ int lead_join(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most, Colle
         if (mixed) {
             leads = lead_mixed(&sc, s->where, k, e, desc, take, NULL, &all);
         } else {
-            if (lead_with(&sc, e, desc, k, col, take)) scan_narrow(&sc, s->where);
+            if (lead_with(&sc, s, e, desc, k, col, take, order_then_rowid(s, sl, r->rcs, r->ref, k), 1)) scan_narrow(&sc, s->where);
             leads = sc.lead;
             all = sc.lead_all;
+            if (leads && desc && s->norder == 1 && sl->n > 1 && !sc.outer && !sc.semi_ix && sc.cover_src < 0 && (sc.ord ? sc.ord[0] : 0) == k) sc.rev0 = true; /* (equal rows as from the end of the index) */
         }
         if (sc.failed || (leads && !collect_led(&sc, s, r, c, most, all, &some))) return -1;
         if (some) return 1;
@@ -446,6 +493,9 @@ int lead_scan(Scan *sc, Select *s, const ReadySelect *r, int64_t most, Collector
 static bool fixed_by(const Expr *e, const Select *s, const SourceList *sl, int k) {
     if (!e || aggregate_kind(e) != AGG_NONE) return true;
     if (e->kind == EX_STAR || e->sub || e->win) return false;
+    for (int i = 0; i < s->ngroup; i++) {
+        if (e->kind != EX_COLUMN && e->kind == s->group[i]->kind && expr_same(e, s->group[i])) return true;
+    }
     if (e->kind == EX_COLUMN && !e->depth && access_src_of_col(sl, e->col) != k) {
         int i = 0;
         while (i < s->ngroup && (s->group[i]->kind != EX_COLUMN || s->group[i]->depth || s->group[i]->col != e->col)) i++;
@@ -466,15 +516,21 @@ void lead_groups(GroupLead *l, Scan *sc, const Select *s, const ResultCol *rcs, 
     /* (without ORDER BY the groups come in the order of their key; of two
      * keys, which is first depends on the loops) */
     const Expr *e = !l->take ? NULL : s->norder ? lead_term(s, rcs, ref) : s->ngroup == 1 ? s->group[0] : NULL;
-    const bool desc = s->norder && s->order[0].desc;
+    bool desc = s->norder && s->order[0].desc;
     const int k = e ? lead_source(s, sl, e, sc->ctx, most, &col) : -1;
     if (k < 0) return;
     const Table *t = sl->src[k].t;
+    if (!s->norder && sl->n == 1) { /* (an index with DESC) */
+        Scan as;
+        scan_init(&as, sl, s->from, sc->ctx);
+        const GroupOrder *o = access_row_order(&as, s->where).groups;
+        desc = o && o->n && o->desc[0];
+    }
     bool one = false, by = false; /* GROUP BY has k's rowid: a group is of one row of k; … has e: of rows that are all taken */
     for (int i = 0; i < s->ngroup && !one; i++) {
         const int c = access_level_col(sl, k, s->group[i]);
         one = c >= 0 && (c == t->ncols || c == t->ipk);
-        by = by || (c >= 0 && c == col && expr_collation(s->group[i]) == expr_collation(e));
+        by = by || ((col == ORDER_ITEM ? expr_same(s->group[i], e) : c >= 0 && c == col) && expr_collation(s->group[i]) == expr_collation(e));
     }
     const int of = one ? k : -1;
     if ((!one && !by) || !fixed_by(s->having, s, sl, of)) return;
@@ -486,7 +542,7 @@ void lead_groups(GroupLead *l, Scan *sc, const Select *s, const ResultCol *rcs, 
         if (ref[i] < 0 && !fixed_by(s->order[i].e, s, sl, of)) return;
     }
     if (t->origin) {
-        if (!lead_with(sc, e, desc, k, col, l->take)) return;
+        if (!lead_with(sc, s, e, desc, k, col, l->take, false, one ? 1 : most)) return;
         sc->lead_more = l->take > lead_take(most);
         scan_narrow(sc, s->where);
         l->narrowed = true;

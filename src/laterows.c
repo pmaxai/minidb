@@ -88,7 +88,7 @@ static bool first_ids(Select *s, const SourceList *sl, EvalCtx *ctx, int k, cons
     rcs[0] = (ResultCol){id, NULL, "id"};
     rcs[1] = (ResultCol){access_rebased(a, e, &sl->src[k]), NULL, "by"};
     ref[0] = 1;
-    *q = (Select){.from = &s->from[k], .nfrom = 1, .where = (Expr *)access_own_plain(&sc, k), .cols = rcs, .ncols = 2, .order = arena_alloc(a, sizeof *q->order), .norder = 1};
+    *q = (Select){.from = &s->from[k], .nfrom = 1, .where = (Expr *)lead_own_terms(&sc, k), .cols = rcs, .ncols = 2, .order = arena_alloc(a, sizeof *q->order), .norder = 1};
     q->order[0] = (OrderTerm){.e = rcs[1].e, .desc = by->desc};
     ReadySelect r = {.of = q, .sl = &list, .rcs = rcs, .ncols = 2, .ref = ref};
     EvalCtx own = *ctx;

@@ -7,6 +7,7 @@
 #include "ast_copy.h"
 #include "fold_int.h"
 #include "functions.h"
+#include "itemcols.h"
 #include "parser.h"
 
 #include <string.h>
@@ -57,6 +58,7 @@ bool fold_below(Expr *e, bool (*fn)(void *ud, Expr **e), void *ud) {
 typedef struct Inner {
     const Select *s;
     const Table **t; /* (NULL: a FROM subquery) */
+    const ItemCols *cols; /* SubTaking.as_text: what each shows */
     const struct Inner *out;
 } Inner;
 
@@ -88,7 +90,16 @@ static bool shows(Db *db, const Select *s, const char *name) {
 /* Does e name something of the subquery in? -1: that is not to be said. */
 static int own_name(Db *db, const Inner *in, const Expr *e) {
     const Select *s = in->s;
-    for (int i = 0; i < s->nfrom; i++) {
+    for (int i = 0; in->cols && i < s->nfrom; i++) {
+        const FromItem *it = &s->from[i];
+        if (e->table && !same(it->alias ? it->alias : it->sub ? "" : it->name, e->table)) continue;
+        for (int c = 0; c < in->cols[i].n; c++) {
+            if (same(in->cols[i].names[c], e->name)) return 1;
+        }
+        if (in->t[i] && names_rowid(in->t[i], e->name)) return 1;
+        if (e->table || is_rowid_name(e->name)) return -1;
+    }
+    for (int i = 0; !in->cols && i < s->nfrom; i++) {
         const FromItem *it = &s->from[i];
         if (e->table && !same(it->alias ? it->alias : it->sub ? "" : it->name, e->table)) continue;
         if (it->sub ? shows(db, it->sub, e->name) : table_find_column(in->t[i], e->name) >= 0 || names_rowid(in->t[i], e->name)) return 1;
@@ -132,18 +143,36 @@ static bool name_one(void *ud, Expr **at) {
     return !e->sub || rename_in(n->t, e->sub, n->in, n->depth + 1);
 }
 
+/* What `it` of a query as it is written names: the stored table, NULL for a
+ * view or a WITH table. False: not to be said, from further in. */
+static bool stored_item(const SubTaking *t, FromItem *it, const Table **is) {
+    int ctes = 0;
+    for (size_t c = 0; c < t->ctes; c++) ctes += same(t->db->ctes.items[c]->name, it->name);
+    if (t->stored) it->stored = true;
+    if (ctes) return ctes == 1;
+    const Table *named = catalog_find(&t->db->catalog, it->name);
+    if (!named || named->fts || (it->stored && named->temp)) return false;
+    *is = named->view_sql ? NULL : named;
+    return true;
+}
+
 /* The names in s, a copy, that mean columns of the folded query, `depth`
  * queries out. */
 static bool rename_in(const SubTaking *t, Select *s, const Inner *out, int depth) {
     if (depth > LEVELS || s->compound || s->next || s->values || s->nctes || s->nwin || s->nested) return false;
-    Inner in = {s, arena_alloc(t->a, sizeof(Table *) * (size_t)(s->nfrom + 1)), out};
+    Inner in = {s, arena_alloc(t->a, sizeof(Table *) * (size_t)(s->nfrom + 1)), NULL, out};
+    ItemCols *cols = t->as_text ? arena_alloc(t->a, sizeof *cols * (size_t)(s->nfrom + 1)) : NULL;
+    in.cols = cols;
     for (int i = 0; i < s->nfrom; i++) {
         FromItem *it = &s->from[i];
         if (it->is_func || it->natural || it->nusing || it->names || it->schema || it->join == JOIN_RIGHT || it->join == JOIN_FULL) return false;
+        if (cols && (!item_cols(t->db, t->a, s, it, t->ctes, &cols[i]) || cols[i].more)) return false;
         if (it->sub) { /* (it sees what is around this query, not the tables beside it) */
             if (!rename_in(t, it->sub, out, depth)) return false;
             continue;
         }
+        if (cols && !stored_item(t, it, &in.t[i])) return false;
+        if (cols) continue;
         for (size_t c = 0; c < t->ctes && !it->real; c++) {
             if (same(t->db->ctes.items[c]->name, it->name)) return false;
         }

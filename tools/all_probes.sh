@@ -14,6 +14,7 @@ mkdir -p "$out"
 one() {
     n=$(basename "$1" .py)
     case $n in probe_crash*|probe_disk_full|probe_vec_huge|probe_procs|probe_server*|probe_txn_big|probe_commit_groups|probe_embed*|probe_slow|probe_cold_kept|probe_first_use) exit 0;; esac
+    [ "$3" != ./minidb ] && [ "$n" = probe_distinct_calls ] && exit 0 # (few_rows.sh: copies of expressions from 4 rows on, which the order of large tables is for)
     grep -qE -- "--seed|probe_options" "$1" || exit 0
     args=(--seed "$2")
     grep -qE -- "--bin|probe_options" "$1" && args+=(--bin "$3")

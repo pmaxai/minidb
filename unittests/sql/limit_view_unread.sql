@@ -1,0 +1,26 @@
+-- Which rows a LIMIT in a subquery on a view gives: SQLite looks for an index that has the columns that are read of it
+CREATE TABLE a (id INTEGER PRIMARY KEY, x INT, s TEXT);
+INSERT INTO a VALUES (1, 3, 's4'), (2, 2, 's0'), (3, 3, 's2'), (4, 0, 's4'), (5, 5, 's2'), (6, 4, 's4'), (7, 1, 's4'), (8, 3, 's1'), (9, 3, 's3'), (10, 1, 's3'), (11, 1, 's0'), (12, 3, 's1');
+CREATE INDEX a_s ON a(s DESC);
+CREATE VIEW v_a AS SELECT * FROM a;
+SELECT m.id FROM (SELECT x AS n, s, id FROM v_a LIMIT 4 OFFSET 2) m;
+SELECT m.id FROM (SELECT x AS n, s, id FROM v_a LIMIT 4 OFFSET 2) m ORDER BY s;
+SELECT m.id FROM (SELECT x AS n, s, id FROM v_a LIMIT 4 OFFSET 2) m ORDER BY id;
+SELECT lower(m.s) FROM (SELECT x AS n, s, id FROM v_a LIMIT 4 OFFSET 2) m ORDER BY id;
+SELECT m.s FROM (SELECT x AS n, s, id FROM v_a LIMIT 4 OFFSET 2) m ORDER BY id;
+SELECT m.s FROM (SELECT x, s, id FROM v_a LIMIT 4 OFFSET 2) m ORDER BY id;
+SELECT m.s FROM (SELECT id, s, x FROM v_a LIMIT 4 OFFSET 2) m ORDER BY id;
+SELECT m.s FROM (SELECT id, s, x FROM v_a AS p LIMIT 4 OFFSET 2) m ORDER BY id;
+SELECT m.id FROM (SELECT x AS n, s, id FROM a LIMIT 40) m WHERE m.s >= 's3';
+SELECT m.id FROM (SELECT x AS n, s, id FROM v_a LIMIT 40) m WHERE m.s >= 's3';
+SELECT m.id FROM (SELECT x AS n, s, id FROM v_a LIMIT 40) m WHERE m.s >= 's3' AND n > 0;
+SELECT m.id FROM (SELECT * FROM v_a LIMIT 40) m WHERE m.s >= 's3';
+SELECT m.id FROM (SELECT * FROM a LIMIT 40) m WHERE m.s >= 's3';
+SELECT m.id FROM (SELECT x AS n, s, id FROM (SELECT x, s, id FROM a) LIMIT 40) m WHERE m.s >= 's3';
+SELECT m.id FROM (SELECT x AS n, s, id FROM (SELECT x, s, id FROM v_a) LIMIT 40) m WHERE m.s >= 's3';
+SELECT * FROM (SELECT x AS n, s, id FROM v_a LIMIT 40) m WHERE m.s >= 's3';
+SELECT m.id FROM (SELECT x + 1 AS n, s, id FROM v_a LIMIT 40) m WHERE m.s >= 's3';
+SELECT m.id FROM (SELECT x + 1 AS n, s, id FROM a LIMIT 40) m WHERE m.s >= 's3';
+SELECT m.id FROM (SELECT DISTINCT x AS n, s, id FROM v_a) m WHERE m.s >= 's3';
+SELECT m.id FROM (SELECT max(x) AS n, s, id FROM v_a GROUP BY id % 5) m WHERE m.s >= 's3';
+CREATE VIEW w_a AS SELECT id, x, s FROM a;

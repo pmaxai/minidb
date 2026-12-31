@@ -24,8 +24,9 @@ bool where_fixes(const Expr *w, int col) {
     const Expr *a = w->a, *b = w->b;
     if (w->op == OP_IS && (a->truefalse || b->truefalse)) return false; /* (IS TRUE: every number but 0) */
     if (w->coll && !(w->op == OP_IS && b->kind == EX_LITERAL && b->lit.type == VT_NULL)) return false; /* (NOCASE: 'a' and 'A' pass) */
-    return (a->kind == EX_COLUMN && a->depth == 0 && a->col == col && reads_no_row(NULL, b)) ||
-           (b->kind == EX_COLUMN && b->depth == 0 && b->col == col && reads_no_row(NULL, a));
+    /* (a number of a column or CAST finds the texts '2' and '2.0') */
+    return (a->kind == EX_COLUMN && a->depth == 0 && a->col == col && reads_no_row(NULL, b) && !access_conv_col(a->aff, b)) ||
+           (b->kind == EX_COLUMN && b->depth == 0 && b->col == col && reads_no_row(NULL, a) && !access_conv_col(b->aff, a));
 }
 
 /* The rows of t pass through from the file in rowid order (cold_stream.c), unless they come from an index. */
@@ -100,7 +101,7 @@ bool presorted_index(const Select *s, const SourceList *sl, const ResultCol *rcs
 }
 
 /* Do the first rows of the index order the scan is in (a 32nd of all) hold
- * one more than so many different keys (columns c) in rows that pass w? */
+ * one more than so many different keys (columns c, or cols if that is no column) in rows that pass w? */
 static bool keys_soon(const Scan *sc, const Table *t, const Expr *w, const Expr *const *cols, const int *c, int n, bool desc, int64_t keys) {
     EvalCtx *ctx = sc->ctx;
     const EvalCtx was = *ctx;
@@ -109,6 +110,7 @@ static bool keys_soon(const Scan *sc, const Table *t, const Expr *w, const Expr 
     const Row *last = NULL;
     int64_t found = 0;
     const size_t part = sc->ix_n / 32;
+    Value *had = arena_alloc(ctx->arena, sizeof *had * (size_t)n);
     for (size_t i = 0; i < part && found <= keys; i++) {
         const Row *r = t->rows.items[sc->ix[desc ? sc->ix_n - 1 - i : i]];
         Value v;
@@ -116,8 +118,17 @@ static bool keys_soon(const Scan *sc, const Table *t, const Expr *w, const Expr 
         ctx->rowid = r->rowid;
         if (w && !eval_expr(ctx, w, &v)) break;
         if (w && value_truth(v) != 1) continue;
-        bool same = last;
-        for (int k = 0; same && k < n; k++) same = c[k] >= 0 && value_compare_coll(r->vals[c[k]], last->vals[c[k]], cols[k]->coll) == 0;
+        bool same = last, ok = true;
+        for (int k = 0; ok && k < n; k++) {
+            if (cols[k]->kind != EX_COLUMN) {
+                ok = eval_expr(ctx, cols[k], &v);
+                same = ok && same && value_compare_coll(v, had[k], expr_collation(cols[k])) == 0;
+                had[k] = v;
+            } else {
+                same = same && c[k] >= 0 && value_compare_coll(r->vals[c[k]], last->vals[c[k]], cols[k]->coll) == 0;
+            }
+        }
+        if (!ok) break;
         found += !same;
         last = r;
     }
@@ -130,16 +141,17 @@ bool scan_first_keys(Scan *sc, const Expr *const *cols, int n, bool desc, int64_
     Table *t = sc->sl->src[0].t;
     if (t->stream || t->gen || t->origin || t->rows.len < ROWS_FROM(1024)) return false;
     int *c = arena_alloc(sc->ctx->arena, sizeof(int) * (size_t)n);
-    bool plain = true;
+    bool plain = true, columns = true;
     for (int i = 0; i < n; i++) {
         const Expr *e = cols[i];
-        if (e->kind != EX_COLUMN || e->depth != 0) return false;
-        plain = plain && !e->coll;
+        columns = columns && e->kind == EX_COLUMN;
+        if (e->kind == EX_COLUMN ? e->depth != 0 : !ix_has_item(sc->ctx, t, e)) return false;
+        plain = plain && e->kind == EX_COLUMN && !e->coll;
         c[i] = e->col;
     }
-    if (!plain) { /* (an index with these collations) */
+    if (!plain) { /* (an index with these collations, or on expressions) */
         const Scan was = *sc;
-        if (!sc->narrowed && scan_order_index(sc, where, cols, n, true) && !sc->one_value && sc->ix && keys_soon(sc, t, where, cols, c, n, desc, keys)) {
+        if (!sc->narrowed && scan_order_index(sc, where, cols, n, columns) && !sc->one_value && sc->ix && keys_soon(sc, t, where, cols, c, n, desc, keys)) {
             if (desc) scan_reverse(sc);
             return true;
         }

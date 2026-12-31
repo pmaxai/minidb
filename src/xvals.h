@@ -50,6 +50,8 @@ static inline int xpath_col(const XPath *p, int i) { return p->where ? i + 1 : i
 /* t's indexes of these kinds, *n of them (kept for the statement); of a
  * stand-in (cold.h), too, whose value tables are never made. */
 const XPath *xpaths_of(struct Db *db, Table *t, int *n);
+/* Does an index of these kinds, one of CREATE INDEX, start with column c, or have it anywhere? */
+bool xpath_has(struct Db *db, Table *t, int c, bool anywhere);
 /* The value table of index seq, if it is there and up to date; *partial. */
 const Table *xvals_ready(const Table *t, uint64_t seq, bool *partial);
 /* The value table of p with all rows of t; NULL: not worth making it yet,

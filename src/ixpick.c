@@ -306,6 +306,8 @@ static bool sorts(const Table *t, const Index *ix, int fixed, const Order *o, in
 bool scan_order_index(Scan *sc, const Expr *where, const Expr *const *by, int nby, bool now) {
     Table *t = sc->sl->src[0].t;
     if (sc->sl->n != 1 || (sc->narrowed && !sc->picked) || t->rows.len == 0 || t->gen || t->stream || sc->reverse) return false;
+    const char *named = sc->sl->src[0].indexed_by;
+    if (named && !*named) return false; /* (NOT INDEXED) */
     int nxp, n = 0;
     const XPath *xp = xpaths_of(sc->ctx->db, t, &nxp);
     Terms ts;

@@ -348,7 +348,7 @@ static bool like_prefix(Arena *a, const Expr *w, const Expr *x) {
 }
 
 /* Is w, a term of WHERE, true in no row where x is NULL? */
-static bool needs(Arena *a, const Expr *w, const Expr *x) {
+bool ix_needs(Arena *a, const Expr *w, const Expr *x) {
     if (like_prefix(a, w, x)) return true;
     if (w->kind == EX_BETWEEN && !w->negated && !w->rown) return null_with(w->a, x) || null_with(w->b, x) || null_with(w->c, x);
     if (w->kind == EX_IN && w->sub && !w->negated && !w->rown) return null_with(w->a, x);
@@ -376,7 +376,7 @@ static bool implied(Arena *a, const Terms *ts, const Expr *p, uint32_t *holds) {
         for (int i = 0; i < ts->n; i++) { /* (x = 5 is not true for a NULL) */
             const Term *x = &ts->t[i];
             if (x->e && !x->like && !(x->how == T_EQ && x->w->op == OP_IS) && xpath_same(x->e, bare(p->a), 0)) return true;
-            if (needs(a, x->w, bare(p->a))) return true;
+            if (ix_needs(a, x->w, bare(p->a))) return true;
         }
     }
     return false;
@@ -387,6 +387,17 @@ bool ix_holds(Arena *a, const Expr *where, const Table *t, const Expr *condition
     uint32_t holds = 0;
     ix_terms(a, where, t, true, &ts);
     return implied(a, &ts, condition, &holds);
+}
+
+bool ix_has_item(const EvalCtx *ctx, Table *t, const Expr *e) {
+    int n = 0;
+    const XPath *x = t->xindexes.len && e->kind != EX_COLUMN && !e->konst ? xpaths_of((Db *)ctx->db, t, &n) : NULL;
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < x[i].n; j++) {
+            if (xpath_same(e, x[i].e[j], 0)) return true;
+        }
+    }
+    return false;
 }
 
 /* What the conditions do for index ix. */

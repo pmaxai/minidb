@@ -1,0 +1,26 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 30}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name"], "rows": [["n1"], ["n10"], ["n11"], ["n12"], ["n13"]]}
+{"ok": true, "columns": ["name"], "rows": [["n1"], ["n10"], ["n11"], ["n12"], ["n13"]]}
+{"ok": true, "columns": ["id", "name"], "rows": [[8, "n1"], [18, "n10"], [26, "n11"], [3, "n12"], [11, "n13"]]}
+{"ok": true, "columns": ["name"], "rows": [["n8"], ["n12"], ["n24"], ["n28"], ["n9"]]}
+{"ok": true, "columns": ["name"], "rows": [["n1"], ["n10"], ["n11"], ["n12"], ["n13"]]}
+{"ok": true, "columns": ["name", "price"], "rows": [["n4", 1.5], ["n8", 3.0], ["n12", 4.5], ["n16", 6.0], ["n20", 7.5]]}
+{"ok": true, "columns": ["name"], "rows": [["n1"], ["n10"], ["n11"], ["n12"], ["n13"]]}
+{"ok": true, "columns": ["name"], "rows": [["n4"], ["n8"], ["n12"], ["n16"], ["n20"]]}
+{"ok": true, "columns": ["name"], "rows": [["n16"], ["n1"], ["n17"], ["n2"], ["n18"]]}
+{"ok": true, "columns": ["upper(name)", "count(*) over ()"], "rows": [["N1", 5], ["N10", 5], ["N11", 5], ["N12", 5], ["N13", 5]]}
+{"ok": true, "columns": ["name"], "rows": [["n16"], ["n1"], ["n17"], ["n2"], ["n18"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name"], "rows": [["n1"], ["n10"], ["n11"], ["n12"], ["n13"]]}
+{"ok": true, "columns": ["name"], "rows": [["n9"], ["n8"], ["n7"], ["n6"], ["n5"]]}
+{"ok": true, "columns": ["id", "(select count(*) from p b where b.name < five.name)"], "rows": [[8, 0], [18, 1], [26, 2], [3, 3], [11, 4]]}
+{"ok": true, "columns": ["name"], "rows": [["n4"], ["n8"], ["n12"]]}
+{"ok": true, "columns": ["name"], "rows": [["n4"], ["n8"], ["n12"], ["n16"], ["n20"], ["x"]]}
+{"ok": true, "columns": ["name"], "rows": [["n4"], ["n8"], ["n12"], ["n16"], ["n20"]]}
+{"ok": true, "columns": ["name"], "rows": [["n1"], ["n10"], ["n11"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name"], "rows": [["n1"], ["n10"], ["n11"], ["n12"]]}
+{"ok": true, "columns": ["id"], "rows": [[10], [10]]}

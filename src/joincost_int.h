@@ -72,9 +72,11 @@ typedef struct Loop {
     uint64_t terms;        /* conditions it finds rows by; */
     uint64_t halves;       /* … a BETWEEN by one side */
     int setup, run, out;   /* L */
+    int less;              /* … by which a partial index is thought to have fewer rows than the table */
     bool autos;            /* an automatic index */
     bool ours;             /* … that SQLite would not make */
     bool finds, ranges;    /* by = or IN; by < … */
+    bool not_null;         /* … only by x IS NOT NULL */
     LoopOrder order;
     const TableKey *key;   /* an index; BY_INDEX: its first neq columns are fixed */
     int neq;
@@ -149,7 +151,16 @@ typedef struct Plan {
 /* ---- jointerms.c ---- */
 
 /* The column of source s that e is (its number of columns: the rowid), or -1. */
-int jc_column(const SourceList *sl, int s, const Expr *e);
+int jc_column(const Scan *sc, int s, const Expr *e);
+/* joinitems.c: the number of an expression that is an item of an index of source s (-1: it is none); index
+ * number i of n as a key (NULL: not for us), whether it has all that the query reads; such a key in a with the values that its order goes
+ * by (NULL: there are none; others stay as they are). */
+int jc_item(const Scan *sc, int s, const Expr *e);
+const TableKey *jc_item_key(const Plan *p, int s, const struct XPath *x, int n, int i);
+bool jc_item_covers(const Plan *p, int s, const struct XPath *x);
+const TableKey *jc_item_values(const Scan *sc, int s, Arena *a, const TableKey *k);
+/* The conditions on source s alone that find its rows, as a query of it alone has them (NULL: none): do they imply a partial index's? */
+const Expr *jc_own_where(const Plan *p, int s);
 /* The conditions in w's AND chain (outer: a LEFT JOIN's ON). */
 void jc_add_terms(Plan *p, const Expr *w, int outer, bool derived);
 const Expr *jc_parsed(Arena *a, const Expr *w); /* … what SQLite plans with instead */
@@ -167,6 +178,9 @@ bool jc_for_source(const Plan *p, const Term *t, int s);
 const Handle *jc_handle(const Term *t, int s, int c);
 /* x IS NULL, x IS NOT NULL. */
 bool jc_is_null(const Expr *w);
+
+/* joinwant.c: fills p->want by the query's ORDER BY, GROUP BY, DISTINCT and LIMIT. */
+void jc_find_wanted(Plan *p);
 
 /* ---- joinloops.c ---- */
 

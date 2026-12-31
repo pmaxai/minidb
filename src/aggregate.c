@@ -624,7 +624,7 @@ bool agg_final(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value
     case AGG_COUNT_STAR: *out = v_int(st->count); return true;
     case AGG_SUM:
         if (!st->count) *out = v_null();
-        else if (st->approx && st->overflow) return db_error(ctx->err, "internal_error", ERR_AT_STATEMENT, "integer overflow");
+        else if (st->approx && st->overflow && !call->of_total) return db_error(ctx->err, "internal_error", ERR_AT_STATEMENT, "integer overflow");
         else if (st->approx) *out = v_result(sum_value(st));
         else *out = v_int(st->isum);
         return true;

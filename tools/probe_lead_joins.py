@@ -52,7 +52,7 @@ def query(r):
         own = "(SELECT id, doc, x, %s AS s0 FROM c%s)" % (by, own) if "s0" in best else "c" + own
         sub = "SELECT %s, doc, %s AS x, %s%s AS s FROM %s GROUP BY doc%s" % (r.choice(["max(id) AS id", "doc AS id"]), r.choice(["count(*)", "max(x)", "7"]), best, "" if r.random() < 0.8 else " + 1", own, r.choice(["", "", "", " HAVING count(*) > 1", " HAVING s < 0.9"]))
     keep = r.choice(["r.rn = 1", "r.rn = 1", "r.rn = 1", "r.rn <= 2", "rn < 3", "1 = rn"])
-    conds = ([] if grouped else [keep]) + r.choice([[], [], ["r.s < 1"], ["r.id % 2 = 0"], ["r.doc < 20"], ["r.s IS NOT NULL"]] + [["r.x > 3"]] * (2 * grouped))
+    conds = ([] if grouped else [keep]) + r.choice([[], [], ["r.s < 1.00037"], ["r.id % 2 = 0"], ["r.doc < 20"], ["r.s IS NOT NULL"]] + [["r.x > 3"]] * (2 * grouped))
     frm, shown = "r", ["r.id", "r.doc", "r.s"]
     k = r.random()
     if k < 0.5:

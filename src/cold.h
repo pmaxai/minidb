@@ -38,6 +38,9 @@ Table *cold_source(Db *db, Table *t);
  * tables; false with ctx->err set when the file cannot be read. */
 enum { COLD_BEST = 2 }; /* Table.cold_work of an fts5 table's stand-in that has only the best rows of a MATCH */
 bool cold_fill(Scan *sc, const Expr *where);
+/* Is there an index in the file with the order that the scan of a table wants (order_by, …), where the first rows it wants
+ * and all with the last one's value, or so many times as many, are too many to be read one by one? */
+bool cold_order_wide(Scan *sc, const Table *t, int64_t values);
 /* How many rows of its one table in the file pass WHERE, if an index there
  * tells it without a look at them (before scan_narrow); -1: not so. */
 int64_t cold_counted(Scan *sc, const Expr *where);

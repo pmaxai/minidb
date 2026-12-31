@@ -253,7 +253,9 @@ static bool own_terms(const JoinFill *f, bool lead, Need *need, bool *ok) {
     x->first_rows = sc->lead_rows;
     x->last_rows = sc->last_rows;
     x->order_by = rowid ? -1 : sc->order_by;
+    x->order_e = sc->order_e;
     x->order_coll = sc->order_coll;
+    x->order_ties = sc->order_ties;
     x->order_rowid = rowid;
     if (!cold_find_need(x, f->t, own, need, ok) || !*ok || need->ends) {
         if (need->make.k || need->make.xp) f->make[k] = need->make;

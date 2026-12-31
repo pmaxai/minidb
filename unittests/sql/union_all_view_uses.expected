@@ -1,0 +1,22 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["(SELECT (SELECT sum(o.amt)))"], "rows": [[22]]}
+{"ok": true, "columns": ["(SELECT sum(o.amt))"], "rows": [[22]]}
+{"ok": true, "columns": ["(SELECT sum(amt))"], "rows": [[22]]}
+{"ok": true, "columns": ["(SELECT name FROM c WHERE (SELECT sum(o.amt)) > 7)"], "rows": [["Ann"]]}
+{"ok": true, "columns": ["(SELECT sum(amt) FROM c)"], "rows": [[43], [43], [43]]}
+{"ok": true, "columns": ["id", "(SELECT sum(c.amt) FROM c WHERE c.amt > o.amt)"], "rows": [[1, 40], [2, 40], [3, 43]]}
+{"ok": true, "columns": ["cust", "(SELECT max(o.amt) FROM c)"], "rows": [["a", 7], ["b", 14]]}
+{"ok": true, "columns": ["(SELECT max(o.amt + c.amt) FROM c)"], "rows": [[41], [47], [54]]}
+{"ok": true, "columns": ["(SELECT max(o.amt) + min(c.amt) FROM c)"], "rows": [[17]]}
+{"ok": true, "columns": ["id"], "rows": [[3]]}
+{"ok": true, "columns": ["k"], "rows": [[3], [13], [23], [33], [2], [12]]}
+{"ok": true, "columns": ["k"], "rows": [[3], [13], [23], [33], [2], [12]]}
+{"ok": true, "columns": ["id", "amt + 1"], "rows": [[9, 9], [3, 2], [2, 15], [1, 8]]}
+{"ok": true, "columns": ["id", "amt + 1"], "rows": [[2, 15], [9, 9], [1, 8], [3, 2]]}
+{"ok": true, "columns": ["9", "9"], "rows": [[2, 15], [9, 9], [1, 8], [3, 2]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "no such index: nosuch", "line": 22, "column": 28, "hint": "expected the name of an index of the table after INDEXED BY; SELECT * FROM minidb_schema lists them"}}
+{"ok": true, "columns": ["id", "cust", "amt"], "rows": [[1, "a", 7], [2, "b", 14], [3, "a", 1]]}

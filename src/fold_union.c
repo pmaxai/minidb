@@ -46,7 +46,8 @@ typedef struct Totals {
     const Union *u;
     const Expr *call[CALLS]; /* the aggregates of the parts: this call, … */
     AggKind kind[CALLS]; /* … as this one, … */
-    int at[CALLS], n;    /* … of this column (-1: count(*)) */
+    int at[CALLS], n;    /* … of this column (-1: count(*)); */
+    bool sum[CALLS];     /* … it makes a sum(), an error if it is too large, and not only a total() or avg() */
 } Totals;
 
 static bool same(const char *a, const char *b) { return ascii_casecmp_n(a, strlen(a), b, strlen(b)) == 0; }
@@ -118,6 +119,27 @@ static bool costly(const Select *c) {
     return c != NULL;
 }
 
+/* The cores from c on, those of a core that reads another UNION ALL in its place. */
+static const Select *cores_within(Fold *f, const Select *c, size_t scope) {
+    const Select *head = c;
+    bool any = false;
+    Select *all = NULL, **to = &all;
+    for (; c; c = c->next) {
+        Named n = {.q = c, .scope = scope};
+        const bool one = c->nfrom == 1 && !c->nvalues && !c->compound && !c->nctes && !c->norder && !c->limit && !c->offset && one_by_one(c);
+        const Select *own = one && layer(f, &n) ? n.q->compound : NULL;
+        any = any || own;
+        for (const Select *x = own ? own : c; x; x = own ? x->next : NULL) {
+            *to = arena_alloc(f->a, sizeof **to);
+            **to = *x;
+            if (!own || !x->next) (*to)->next_op = c->next_op;
+            to = &(*to)->next;
+        }
+        *to = NULL;
+    }
+    return any ? all : head;
+}
+
 /* Item k of s is such a UNION ALL. */
 static bool union_at(Fold *f, const Select *s, int k, Union *u) {
     enum { MOST = 300 };
@@ -128,6 +150,7 @@ static bool union_at(Fold *f, const Select *s, int k, Union *u) {
     *u = (Union){.f = f, .s = s, .k = k, .head = n.q->compound, .alias = it->alias ? it->alias : it->sub ? "" : it->name};
     ItemCols own;
     query_cols(f->db, f->a, u->head, n.scope, &own);
+    u->head = cores_within(f, u->head, n.scope);
     if (own.more || !own.n || own.n > MOST || (n.ncols && n.ncols != own.n)) return false;
     u->ncols = own.n;
     u->names = n.ncols ? n.cols : own.names;
@@ -196,6 +219,46 @@ static Expr *column(Arena *a, const char *name, const Expr *at) {
     return e;
 }
 
+typedef struct Within {
+    const Union *u;
+    const Select *sub; /* the subquery that an expression is in (NULL: s) */
+    bool agg;          /* … in an aggregate's arguments */
+} Within;
+
+/* False: an aggregate in a subquery sums a column of the UNION ALL, (SELECT
+ * sum(o.amount)): it is one of s, over the rows of all cores. */
+static bool sums_inside(void *ud, Expr **at) {
+    const Within *w = ud;
+    Expr *e = *at;
+    if (e->kind == EX_COLUMN && w->agg && (e->table ? same(e->table, w->u->alias) : place(w->u, e->name) >= 0)) {
+        for (int i = 0; i < w->sub->nfrom; i++) {
+            const FromItem *it = &w->sub->from[i];
+            ItemCols own;
+            if (e->table ? same(item_called(it), e->table) : !item_cols(w->u->f->db, w->u->f->a, w->sub, it, w->u->f->db->ctes.len, &own) || own.more) return e->table != NULL;
+            for (int c = 0; !e->table && c < own.n; c++) {
+                if (same(own.names[c], e->name)) return true;
+            }
+        }
+        return false;
+    }
+    Within in = *w;
+    in.agg = w->sub && (w->agg || (e->kind == EX_FUNC && !e->win && aggregate_kind(e) != AGG_NONE));
+    if (!fold_below(e, sums_inside, &in)) return false;
+    if (!e->sub) return true;
+    for (Select *c = e->sub->compound ? e->sub->compound : e->sub; c; c = e->sub->compound ? c->next : NULL) {
+        if (!fold_each(c, true, sums_inside, &(Within){w->u, c, false})) return false;
+    }
+    return true;
+}
+
+static bool sums_own(const Union *u) {
+    Within w = {.u = u};
+    Select none = *u->s; /* (its results and ORDER BY) */
+    none.nfrom = 0;
+    none.where = NULL;
+    return fold_each(&none, false, sums_inside, &w);
+}
+
 /* s reads a UNION ALL, maybe with other tables: every row of the result is
  * of one core. */
 static bool union_of(Fold *f, const Select *s, Union *u) {
@@ -207,7 +270,7 @@ static bool union_of(Fold *f, const Select *s, Union *u) {
         any = any || it->sub || !it->is_func;
     }
     for (int k = 0; any && k < s->nfrom; k++) {
-        if (union_at(f, s, k, u)) return true;
+        if (union_at(f, s, k, u)) return sums_own(u);
     }
     return false;
 }
@@ -237,6 +300,7 @@ static Expr *part(Totals *t, const Expr *call, AggKind kind, int at, const char 
         t->at[i] = at;
         t->n++;
     }
+    t->sum[i] = t->sum[i] || with[0] == 's';
     return call_of(a, with, column(a, part_name(a, i), call), call);
 }
 
@@ -317,12 +381,14 @@ static Select *totals_of(const Totals *t, const Select *c) {
     static const char *const names[] = {[AGG_COUNT] = "count", [AGG_SUM] = "sum", [AGG_MIN] = "min", [AGG_MAX] = "max"};
     Arena *a = t->u->f->a;
     Select *q = arena_alloc(a, sizeof *q);
-    q->off = c->off;
+    q->off = t->u->s->off;
+    q->kept = t->u->s->kept;
     q->cols = arena_alloc(a, sizeof *q->cols * (size_t)t->n);
     q->ncols = t->n;
     for (int i = 0; i < t->n; i++) {
         const Expr *at = t->call[i];
         q->cols[i] = (ResultCol){t->at[i] < 0 ? (Expr *)at : call_of(a, names[t->kind[i]], at->args[0], at), part_name(a, i), NULL};
+        if (t->kind[i] == AGG_SUM && !t->sum[i]) q->cols[i].e->of_total = true;
     }
     q->from = from_core(t->u, c);
     q->nfrom = t->u->s->nfrom;
@@ -502,7 +568,7 @@ static bool show_all(Union *u, Select *s, OrderTerm *order, ResultCols *cols) {
 
 bool fold_rows(Fold *f, Select *s) {
     Union u;
-    if (!union_of(f, s, &u)) return false;
+    if (s->step || !union_of(f, s, &u)) return false; /* (step: as in SQLite; cte.c looks for its table in it) */
     for (int i = 0; i < s->ncols; i++) {
         Expr *e = s->cols[i].e;
         if (!e || (e->kind != EX_STAR && (agg_find(e) || has_window(e) || !names_alike(&u, &e)))) return false;
@@ -530,8 +596,8 @@ bool fold_rows(Fold *f, Select *s) {
     }
     Select *all = NULL, **to = &all;
     for (const Select *c = u.head; c; c = c->next) {
-        const Select one = {.off = was.off, .cols = hidden ? cols.items : was.cols, .ncols = hidden ? (int)cols.len : was.ncols,
-                            .from = from_core(&u, c), .nfrom = was.nfrom, .where = was.where, .height = was.height};
+        const Select one = {.off = was.off, .kept = was.kept, .cols = hidden ? cols.items : was.cols, .ncols = hidden ? (int)cols.len : was.ncols,
+                            .from = from_core(&u, c), .nfrom = was.nfrom, .where = was.where, .height = was.height, .core = true};
         *to = copy(f->a, &one);
         (*to)->next_op = CO_UNION_ALL;
         to = &(*to)->next;
@@ -540,6 +606,7 @@ bool fold_rows(Fold *f, Select *s) {
     s->where = NULL;
     if (hidden) { /* (s reads the rest, sorted) */
         s->from[0].sub->compound = all;
+        s->from[0].sub->own_sort = true;
         s->nfrom = 1;
         s->order = NULL;
         s->limit = s->offset = NULL;

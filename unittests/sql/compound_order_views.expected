@@ -1,0 +1,27 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "name COLLATE NOCASE"], "rows": [[1, "a"], [4, "A"], [2, "B"], [5, "b"], [3, "c"], [9, "x"]]}
+{"ok": true, "columns": ["id", "name COLLATE NOCASE"], "rows": [[1, "a"], [4, "A"], [2, "B"], [5, "b"], [3, "c"], [9, "x"]]}
+{"ok": true, "columns": ["id", "name COLLATE NOCASE"], "rows": [[1, "a"], [4, "A"], [2, "B"], [5, "b"], [3, "c"], [9, "x"]]}
+{"ok": true, "columns": ["id", "upper(name)"], "rows": [[1, "A"], [4, "A"], [2, "B"], [5, "B"], [3, "C"], [9, "x"]]}
+{"ok": true, "columns": ["id", "upper(name)"], "rows": [[1, "A"], [4, "A"], [2, "B"], [5, "B"], [3, "C"], [9, "x"]]}
+{"ok": true, "columns": ["id", "upper(name)"], "rows": [[9, "x"], [3, "C"], [2, "B"], [5, "B"], [1, "A"], [4, "A"]]}
+{"ok": true, "columns": ["k", "p", "n"], "rows": [[1, "a", 0], [3, "c", 1], [2, "B", 1], [5, "b", 2], [4, "A", 2]]}
+{"ok": true, "columns": ["k", "p", "n"], "rows": [[1, "a", 0], [3, "c", 1], [2, "B", 1], [5, "b", 2], [4, "A", 2]]}
+{"ok": true, "columns": ["k", "p", "n"], "rows": [[1, "a", 0], [3, "c", 1], [2, "B", 1], [5, "b", 2], [4, "A", 2]]}
+{"ok": true, "columns": ["k", "p", "n"], "rows": [[1, "a", 0], [3, "c", 1], [2, "B", 1], [5, "b", 2], [4, "A", 2]]}
+{"ok": true, "columns": ["k", "p", "n"], "rows": [[1, "A", 0], [3, "c", 1], [2, "B", 1], [5, "b", 2], [4, "A", 2]]}
+{"ok": true, "columns": ["k", "p", "n"], "rows": [[1, "A", 0], [3, "c", 1], [2, "B", 1], [5, "b", 2], [4, "A", 2]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "1st ORDER BY term does not match any column in the result set", "line": 18, "column": 153, "hint": "expected the name or the place of a result column: after UNION, INTERSECT or EXCEPT, ORDER BY sorts the result; put it into a subquery to sort by something else"}}
+{"ok": true, "columns": ["q", "r"], "rows": [[4, "A"], [2, "B"], [1, "a"], [5, "b"], [3, "c"], [1, "x"]]}
+{"ok": true, "columns": ["q", "s", "r"], "rows": [[4, 2, "A"], [2, 1, "B"], [1, null, "a"], [5, 2, "b"], [3, 1, "c"], [1, 2, "x"]]}
+{"ok": true, "columns": ["q", "s", "r"], "rows": [[4, 2, "A"], [2, 1, "B"], [1, null, "a"], [5, 2, "b"], [3, 1, "c"], [1, 2, "x"]]}
+{"ok": true, "columns": ["q", "r"], "rows": [[4, "Ay"], [2, "By"], [1, "ay"], [5, "by"], [3, "cy"], [1, "x"]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "1st ORDER BY term does not match any column in the result set", "line": 23, "column": 74, "hint": "expected the name or the place of a result column: after UNION, INTERSECT or EXCEPT, ORDER BY sorts the result; put it into a subquery to sort by something else"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "1st ORDER BY term does not match any column in the result set", "line": 24, "column": 74, "hint": "expected the name or the place of a result column: after UNION, INTERSECT or EXCEPT, ORDER BY sorts the result; put it into a subquery to sort by something else"}}
+{"ok": true, "columns": ["id", "up"], "rows": [[1, null], [1, null], [2, 1], [3, 1], [2, 2], [3, 2], [4, 2], [5, 2], [4, 3], [5, 3]]}
+{"ok": true, "columns": ["id", "up"], "rows": [[1, null], [1, null], [2, 1]]}
+{"ok": true, "columns": ["id", "n"], "rows": [[4, "A"], [4, "A"], [2, "B"], [2, "B"]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "1st ORDER BY term does not match any column in the result set", "line": 28, "column": 69, "hint": "expected the name or the place of a result column: after UNION, INTERSECT or EXCEPT, ORDER BY sorts the result; put it into a subquery to sort by something else"}}

@@ -30,7 +30,7 @@ bool term_number(const Expr *e, int64_t *n) {
 /* May it be worked out twice in a row? */
 static bool once_more(const Expr *e) {
     if (!e) return true;
-    if (e->kind == EX_FUNC && (!e->fdef || e->fdef->nondet || strcmp(e->fdef->name, "embed") == 0)) return false;
+    if (e->sub || (e->kind == EX_FUNC && (!e->fdef || e->fdef->nondet || strcmp(e->fdef->name, "embed") == 0))) return false;
     for (int i = 0; i < e->nargs; i++) {
         if (!once_more(e->args[i])) return false;
     }

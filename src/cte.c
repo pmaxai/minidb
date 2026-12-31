@@ -107,7 +107,7 @@ void cte_reader_correlated(const Cte *c, const EvalCtx *reader) {
 static bool refs_cte(const Select *core, const char *name) {
     for (int i = 0; i < core->nfrom; i++) {
         const FromItem *it = &core->from[i];
-        if (!it->sub && !it->is_func && it->name && !it->schema &&
+        if (!it->sub && !it->is_func && it->name && !it->schema && !it->real &&
             ascii_casecmp_n(it->name, strlen(it->name), name, strlen(name)) == 0) {
             return true;
         }
@@ -446,7 +446,7 @@ static bool order_of(Rec *rc, const Select *w, const char *const *names) {
     rc->colls = compound_colls(w->compound, rc->ncols, a);
     for (int i = 0; i < rc->ncols; i++) rc->any_coll |= rc->colls[i] != 0;
     rc->ref = arena_alloc(a, sizeof(int) * (size_t)(w->norder + 1));
-    if (!compound_terms(w, rc->ncols, names, rc->ref, rc->err)) return false;
+    if (!compound_terms(&rc->db->stmt_arena, w, rc->ncols, names, rc->ref, rc->err)) return false;
     return true;
 }
 
@@ -533,7 +533,7 @@ Table *cte_recursive(Db *db, Cte *c, EvalCtx *ctx, bool lazy) {
     Select *w = c->sel;
     Select *before = w->compound;
     while (!refs_cte(before->next, c->name)) before = before->next;
-    if (!steps_allowed(c, before->next, ctx->err)) return NULL;
+    if (!before->next->step && !steps_allowed(c, before->next, ctx->err)) return NULL; /* (asked once: views' tables of that name may be in it by now) */
     Rec *rc = xcalloc(1, sizeof *rc);
     rc->db = db;
     rc->c = c;
@@ -541,7 +541,7 @@ Table *cte_recursive(Db *db, Cte *c, EvalCtx *ctx, bool lazy) {
     rc->parent = (EvalCtx *)c->outer;
     rc->reader = ctx;
     rc->first_step = before->next;
-    for (Select *s = rc->first_step; s; s = s->next) s->ready = NULL; /* (it was for another table of the rows of a step) */
+    for (Select *s = rc->first_step; s; s = s->next) s->step = true, s->ready = NULL; /* (it was for another table of the rows of a step) */
     rc->distinct = before->next_op == CO_UNION;
     rc->norder = w->norder;
     rc->ot = w->order;

@@ -1,0 +1,17 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["d", "id", "parent", "name", "k"], "rows": [[0, 1, null, "a", 1], [1, 2, 1, "b", 2], [1, 3, 1, "c", 3], [2, 4, 2, "d", 4], [3, 5, 4, "e", 5]]}
+{"ok": true, "columns": ["d", "id", "parent", "name", "k"], "rows": [[0, 1, null, "a", 1], [1, 2, 1, "b", 2], [1, 3, 1, "c", 3], [2, 4, 2, "d", 4], [3, 5, 4, "e", 5]]}
+{"ok": true, "columns": ["d", "id", "parent", "name", "k"], "rows": [[0, 1, null, "a", 1], [1, 2, 1, "b", 2], [1, 3, 1, "c", 3], [2, 4, 2, "d", 4], [3, 5, 4, "e", 5]]}
+{"ok": true, "columns": ["id", "parent", "name", "k"], "rows": [[1, null, "a", 1], [2, 1, "b", 2], [3, 1, "c", 3], [4, 2, "d", 4], [5, 4, "e", 5]]}
+{"ok": true, "columns": ["id", "parent", "name", "k"], "rows": [[1, null, "a", 1], [2, 1, "b", 2], [3, 1, "c", 3], [4, 2, "d", 4], [5, 4, "e", 5]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3], [4], [5]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3], [4], [5]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3], [4], [5]]}
+{"ok": true, "columns": ["id", "d"], "rows": [[1, 0], [2, 1], [3, 1], [4, 2], [5, 3]]}
+{"ok": true, "columns": ["id", "(SELECT d FROM tree WHERE tree.id = x.id)"], "rows": [[1, null], [2, 0], [3, null], [4, 1], [5, 2]]}
+{"ok": true, "columns": ["id", "(SELECT d FROM tree WHERE tree.id = x.id)"], "rows": [[1, null], [2, 0], [3, 1], [4, null], [5, null]]}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["id", "parent", "name", "k"], "rows": [[1, null, "a", 1], [2, 1, "b", 2], [3, 1, "c", 3]]}

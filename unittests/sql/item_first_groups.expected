@@ -1,0 +1,17 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 9000}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["a", "count(*)"], "rows": [[699, 12], [698, 12], [697, 12]]}
+{"ok": true, "columns": ["a", "count(*)"], "rows": [[699, 1], [698, 1], [697, 1]]}
+{"ok": true, "columns": ["a", "max(b)"], "rows": [[600, 12], [599, 12], [598, 12]]}
+{"ok": true, "columns": ["a", "count(*)"], "rows": [[0, 12], [1, 13], [2, 13]]}
+{"ok": true, "columns": ["lower(s)", "count(*)"], "rows": [[null, 18], ["name0", 9], ["name1", 12]]}
+{"ok": true, "columns": ["lower(s)", "count(*)", "sum(b)"], "rows": [["name99", 12, 77], ["name98", 12, 78], ["name97", 12, 66]]}
+{"ok": true, "columns": ["lower(s)", "count(*)"], "rows": [["name1", 1], ["name10", 1], ["name100", 1]]}
+{"ok": true, "columns": ["abs(a - 300)", "count(*)"], "rows": [[399, 12], [398, 12], [397, 12]]}
+{"ok": true, "columns": ["lower(s)"], "rows": [["name99"], ["name98"], ["name97"]]}
+{"ok": true, "columns": ["min(lower(s))", "max(lower(s))"], "rows": [["name0", "name99"]]}
+{"ok": true, "columns": ["min(lower(s))"], "rows": [["name191"]]}
+{"ok": true, "columns": ["id", "lower(s)"], "rows": [[4899, "name99"], [4898, "name98"], [4897, "name97"]]}

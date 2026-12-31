@@ -1,0 +1,8 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 300}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["id", "id"], "rows": []}
+{"ok": true, "columns": ["count(*)", "min(s)"], "rows": [[300, "w0"]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[36400]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[300]]}

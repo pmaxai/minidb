@@ -84,6 +84,7 @@ typedef struct ColdIndex {
     uint64_t total;    /* … how many */
     bool exact;        /* the last run is exactly that (but for rows changed since), */
     bool one;          /* … its first items all have the same value */
+    bool tied;         /* (set before cold_index_first:) of rows with one value the first ones by rowid do */
     uint64_t looked;   /* rows read */
 } ColdIndex;
 
@@ -106,6 +107,8 @@ typedef struct ColdLook {
     uint64_t last, behind; /* cold_entries: the last pair's largest prefix, and how many entries are not above it (0: none yet) */
 } ColdLook;
 void cold_look_begin(ColdLook *l, ColdIndex *c);
+/* Item i of the index for a row's bytes (a text stays until the next look). */
+bool cold_look_item(ColdLook *l, int i, int64_t rowid, const uint8_t *data, uint32_t len, Value *v);
 void cold_look_end(ColdLook *l);
 bool cold_look(ColdLook *l, int64_t rowid);
 /* The entries [*from, *to) for p, and a few too many (c->exact, c->one). */

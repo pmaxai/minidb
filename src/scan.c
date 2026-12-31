@@ -176,13 +176,28 @@ static bool right_unmatched(Scan *sc) {
         sc->rj_pos = 0;
     }
     while (sc->rj_pos < t->rows.len) {
-        const Row *r = t->rows.items[sc->rj_pos++];
+        const size_t at = sc->rj_pos++;
+        const Row *r = t->rows.items[sc->rj_ix ? sc->rj_ix[at] : at];
         if (sc->rj_hit && rowid_has(sc->rj_hit, r->rowid)) continue;
         for (int j = 0; j < n - 1; j++) scan_fill(sc, j, NULL);
         scan_fill(sc, n - 1, r);
         return true;
     }
     sc->rj_hit = NULL;
+    return false;
+}
+
+/* A statement's working memory (its arena: sort buffers, temporary
+ * tables, intermediate values) is capped, so a query over a huge join
+ * fails with too_complex instead of the process running out of memory
+ * (a sorted 300 x 300 x 300 self-join without LIMIT). Checked per row. */
+#define STMT_MEMORY_MAX ((size_t)1536 << 20)
+
+static bool memory_left(Scan *sc) {
+    if (sc->ctx->arena->total <= STMT_MEMORY_MAX) return true;
+    db_error(sc->ctx->err, "too_complex", ERR_AT_STATEMENT, "the statement needs more than %zu MB of memory", STMT_MEMORY_MAX >> 20);
+    db_error_hint(sc->ctx->err, "statements are limited to %zu MB of working memory; add a LIMIT or a narrower WHERE",
+                  STMT_MEMORY_MAX >> 20);
     return false;
 }
 
@@ -206,11 +221,16 @@ static bool scan_next_join(Scan *sc, bool *ok) {
     }
     const int64_t give_up = sc->ctx->db ? ((const Db *)sc->ctx->db)->give_up : 0;
     for (;;) {
-        if (give_up && !(++sc->steps & 1023) && pipeline_now() > give_up) {
-            db_error_none(sc->ctx->err);
-            sc->ctx->err->set = true;
-            *ok = false;
-            return false;
+        if (!(++sc->steps & 1023)) {
+            const bool late = give_up && pipeline_now() > give_up;
+            if (late) {
+                db_error_none(sc->ctx->err);
+                sc->ctx->err->set = true;
+            }
+            if (late || !memory_left(sc)) { /* (what the conditions make for rows that do not pass) */
+                *ok = false;
+                return false;
+            }
         }
         int k = sc->ord ? sc->ord[L] : L;
         const Row *r = sc->empty >> (k & 63) & 1 ? NULL : level_next(sc, k);
@@ -254,7 +274,10 @@ static bool scan_next_join(Scan *sc, bool *ok) {
             }
             if (!pass) continue;
         }
-        if (produced && (sc->early_at >> (L & 63) & 1) && !early_pass(sc, L, r)) continue;
+        if (produced && (sc->early_at >> (L & 63) & 1) && !early_pass(sc, L, r)) {
+            if (sc->hopeless) return false;
+            continue;
+        }
         if (r && produced && sc->rj && k == n - 1) { /* (a RIGHT / FULL JOIN row that matched) */
             if (!sc->rj_hit) sc->rj_hit = arena_alloc(sc->ctx->arena, sizeof *sc->rj_hit);
             rowid_add(sc->rj_hit, sc->ctx->arena, r->rowid);
@@ -295,20 +318,6 @@ static void plan_scan(Scan *sc) {
         if (sc->covering) plan_note(sc->ctx->db, "SCAN %s USING COVERING %s", src->name, ix);
         else plan_note(sc->ctx->db, "SCAN %s USING %s (in ORDER BY order)", src->name, ix);
     }
-}
-
-/* A statement's working memory (its arena: sort buffers, temporary
- * tables, intermediate values) is capped, so a query over a huge join
- * fails with too_complex instead of the process running out of memory
- * (a sorted 300 x 300 x 300 self-join without LIMIT). Checked per row. */
-#define STMT_MEMORY_MAX ((size_t)1536 << 20)
-
-static bool memory_left(Scan *sc) {
-    if (sc->ctx->arena->total <= STMT_MEMORY_MAX) return true;
-    db_error(sc->ctx->err, "too_complex", ERR_AT_STATEMENT, "the statement needs more than %zu MB of memory", STMT_MEMORY_MAX >> 20);
-    db_error_hint(sc->ctx->err, "statements are limited to %zu MB of working memory; add a LIMIT or a narrower WHERE",
-                  STMT_MEMORY_MAX >> 20);
-    return false;
 }
 
 bool scan_column(const Scan *sc, const Expr *e, RowSink *sink) {

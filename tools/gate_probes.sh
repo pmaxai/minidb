@@ -45,6 +45,7 @@ done << 'LIST'
 ./minidb probe_end_rows.py --rounds 15 --big
 ./minidb probe_compound.py --ties --n 4000
 ./minidb probe_compound.py --coll --n 1500
+./minidb probe_compound.py --n 1500
 ./minidb-check probe_compound.py --ties --n 400 --seed 7
 ./minidb probe_key_filter.py --rounds 5
 ./minidb probe_star_join.py --rounds 5
@@ -249,6 +250,25 @@ tools/param_shell.py probe_norowid.py --rounds 8
 ./minidb-check probe_with_again.py --rounds 2
 ./minidb probe_cte_order.py --rounds 80
 ./minidb-check probe_cte_order.py --rounds 8
+./minidb probe_right_order.py --rounds 80
+./minidb-check probe_right_order.py --rounds 8
+./minidb probe_item_order.py --rounds 120
+./minidb-check probe_item_order.py --rounds 12
+./minidb probe_join_items.py --rounds 120
+./minidb-check probe_join_items.py --rounds 12
+./minidb probe_update_order.py --rounds 300
+./minidb-check probe_update_order.py --rounds 30
+./minidb probe_distinct_calls.py --rounds 200
+./minidb-check probe_distinct_calls.py --rounds 20
+./minidb probe_limit_subs.py --rounds 60
+./minidb-check probe_limit_subs.py --rounds 8
+./minidb probe_one_value.py --rounds 60
+./minidb-check probe_one_value.py --rounds 6
+./minidb probe_item_ends.py --rounds 60
+./minidb-check probe_item_ends.py --rounds 8
+tools/cold_shell.py probe_item_ends.py --rounds 12 --rows 9000 --writes
+./minidb probe_lead_items.py --rounds 10 --rows 9000
+./minidb-check probe_lead_items.py --rounds 2 --rows 5000
 ./minidb probe_top_groups.py --rounds 8
 ./minidb probe_col_topk.py --queries 500
 ./minidb-check probe_top_groups.py --seed 2 --rounds 1

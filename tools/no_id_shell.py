@@ -103,7 +103,11 @@ def main():
     files = [x for x in sys.argv[1:] if not x.startswith("-")]
     side = files[0] + ".rowids" if files else None
     tables = json.load(open(side)) if side and os.path.exists(side) else {}
-    text = rewrite(sys.stdin.read(), tables)
+    text = sys.stdin.read()
+    if re.search(r"INTEGER\s+PRIMARY\s+KEY[^;]*WITHOUT\s+ROWID", text, re.I):  # (such a table has no rowid: all stays as it is)
+        tables["*"] = []
+    if "*" not in tables:
+        text = rewrite(text, tables)
     p = subprocess.run([BIN, *sys.argv[1:]], input=text, text=True, stdout=subprocess.PIPE)
     sys.stdout.write(p.stdout)
     sys.stdout.flush()

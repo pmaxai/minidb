@@ -135,6 +135,7 @@ struct Expr {
     bool of_row;           /* EX_LITERAL for a trigger's NEW.column or OLD.column, EX_LOOKUP for a column of a join: it has the column's collation (coll) */
     bool as_col;           /* not an EX_COLUMN: stands for a column of a view or subquery; compared, it brings a collation as columns do (EX_COLLATE's coll, else BINARY), not as COLLATE does (fold_as_column) */
     bool of_rowid;         /* … NEW.rowid: with a rowid's INTEGER affinity (the other columns have none, as in SQLite) */
+    bool of_total;         /* sum(), a part of a total() (fold_union.c): no error if it is too large for an integer */
     bool clock;            /* EX_FUNC: CURRENT_DATE, _TIME, _TIMESTAMP (not date() …) */
     unsigned char pure;    /* EX_FUNC in a text that must always say the same (PureUse): 'now' is an error */
     int coll;              /* Collation: EX_COLLATE's; EX_COLUMN's column's and a comparison's (bind);
@@ -146,6 +147,9 @@ struct Expr {
      * first call's result is reused for every row of the statement (the
      * value lives in the statement arena, like the tree). */
     struct ExprCache *cache;
+    int64_t digits_of;     /* EX_LITERAL, an integer that is compared with a column of texts: this one … */
+    char digits[24];       /* … as a text of ndigits bytes (bind) */
+    unsigned char ndigits;
     struct ExprCache { bool done; Value v; } cache_store;
     /* EX_FUNC with OVER (row_number, rank, dense_rank): the window, and
      * 1 + its slot in EvalCtx.win_vals (set by the executor) */
@@ -346,6 +350,8 @@ typedef struct Select {
     struct Select *compound;
     struct Select *next;
     CompoundOp next_op;    /* operator between this core and next */
+    bool core;             /* it is one of these cores */
+    bool own_sort;         /* the wrapper's ORDER BY is that of the query around it, which SQLite does not merge with it */
     int height;            /* parser: tallest expression inside, nested queries included */
     bool nested;           /* a bracketed join in FROM: SELECT * whose columns keep their tables' names */
     bool brackets;         /* … as written (else the parser's: what comes before a RIGHT / FULL JOIN's end) */
@@ -437,6 +443,9 @@ typedef struct Select {
     const struct GroupOrder *star_groups; /* … the order its groups have as the join is planned (Scan.groups) */
     struct Select *reader; /* a subquery in FROM: the query that runs it, once for each run of its own (NULL: not known) */
     bool part_again;       /* a core of a correlated compound: it may be ready, too, whether it is correlated or not */
+    Expr **again;          /* per result column with an alias and a subquery in it: as subqueries that call it by that take it (bind.c outer_alias) */
+    bool kept;             /* of a view's text: off is a place in that */
+    bool step;             /* reads the recursive WITH table that it is a part of */
     struct ReadySelect *ready; /* a correlated one: bound, for its next runs (select.c run_again); NULL: not */
 } Select;
 

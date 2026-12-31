@@ -642,6 +642,7 @@ typedef struct Scan {
     uint64_t early_at;        /* … the levels where early_pass has something to do; */
     bool early_first;         /* … early_row has: terms on the outermost table alone, tested before its row is copied */
     bool early_more;          /* … some may still become early (early_look) */
+    bool hopeless;            /* … no row of a table passes: neither will the join (early_pass) */
     uint64_t unsure;    /* … levels whose lookup could not be used in the current round */
     const Expr *keyed; /* joins: the key filters of outer (keyfilter.c), as a scan of the outermost table alone reads them */
     const Expr *derived; /* joins: terms on constants that follow from the query's (access_derive) */
@@ -721,8 +722,10 @@ typedef struct Scan {
     int64_t skipped;    /* … so many of those were not read and will not come (after scan_narrow) */
     bool last_rows;
     int order_by;       /* … in the order of this column (-1: rowid order; ties by rowid), */
+    const Expr *order_e; /* … (ORDER_ITEM) of this expression, which an index has as an item, */
     int order_coll;     /* … under this collation */
     bool order_nulls;   /* … NULLs do not count (min of the column) */
+    bool order_ties;    /* … then by the rowid, in the same direction: of equal rows, too, only the first are wanted */
     bool order_rowid;   /* ORDER BY the rowid it is, also with a WHERE */
     bool end_rows;      /* … only the first and the last row are (min and max of the rowid) */
     const Expr *topk_e; /* … ORDER BY topk_e ascending LIMIT topk_k (all rows else) */
@@ -755,6 +758,7 @@ typedef struct Scan {
     bool dropped;       /* access_drop_fills was here: it goes over the joins once, as SQLite */
     struct RowidSet *rj_hit;
     bool rj_phase;
+    const uint32_t *rj_ix; /* … the rows in the order SQLite reads them then (small tables; NULL: by rowid) */
     size_t rj_pos;
     bool started, done;
     bool level_failed; /* a lateral table function failed (ctx->err set) */
@@ -1091,8 +1095,13 @@ typedef struct RowOrder {
     const Expr *sides; /* ROWS_BY_SIDES: the OR (joinsides.c) */
 } RowOrder;
 RowOrder access_row_order(Scan *sc, const Expr *where);
+enum { ORDER_ITEM = 1 << 28 }; /* (Scan.order_by: Scan.order_e) */
+/* ixterms.c: is e an item of an index of the one table t? */
+bool ix_has_item(const EvalCtx *ctx, Table *t, const Expr *e);
 /* ixterms.c: does WHERE let only rows through for which the condition of a partial index of t holds? */
 bool ix_holds(Arena *a, const Expr *where, const Table *t, const Expr *condition);
+/* Is condition w true in no row where x is NULL? */
+bool ix_needs(Arena *a, const Expr *w, const Expr *x);
 /* joinor.c: the sides of w, an OR, a list too with an equality for each of its
  * values; how many (more than max: too many). */
 int or_sides_of(Arena *a, const Expr *w, const Expr **at, int n, int max);
@@ -1204,7 +1213,7 @@ bool early_may_fail(const Expr *e, const Table *t); /* … can it be an error fo
 const uint32_t *early_list(Scan *sc, int k, uint32_t terms, const uint32_t *order, size_t *n);
 int access_on_passes(Scan *sc, int item);
 /* … for joins that are all inner: a.x = b.y and b.y < 5 give a.x < 5 (Scan.derived). */
-void access_derive(Scan *sc);
+void access_derive(Scan *sc, const Expr *written);
 /* joinplan.c: the rows of sc's loops in the order that the plan `was` has them in. */
 void access_order_as(Scan *sc, const Scan *was);
 /* joinplan.c, after access_plan_join: the terms on the outermost table alone
@@ -1365,7 +1374,7 @@ void compound_affinities(const Select *first, int ncols, int *affs, Arena *a);
  * ORDER BY terms name (ref: one per term); a row's key for finding
  * duplicates (any: some collation is not BINARY). */
 int *compound_colls(const Select *core, int ncols, Arena *a);
-bool compound_terms(const Select *w, int ncols, const char *const *names, int *ref, DbError *err);
+bool compound_terms(Arena *a, const Select *w, int ncols, const char *const *names, int *ref, DbError *err);
 void compound_key(StrBuf *key, Arena *a, const Value *r, int ncols, const int *colls, bool any);
 
 /* A top-level context over sl that can run subqueries. */

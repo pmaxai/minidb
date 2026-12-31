@@ -355,6 +355,11 @@ bool group_bind(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, cons
  * conditions tell (0: too many, or not to be told). */
 const Expr *lead_term(const Select *s, const ResultCol *rcs, const int *ref);
 int lead_source(const Select *s, const SourceList *sl, const Expr *e, const EvalCtx *ctx, int64_t most, int *col);
+/* The conditions on source k alone of the join sc (its terms are known), without subqueries but for x IN (SELECT …) whose
+ * values are the same for all rows: these are kept for the join. */
+const Expr *lead_own_terms(const Scan *sc, int k);
+/* Is the second term of ORDER BY, if there is one, the rowid of source k, in the direction of the first (as the rows of an index come)? */
+bool order_then_rowid(const Select *s, const SourceList *sl, const ResultCol *rcs, const int *ref, int k);
 int64_t lead_rows_needed(const Select *s, const SourceList *sl, EvalCtx *ctx, int k, int64_t most);
 /* The first rows in ORDER BY's order of a join of tables in the
  * file, into c: 1; 0: not this way (c is empty), -1: an error. */

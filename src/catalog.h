@@ -30,6 +30,7 @@ typedef struct Column {
     bool no_aff;       /* temp table column from an expression: no affinity in
                           comparisons (SQLite's "none", unlike a BLOB column) */
     bool kept;         /* … of a subquery or view: SQLite has it there even if nothing reads it */
+    bool worked;           /* … of one that SQLite folds into the query that reads it (Table.folds): worked out there, no column of a table */
     int vec_dims;      /* > 0 for VECTOR(n) columns */
     bool not_null;
     unsigned char nn_conflict; /* NOT NULL ON CONFLICT … (OnConflict; OC_NONE: none) */
@@ -59,6 +60,10 @@ typedef struct TableKey {
     char *name;        /* CREATE [UNIQUE] INDEX name; NULL for constraints */
     char *sql;         /* … its text as written (table_text.h); NULL: not known */
     uint64_t seq;      /* creation order among tables and indexes (catalog_next_seq) */
+    /* An index on expressions, for a plan (joinitems.c; its numbers of columns go on behind the rowid's): */
+    const struct XPath *path;
+    const struct Table *values; /* … the table of its items' values, row for row, */
+    const struct TableKey *over; /* … and the key of that */
 } TableKey;
 /* CREATE [UNIQUE] INDEX with an expression or a WHERE (partial index):
  * kept as its statement text (parsed again where it is needed); looked up
@@ -264,6 +269,7 @@ typedef struct Table {
     bool unsorted;      /* rows may be out of rowid order (table_mark_unsorted) */
     size_t sorted_len;  /* … only from this position on */
     bool unsteady;      /* a view's rows: they differ from run to run (random()) */
+    bool folds;         /* the rows of a subquery, view or WITH table that SQLite folds into the query (jc_folded) */
     short expected;     /* … 1000 + 10 * log2 of the rows SQLite expects in it (Select.expected; 0: not known) */
     uint32_t made_for, made_in; /* a WITH table's: 1 + where the FROM item is that it was made for (Source.again); … the query around that item's (0: none) */
     bool auto_index;    /* statement temp table (CTE / FROM subquery result): joins may add

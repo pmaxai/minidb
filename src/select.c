@@ -239,7 +239,14 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
                 sc.last_rows = s->order[0].desc;
                 sc.order_by = e->col;
                 sc.order_coll = coll;
+            } else if (ix_has_item(ctx, sl->src[0].t, e)) {
+                sc.first_rows = limit + offset;
+                sc.last_rows = s->order[0].desc;
+                sc.order_by = ORDER_ITEM;
+                sc.order_e = e;
+                sc.order_coll = coll;
             }
+            sc.order_ties = sc.order_by >= 0 && order_then_rowid(s, sl, rcs, ref, 0);
         }
     }
     if (limit >= 0 && limit < INT64_MAX - offset && !s->distinct && !s->order[0].desc) {
@@ -287,6 +294,7 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
     }
     offset -= sc.skipped;
     scan_covering(&sc, s);
+    if (sc.order_by == ORDER_ITEM && sc.last_rows && sl->src[0].t->origin && !sl->src[0].t->stream && !sc.reverse) scan_reverse(&sc); /* (equal rows as from the index, which this has not) */
     const int64_t most = limit > INT64_MAX - offset ? INT64_MAX : limit + offset; /* LIMIT 9223372036854775807 OFFSET 3 */
     if (limit >= 0 && !scan_rank_topk(&sc, s, rcs, ref, most)) ok = false;
     if (ok && limit >= 0 && !scan_vec_topk(&sc, s, rcs, ref, most)) ok = false;
@@ -724,8 +732,8 @@ bool select_on(Db *db, Select *s, SourceList *sl, RowSink *sink, EvalCtx *ctxp) 
     if (s->unread && !unread_drop(s, &ctx, &r)) return false;
     if (ctx.parent && !access_in_line(&ctx, s, sl)) return false;
     bool ok = s->no_ties ? best_no_ties(s, &r, &ctx, limit, sink) : select_rows(s, &r, &ctx, limit, offset, sink);
-    if (ok && sink->typed && !s->expected) s->expected = access_expected(ctxp, sl, s, r.grouped);
     /* (also when the sink stopped early: false without an error) */
+    if ((ok || !ctxp->err->set) && sink->typed && !s->expected) s->expected = access_expected(ctxp, sl, s, r.grouped);
     const bool bound = (ok || !ctxp->err->set) && check_unrun_select(ctxp, s);
     s->shown = NULL;
     if (!bound) return false;

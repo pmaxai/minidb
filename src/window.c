@@ -51,12 +51,12 @@ bool window_same(const Expr *a, const Expr *b) {
     bool owna, ownb;
     if (x->npart != y->npart || x->norder != y->norder || frame_of(a, &owna) != frame_of(b, &ownb)) return false;
     const Expr *from[2] = {owna ? NULL : x->fstart_n, ownb ? NULL : y->fstart_n}, *to[2] = {owna ? NULL : x->fend_n, ownb ? NULL : y->fend_n}; /* (n of n PRECEDING) */
-    if (!expr_alike(from[0], from[1]) || !expr_alike(to[0], to[1])) return false;
+    if (!expr_same(from[0], from[1]) || !expr_same(to[0], to[1])) return false;
     for (int i = 0; i < x->npart; i++) {
-        if (!expr_alike(x->part[i], y->part[i])) return false;
+        if (!expr_same(x->part[i], y->part[i])) return false;
     }
     for (int i = 0; i < x->norder; i++) {
-        if (x->order[i].desc != y->order[i].desc || x->order[i].nulls != y->order[i].nulls || !expr_alike(x->order[i].e, y->order[i].e)) return false;
+        if (x->order[i].desc != y->order[i].desc || x->order[i].nulls != y->order[i].nulls || !expr_same(x->order[i].e, y->order[i].e)) return false;
     }
     return true;
 }

@@ -66,6 +66,26 @@ bool table_sink_row(RowSink *k, const Value *vals) {
 
 static bool same_text(const char *a, const char *b) { return ascii_casecmp_n(a, strlen(a), b, strlen(b)) == 0; }
 
+/* A subquery in FROM that SQLite folds into the query (then its table's
+ * loops count) rather than storing its rows. */
+static bool folds(const Select *q) {
+    for (int i = 0; i < q->ncols; i++) {
+        if (has_window(q->cols[i].e) || agg_find(q->cols[i].e)) return false;
+    }
+    return !q->distinct && !q->ngroup && !q->limit && !q->compound && !q->having && !q->nvalues && q->nfrom == 1;
+}
+
+/* Which columns of t, the rows of s, does SQLite work out where they are
+ * read (Column.worked)? */
+static void note_worked(Table *t, const Select *s) {
+    t->folds = folds(s);
+    for (int c = 0; c < t->ncols && c < s->nres && s->res; c++) {
+        const Expr *e = s->res[c];
+        while (e->kind == EX_COLLATE) e = e->a;
+        t->cols[c].worked = t->folds && e->kind != EX_COLUMN;
+    }
+}
+
 static Table *cte_table(Db *db, Cte *c, const FromItem *it, EvalCtx *ctx, bool lazy) {
     if (c->working) return c->working;
     if (c->table) cte_gen_reader(c->table, ctx);
@@ -96,6 +116,7 @@ static Table *cte_table(Db *db, Cte *c, const FromItem *it, EvalCtx *ctx, bool l
         t = run_select(db, w, &sink, ctx->err, (EvalCtx *)c->outer) ? ts.t : NULL;
         row_bulk_end(&ts.rows);
         if (t) t->expected = w->expected;
+        if (t && alone) note_worked(t, w);
     }
     ctes_show(db, hidden);
     c->busy = false;
@@ -139,10 +160,13 @@ static bool streams_alone(const Select *s, const FromItem *it) {
     return true;
 }
 
-/* Notes which columns of t, the rows of s, SQLite does not leave out if
- * nobody reads them (Column.kept): then also those of ORDER BY. */
-static void note_kept(Table *t, const Select *s) {
+/* Notes how SQLite reads t, the rows of s: how many it expects, whether it
+ * folds s, and which columns it does not leave out if nobody reads them
+ * (Column.kept): then also those of ORDER BY. */
+static void note_made(Table *t, const Select *s) {
     const bool all = select_needs_all(s);
+    t->expected = s->expected;
+    note_worked(t, s);
     for (int c = 0; c < t->ncols; c++) t->cols[c].kept = all;
     for (int i = 0; i < s->norder && !all; i++) {
         const Expr *e = s->order[i].e;
@@ -163,7 +187,7 @@ bool view_run(Db *db, Select *s, Table **out, DbError *err) {
     ctes_show(db, hidden);
     if (!ok) return false;
     *out = ts.t;
-    if (ts.t) ts.t->expected = s->expected, ts.t->unsteady = s->no_memo, note_kept(ts.t, s);
+    if (ts.t) ts.t->unsteady = s->no_memo, note_made(ts.t, s);
     return ts.t != NULL;
 }
 
@@ -179,7 +203,7 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
         it->sub->reader = ctx->sel;
         const bool ok = run_select(db, it->sub, &sink, ctx->err, ctx->parent);
         row_bulk_end(&ts.rows);
-        if (ts.t) ts.t->expected = it->sub->expected, note_kept(ts.t, it->sub);
+        if (ts.t) note_made(ts.t, it->sub);
         if (it->sub->no_memo) outer_unsteady(ctx);
         if (it->sub->correlated && ctx->sel) { /* (and so does this query, through it) */
             ctx->sel->correlated = true;
@@ -215,6 +239,10 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
     if (cold && !names && !whole && (cold = cold_source(db, cold)) != NULL) return cold;
     Table *t = names ? cold : db_table(db, it->name);
     if (name_probe && t == name_probe->t && name_probe->col < 0) vec_push(&name_probe->places, it->off | PLACE_FROM);
+    if (t && t->view_sql && it->indexed_by && *it->indexed_by) {
+        db_error(ctx->err, "syntax_error", it->indexed_by_off, "no such index: %s", it->indexed_by);
+        return NULL;
+    }
     if (t && t->view_sql) return view_open(db, t, it, ctx);
     if (!t && ascii_casecmp_n(it->name, strlen(it->name), "minidb_methods", 14) == 0) {
         t = methods_table();
@@ -295,6 +323,51 @@ static Expr *column_ref(Arena *a, const SourceList *sl, int k, int c, uint32_t o
 
 /* JOIN … USING (cols) → ON left.col = right.col AND …; the right columns
  * are hidden from * and from unqualified names. */
+/* Is there a RIGHT or FULL JOIN in FROM? (With joins behind it, it is in the
+ * first item, as if in brackets.) */
+static bool has_outer(const FromItem *items, int n) {
+    for (int j = 1; j < n; j++) {
+        if (items[j].join == JOIN_RIGHT || items[j].join == JOIN_FULL) return true;
+    }
+    return items[0].sub && items[0].sub->nested && has_outer(items[0].sub->from, items[0].sub->nfrom);
+}
+
+/* Which table of a join in brackets, from 1, is called name? Brackets in it
+ * count as one, but for the first. */
+static int table_place(const Select *q, const char *name, int *n) {
+    for (int i = 0; i < q->nfrom; i++) {
+        const FromItem *it = &q->from[i];
+        const bool nested = it->sub && it->sub->nested;
+        int in = 0;
+        if (nested && !i) {
+            if ((in = table_place(it->sub, name, n)) != 0) return in;
+            continue;
+        }
+        ++*n;
+        if (nested ? table_place(it->sub, name, &in) : same_text(it->alias ? it->alias : it->sub ? "" : it->name, name)) return *n;
+    }
+    return 0;
+}
+
+/* Does the join q, whose rows s has, have column `name` in another table, too, than that of column c? */
+static bool two_tables(const Source *s, const Select *q, const char *name, int c) {
+    if (!s->from || !q || !s->from[c]) return false;
+    int n = 0;
+    const int first = table_place(q, s->from[c], &n);
+    while ((c = source_column(s, NULL, name, c + 1)) >= 0) {
+        n = 0;
+        if (s->from[c] && table_place(q, s->from[c], &n) != first) return true;
+    }
+    return false;
+}
+
+static bool joined_using(const FromItem *it, const char *name) {
+    for (int i = 0; i < it->nusing; i++) {
+        if (same_text(it->using_cols[i], name)) return true;
+    }
+    return false;
+}
+
 /* NATURAL JOIN: the right table's columns that a visible column of an
  * earlier table also has, as a USING list. */
 static void natural_using(Arena *a, const SourceList *sl, FromItem *it, int k) {
@@ -316,6 +389,7 @@ static void natural_using(Arena *a, const SourceList *sl, FromItem *it, int k) {
 static bool apply_using(Arena *a, SourceList *sl, FromItem *items, int k, DbError *err) {
     FromItem *it = &items[k];
     Source *r = &sl->src[k];
+    const bool outer = has_outer(items, sl->n);
     bool build = it->on == NULL; /* a re-run subquery keeps its ON from the first run */
     for (int u = 0; u < it->nusing; u++) {
         const char *name = it->using_cols[u];
@@ -331,6 +405,12 @@ static bool apply_using(Arena *a, SourceList *sl, FromItem *items, int k, DbErro
         if (rc < 0 || lk < 0) {
             return db_error(err, "no_such_column", it->using_offs[u],
                             "cannot join using column %s - column not present in both tables", name);
+        }
+        for (int j = lk; j < k && outer; j++) { /* (beside a RIGHT or FULL JOIN SQLite asks for the only one there is) */
+            if (j == lk ? j || !two_tables(&sl->src[j], items[j].sub, name, lc) : source_column(&sl->src[j], NULL, name, 0) < 0 || joined_using(&items[j], name)) continue;
+            db_error(err, "ambiguous_column", it->using_offs[u], "ambiguous reference to %s in USING()", name);
+            db_error_hint(err, "write ON with the tables' names, as ON a.%s = b.%s", name, name);
+            return false;
         }
         if (!r->hidden) r->hidden = arena_alloc(a, sizeof(bool) * (size_t)(r->t->ncols + 1));
         r->hidden[rc] = true;

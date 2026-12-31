@@ -18,7 +18,7 @@ static bool nothing(RowSink *k, int ncols, const char *const *names) {
 
 static bool plain_table(const Source *s) {
     const Table *t = s->t;
-    return !t->stream && !t->gen && !t->fts && !t->origin && !t->partial && !t->unsorted && !s->lateral && !s->using_k && !s->flat && t->rows.len < LARGE_TABLE_ROWS;
+    return !t->stream && !t->gen && !t->fts && !t->origin && !t->partial && !t->unsorted && !s->lateral && !s->using_k && t->rows.len < LARGE_TABLE_ROWS;
 }
 
 /* Is there one way only to go through the table, or one that ours goes, too (bare: with other columns beside x)? */
@@ -26,7 +26,8 @@ static bool one_way(const SourceList *sl, const Select *s, const Expr *x, bool b
     const Table *t = sl->src[0].t;
     if (sl->n > 1) return false;
     int n = 0;
-    if (x->kind != EX_COLUMN || x->depth) return !s->where && t->xindexes.len == 0;
+    if (t->xindexes.len) return false;
+    if (x->kind != EX_COLUMN || x->depth) return !s->where;
     for (size_t i = 0; i < t->indexes.len + t->keys.len; i++) {
         const TableKey *k = i < t->indexes.len ? &t->indexes.items[i] : &t->keys.items[i - t->indexes.len];
         int j = 0;
@@ -35,7 +36,7 @@ static bool one_way(const SourceList *sl, const Select *s, const Expr *x, bool b
         if (s->where || k->desc || !bare || k->n > 1 || key_coll(t, k, 0)) return false;
         n += !j;
     }
-    return n < 2 && (!n || t->xindexes.len == 0);
+    return n < 2 && (!n || !t->norowid);
 }
 
 static bool may_be_null(const SourceList *sl, const Expr *x) {
@@ -58,7 +59,7 @@ bool end_row(const Select *s, const SourceList *sl, EvalCtx *ctx, const Expr *ca
     }
     const Expr *x = call->args[0];
     if (one_way(sl, s, x, bare)) return true;
-    enum { ALL_ROWS = 1000000 };
+    enum { ALL_ROWS = 1000000, MOST_NULLS = 500000 };
     Arena *a = ctx->arena;
     const int n = sl->n;
     Select *q = best_copy(a, s, s->where);
@@ -86,13 +87,15 @@ bool end_row(const Select *s, const SourceList *sl, EvalCtx *ctx, const Expr *ca
     row_hold(&h, &none, a, n + 1);
     h.sink.begin = nothing;
     bool ok = ready_rows(q, &r, &own, n > 1 && rows < ALL_ROWS ? -1 : 1, 0, &h.sink);
-    if (ok && n == 1 && h.rows.len && h.rows.items[0][n].type == VT_NULL && !q->walked) { /* (then all of them) */
+    const bool many = n > 1 && rows >= ALL_ROWS;
+    if (ok && (n == 1 || many) && h.rows.len && h.rows.items[0][n].type == VT_NULL && !q->walked) { /* (then all of them) */
         row_hold_free(&h);
         row_hold(&h, &none, a, n + 1);
         h.sink.begin = nothing;
-        ok = ready_rows(q, &r, &own, -1, 0, &h.sink);
+        ok = ready_rows(q, &r, &own, many ? MOST_NULLS : -1, 0, &h.sink);
     }
-    if (ok && h.rows.len) { /* (without any value: the last row, unless an index is walked) */
+    const bool more = many && h.rows.len == MOST_NULLS;
+    if (ok && h.rows.len && !more) { /* (without any value: the last row, unless an index is walked) */
         Value *row = arena_alloc(a, sizeof *row * (size_t)(sl->width + 1));
         const bool first = h.rows.items[0][n].type != VT_NULL || q->walked;
         const Value *id = h.rows.items[first ? 0 : h.rows.len - 1];

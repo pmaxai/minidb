@@ -324,7 +324,7 @@ static bool line_of(Mix *m, const Expr *e, int depth, Line *x) {
     x->by = one(0);
     if (is_distance(e)) {
         *x = (Line){one(0), one(1)};
-        return expr_alike(e, m->was);
+        return expr_same(e, m->was);
     }
     if (is_rank(e)) return rank_range(m, e, &x->at);
     const uint32_t reads = any ? 1 : access_reads(m->sl, e);

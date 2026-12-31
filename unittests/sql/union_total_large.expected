@@ -1,0 +1,15 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 200}
+{"ok": true, "changes": 200}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["total(big)"], "rows": [[1.8e+21]]}
+{"ok": true, "columns": ["avg(big)", "count(*)"], "rows": [[4.5e+18, 400]]}
+{"ok": true, "columns": ["total(big)", "avg(big)", "max(big)"], "rows": [[1.8e+19, 9.0e+18, 8999999999999999997]]}
+{"ok": true, "columns": ["sum(big)", "total(big)"], "rows": [[100500, 100500.0]]}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 10, "column": 1, "hint": "the result does not fit in 64 bits: total(x) and x * 1.0 count in REAL numbers"}}
+{"ok": true, "columns": ["total(big) + 1", "sum(k)"], "rows": [[2.61e+20, 85]]}
+{"ok": true, "columns": ["total(big)"], "rows": [[9.0e+18]]}
+{"ok": true, "columns": ["total(big)"], "rows": [[0.0]]}
+{"ok": true, "columns": ["k", "total(big)", "avg(big)"], "rows": [[0, 2.52e+20, 4.5e+18], [1, 2.61e+20, 4.5e+18], [2, 2.61e+20, 4.5e+18], [3, 2.61e+20, 4.5e+18], [4, 2.61e+20, 4.5e+18], [5, 2.52e+20, 4.5e+18], [6, 2.52e+20, 4.5e+18]]}
+{"ok": true, "columns": ["total(big)"], "rows": [[3.6e+21]]}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 16, "column": 1, "hint": "the result does not fit in 64 bits: total(x) and x * 1.0 count in REAL numbers"}}

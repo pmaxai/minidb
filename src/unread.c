@@ -1,5 +1,6 @@
 #include "unread.h"
 #include "astwalk.h"
+#include "fold_int.h"
 #include "itemcols.h"
 
 #include <string.h>
@@ -67,7 +68,7 @@ static void in_rest(Reads *r, const Select *s) {
     for (int i = 0; i < s->nctes; i++) in_select(r, s->ctes[i].sel);
     for (int k = 0; k < s->nfrom && !r->all; k++) {
         const FromItem *it = &s->from[k];
-        if (it->sub) in_select(r, it->sub);
+        if (it->sub && it != r->it) in_select(r, it->sub);
         for (int i = 0; i < it->nargs; i++) in_expr(r, it->args[i]);
         in_expr(r, it->on);
         for (int i = 0; i < it->nusing; i++) name(r, it->using_cols[i]);
@@ -137,7 +138,7 @@ void unread_note(const EvalCtx *ctx, const FromItem *it, Select *sub, const char
     const Select *s = ctx->sel;
     Db *db = ctx->db;
     if (!s || !sub || sub->ran || sub->nested || sub->unread || s->nested || s->compound || s->values || it < s->from || it >= s->from + s->nfrom) return;
-    bool some = false; /* (a column's value costs nothing) */
+    bool some = sub->limit && !sub->compound; /* (a column's value costs nothing; but which rows are the first ones may be a matter of it) */
     for (const Select *c = sub->compound ? sub->compound : sub; c && !some; c = c->next) {
         for (int i = 0; i < c->ncols && !some; i++) some = c->cols[i].e->kind != EX_COLUMN && c->cols[i].e->kind != EX_LITERAL;
     }
@@ -180,6 +181,36 @@ bool unread_all(const EvalCtx *ctx, const FromItem *it, const Select *sub, const
     return !r.all && !r.rowid;
 }
 
+typedef struct Asked {
+    int col;
+    bool found;
+} Asked;
+
+static bool names_it(void *ud, Expr **at) {
+    Asked *n = ud;
+    const Expr *e = *at;
+    n->found = n->found || e->sub || (e->kind == EX_COLUMN && !e->depth && e->col == n->col);
+    return !n->found && fold_below(*at, names_it, ud);
+}
+
+/* A column of a view that nobody reads is no column of the table that is read
+ * for it: SQLite folds the view after it has left out the results. (Which
+ * index has all that is read, and so which rows LIMIT gives.) */
+static void not_used(const Select *s, const ReadySelect *r, const Expr *x) {
+    const SourceList *sl = r->sl;
+    int k = sl->n - 1;
+    while (k > 0 && sl->src[k].base > x->col) k--;
+    const Source *src = &sl->src[k];
+    const int c = sl->n > 1 ? x->col - src->base : x->col;
+    if (c < 0 || c >= src->t->ncols || !src->used) return;
+    Asked n = {.col = x->col};
+    Select rest = *s;
+    rest.ncols = 0;
+    fold_each(&rest, false, names_it, &n);
+    for (int i = 0; i < r->ncols && !n.found; i++) names_it(&n, &r->rcs[i].e);
+    if (!n.found) src->used[c] = false;
+}
+
 bool unread_drop(const Select *s, EvalCtx *ctx, ReadySelect *r) {
     if (s->distinct || r->wins.len || r->grouped || r->ncols != s->nunread) return true;
     Expr *null = arena_alloc(ctx->arena, sizeof *null);
@@ -191,9 +222,11 @@ bool unread_drop(const Select *s, EvalCtx *ctx, ReadySelect *r) {
     for (int i = 0; i < r->ncols && ok; i++) {
         bool sorts = !s->unread[i];
         for (int j = 0; r->ref && j < s->norder && !sorts; j++) sorts = r->ref[j] == i;
-        if (sorts || r->rcs[i].e->kind == EX_COLUMN) continue;
+        const Expr *x = r->rcs[i].e;
+        if (sorts || (x->kind == EX_COLUMN && (!x->as || x->depth || !s->limit))) continue;
         if (expr_has_subquery(r->rcs[i].e)) ok = check_unrun(ctx, r->rcs[i].e); /* (is there what it names?) */
         r->rcs[i].e = null;
+        if (x->kind == EX_COLUMN) not_used(s, r, x);
     }
     return ok;
 }

@@ -1,0 +1,15 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1200}
+{"ok": true, "changes": 12000}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name"], "rows": [["n1008"], ["n1008"], ["n1008"], ["n1008"], ["n1008"]]}
+{"ok": true, "columns": ["name", "k"], "rows": [["n993", 1], ["n993", 11], ["n993", 4], ["n993", 14], ["n993", 7]]}
+{"ok": true, "columns": ["city", "name", "count(*)"], "rows": [["Bonn", "n100", 10], ["Bonn", "n1003", 10], ["Bonn", "n1004", 10]]}
+{"ok": true, "columns": ["name", "id"], "rows": [["n7", 11675], ["n7", 10475], ["n7", 9275]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["group_concat(a ORDER BY length(c), b)"], "rows": [["5,3,2,1,4"]]}
+{"ok": true, "columns": ["group_concat(a ORDER BY b)"], "rows": [["5,4,3,2,1"]]}

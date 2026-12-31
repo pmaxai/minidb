@@ -4,6 +4,7 @@
 #include "colindex.h"
 #include "xvals.h"
 #include "labels.h"
+#include "narrow_int.h"
 
 #include <string.h>
 
@@ -28,7 +29,7 @@ void scan_by_key(Scan *sc, const TableKey *k) {
 /* Is walking k the same as walking our index on its first column? Those
  * are ascending in BINARY order. */
 static bool plain_walk(Table *t, const TableKey *k) {
-    if (labels_forward(t, k)) return false;
+    if (k->path || labels_forward(t, k)) return false;
     for (int i = 0; i < k->n; i++) {
         if (key_coll(t, k, i) || (k->desc && k->desc[i])) return false;
     }
@@ -51,20 +52,22 @@ void scan_by_rowid(Scan *sc) {
 
 enum { SMALL = 4096 }; /* rows: larger tables are read in whatever order is fast */
 
+/* Does index k have the rows by their rowids? */
+static bool rowids(const Table *t, const TableKey *k) { return t->ipk >= 0 && k->cols[0] == t->ipk && !(k->desc && k->desc[0]); }
+
 static void one_table(Scan *sc, Table *t, const Select *s) {
     const size_t n = sc->ix ? sc->ix_n : sc->narrowed ? sc->end - sc->next : t->rows.len;
     if (n < 2 || t->stream || t->gen) return;
     const RowOrder o = access_row_order(sc, s->where);
     sc->loops_asked = o.asked;
     if (sc->failed || o.how == ROWS_AS_THEY_ARE) return;
-    if (((sc->xp && sc->xp->x && !sc->xp->plain.n) || sc->xp_desc) && sc->ix && (o.how == ROWS_BY_ROWID || !o.finds)) return; /* (an index on an expression found them, which that knows nothing of) */
     sc->picked = false; /* (this index is to stay: scan_order_index) */
     sc->planned = true;
     if (o.how == ROWS_BY_SIDES) {
         if (o.sides) scan_by_sides(sc, s, o.sides, where_without(sc->ctx->arena, s->where, o.sides));
         return;
     }
-    if (o.how == ROWS_BY_ROWID || o.key->cols[0] == t->ipk) {
+    if (o.how == ROWS_BY_ROWID || rowids(t, o.key)) {
         if (sc->ix) scan_by_rowid(sc); /* (backwards: presorted_scan) */
         sc->by_rowids = true;
         return;
@@ -95,15 +98,46 @@ static void one_table(Scan *sc, Table *t, const Select *s) {
         scan_by_key(sc, o.key);
     }
     if (o.back) scan_reverse(sc);
-    if (!o.finds || walked) sc->order_col = o.key->cols[0]; /* (for EXPLAIN) */
+    if ((!o.finds || walked) && !o.key->path) sc->order_col = o.key->cols[0]; /* (for EXPLAIN) */
     sc->covering = o.covers;
     sc->as_asked = o.sorted;
     sc->by_plan = true;
 }
 
+/* RIGHT and FULL JOIN: SQLite goes through the table once more for the rows
+ * without a partner, by what WHERE says of it alone, or an index that has all. */
+static void unmatched_order(Scan *sc, const Select *s) {
+    const int k = sc->sl->n - 1;
+    Table *t = sc->sl->src[k].t;
+    if (t->rows.len < 2 || t->rows.len > SMALL || t->origin || t->gen || t->stream || t->fts) return;
+    Arena *a = sc->ctx->arena;
+    Scan *one = access_alone(sc, k);
+    one->ctx->sel = NULL;
+    const Expr *w[AND_TERMS];
+    Expr *own = NULL;
+    const int n = s->where ? narrow_terms(s->where, w, 0) : 0;
+    for (int i = 0; i < n; i++) {
+        if (w[i]->konst || !access_local_to(sc->sl, k, w[i])) continue;
+        Expr *x = access_rebased(a, w[i], &sc->sl->src[k]);
+        if (!own) own = x;
+        else own = memcpy(arena_alloc(a, sizeof *own), &(Expr){.kind = EX_BINARY, .op = OP_AND, .a = own, .b = x, .off = x->off, .end = x->end}, sizeof *own);
+    }
+    const RowOrder o = access_row_order(one, own);
+    if (one->failed || o.how != ROWS_BY_INDEX) return;
+    uint32_t *at = arena_alloc_raw(a, sizeof *at * t->rows.len);
+    memcpy(at, key_order(a, t, o.key), sizeof *at * t->rows.len);
+    for (size_t i = 0, j = t->rows.len - 1; o.back && i < j; i++, j--) {
+        const uint32_t was = at[i];
+        at[i] = at[j];
+        at[j] = was;
+    }
+    sc->rj_ix = at;
+}
+
 void scan_covering(Scan *sc, const Select *s) {
     const SourceList *sl = sc->sl;
     if (sc->done || sc->failed || !sl->n || s->from != sc->items) return;
+    if (sc->rj) unmatched_order(sc, s);
     const int src = sc->ord ? sc->ord[0] : 0; /* the outermost table */
     const TableKey *k = sc->walk;
     if (sl->n > 1 && sc->sides) {
@@ -111,7 +145,7 @@ void scan_covering(Scan *sc, const Select *s) {
         return;
     }
     if (sl->n > 1 && sc->by_key && sc->by_key[src]) k = sc->by_key[src];
-    if (sl->n > 1 && k && sc->outer && sc->outer->narrowed && sl->src[src].t->rows.len <= SMALL && k->cols[0] != sl->src[src].t->ipk) { /* (found by an index, but in its order) */
+    if (sl->n > 1 && k && sc->outer && sc->outer->narrowed && sl->src[src].t->rows.len <= SMALL && !rowids(sl->src[src].t, k)) { /* (found by an index, but in its order) */
         if (!sc->outer->ix || !rows_in_key_order(sl->src[src].t, k, sc->outer->ix, sc->outer->ix_n)) scan_by_key(sc->outer, k);
         if (sc->walk_back) scan_reverse(sc->outer);
         return;
@@ -124,14 +158,14 @@ void scan_covering(Scan *sc, const Select *s) {
         one_table(sc, t, s);
         return;
     }
-    if (k->cols[0] == t->ipk || (t->norowid && k->primary)) return; /* (the rows are in this order) */
+    if (rowids(t, k) || (t->norowid && k->primary)) return; /* (the rows are in this order) */
     if (!plain_walk(t, k)) sc->cover_ix = key_order(sc->ctx->arena, t, k);
     else if (!colidx_range(t, k->cols[0], NULL, false, NULL, false, sc->ctx->arena, &sc->cover_ix, &sc->cover_n) || sc->cover_n != t->rows.len) return;
     sc->cover_n = t->rows.len;
     sc->cover_src = src;
     sc->rev0 = sc->walk_back;
     sc->outer = NULL; /* (it only had terms on column copies) */
-    sc->order_col = k->cols[0]; /* (for EXPLAIN) */
+    if (!k->path) sc->order_col = k->cols[0]; /* (for EXPLAIN) */
     sc->covering = true;
 }
 
@@ -262,11 +296,18 @@ void change_order(EvalCtx *ctx, const SourceList *sl, const Expr *where, size_t 
     if (sc.failed) return;
     uint32_t *at = arena_alloc_raw(ctx->arena, sizeof *at * n);
     for (size_t i = 0; i < n; i++) at[i] = (uint32_t)pos[i];
-    const bool by_key = o.how == ROWS_BY_INDEX && o.key->cols[0] != t->ipk;
+    const bool by_key = o.how == ROWS_BY_INDEX && !rowids(t, o.key);
     if (by_key) rows_by_key(t, o.key, at, n);
     else u32_sort(at, n);
     for (size_t i = 0; i < n; i++) pos[i] = at[i];
     const bool other = by_key && !(t->norowid && o.key->primary); /* (not the table itself) */
     *key = other ? o.key->cols : NULL;
     *nkey = other ? o.key->n : 0;
+    int nx;
+    const XPath *x = by_key ? xpaths_of(ctx->db, sl->src[0].t, &nx) : NULL;
+    for (int i = 0; x && i < nx; i++) { /* (one on expressions, a partial one: all it is made from) */
+        if (!x[i].x || x[i].seq != o.key->seq) continue;
+        *key = x[i].reads;
+        *nkey = x[i].nreads;
+    }
 }

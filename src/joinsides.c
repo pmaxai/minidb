@@ -41,6 +41,7 @@ static Plan *side_plan(const Plan *p, int s, int of, const Expr *w, Costs *costs
     q->n = p->n;
     memcpy(q->rows, p->rows, sizeof q->rows);
     q->side = costs;
+    q->where = w;
     q->fixed = p->fixed;
     jc_add_terms(q, w, p->t[of].outer, false);
     jc_more_terms(q);

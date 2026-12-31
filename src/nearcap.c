@@ -21,7 +21,7 @@ typedef struct End {
 static bool one_aggregate(const Expr *e, const Expr *agg) {
     if (!e || e == agg) return true;
     if (e->sub || e->win) return false;
-    if (e->kind == EX_FUNC && aggregate_kind(e) != AGG_NONE) return agg && expr_alike(e, agg);
+    if (e->kind == EX_FUNC && aggregate_kind(e) != AGG_NONE) return agg && expr_same(e, agg);
     if (!one_aggregate(e->a, agg) || !one_aggregate(e->b, agg) || !one_aggregate(e->c, agg)) return false;
     for (int i = 0; i < e->nargs; i++) {
         if (!one_aggregate(e->args[i], agg)) return false;

@@ -71,6 +71,9 @@ cold_ends 4
 stacked 5
 right_join 6
 where_fix 6
+one_value 6
+item_ends 12
+lead_items 12
 LIST
 )
 echo "$fails"

@@ -1,0 +1,18 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["d"], "rows": [["2"], ["2"]]}
+{"ok": true, "columns": ["id", "(SELECT x.d FROM t x WHERE o.k = x.d ORDER BY x.d DESC LIMIT 1)"], "rows": [[1, "2.0"], [2, "3"], [3, null]]}
+{"ok": true, "columns": ["id", "(SELECT x.d FROM t x WHERE o.k = x.d ORDER BY x.d DESC, x.id LIMIT 1)"], "rows": [[1, "2.0"], [2, "3"], [3, null]]}
+{"ok": true, "columns": ["id", "(SELECT group_concat(d) FROM (SELECT x.d FROM t x WHERE o.k = x.d ORDER BY x.d DESC))"], "rows": [[1, "2.0,2,2"], [2, "3,3"], [3, null]]}
+{"ok": true, "columns": ["id", "(SELECT x.d FROM (SELECT DISTINCT d FROM t) x WHERE o.k = x.d ORDER BY x.d DESC LIMIT 1)"], "rows": [[1, "2.0"], [2, "3"], [3, null]]}
+{"ok": true, "columns": ["id", "(SELECT x.d FROM (SELECT DISTINCT d FROM t) x WHERE o.k = x.d ORDER BY x.d DESC)"], "rows": [[1, "2.0"], [2, "3"], [3, null]]}
+{"ok": true, "columns": ["id", "(SELECT x.d FROM (SELECT DISTINCT d FROM t) x WHERE o.k + 0 = x.d ORDER BY x.d DESC LIMIT 1)"], "rows": [[1, "2"], [2, "3"], [3, null]]}
+{"ok": true, "columns": ["d"], "rows": [["2"]]}
+{"ok": true, "columns": ["d"], "rows": [["2.0"]]}
+{"ok": true, "columns": ["d", "k"], "rows": [["2.0", 2], ["2", 2], ["3", 3]]}
+{"ok": true, "columns": ["d"], "rows": [["2.0"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "(SELECT x.d FROM t x WHERE o.k = x.d ORDER BY x.d DESC LIMIT 1)"], "rows": [[1, "2.0"], [2, "3"], [3, null]]}
+{"ok": true, "columns": ["d"], "rows": [["2.0"]]}

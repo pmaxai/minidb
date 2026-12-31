@@ -2,6 +2,7 @@
  * with ORDER BY / LIMIT on the combined rows. See exec_int.h. */
 #include "exec_int.h"
 #include "itemcols.h"
+#include "parser.h"
 #include "select_int.h"
 #include "setops.h"
 
@@ -144,7 +145,21 @@ static int core_column(const Select *c, const Expr *e) {
     }
     for (int i = 0; c->res && i < c->nres; i++) {
         const Expr *x = c->res[i]->kind == EX_COLLATE ? c->res[i]->a : c->res[i];
-        if (expr_alike(e, x)) return i;
+        if (!x->as && expr_alike(e, x)) return i;
+        if (!x->as || e->kind != EX_COLUMN || !alike(x->as, e->name)) continue; /* (as: a view's column, by now what it computes) */
+        if (!e->table || c->nfrom == 1) return i;
+    }
+    return -1;
+}
+
+/* … as it is written: with a view's columns, not what they compute. */
+static int core_text(const Select *c, const Expr *e, Arena *a) {
+    for (int i = 0; i < c->ncols; i++) {
+        const ResultCol *rc = &c->cols[i];
+        if (rc->e->kind == EX_STAR) break;
+        DbError scratch = {0};
+        const Expr *x = rc->text ? parse_expression(a, rc->text, strlen(rc->text), &scratch) : NULL;
+        if (x && expr_alike(e, x->kind == EX_COLLATE ? x->a : x)) return i;
     }
     return -1;
 }
@@ -152,7 +167,7 @@ static int core_column(const Select *c, const Expr *e) {
 /* ORDER BY terms of a compound name result columns: a number, a name of
  * the first core's result, or what a core (the leftmost that has it) calls
  * or computes it. */
-bool compound_terms(const Select *w, int ncols, const char *const *names, int *ref, DbError *err) {
+bool compound_terms(Arena *a, const Select *w, int ncols, const char *const *names, int *ref, DbError *err) {
     for (int i = 0; i < w->norder; i++) {
         const Expr *e = w->order[i].e;
         if (e->kind == EX_COLLATE) e = e->a; /* (ORDER BY 1 COLLATE NOCASE) */
@@ -171,7 +186,12 @@ bool compound_terms(const Select *w, int ncols, const char *const *names, int *r
                 if (!e->table && ascii_casecmp_n(n, strlen(n), e->name, strlen(e->name)) == 0) ref[i] = c;
             }
         }
-        for (const Select *c = w->compound; c && ref[i] < 0; c = c->next) ref[i] = core_column(c, e);
+        for (const Select *c = w->compound; c && ref[i] < 0; c = c->next) {
+            const Select *is = c;
+            while (is->compound) is = is->compound; /* (it reads a UNION ALL, folded by now) */
+            ref[i] = core_column(is, e);
+            if (ref[i] < 0) ref[i] = core_text(is, e, a);
+        }
         if (ref[i] >= ncols) ref[i] = -1;
         if (ref[i] < 0) {
             return db_error(err, "syntax_error", e->off,
@@ -247,7 +267,7 @@ static bool cores_bound(Db *db, Select *w, bool typed, EvalCtx *outer, int *ncol
     db->dry--;
     vec_free(&names.rows);
     *ncols = names.ncols;
-    return ok && names.ncols > 0 && compound_terms(w, names.ncols, names.names, ref, &scratch);
+    return ok && names.ncols > 0 && compound_terms(&db->stmt_arena, w, names.ncols, names.names, ref, &scratch);
 }
 
 /* Have the cores' columns and the ORDER BY terms the compound's collations? */
@@ -349,6 +369,9 @@ static bool order_cores(Db *db, Select *w, size_t need, bool exact, bool typed, 
     }
     int *ref = arena_alloc(a, sizeof(int) * (size_t)(w->norder + 1)), terms = w->norder;
     if ((!need && !exact) || !cores_bound(db, w, typed, outer, &ncols, ref)) return false;
+    for (const Select *c = w->compound; c && last_set >= 0; c = c->next) {
+        if (c->compound) return false; /* (it reads a UNION ALL, folded by now, whose first rows may be equal ones) */
+    }
     const int *colls = compound_colls(w->compound, ncols, a);
     exact = exact && shows_equal(db, w, ncols, ref, last_set >= 0);
     if (exact && f) return false;
@@ -415,14 +438,14 @@ static bool finish(Db *db, Arena *a, Select *w, RowBuf *acc, const int *colls, R
     if (offset < 0) offset = 0;
     if (w->idle_terms) { /* (no names that are unknown, all the same) */
         const Select named = {.order = w->order, .norder = w->idle_terms, .compound = w->compound};
-        if (!compound_terms(&named, acc->ncols, acc->names, arena_alloc(a, sizeof(int) * (size_t)(named.norder + 1)), err)) return false;
+        if (!compound_terms(a, &named, acc->ncols, acc->names, arena_alloc(a, sizeof(int) * (size_t)(named.norder + 1)), err)) return false;
     }
     size_t n = acc->rows.len;
     SortRow *rows = arena_alloc_raw(a, sizeof(SortRow) * (n + 1));
     for (size_t i = 0; i < n; i++) rows[i].vals = acc->rows.items[i];
     if (w->norder) {
         int *ref = arena_alloc(a, sizeof(int) * (size_t)(w->norder + 1));
-        if (!compound_terms(w, acc->ncols, acc->names, ref, err)) return false;
+        if (!compound_terms(a, w, acc->ncols, acc->names, ref, err)) return false;
         for (size_t i = 0; i < n; i++) {
             rows[i].keys = arena_alloc_raw(a, sizeof(Value) * (size_t)(w->norder + 1));
             for (int t = 0; t < w->norder; t++) rows[i].keys[t] = rows[i].vals[ref[t]];
@@ -587,7 +610,7 @@ static bool run_in_order(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx
         return ok;
     }
     const bool exact = !one && !appended && !db->dry && !(outer && w->correlated) && order_shows(db, w);
-    if (one || appended || (outer && w->correlated) || (!need && !exact)) {
+    if (one || appended || (outer && w->correlated) || (!need && !exact) || (exact && w->own_sort)) {
         const bool ok = run_cores(db, w, one || appended ? need : 0, false, NULL, sink, err, outer);
         cores_later(db, w);
         return ok;
@@ -636,6 +659,7 @@ static short cores_expected(const Select *w) {
     CompoundOp op = CO_UNION;
     for (; c->next; c = c->next) {
         op = c->next_op;
+        if (w->limit && e && !c->next->expected) break; /* (it did not run: the LIMIT was reached) */
         e = op == CO_UNION || op == CO_UNION_ALL ? expected_sum(e, c->next->expected) : c->next->expected;
     }
     return op == CO_UNION_ALL ? expected_limit(e, w->limit) : e;

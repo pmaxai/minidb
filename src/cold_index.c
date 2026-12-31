@@ -77,6 +77,10 @@ typedef struct Later {
     int n;
     const Value *end; /* not NULL: only those whose column (rowid: -1) does not lie behind it in the order wanted */
     int by, coll;
+    int64_t last;     /* … nor, if ties go by the rowid (tied), equal to it but with a rowid behind this one */
+    bool tied;
+    ColdLook *look; /* … by is ORDER_ITEM: this tells the item's value */
+    int item;
     bool back;
     Arena a;
     VEC(int64_t) ids;
@@ -85,14 +89,17 @@ typedef struct Later {
 /* Does the row lie behind l->end? */
 static bool behind(Later *l, int64_t rowid, const uint8_t *data, uint32_t len, bool *ok) {
     Value v = v_int(rowid);
-    if (l->by >= 0) {
+    if (l->look) {
+        *ok = cold_look_item(l->look, l->item, rowid, data, len, &v);
+    } else if (l->by >= 0) {
         Dec d = {data, data + len, true};
         for (int c = 0; c < l->by && d.p < d.end; c++) dec_skip(&d);
         v = stored_value(&d, &l->a, &l->t->cols[l->by]);
         *ok = d.ok;
     }
-    const int cmp = !*ok ? 0 : value_compare(value_coll_key(&l->a, v, l->coll), *l->end);
+    const int cmp = !*ok ? 0 : value_compare(l->look ? v : value_coll_key(&l->a, v, l->coll), *l->end);
     arena_reset(&l->a);
+    if (*ok && !cmp && l->tied) return l->back ? rowid < l->last : rowid > l->last;
     return l->back ? cmp < 0 : cmp > 0;
 }
 
@@ -150,11 +157,23 @@ bool cold_index_ids(const ColdIndex *c, Arena *a, Need *need) {
     return ok;
 }
 
+/* Are the rows with the value of the k-th entry of [from, to), or of the k-th last one (back), more than most? */
+static bool wide(const ColdIndex *c, uint64_t from, uint64_t to, uint64_t k, bool back, uint64_t most) {
+    uint64_t p, end;
+    int64_t id;
+    if (c->tied || !k || k > to - from) return false;
+    if (!colidx_file_read(&c->f, back ? to - k : from + k - 1, 1, &p, NULL, &id)) return true;
+    if (p >> 61 > 1 && (p & 31) > 7) return false; /* (the start of a longer text: some have other values) */
+    if (!colidx_file_rank(&c->f, p, !back, 0, &end)) return true;
+    return back ? end < to && to - end > most : end > from && end - from > most;
+}
+
 bool cold_index_first(ColdIndex *c, Arena *a, uint64_t from, uint64_t to, int i, uint64_t k, bool back, Need *need) {
     enum { BATCH = 64 };
     const uint64_t most = cold_index_most(c->db, c->t);
     Later l = {0};
     if (k > most || (i > 0 && !c->one)) return false;
+    if (!i && wide(c, from, to, k, back, most)) return false;
     bool ok = true;
     ColdLook look;
     cold_look_begin(&look, c);
@@ -169,7 +188,7 @@ bool cold_index_first(ColdIndex *c, Arena *a, uint64_t from, uint64_t to, int i,
         ok = colidx_file_read(&c->f, back ? to - at - n : from + at, n, i > 0 ? NULL : pfx, two ? pfx : NULL, rid);
         for (size_t j = 0; j < n && ok && more; j++) {
             const size_t e = back ? n - 1 - j : j;
-            more = got < k || (i >= 0 && pfx[e] == last);
+            more = got < k || (i >= 0 && !c->tied && pfx[e] == last);
             if (!more) break;
             look.from = look.n = 0;
             if (i >= 0 && got + 1 >= k) { /* (the last one's value is needed) */
@@ -191,13 +210,21 @@ bool cold_index_first(ColdIndex *c, Arena *a, uint64_t from, uint64_t to, int i,
     }
     cold_look_end(&look);
     if (ok && got >= k && k) {
-        l.by = i < 0 ? -1 : c->k ? c->k->cols[i] : c->xp->e[i]->col;
+        l.by = i < 0 ? -1 : c->k ? c->k->cols[i] : c->xp->e[i]->kind == EX_COLUMN ? c->xp->e[i]->col : ORDER_ITEM;
         l.coll = i < 0 ? 0 : c->k ? key_coll(c->t, c->k, i) : c->xp->coll[i];
         l.back = back;
+        l.tied = c->tied;
+        l.last = ids.items[ids.len - 1];
         if (i < 0) lastv = v_int(ids.items[ids.len - 1]);
         l.end = &lastv;
+        if (l.by == ORDER_ITEM) {
+            cold_look_begin(&look, c);
+            l.look = &look;
+            l.item = i;
+        }
     }
     ok = ok && changed_since(c, most, &l);
+    if (l.look) cold_look_end(&look);
     if (ok) {
         int64_t *all = arena_alloc_raw(a, sizeof *all * (ids.len + l.ids.len + 1));
         if (ids.len) memcpy(all, ids.items, sizeof *all * ids.len);
@@ -222,7 +249,8 @@ static bool pairs_tell(const Pick *p) { return p->n + p->range <= 2 && p->n + p-
 static bool orders(const Scan *sc, const Table *t, const Index *ix, int i) {
     if (ix->k) return ix->k->cols[i] == sc->order_by && !sc->order_coll && !key_coll(t, ix->k, i);
     const Expr *e = ix->xp->e[i];
-    return e->kind == EX_COLUMN && e->col == sc->order_by && ix->xp->coll[i] == sc->order_coll;
+    if (ix->xp->coll[i] != sc->order_coll) return false;
+    return sc->order_by == ORDER_ITEM ? xpath_same(sc->order_e, e, 0) : e->kind == EX_COLUMN && e->col == sc->order_by;
 }
 
 /* ORDER BY … LIMIT by the item that is not fixed, or by the rowid if all
@@ -240,6 +268,7 @@ static bool first_of_run(const Scan *sc, ColdIndex *c, const Terms *ts, const Pi
     uint64_t from = c->run[0];
     if (sc->order_nulls && !(i ? c->f.flags & CF_TWO && colidx_file_rank2(&c->f, from, c->run[1], 0, true, &from) : colidx_file_rank(&c->f, 0, true, 0, &from))) return false;
     if (from < c->run[0]) from = c->run[0];
+    c->tied = sc->order_ties && p->ix.n == i + 1;
     return cold_index_first(c, sc->ctx->arena, from, c->run[1], rowid ? -1 : i, (uint64_t)sc->first_rows, sc->last_rows, need) && need->nids;
 }
 
@@ -265,6 +294,7 @@ typedef struct Passing {
     Value *vals;
     bool *reads; /* the columns that WHERE or the next one is about */
     int value;  /* only rows with a value in this column count (min(); -1: all) */
+    const Expr *item; /* … or of this expression */
     VEC(int64_t) ids; /* rows that do */
 } Passing;
 
@@ -278,10 +308,12 @@ static void columns_in(const Expr *e, bool *reads, int ncols) {
 }
 
 static void passing_begin(Passing *p, Scan *sc, const Table *t, const Expr *where) {
-    *p = (Passing){.t = t, .where = where, .value = sc->order_nulls ? sc->order_by : -1, .vals = xcalloc((size_t)t->ncols + 1, sizeof(Value)),
+    const bool item = sc->order_nulls && sc->order_by == ORDER_ITEM;
+    *p = (Passing){.t = t, .where = where, .value = sc->order_nulls && !item ? sc->order_by : -1, .item = item ? sc->order_e : NULL, .vals = xcalloc((size_t)t->ncols + 1, sizeof(Value)),
                    .reads = xcalloc((size_t)t->ncols + 1, sizeof(bool))};
     columns_in(where, p->reads, t->ncols);
     if (p->value >= 0) p->reads[p->value] = true;
+    if (item) columns_in(p->item, p->reads, t->ncols);
     eval_ctx_for(&p->ctx, sc->ctx->db, NULL, &p->err);
     arena_init(&p->a, 4096);
     eval_borrow(&p->ctx, &p->a);
@@ -312,8 +344,11 @@ static bool passes(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
     p->ctx.row = p->vals;
     p->ctx.rowid = rowid;
     Value v;
-    const bool ok = d.ok && eval_expr(&p->ctx, p->where, &v);
-    if (ok && value_truth(v) == 1 && (p->value < 0 || p->vals[p->value].type != VT_NULL)) vec_push(&p->ids, rowid);
+    bool ok = d.ok && eval_expr(&p->ctx, p->where, &v);
+    if (ok && value_truth(v) == 1 && (p->value < 0 || p->vals[p->value].type != VT_NULL)) {
+        ok = !p->item || eval_expr(&p->ctx, p->item, &v);
+        if (ok && !(p->item && v.type == VT_NULL)) vec_push(&p->ids, rowid);
+    }
     arena_reset(&p->a);
     return ok;
 }
@@ -382,6 +417,7 @@ static bool passing_by_order(Scan *sc, const Table *t, const Expr *where, const 
         uint64_t total;
         if (!ix_pairs(sc, to, (Terms *)ts, &p[j], &pairs, &np) || np != 1 || !cold_index_open(db, t, &p[j].ix, &c)) continue;
         c.exactly = true;
+        c.tied = sc->order_ties && p[j].ix.n == i + 1;
         cold_index_count(&c, sc->ctx->arena, pairs, np, UINT64_MAX, &total);
         if (total && (!i || c.one) && first_passing(sc, &c, where, c.run[0], c.run[1], i, need)) return true;
     }
@@ -392,9 +428,24 @@ static bool passing_by_order(Scan *sc, const Table *t, const Expr *where, const 
         ColdIndex c;
         if (ix.automatic || (ix.xp && ix.xp->where) || !orders(sc, t, &ix, 0) || !cold_index_open(db, t, &ix, &c)) continue;
         c.p = NULL;
+        c.tied = sc->order_ties && ix.n == 1;
         if (first_passing(sc, &c, where, 0, c.f.n, 0, need)) return true;
         if (!need->make.k && !need->make.xp && cold_index_old(&c)) need->make = ix;
         return false;
+    }
+    return false;
+}
+
+bool cold_order_wide(Scan *sc, const Table *t, int64_t values) {
+    Table *to = sc->sl->src[0].t;
+    int nxp;
+    const XPath *xp = xpaths_of(sc->ctx->db, to, &nxp);
+    Index ix;
+    for (size_t i = 0; ix_at(to, xp, nxp, i, &ix); i++) {
+        ColdIndex c;
+        if (ix.automatic || (ix.xp && ix.xp->where) || !orders(sc, t, &ix, 0) || !cold_index_open(sc->ctx->db, t, &ix, &c)) continue;
+        c.tied = sc->order_ties && ix.n == 1;
+        return wide(&c, 0, c.f.n, (uint64_t)sc->first_rows, sc->last_rows, cold_index_most(c.db, t) / (uint64_t)values);
     }
     return false;
 }
@@ -410,6 +461,7 @@ bool cold_by_order(Scan *sc, const Table *t, Need *need) {
         uint64_t from = 0;
         if (cold_index_open(sc->ctx->db, t, &ix, &c)) {
             if (sc->order_nulls && !colidx_file_rank(&c.f, 0, true, 0, &from)) return false;
+            c.tied = sc->order_ties && ix.n == 1;
             if (cold_index_first(&c, sc->ctx->arena, from, c.f.n, 0, (uint64_t)sc->first_rows, sc->last_rows, need)) return need->nids > 0;
             if (cold_index_old(&c)) need->make = ix;
             return false;
@@ -500,7 +552,7 @@ bool cold_by_index(Scan *sc, const Table *t, const Expr *where, Need *need) {
     const XPath *xp = xpaths_of(db, to, &nxp);
     Terms ts;
     ix_terms(a, where, to, nxp > 0, &ts);
-    if (sc->order_by >= 0) ix_or_bounds(a, to, sc->order_by, &ts);
+    if (sc->order_by >= 0 && sc->order_by != ORDER_ITEM) ix_or_bounds(a, to, sc->order_by, &ts);
     not_null_terms(&ts, to, nxp > 0);
     Pick p[PICKS];
     const int n = ix_picks(to, xp, nxp, &ts, p);
