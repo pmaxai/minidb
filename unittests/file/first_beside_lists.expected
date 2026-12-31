@@ -1,0 +1,15 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 900}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 9000}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "uid"], "rows": [[8427, 652], [7853, 390], [7279, 128], [6705, 766], [5557, 242]]}
+{"ok": true, "columns": ["id", "name"], "rows": [[2870, "u411"], [3444, "u673"], [4592, "u297"], [5166, "u559"], [5740, "u821"]]}
+{"ok": true, "columns": ["id"], "rows": [[1148], [4018], [7462], [2479]]}
+{"ok": true, "columns": ["id"], "rows": []}
+{"ok": true, "columns": ["id"], "rows": [[574], [1148], [1722], [2296]]}
+{"ok": true, "columns": ["id"], "rows": [[8946], [8945], [8944], [8943]]}
+{"ok": true, "columns": ["id"], "rows": []}
+{"ok": false, "error": {"code": "syntax_error", "message": "malformed JSON", "line": 1, "column": 39, "hint": "expected JSON text such as '{\"a\": 1}' or '[1, 2]'"}}
+{"ok": true, "changes": 10}
+{"ok": true, "columns": ["id", "uid"], "rows": [[2687, 732], [2113, 470], [1539, 208], [965, 846], [391, 584]]}

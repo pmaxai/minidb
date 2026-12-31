@@ -281,8 +281,26 @@ static int lowers(const Expr *w) {
     return by;
 }
 
+/* likelihood(x, 0.1), unlikely(x), likely(x): x, and how likely that is said to be. */
+static const Expr *with_odds(const Expr *w, bool *said, int *odds) {
+    enum { SURE = 134217728 }; /* (L 270) */
+    *said = false;
+    *odds = 0;
+    while (is_func(w, "unlikely") || is_func(w, "likely") || is_func(w, "likelihood")) {
+        double x = is_func(w, "unlikely") ? 0.0625 : 0.9375;
+        if (w->nargs == 2 && w->args[1]->kind == EX_LITERAL) x = w->args[1]->lit.type == VT_REAL ? w->args[1]->lit.u.r : (double)w->args[1]->lit.u.i;
+        if (!*said) *odds = jc_l((uint64_t)(x * SURE)) - 270;
+        *said = true;
+        w = w->args[0];
+    }
+    return w;
+}
+
 void jc_add_terms(Plan *p, const Expr *w, int outer, bool derived) {
     if (!w) return;
+    bool said;
+    int odds;
+    w = with_odds(w, &said, &odds);
     if (w->kind == EX_BINARY && w->op == OP_AND) {
         jc_add_terms(p, w->a, outer, derived);
         jc_add_terms(p, w->b, outer, derived);
@@ -291,7 +309,7 @@ void jc_add_terms(Plan *p, const Expr *w, int outer, bool derived) {
     w = jc_parsed(p->sc->ctx->arena, w);
     if (p->nt == TERMS || w->factored || says_nothing(p, w)) return; /* (SQLite does not see what the sides of an OR have in common) */
     Term *t = &p->t[p->nt++];
-    *t = (Term){.w = w, .outer = outer, .derived = derived, .lowers = p->own ? 1 : lowers(w)};
+    *t = (Term){.w = w, .outer = outer, .derived = derived, .lowers = p->own ? 1 : lowers(w), .said = said, .odds = odds};
     t->reads = reads(p, t, w) | (outer ? 1u << outer : 0);
     if (w->kind == EX_BINARY && (w->op == OP_EQ || (w->op == OP_IS && !jc_is_null(w))) && ((w->a->kind == EX_COLUMN && !w->a->depth) || (w->b->kind == EX_COLUMN && !w->b->depth))) {
         const Expr *k = w->b->konst ? w->b : w->a;

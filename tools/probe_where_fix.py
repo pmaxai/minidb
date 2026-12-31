@@ -121,9 +121,9 @@ def main():
     ap.add_argument("--rounds", type=int, default=20)
     ap.add_argument("--queries", type=int, default=150)
     ap.add_argument("--show", type=int, default=4)
-    ap.add_argument("--order", action="store_true", help="statements without ORDER BY: the rows as SQLite has them")
+    ap.add_argument("--order", action="store_true", help="statements without ORDER BY: the rows as SQLite has them (but for one in 1,000: conditions made of constants that its planner does not see through)")
     a = ap.parse_args()
-    bad = 0
+    bad, other = 0, []
     for i in range(a.rounds):
         r = random.Random(a.seed * 1000 + i)
         cols = ", ".join("%s %s" % x for x in COLS.items())
@@ -137,7 +137,11 @@ def main():
             stmts.append(s)
             if s.startswith(("UPDATE", "DELETE")): stmts += ["SELECT changes()", "SELECT * FROM t ORDER BY id"]
         print("round %d: " % i, end="", flush=True)
-        bad += two_sqlites.compare(a.bin, stmts, None, a.show)
+        bad += two_sqlites.compare(a.bin, stmts, None, a.show, order=other if a.order else None)
+    if a.order:
+        for s, want, got in other[:a.show]: print("%s\n   sqlite3 %s\n   minidb  %s" % (s[:600], want, got))
+        if len(other) * 1000 > a.rounds * a.queries: bad += len(other)
+        print("%d statements with their rows in another order" % len(other))
     print("%d differ" % bad)
     return 1 if bad else 0
 

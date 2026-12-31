@@ -66,8 +66,8 @@ static void add_loop(Plan *p, Loop l) {
     for (int i = 0; i < p->nt && !l.autos && !p->raw; i++) {
         const Term *t = &p->t[i];
         if (t->derived || !(t->reads >> l.src & 1) || (t->reads & ~there) || (used >> i & 1)) continue;
-        l.out -= t->lowers;
-        if (t->eq && drop < (t->small ? 10 : 20)) drop = t->small ? 10 : 20;
+        l.out += t->said ? t->odds : -t->lowers;
+        if (t->eq && !t->said && drop < (t->small ? 10 : 20)) drop = t->small ? 10 : 20;
     }
     drop += l.less;
     if (l.out > p->rows[l.src] - drop && !l.autos) l.out = p->rows[l.src] - drop;
@@ -113,8 +113,16 @@ static int width(const Column *c) {
     return 5;
 }
 
-static int bounded(int rows, int how, bool from_null) { /* a range: a quarter for each side (IS NOT NULL: all), another for both */
-    const int less = rows - (how == H_BETWEEN ? 60 : 20) + (from_null ? 20 : 0), least = rows - (how == H_BETWEEN ? 2 : 1);
+/* What one side of a range leaves of the rows. */
+typedef struct Side {
+    const Term *t;
+    bool null; /* IS NOT NULL: all */
+} Side;
+
+static int side_less(Side s) { return s.t->said ? s.t->odds : s.null ? 0 : -20; }
+
+static int bounded(int rows, Side a, const Side *b) { /* a quarter for each side, another for both */
+    const int less = rows + side_less(a) + (b ? side_less(*b) + (!a.t->said && !b->t->said ? -20 : 0) : 0), least = rows - (b ? 2 : 1);
     const int r = less < 10 ? 10 : less;
     return r < least ? r : least;
 }
@@ -145,23 +153,26 @@ static void index_loops(Plan *p, Loop l, bool covers, int at, int many) {
             m.ranges = true;
             if (h->how != H_BETWEEN && p->t[i].w->kind == EX_BETWEEN) m.halves |= 1ull << i;
             int both = h->how;
-            bool from_null = false;
+            Side own = {&p->t[i], h->null}, other = own; /* (BETWEEN: both are its) */
             for (int j = i + 1; j < p->nt && both != H_BETWEEN; j++) { /* the other side */
                 const Handle *o = jc_handle(&p->t[j], l.src, c);
                 if (!o || o->how >= H_EQ || (o->how | both) != H_BETWEEN || (k && !last && o->coll != h->coll)) continue;
                 m.need |= o->need;
                 m.terms |= 1ull << j;
                 if (o->how == H_BETWEEN) m.halves |= 1ull << j;
-                from_null = o->null;
+                other = (Side){&p->t[j], o->null};
                 both = H_BETWEEN;
             }
-            m.out = bounded(found, both, h->null || from_null);
+            m.out = bounded(found, own, both == H_BETWEEN ? &other : NULL);
             m.not_null = h->null && both != H_BETWEEN;
         } else {
             m.finds = true;
             m.neq++;
             const bool whole = m.neq == nkey && (!k || l.unique);
-            m.out = (whole ? 0 : m.neq <= 5 ? fan[m.neq - 1] : 23) + (h->null ? 10 : 0);
+            const int usual = whole ? 0 : m.neq <= 5 ? fan[m.neq - 1] : 23;
+            if (p->t[i].said && k && c < t->ncols) m.odd = found + p->t[i].odds - in - usual;
+            else m.odd += h->null ? 10 : 0;
+            m.out = usual + m.odd;
             m.nulls |= h->null || h->is;
             if (whole && !in && !many && !m.nulls) m.order = BY_ONE_ROW;
         }

@@ -59,6 +59,8 @@ typedef struct Term {
     uint32_t reads; /* the tables it names (a LEFT JOIN's ON: also that table) */
     int outer;      /* from the ON of this LEFT JOIN item (0: a condition on the result) */
     int lowers;     /* L: the rows by so much, when no loop uses it */
+    bool said;      /* the statement says how likely it is, likelihood(x, 0.1) or unlikely(x): */
+    int odds;       /* … L of that (-40) */
     bool eq, small; /* = with a column on a side; with a constant from -1 to 1 (thought to hold for more rows) */
     bool derived;   /* follows from others (access_derive) */
     int of;         /* … from that one alone, which a loop that uses this one has used, too (its number + 1, or 0) */
@@ -72,6 +74,7 @@ typedef struct Loop {
     uint64_t terms;        /* conditions it finds rows by; */
     uint64_t halves;       /* … a BETWEEN by one side */
     int setup, run, out;   /* L */
+    int odd;               /* … by which its rows differ from what so many columns of an index usually find (Term.odds) */
     int less;              /* … by which a partial index is thought to have fewer rows than the table */
     bool autos;            /* an automatic index */
     bool ours;             /* … that SQLite would not make */

@@ -285,9 +285,43 @@ bool cold_plain(const Expr *e) {
     return true;
 }
 
+/* … but for x IN (SELECT …) that has the same values for all rows: a row is
+ * looked up in their set, no table read. *lists: there are such. */
+static bool passable(const Expr *e, bool *lists) {
+    if (!e) return true;
+    if (e->kind == EX_IN && e->sub && !e->rown) {
+        *lists = *lists || !e->sub->cached;
+        return narrow_sub_fixed(e->sub) && cold_plain(e->a);
+    }
+    if (e->kind != EX_BINARY || (e->op != OP_AND && e->op != OP_OR)) return cold_plain(e);
+    return passable(e->a, lists) && passable(e->b, lists);
+}
+
+/* Reads those values. An error is left to whoever tests a row of the scan. */
+static bool lists_read(EvalCtx *ctx, const Expr *e) {
+    if (e->kind == EX_BINARY && (e->op == OP_AND || e->op == OP_OR)) return lists_read(ctx, e->a) && lists_read(ctx, e->b);
+    if (e->kind != EX_IN || !e->sub) return true;
+    const Value *vals;
+    narrow_set(ctx, e, &vals);
+    return e->sub->cached;
+}
+
+/* The AND terms of e without such lists; NULL: none. */
+static const Expr *without_lists(Arena *a, const Expr *e) {
+    if (e->kind != EX_BINARY || e->op != OP_AND) return cold_plain(e) ? e : NULL;
+    const Expr *l = without_lists(a, e->a), *r = without_lists(a, e->b);
+    if (!l || !r) return l ? l : r;
+    Expr *both = arena_alloc(a, sizeof *both);
+    *both = *e;
+    both->a = (Expr *)l;
+    both->b = (Expr *)r;
+    return both;
+}
+
 typedef struct Passing {
     const Table *t;
-    const Expr *where;
+    const Expr *where; /* (NULL: all rows) */
+    const Expr *whole; /* … that, with lists that are read once a row passes its other terms; else NULL */
     EvalCtx ctx;
     DbError err;
     Arena a;
@@ -312,11 +346,27 @@ static void passing_begin(Passing *p, Scan *sc, const Table *t, const Expr *wher
     *p = (Passing){.t = t, .where = where, .value = sc->order_nulls && !item ? sc->order_by : -1, .item = item ? sc->order_e : NULL, .vals = xcalloc((size_t)t->ncols + 1, sizeof(Value)),
                    .reads = xcalloc((size_t)t->ncols + 1, sizeof(bool))};
     columns_in(where, p->reads, t->ncols);
+    bool lists = false;
+    if (passable(where, &lists) && lists) {
+        p->whole = where;
+        p->where = without_lists(sc->ctx->arena, where);
+    }
     if (p->value >= 0) p->reads[p->value] = true;
     if (item) columns_in(p->item, p->reads, t->ncols);
     eval_ctx_for(&p->ctx, sc->ctx->db, NULL, &p->err);
     arena_init(&p->a, 4096);
     eval_borrow(&p->ctx, &p->a);
+}
+
+/* Rows passed, but for the lists: those are read now, and the same rows are to be
+ * tested again. *ok = false: they cannot be. */
+static bool passing_again(Passing *p, Scan *sc, bool *ok) {
+    if (!p->whole || !p->ids.len) return false;
+    if (!lists_read(sc->ctx, p->whole)) return *ok = false;
+    p->where = p->whole;
+    p->whole = NULL;
+    p->ids.len = 0;
+    return true;
 }
 
 /* found: they are what the scan needs. */
@@ -343,8 +393,8 @@ static bool passes(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
     if (p->t->ipk >= 0) p->vals[p->t->ipk] = v_int(rowid);
     p->ctx.row = p->vals;
     p->ctx.rowid = rowid;
-    Value v;
-    bool ok = d.ok && eval_expr(&p->ctx, p->where, &v);
+    Value v = v_int(1);
+    bool ok = d.ok && (!p->where || eval_expr(&p->ctx, p->where, &v));
     if (ok && value_truth(v) == 1 && (p->value < 0 || p->vals[p->value].type != VT_NULL)) {
         ok = !p->item || eval_expr(&p->ctx, p->item, &v);
         if (ok && !(p->item && v.type == VT_NULL)) vec_push(&p->ids, rowid);
@@ -373,8 +423,9 @@ static bool first_passing(Scan *sc, ColdIndex *c, const Expr *where, uint64_t fr
             while (w < was.nids && was.ids[w] < x.ids[j]) w++;
             if (w == was.nids || was.ids[w] != x.ids[j]) new[nnew++] = x.ids[j];
         }
-        const bool ok = bt_get_each(c->db->pager, c->t->root, new, nnew, passes, &p);
+        bool ok = bt_get_each(c->db->pager, c->t->root, new, nnew, passes, &p);
         looked += nnew;
+        if (ok && passing_again(&p, sc, &ok)) ok = bt_get_each(c->db->pager, c->t->root, new, nnew, passes, &p); /* (none of the rounds before had one) */
         if (!ok) break;
         found = p.ids.len >= k || !x.part;
         if (found) *need = (Need){.part = x.part, .looked = c->looked + looked};
@@ -386,7 +437,8 @@ static bool first_passing(Scan *sc, ColdIndex *c, const Expr *where, uint64_t fr
 
 /* The same in the order of the rowids, among the rows [from, from + n). */
 bool cold_first_rows(Scan *sc, const Table *t, const Expr *where, uint64_t from, uint64_t n, Need *need) {
-    if (sc->first_rows <= 0 || !sc->order_rowid || !cold_plain(where)) return false;
+    bool lists = false;
+    if (sc->first_rows <= 0 || !sc->order_rowid || !passable(where, &lists)) return false;
     const uint64_t k = (uint64_t)sc->first_rows, most = t->root_rows / 8;
     Passing p;
     passing_begin(&p, sc, t, where);
@@ -394,7 +446,10 @@ bool cold_first_rows(Scan *sc, const Table *t, const Expr *where, uint64_t from,
     bool ok = true, found = false;
     for (uint64_t m = 4 * k + 64; ok && !found && done < n && done < most; m *= 4) {
         const uint64_t take = m < n - done ? m : n - done;
-        ok = bt_slice(((Db *)sc->ctx->db)->pager, t->root, sc->last_rows ? from + n - done - take : from + done, take, passes, &p);
+        const uint64_t at = sc->last_rows ? from + n - done - take : from + done;
+        Pager *pager = ((Db *)sc->ctx->db)->pager;
+        ok = bt_slice(pager, t->root, at, take, passes, &p);
+        if (ok && passing_again(&p, sc, &ok)) ok = bt_slice(pager, t->root, at, take, passes, &p);
         done += take;
         found = ok && (p.ids.len >= k || done == n);
     }
@@ -407,7 +462,8 @@ bool cold_first_rows(Scan *sc, const Table *t, const Expr *where, uint64_t from,
 static bool passing_by_order(Scan *sc, const Table *t, const Expr *where, const Terms *ts, const Pick *p, int n, Need *need) {
     Db *db = sc->ctx->db;
     Table *to = sc->sl->src[0].t;
-    if (sc->first_rows <= 0 || sc->order_by < 0 || !cold_plain(where)) return false;
+    bool lists = false;
+    if (sc->first_rows <= 0 || sc->order_by < 0 || !passable(where, &lists)) return false;
     for (int j = 0; j < n; j++) { /* in a part of an index */
         const int i = p[j].n;
         if ((!p[j].ix.k && !p[j].ix.xp) || p[j].ix.automatic || p[j].in >= 0 || i > 1 || i >= p[j].ix.n || !orders(sc, t, &p[j].ix, i)) continue;
