@@ -31,7 +31,7 @@ import sqlite3
 import subprocess
 import sys
 
-from no_id_shell import ALONE, columns, compare, statements
+from no_id_shell import ALONE, columns, compare, database, statements
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 BIN = os.environ.get("MINIDB_VARIANT_BIN") or os.environ.get("MINIDB_BIN") or os.path.join(ROOT, "minidb")
@@ -122,7 +122,7 @@ def with_extra(rest, names):
 
 
 def main():
-    files = [x for x in sys.argv[1:] if not x.startswith("-")]
+    files = database(sys.argv[1:])
     side = files[0] + ".views" if files and THROUGH & set(KINDS) else None
     seen = json.load(open(side)) if side and os.path.exists(side) else {}
     sql, own = [], []

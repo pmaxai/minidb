@@ -99,8 +99,18 @@ def compare(sql, lines, lite, log):
             before.append(q)
 
 
+def database(args):
+    """The database file in minidb's arguments, in a list; [] if there is none (a value of an option is none)."""
+    out, value = [], False
+    for x in args:
+        if not value and not x.startswith("-") and x != "serve":
+            out.append(x)
+        value = x in ("--branch", "--socket", "--listen", "--max-connections")
+    return out[:1]
+
+
 def main():
-    files = [x for x in sys.argv[1:] if not x.startswith("-")]
+    files = database(sys.argv[1:])
     side = files[0] + ".rowids" if files else None
     tables = json.load(open(side)) if side and os.path.exists(side) else {}
     text = sys.stdin.read()

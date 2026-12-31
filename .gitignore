@@ -6,3 +6,6 @@ build/
 /perf/*.tmp
 fuzz-crashes/
 __pycache__/
+*.lite
+*.views
+*.rowids
