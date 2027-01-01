@@ -221,16 +221,16 @@ void vcache_bound_copy(const VcQuery *vq, const int8_t *codes, const VcRow *r, f
  * |t|. The products `along` and t come from floats: their rounding is a few
  * millionths of the lengths they are parts of. */
 static inline void bound_centred(const VcQuery *vq, double a, double ep, double t, double along, double across,
-                                 double norm2, float *lb, float *ub) {
+                                 double slack, double norm2, float *lb, float *ub) {
     const VCache *vc = vq->vc;
     const double eq = vq->eq, ex = ep + fabs(t), mid = a + along * t;
     if (!vc->l2) {
-        const double delta = across * ep + 4e-6 * fabs(t) + eq * (1 + ex) + 1e-6;
+        const double delta = across * ep + slack + 4e-6 * fabs(t) + eq * (1 + ex) + 1e-6;
         *lb = (float)(1 - mid - delta - 1e-6);
         *ub = (float)(1 - mid + delta + 1e-6);
     } else {
         const double qn2 = vq->qn2, xn = sqrt(norm2);
-        const double delta = across * ep + 4e-6 * sqrt(qn2) * fabs(t) + eq * (xn + ex);
+        const double delta = across * ep + slack + 4e-6 * sqrt(qn2) * fabs(t) + eq * (xn + ex);
         const double base = qn2 + norm2;
         const double lo2 = base - 2 * (mid + delta), hi2 = base - 2 * (mid - delta);
         const double lo = sqrt(lo2 > 0 ? lo2 : 0), hi = sqrt(hi2 > 0 ? hi2 : 0);
@@ -240,19 +240,19 @@ static inline void bound_centred(const VcQuery *vq, double a, double ep, double 
 }
 
 void vcache_bound_centred(const VcQuery *vq, const int8_t *codes, const VcRow *r, double t, double along, double across,
-                          float *lb, float *ub) {
+                          double slack, float *lb, float *ub) {
     const VCache *vc = vq->vc;
     uint32_t d = vc->dims;
 #ifdef HAVE_X86
     if (vq->qb && vc->csum) {
         size_t pad = (d + 63) / 64 * 64;
         double a = (double)dot_vnni_cs(vq->qb, vq->qb + pad, codes, d, r->csum) * vq->qinv * r->inv;
-        bound_centred(vq, a, r->err, t, along, across, r->norm2, lb, ub);
+        bound_centred(vq, a, r->err, t, along, across, slack, r->norm2, lb, ub);
         return;
     }
 #endif
     double a = (double)dot_q(vq->q, vq->qb, codes, d) * vq->qinv * r->inv;
-    bound_centred(vq, a, r->err, t, along, across, r->norm2, lb, ub);
+    bound_centred(vq, a, r->err, t, along, across, slack, r->norm2, lb, ub);
 }
 
 const void *vcache_codes(const VCache *vc, uint32_t pos) { return vc->codes + (size_t)slots_at(&vc->slots, pos) * vc->dims; }

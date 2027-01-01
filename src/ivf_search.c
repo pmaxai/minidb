@@ -489,20 +489,6 @@ static void nearest_first(Waiting *w, uint32_t n, uint32_t first) {
     }
 }
 
-/* Method centred of area list_codes (ivf_lists.c): the part of the query qn
- * (qq = |qn|²) along the centroid of list c (len: its length, as the copies
- * were made with), and no less than the length of the rest. The product is
- * one of floats: its rounding, and that of qq, are a few millionths of qq. A
- * centroid without a direction: all of it across, as the copies of such a
- * list were made. */
-static void centre_query(const Ivf *ix, int c, double len, const float *qn, double qq, double *along, double *across) {
-    const float *cv = ix->cent + (size_t)c * ix->dims;
-    const double al = len > 0 ? (double)ivf_dotf(qn, cv, ix->dims) / len : 0;
-    const double rest = qq - al * al;
-    *along = al;
-    *across = sqrt((rest > 0 ? rest : 0) + 1e-5 * qq);
-}
-
 /* MINIDB_VTIME with MINIDB_IVF_GROUPS=ab: this thread's next search goes
  * without the groups (set by vindex.c, which times both kinds apart). */
 _Thread_local bool ivf_groups_skip;
@@ -692,7 +678,7 @@ walk:
         st->lists_scanned++;
         if (vq && !__atomic_load_n(&L->cok, __ATOMIC_ACQUIRE)) {
             if (ix->cset) cache_build_lock(ix->cset);
-            if (!L->cok) ivf_list_copy(ix, L, vq->vc, col);
+            if (!L->cok) ivf_list_copy(ix, L, vq->vc);
             if (ix->cset) cache_build_unlock(ix->cset);
         }
         /* only members whose distance to the centroid is within the k-th
@@ -726,8 +712,8 @@ walk:
         /* method centred: how much of the query lies along this list's
          * centroid (a product more: not for a few rows, which are bound as int8) */
         const bool central = vq && centred && nsel >= CENTRED_LEAST, waiting = central && waits;
-        double along = 0, across = 0;
-        if (central) centre_query(ix, cur.list, L->clen, qn, qq, &along, &across);
+        double along = 0, across = 0, slack = 0;
+        if (central) ivf_centre_query(ix->cent + (size_t)cur.list * dims, L->clen, L->radius, qn, qq, dims, &along, &across, &slack);
         if (waiting && nsel > wait_room) {
             wait_room = nsel + nsel / 2 + 16;
             wait = arena_alloc_raw(a, sizeof *wait * wait_room);
@@ -748,7 +734,7 @@ walk:
                     float lb, ub;
                     const CopyRow *cr = &L->crow[m];
                     VcRow r = {NULL, cr->inv, cr->err, cr->csum, cr->norm2};
-                    vcache_bound_centred(vq, L->cc + (size_t)m * dims, &r, cr->t, along, across, &lb, &ub);
+                    vcache_bound_centred(vq, L->cc + (size_t)m * dims, &r, cr->t, along, across, slack, &lb, &ub);
                     if (top.hn == k && (double)lb > top.h[0]) continue;
                     __builtin_prefetch(&ix->ent[epos]);
                     wait[nwait++] = (Waiting){epos | (asks ? ASKS : 0), lb, isfinite(lb) ? lb + ub : -INFINITY};
@@ -759,7 +745,7 @@ walk:
                     const CopyRow *cr = &L->crow[m];
                     VcRow r = {NULL, cr->inv, cr->err, cr->csum, cr->norm2};
                     if (central) {
-                        vcache_bound_centred(vq, L->cc + (size_t)m * dims, &r, cr->t, along, across, &lb, &ub);
+                        vcache_bound_centred(vq, L->cc + (size_t)m * dims, &r, cr->t, along, across, slack, &lb, &ub);
                     } else {
                         if (parts) r.err = isfinite(cr->err) ? sqrtf(cr->err * cr->err + cr->t * cr->t) * (1 + 1e-6f) : INFINITY; /* (ab: what int8 has there) */
                         vcache_bound_copy(vq, L->cc + (size_t)m * dims, &r, &lb, &ub);

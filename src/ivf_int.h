@@ -28,10 +28,11 @@ typedef struct IvfEntry {
  * D from the centroid can only be within K of members with r in
  * [D − K, D + K] (triangle inequality), found by binary search. */
 /* A member's numbers for its int8 bound (vcache_row, without the codes).
- * Method centred of area list_codes (ivf_centred): what the codes miss is
- * split along the list's centroid and across it; t is the part along (with
- * its sign), err the length of the part across (rounded up; INFINITY: not
- * known, the row gets its exact distance). */
+ * Method centred of area list_codes (ivf_lists.c), in a list with clen > 0:
+ * what the codes miss is split along the list's centroid and across it; t is
+ * the part along (with its sign, within ivf_centre_slack), err no less than
+ * the length of the part across (INFINITY: not known, the row gets its exact
+ * distance). */
 typedef struct CopyRow {
     float inv, err;
     int32_t csum;
@@ -441,7 +442,18 @@ bool ivf_row_vec(const Row *r, int col, uint32_t dims, bool l2, float *out);
 uint32_t ivf_nearest(const Ivf *ix, const float *x, const float *cnorm);
 void ivf_bf16_row(const float *x, uint32_t n, uint32_t pad, uint16_t *out, double *err, double *norm);
 void ivf_dots_bf16(const uint16_t *q, const uint16_t *C, uint32_t pad, int n, float *out);
-void ivf_list_copy(const Ivf *ix, IvfList *L, const VCache *vc, int col);
+void ivf_list_copy(const Ivf *ix, IvfList *L, const VCache *vc);
+/* Method centred: how far CopyRow.t may be from what it stands for, in a
+ * list whose members are within radius of a centroid of length len. */
+double ivf_centre_slack(double radius, double len);
+/* A member's CopyRow.t (*along) and err (*across) from its distance r to the
+ * centroid c (of length len > 0), its int8 codes (times inv: the vector,
+ * about) and err, the length of what these miss (rounded up). */
+void ivf_centre_row(double r, const int8_t *restrict codes, double inv, double err, const float *restrict c, double len,
+                    uint32_t d, float *along, float *across);
+/* What a search needs of a list for such rows (ivf_lists.c). */
+void ivf_centre_query(const float *c, double len, double radius, const float *qn, double qq, uint32_t dims, double *along,
+                      double *across, double *slack);
 /* Area list_codes (MINIDB_LIST_CODES): 0 int8, 1 centred: the lists' copies
  * are made with CopyRow.t and searches use it; 2 ab: made so, and every
  * other search of a thread bounds as int8 does (vindex.c, with MINIDB_VTIME). */

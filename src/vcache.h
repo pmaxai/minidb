@@ -71,10 +71,10 @@ void vcache_bound_copy(const VcQuery *vq, const int8_t *codes, const VcRow *r, f
  * the vector − codes·inv, along some direction u of unit length: r->err is
  * the length of e's part across u (rounded up), t = e·u; the query (of unit
  * length for cosine, as given for l2) has `along` = q·u of its length along
- * u and no more than `across` across. At most as wide as vcache_bound_copy's
- * when across ≤ |q| (ivf's method centred: u is a list's centroid). */
+ * u and no more than `across` across; slack: what along·t may be off by.
+ * (ivf's method centred: u is a list's centroid.) */
 void vcache_bound_centred(const VcQuery *vq, const int8_t *codes, const VcRow *r, double t, double along, double across,
-                          float *lb, float *ub);
+                          double slack, float *lb, float *ub);
 /* Row pos's codes (for prefetching). */
 const void *vcache_codes(const VCache *vc, uint32_t pos);
 /* Prefetches everything vcache_bound reads for row pos (all lines of its
