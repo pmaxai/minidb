@@ -119,8 +119,10 @@ void ivf_centre_row(double r, const int8_t *restrict codes, double inv, double e
     if (!isfinite(*along) || !(*across >= 0)) *along = 0, *across = INFINITY;
 }
 
+/* (4e-6: the row as the index sees it is of unit length up to the rounding
+ * of its own square, and so is what is taken for its product with c) */
 double ivf_centre_slack(double radius, double len) {
-    return len > 0 ? (radius * (1e-6 * radius + 1e-4) + 2e-6) / len : 0;
+    return len > 0 ? (radius * (1e-6 * radius + 1e-4) + 4e-6) / len : 0;
 }
 
 /* The part of the query qn (qq = |qn|²) along the centroid c of length len,
