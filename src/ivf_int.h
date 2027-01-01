@@ -27,10 +27,15 @@ typedef struct IvfEntry {
 /* Members sorted by their distance to the centroid: a query at distance
  * D from the centroid can only be within K of members with r in
  * [D − K, D + K] (triangle inequality), found by binary search. */
-/* A member's numbers for its int8 bound (vcache_row, without the codes). */
+/* A member's numbers for its int8 bound (vcache_row, without the codes).
+ * Method centred of area list_codes (ivf_centred): what the codes miss is
+ * split along the list's centroid and across it; t is the part along (with
+ * its sign), err the length of the part across (rounded up; INFINITY: not
+ * known, the row gets its exact distance). */
 typedef struct CopyRow {
     float inv, err;
     int32_t csum;
+    float t; /* (where the compiler left a gap) */
     double norm2;
 } CopyRow;
 
@@ -46,6 +51,7 @@ typedef struct IvfList {
      * or order changed), rebuilt when a query next reads the list */
     int8_t *cc;
     CopyRow *crow;
+    double clen;     /* method centred: the centroid's length as the copies were made with (0: without a direction) */
     void *cc_mem;    /* its own memory for them (else they are in cc_block) */
     uint32_t ccap;
     bool cok;
@@ -435,7 +441,16 @@ bool ivf_row_vec(const Row *r, int col, uint32_t dims, bool l2, float *out);
 uint32_t ivf_nearest(const Ivf *ix, const float *x, const float *cnorm);
 void ivf_bf16_row(const float *x, uint32_t n, uint32_t pad, uint16_t *out, double *err, double *norm);
 void ivf_dots_bf16(const uint16_t *q, const uint16_t *C, uint32_t pad, int n, float *out);
-void ivf_list_copy(const Ivf *ix, IvfList *L, const VCache *vc);
+void ivf_list_copy(const Ivf *ix, IvfList *L, const VCache *vc, int col);
+/* Area list_codes (MINIDB_LIST_CODES): 0 int8, 1 centred: the lists' copies
+ * are made with CopyRow.t and searches use it; 2 ab: made so, and every
+ * other search of a thread bounds as int8 does (vindex.c, with MINIDB_VTIME). */
+int ivf_centred_mode(void);
+/* This thread's next search bounds its rows as method int8 (vindex.c). */
+extern _Thread_local bool ivf_centred_plain;
+/* The length of a centroid as method centred takes it (kept with the copies:
+ * IvfList.clen); 0: it has no direction. */
+double ivf_centre_len(const float *c, uint32_t dims);
 /* L->cols from L->bits (the caller holds the build lock of ix's cache set, if it is in one). */
 void ivf_list_cols(const Ivf *ix, IvfList *L);
 /* This thread's next search scans the first codes by planes, not by tables (vindex.c: MINIDB_IVF_SCAN=ab). */

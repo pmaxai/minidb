@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "bigmem.h"
+#include "methods.h"
 #include "threads.h"
 #include "util.h"
 
@@ -53,10 +54,76 @@ static void sort_keys(uint64_t *v, size_t n, int depth) {
 
 /* ---- the copies of the codes ---- */
 
+/* ---- area list_codes, method centred ----
+ *
+ * A row's bound is a ± |q||e|, where e is what its codes miss: as if e
+ * pointed at the query. With u the direction of the list's centroid, e =
+ * t·u + e' (t = e·u, e' across u) and q = α·u + q' just so:
+ *
+ *     q·e = α·t + q'·e',   |q'·e'| ≤ sqrt(|q|² − α²) · sqrt(|e|² − t²)
+ *
+ * which is as certain, and narrower the more of q lies along u: a query near
+ * a list has most of its length there, and e, being rounding, hardly any.
+ * t and |e'| are known when the copies are made, α per list and query. */
+
+int ivf_centred_mode(void) {
+    static int mode = -1;
+    int v = __atomic_load_n(&mode, __ATOMIC_RELAXED);
+    if (v < 0) {
+        const char *m = default_method("list_codes");
+        v = strcmp(m, "centred") == 0 ? 1 : strcmp(m, "ab") == 0 ? 2 : 0;
+        __atomic_store_n(&mode, v, __ATOMIC_RELAXED);
+    }
+    return v;
+}
+
+_Thread_local bool ivf_centred_plain;
+
+double ivf_centre_len(const float *c, uint32_t dims) {
+    enum { W = 8 }; /* (sums side by side: the compiler makes them vector code) */
+    double ss[W] = {0}, s = 0;
+    uint32_t j = 0;
+    for (; j + W <= dims; j += W) {
+        for (int i = 0; i < W; i++) ss[i] += (double)c[j + i] * (double)c[j + i];
+    }
+    for (; j < dims; j++) s += (double)c[j] * (double)c[j];
+    for (int i = 0; i < W; i++) s += ss[i];
+    return s > 1e-60 && s < 1e60 ? sqrt(s) : 0;
+}
+
+/* What the codes of a row miss, e = x·rn − codes·inv (x·rn: the row as the
+ * column's copy codes it, of unit length for cosine), along the centroid c
+ * of length len and across it. In doubles: e is a thousandth of x. */
+static void centre_row(const float *restrict x, double rn, const int8_t *restrict codes, double inv, const float *restrict c,
+                       double len, uint32_t d, CopyRow *cr) {
+    enum { W = 8 }; /* (sums side by side: the compiler makes them vector code) */
+    double ts[W] = {0}, es[W] = {0};
+    uint32_t j = 0;
+    for (; j + W <= d; j += W) {
+        for (int i = 0; i < W; i++) {
+            const double e = (double)x[j + i] * rn - (double)codes[j + i] * inv;
+            ts[i] += e * (double)c[j + i];
+            es[i] += e * e;
+        }
+    }
+    for (; j < d; j++) {
+        const double e = (double)x[j] * rn - (double)codes[j] * inv;
+        ts[0] += e * (double)c[j];
+        es[0] += e * e;
+    }
+    double t = 0, e2 = 0;
+    for (int i = 0; i < W; i++) t += ts[i], e2 += es[i];
+    t /= len;
+    const double rest = e2 - t * t;
+    cr->t = (float)t;
+    cr->err = (float)(sqrt(rest > 0 ? rest : 0) * (1 + 1e-5) + 1e-6);
+    if (!isfinite(cr->t) || !(cr->err >= 0)) cr->t = 0, cr->err = INFINITY;
+}
+
 /* L's members' int8 codes and numbers in member order, from the
  * column's copy vc (up to date for the table: codes depend only on the
  * row's vector). */
-void ivf_list_copy(const Ivf *ix, IvfList *L, const VCache *vc) {
+void ivf_list_copy(const Ivf *ix, IvfList *L, const VCache *vc, int col) {
     const uint32_t d = ix->dims;
     if (L->n > L->ccap) {
         L->ccap = L->n + L->n / 4 + 8;
@@ -64,12 +131,38 @@ void ivf_list_copy(const Ivf *ix, IvfList *L, const VCache *vc) {
         L->cc = L->cc_mem = mem_alloc((size_t)L->ccap * (d + sizeof(CopyRow)) + sizeof(CopyRow));
         L->crow = (CopyRow *)(void *)(L->cc + ((size_t)L->ccap * d + sizeof(CopyRow) - 1) / sizeof(CopyRow) * sizeof(CopyRow));
     }
+    const float *c = ix->cent + (size_t)(L - ix->lists) * d;
+    const double len = ivf_centred_mode() ? ivf_centre_len(c, d) : 0;
+    L->clen = len;
     for (uint32_t m = 0; m < L->n; m++) {
         if (m + 8 < L->n) vcache_prefetch(vc, slots_pos(&ix->slots, L->ent[m + 8]));
         VcRow r;
         vcache_row(vc, slots_pos(&ix->slots, L->ent[m]), &r);
         memcpy(L->cc + (size_t)m * d, r.codes, d);
-        L->crow[m] = (CopyRow){r.inv, r.err, r.csum, r.norm2};
+        L->crow[m] = (CopyRow){r.inv, r.err, r.csum, 0, r.norm2};
+        if (!(len > 0)) continue;
+        /* (the rows' vectors are scattered: entry, row and vector each some members ahead) */
+        if (m + 12 < L->n) __builtin_prefetch(&ix->ent[L->ent[m + 12]]);
+        if (m + 8 < L->n) __builtin_prefetch(ix->ent[L->ent[m + 8]].row);
+        if (m + 4 < L->n) {
+            const Row *ahead = ix->ent[L->ent[m + 4]].row;
+            const char *v = ahead && ahead->vals[col].type == VT_VECTOR ? (const char *)ahead->vals[col].u.v : NULL;
+            for (uint32_t o = 0; v && o < d * 4; o += 64) __builtin_prefetch(v + o);
+        }
+        const Row *row = ix->ent[L->ent[m]].row;
+        CopyRow *cr = &L->crow[m];
+        if (!row || row->vals[col].type != VT_VECTOR || row->vals[col].n != d) {
+            cr->err = INFINITY; /* (not to be had: such a row has no codes either) */
+            continue;
+        }
+        const float *x = row->vals[col].u.v;
+        double rn = 1;
+        if (!ix->l2) {
+            double ss = 0;
+            for (uint32_t i = 0; i < d; i++) ss += (double)x[i] * (double)x[i];
+            rn = ss > 0 ? 1 / sqrt(ss) : 0;
+        }
+        centre_row(x, rn, L->cc + (size_t)m * d, (double)r.inv, c, len, d, cr);
     }
     __atomic_store_n(&L->cok, true, __ATOMIC_RELEASE);
 }
@@ -152,7 +245,7 @@ static void *fill_run(void *arg) {
         }
         if (L->bits) short_codes(j, c, x);
         if (L->bits && L->cols) ivf_list_cols(ix, L); /* (in the room share_blocks gave) */
-        if (j->vc) ivf_list_copy(ix, L, j->vc);
+        if (j->vc) ivf_list_copy(ix, L, j->vc, j->col);
     }
     free(x);
     free(key);

@@ -187,8 +187,11 @@ bool ivf_exact(const Ivf *ix, const IvfEntry *e, int col, const float *q, double
 /* The rows of the entries pend[0 .. np) through keep and their exact
  * distances into top. With several, their row headers and then their
  * vectors are prefetched first, so the misses overlap. */
+extern _Thread_local long ivf_walk_exact; /* (ivf_walk.c: counts for MINIDB_VTIME) */
+
 static bool top_rows(const Ivf *ix, int col, const float *q, uint32_t dims, IvfKeep keep, void *ud, IvfTop *top,
                      const uint32_t *pend, int np) {
+    ivf_walk_exact += np;
     if (np > 1) {
         for (int i = 0; i < np; i++) __builtin_prefetch(ix->ent[pend[i]].row);
         for (int i = 0; i < np; i++) {
@@ -460,6 +463,46 @@ static void open_within(const Ivf *ix, const float *qn, double qq, double kth, c
     ivf_ord_heapify(ord, m);
 }
 
+/* Method centred: the members of a list that their bounds leave wait until
+ * the list is through, and then get their exact distances nearest estimate
+ * first: the k-th distance is as small as it gets after the first k of them,
+ * and most of the others are beyond it by then. (In the order of the list,
+ * every row that is nearer than the k-th so far costs an exact distance:
+ * some 70 a search before the k-th settles.) */
+typedef struct Waiting {
+    uint32_t entry; /* with ASKS set: keep has to be asked */
+    float lb, est;
+} Waiting;
+enum { ASKS = 0x80000000u, FIRST_MOST = 32, CENTRED_LEAST = 6 /* rows of a list that pay for its product */ };
+
+/* The `first` with the least estimates to the front, ascending. */
+static void nearest_first(Waiting *w, uint32_t n, uint32_t first) {
+    if (first > n) first = n;
+    for (uint32_t i = 1; i < n; i++) {
+        const uint32_t end = i < first ? i : first; /* the sorted ones: w[0 .. end) */
+        if (end == first && !(w[i].est < w[first - 1].est)) continue;
+        Waiting x = w[i];
+        uint32_t at = end;
+        if (end == first) w[i] = w[first - 1], at = first - 1; /* (the farthest of them makes room) */
+        for (; at && w[at - 1].est > x.est; at--) w[at] = w[at - 1];
+        w[at] = x;
+    }
+}
+
+/* Method centred of area list_codes (ivf_lists.c): the part of the query qn
+ * (qq = |qn|²) along the centroid of list c (len: its length, as the copies
+ * were made with), and no less than the length of the rest. The product is
+ * one of floats: its rounding, and that of qq, are a few millionths of qq. A
+ * centroid without a direction: all of it across, as the copies of such a
+ * list were made. */
+static void centre_query(const Ivf *ix, int c, double len, const float *qn, double qq, double *along, double *across) {
+    const float *cv = ix->cent + (size_t)c * ix->dims;
+    const double al = len > 0 ? (double)ivf_dotf(qn, cv, ix->dims) / len : 0;
+    const double rest = qq - al * al;
+    *along = al;
+    *across = sqrt((rest > 0 ? rest : 0) + 1e-5 * qq);
+}
+
 /* MINIDB_VTIME with MINIDB_IVF_GROUPS=ab: this thread's next search goes
  * without the groups (set by vindex.c, which times both kinds apart). */
 _Thread_local bool ivf_groups_skip;
@@ -606,8 +649,19 @@ walk:
         top.h[top.hn++] = mode->within;
     }
     size_t cap_rows = some * 2 / 5; /* past this a parallel scan is faster */
+    /* area list_codes: the copies were made for method centred (whose rows
+     * tell what their codes miss in two parts); it bounds by them */
+    const bool parts = ivf_centred_mode() != 0, centred = parts && !ivf_centred_plain;
+    /* … and lets the rows its bounds leave wait for the end of their list
+     * where a filter has thinned the list out. (Without one the pass over the
+     * copies is what the walk waits for, and exact distances in between cost
+     * it nothing: 1M rows, a search 115 us in the order of the list, 124 us
+     * with waiting, 134 us as int8; a filter that keeps a tenth: 39, 38, 47.) */
+    const bool waits = centred && mode && mode->tests;
     bool estimated = false;
     uint32_t pend[IVF_BATCH], plain[IVF_BATCH];
+    Waiting *wait = NULL; /* method centred */
+    uint32_t nwait = 0, wait_room = 0;
     const ColTests *tests = mode ? mode->tests : NULL;
     while (nord > 0) {
         if (st->rows_tested > cap_rows) return false;
@@ -638,7 +692,7 @@ walk:
         st->lists_scanned++;
         if (vq && !__atomic_load_n(&L->cok, __ATOMIC_ACQUIRE)) {
             if (ix->cset) cache_build_lock(ix->cset);
-            if (!L->cok) ivf_list_copy(ix, L, vq->vc);
+            if (!L->cok) ivf_list_copy(ix, L, vq->vc, col);
             if (ix->cset) cache_build_unlock(ix->cset);
         }
         /* only members whose distance to the centroid is within the k-th
@@ -669,6 +723,15 @@ walk:
             nsel = (uint32_t)colcache_pass(tests, posm, nsel, sel);
             st->rows_tested += nsel; /* (what costs: the terms are cheap) */
         }
+        /* method centred: how much of the query lies along this list's
+         * centroid (a product more: not for a few rows, which are bound as int8) */
+        const bool central = vq && centred && nsel >= CENTRED_LEAST, waiting = central && waits;
+        double along = 0, across = 0;
+        if (central) centre_query(ix, cur.list, L->clen, qn, qq, &along, &across);
+        if (waiting && nsel > wait_room) {
+            wait_room = nsel + nsel / 2 + 16;
+            wait = arena_alloc_raw(a, sizeof *wait * wait_room);
+        }
         for (uint32_t si = 0; si < nsel; si++) {
             const uint32_t m = sel ? m0 + (sel[si] & ~CC_UNDECIDED) : m0 + si;
             const bool asks = !sel || !tests->all || (sel[si] & CC_UNDECIDED);
@@ -681,11 +744,26 @@ walk:
                     for (uint32_t o = 0; o < dims; o += 64) __builtin_prefetch(next + o);
                     __builtin_prefetch(&L->crow[ahead]);
                 }
+                if (waiting) { /* every member's bound; those it leaves wait for the end of the list */
+                    float lb, ub;
+                    const CopyRow *cr = &L->crow[m];
+                    VcRow r = {NULL, cr->inv, cr->err, cr->csum, cr->norm2};
+                    vcache_bound_centred(vq, L->cc + (size_t)m * dims, &r, cr->t, along, across, &lb, &ub);
+                    if (top.hn == k && (double)lb > top.h[0]) continue;
+                    __builtin_prefetch(&ix->ent[epos]);
+                    wait[nwait++] = (Waiting){epos | (asks ? ASKS : 0), lb, isfinite(lb) ? lb + ub : -INFINITY};
+                    continue;
+                }
                 if (top.hn == k) {
                     float lb, ub;
                     const CopyRow *cr = &L->crow[m];
                     VcRow r = {NULL, cr->inv, cr->err, cr->csum, cr->norm2};
-                    vcache_bound_copy(vq, L->cc + (size_t)m * dims, &r, &lb, &ub);
+                    if (central) {
+                        vcache_bound_centred(vq, L->cc + (size_t)m * dims, &r, cr->t, along, across, &lb, &ub);
+                    } else {
+                        if (parts) r.err = isfinite(cr->err) ? sqrtf(cr->err * cr->err + cr->t * cr->t) * (1 + 1e-6f) : INFINITY; /* (ab: what int8 has there) */
+                        vcache_bound_copy(vq, L->cc + (size_t)m * dims, &r, &lb, &ub);
+                    }
                     if ((double)lb > top.h[0]) continue; /* farther than the k-th, not even tied */
                 }
                 /* rows that pass wait in a small batch while their entry,
@@ -709,6 +787,25 @@ walk:
             }
             if (m + 4 < m1) __builtin_prefetch(ix->ent[L->ent[m + 4]].row->vals[col].u.v);
             if (!top_rows(ix, col, q, dims, asks ? keep : NULL, ud, &top, &epos, 1)) return false;
+        }
+        if (nwait) { /* method centred: the exact distances of those left, nearest estimate first */
+            nearest_first(wait, nwait, k < FIRST_MOST ? (uint32_t)k : FIRST_MOST);
+            for (uint32_t i = 0; i < nwait; i++) {
+                if (top.hn == k && (double)wait[i].lb > top.h[0]) continue;
+                const uint32_t epos = wait[i].entry & ~ASKS;
+                if (!(wait[i].entry & ASKS)) {
+                    plain[nq++] = epos;
+                    if (nq < IVF_BATCH) continue;
+                    if (!top_rows(ix, col, q, dims, NULL, NULL, &top, plain, nq)) return false;
+                    nq = 0;
+                    continue;
+                }
+                pend[np++] = epos;
+                if (np < IVF_BATCH) continue;
+                if (!top_rows(ix, col, q, dims, keep, ud, &top, pend, np)) return false;
+                np = 0;
+            }
+            nwait = 0;
         }
         if (np && !top_rows(ix, col, q, dims, keep, ud, &top, pend, np)) return false;
         if (nq && !top_rows(ix, col, q, dims, NULL, NULL, &top, plain, nq)) return false;
