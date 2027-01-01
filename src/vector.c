@@ -1,5 +1,6 @@
 #include "vector.h"
 #include "util.h"
+#include "vecblocks.h"
 #include "vecfmt.h"
 
 #include <math.h>
@@ -74,9 +75,37 @@ static size_t number_at(const char *s, size_t n, size_t i, double *d) {
     return j == i || parse_double(s + i, j - i, d) != j - i || !isfinite(*d) ? 0 : j - i;
 }
 
+bool vector_number_between(const char *s, size_t n, size_t a, size_t e, float *out) {
+    double d;
+    a = skip_ws(s, e, a);
+    const size_t len = number_at(s, n, a, &d);
+    if (!len || skip_ws(s, e, a + len) != e) return false;
+    *out = (float)d;
+    return true;
+}
+
+/* From so many bytes on a text is read four numbers at a time where the
+ * processor can (vecblocks.h). */
+enum { BLOCKS_LEAST = 96 };
+
 bool vector_from_json(Arena *a, const char *s, size_t n, Value *out, DbError *err, uint32_t off) {
     size_t i = skip_ws(s, n, 0);
     if (i >= n || s[i] != '[') goto bad;
+    if (n - i >= BLOCKS_LEAST && vecblocks_ready()) {
+        size_t end = n;
+        while (end > i && (s[end - 1] == ' ' || s[end - 1] == '\t' || s[end - 1] == '\n' || s[end - 1] == '\r')) end--;
+        if (s[end - 1] == ']') {
+            const size_t count = vecblocks_count(s + i, end - i);
+            float *f = arena_alloc_raw(a, sizeof(float) * (count + 1));
+            if (vecblocks_numbers(s + i, end - i, f, count)) {
+                out->type = VT_VECTOR;
+                out->n = (uint32_t)count;
+                out->u.v = f;
+                return true;
+            }
+            /* (no list of plain numbers: as before, which says what is wrong) */
+        }
+    }
     i++;
     VEC(float) vals = {0};
     float few[1024]; /* (most vectors: no memory to get and grow) */

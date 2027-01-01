@@ -1,6 +1,9 @@
-/* decimal_quick and vector_from_json read numbers as strtod does. */
+/* decimal_quick and vector_from_json read numbers as strtod does, and a
+ * vector's text read four numbers at a time (vecblocks.h) gives the floats
+ * that reading them one by one gives. */
 #include "../src/arena.h"
 #include "../src/value.h"
+#include "../src/vecblocks.h"
 #include "../src/vector.h"
 
 #include <math.h>
@@ -14,7 +17,96 @@ static int failed;
         if (!(c)) printf("line %d: %s: ", __LINE__, #c), printf(__VA_ARGS__), printf("\n"), failed = 1; \
     } while (0)
 
+static uint64_t state = 5;
+static uint64_t next(void) {
+    state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+    return state >> 33;
+}
+
+/* One text both ways: if the blocks read it, one by one reads the same. */
+static long blocks_read, blocks_left;
+static void both_ways(Arena *a, const char *text, size_t n) {
+    Value v;
+    DbError err = {0};
+    const bool ok = vector_from_json(a, text, n, &v, &err, 0); /* (one by one: main set the method) */
+    if (n < 3 || text[0] != '[' || text[n - 1] != ']') return;
+    const size_t count = vecblocks_count(text, n);
+    float *f = malloc(sizeof(float) * (count + 1));
+    if (vecblocks_numbers(text, n, f, count)) {
+        blocks_read++;
+        CHECK(ok && v.n == count && memcmp(f, v.u.v, sizeof(float) * count) == 0, "%.300s", text);
+    } else {
+        blocks_left++;
+    }
+    free(f);
+}
+
+static void blocks(void) {
+    if (!vecblocks_there()) return; /* (not this processor) */
+    Arena a;
+    arena_init(&a, 1 << 16);
+    char *text = malloc(1 << 20);
+    for (int r = 0; r < 60000; r++) {
+        const int d = 1 + (int)(next() % (r % 9 == 0 ? 900 : 40)), kind = (int)(next() % 11);
+        size_t n = 0;
+        text[n++] = '[';
+        for (int i = 0; i < d; i++) {
+            const double u = (double)next() / 2147483648.0 - 0.5;
+            const double x = u * (kind == 1 ? 1e-4 : kind == 2 ? 1e7 : kind == 3 ? 1e-2 : 0.3);
+            if (kind == 8) n += (size_t)sprintf(text + n, "%d", (int)(x * 1000));
+            else n += (size_t)sprintf(text + n, kind == 4 ? "%.17g" : kind == 5 ? "%.3f" : kind == 6 ? "%g" : kind == 7 ? "%.12f" : kind == 10 ? "%.15f" : "%.9g", x);
+            const int odd = (int)(next() % 500);
+            static const char *const after[] = {" ", "e3", ".", "x", "1234567890123456789", "-", "\t", "e-2", "]", "["};
+            if (odd < 10) n += (size_t)sprintf(text + n, "%s", after[odd]);
+            if (i + 1 == d) break;
+            text[n++] = ',';
+            static const char *const before[] = {" ", ",", "  \t", "+", "-.5,.5,5.,-0,0.,00.5,.", "  ", " -", "- ", "--", "\n", " - ", "-"};
+            if (kind == 9) text[n++] = ' ';
+            else if (odd >= 20 && odd < 32) n += (size_t)sprintf(text + n, "%s", before[odd - 20]);
+        }
+        text[n++] = ']';
+        arena_reset(&a);
+        both_ways(&a, text, n);
+    }
+    CHECK(blocks_read > 30000 && blocks_left > 100, "%ld read, %ld left", blocks_read, blocks_left);
+    /* every length of a number at every place of a piece's end, and of the text's */
+    for (int len = 1; len <= 20; len++) {
+        for (int lead = 0; lead < 70; lead += len < 4 ? 1 : 7) {
+            size_t n = 0;
+            text[n++] = '[';
+            for (int i = 0; i < lead; i++) text[n++] = ' ';
+            for (int i = 0; n < 2 * 2048 + 200; i++) {
+                if (i) text[n++] = ',';
+                for (int j = 0; j < len; j++) text[n++] = j == 1 && len > 2 ? '.' : (char)('0' + (i + j) % 10);
+            }
+            text[n++] = ']';
+            arena_reset(&a);
+            const long before = blocks_read;
+            both_ways(&a, text, n);
+            CHECK(blocks_read == before + 1, "numbers of %d characters behind %d blanks", len, lead);
+        }
+    }
+    static const char *const plain[] = {"-0", "0", ".5", "5.", "0.", "  0.25", " -0.25", "9007199254740991", "9007199254740993", "0.000000000000001",
+                                        "1234567.12345678", "-123456789012345", "00000000000000.5", "0000000000000000"};
+    for (size_t i = 0; i < sizeof plain / sizeof *plain; i++) { /* each of these among others, in every place of four */
+        for (int at = 0; at < 4; at++) {
+            size_t n = 0;
+            text[n++] = '[';
+            for (int j = 0; j < 40; j++) n += (size_t)sprintf(text + n, "%s%s", j ? "," : "", j % 4 == at ? plain[i] : "0.125");
+            text[n++] = ']';
+            arena_reset(&a);
+            const long before = blocks_read;
+            both_ways(&a, text, n);
+            CHECK(blocks_read == before + 1, "%s", plain[i]);
+        }
+    }
+    free(text);
+    arena_free(&a);
+}
+
 int main(void) {
+    setenv("MINIDB_VECTOR_PARSE", "numbers", 1); /* vector_from_json one by one; the blocks are called apart */
+    blocks();
     srand(3);
     char buf[80];
     size_t quick = 0;
