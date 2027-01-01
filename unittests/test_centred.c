@@ -112,7 +112,7 @@ static void one(uint32_t d, double clen, double spread, int kind) {
         for (int wide = 0; wide < 2; wide++) { /* (the list's radius: this row's distance, or more) */
             double along, across, slack;
             ivf_centre_query(c, len, wide ? r * 2.0 + 0.1 : r, qn, qq, d, &along, &across, &slack);
-            const double width = across * (double)across_e + slack + 4e-6 * fabs((double)t);
+            const double width = across * (double)across_e + slack + 3e-5 * fabs((double)t);
             const double off = fabs(qe - along * (double)t);
             CHECK(off <= width);
             if (off > width) printf("  dims %u, centroid %.2f long, spread %.2f, query %d: off %.3g, width %.3g\n", d, clen, spread, way, off, width);

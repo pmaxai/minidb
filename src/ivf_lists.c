@@ -119,25 +119,26 @@ void ivf_centre_row(double r, const int8_t *restrict codes, double inv, double e
     if (!isfinite(*along) || !(*across >= 0)) *along = 0, *across = INFINITY;
 }
 
-/* (4e-6: the row as the index sees it is of unit length up to the rounding
- * of its own square, and so is what is taken for its product with c) */
+/* (2e-5: the row as the index sees it is of unit length up to the rounding
+ * of its own square, a sum of up to 4096 floats, and so is what is taken
+ * for its product with c) */
 double ivf_centre_slack(double radius, double len) {
-    return len > 0 ? (radius * (1e-6 * radius + 1e-4) + 4e-6) / len : 0;
+    return len > 0 ? (radius * (1e-6 * radius + 1e-4) + 2e-5) / len : 0;
 }
 
 /* The part of the query qn (qq = |qn|²) along the centroid c of length len,
  * and no less than the length of the rest. The product is one of floats: its
- * rounding, and that of qq, are a few millionths of qq. slack: what along·t
- * may be off by for the rows of a list of that radius. A centroid without a
- * direction (len 0): all of the query across, as the copies of such a list
- * were made. */
+ * rounding, and that of qq, are some millionths of qq (a few hundred-
+ * thousandths at most, with 4096 numbers). slack: what along·t may be off by
+ * for the rows of a list of that radius. A centroid without a direction (len
+ * 0): all of the query across, as the copies of such a list were made. */
 void ivf_centre_query(const float *c, double len, double radius, const float *qn, double qq, uint32_t dims, double *along,
                       double *across, double *slack) {
     const double al = len > 0 ? (double)ivf_dotf(qn, c, dims) / len : 0;
     const double rest = qq - al * al;
     *along = al;
-    *across = sqrt((rest > 0 ? rest : 0) + 1e-5 * qq);
-    *slack = (fabs(al) + 3e-6 * sqrt(qq)) * ivf_centre_slack(radius, len);
+    *across = sqrt((rest > 0 ? rest : 0) + 1e-4 * qq);
+    *slack = (fabs(al) + 3e-5 * sqrt(qq)) * ivf_centre_slack(radius, len);
 }
 
 /* L's members' int8 codes and numbers in member order, from the

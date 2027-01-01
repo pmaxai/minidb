@@ -218,19 +218,19 @@ void vcache_bound_copy(const VcQuery *vq, const int8_t *codes, const VcRow *r, f
 /* query·x = a + query·e + (query − q̃)·x̃ with e = x − x̃ (x̃: the codes times
  * inv, q̃: the query's int16 codes times qinv); query·e = along·t ± across·ep
  * (ep: the length of e across the direction, t its part along); |e| ≤ ep +
- * |t|. The products `along` and t come from floats: their rounding is a few
- * millionths of the lengths they are parts of. */
+ * |t|. The products `along` and t come from floats: their rounding is some
+ * millionths of the lengths they are parts of (3e-5 at most). */
 static inline void bound_centred(const VcQuery *vq, double a, double ep, double t, double along, double across,
                                  double slack, double norm2, float *lb, float *ub) {
     const VCache *vc = vq->vc;
     const double eq = vq->eq, ex = ep + fabs(t), mid = a + along * t;
     if (!vc->l2) {
-        const double delta = across * ep + slack + 4e-6 * fabs(t) + eq * (1 + ex) + 1e-6;
+        const double delta = across * ep + slack + 3e-5 * fabs(t) + eq * (1 + ex) + 1e-6;
         *lb = (float)(1 - mid - delta - 1e-6);
         *ub = (float)(1 - mid + delta + 1e-6);
     } else {
         const double qn2 = vq->qn2, xn = sqrt(norm2);
-        const double delta = across * ep + slack + 4e-6 * sqrt(qn2) * fabs(t) + eq * (xn + ex);
+        const double delta = across * ep + slack + 3e-5 * sqrt(qn2) * fabs(t) + eq * (xn + ex);
         const double base = qn2 + norm2;
         const double lo2 = base - 2 * (mid + delta), hi2 = base - 2 * (mid - delta);
         const double lo = sqrt(lo2 > 0 ? lo2 : 0), hi = sqrt(hi2 > 0 ? hi2 : 0);
