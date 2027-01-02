@@ -34,32 +34,38 @@ void neon_add_f32(float *a, const float *x, uint32_t n);
 
 /* q·c for n ≤ 4096, |q| ≤ 32767 */
 int64_t neon_dot_i16_i8(const int16_t *q, const int8_t *c, uint32_t n);
-/* NEON_SDOT: this compiler can make the ARMv8.2 dot product instructions,
- * in functions marked NEON_SDOT_FN. */
+/* NEON_TARGETS: this compiler can make a function for more instructions than
+ * the whole program is built for ("+…": what that has and these; older ones
+ * do not know the attribute). */
+#if defined(__apple_build_version__) ? __clang_major__ >= 15 : defined(__clang__) ? __clang_major__ >= 16 : 1
+#define NEON_TARGETS 1
+#endif
+/* NEON_SDOT: … the ARMv8.2 dot product instructions, in functions marked
+ * NEON_SDOT_FN. */
 #if defined(NEON_MODEL) || defined(__ARM_FEATURE_DOTPROD)
 #define NEON_SDOT 1 /* the whole program is built for it */
 #define NEON_SDOT_FN
-#elif defined(__apple_build_version__) ? __clang_major__ >= 15 : defined(__clang__) ? __clang_major__ >= 16 : 1
-#define NEON_SDOT 2 /* (older compilers do not know the attribute) */
-#define NEON_SDOT_FN __attribute__((target("arch=armv8.2-a+dotprod")))
+#elif defined(NEON_TARGETS)
+#define NEON_SDOT 2
+#define NEON_SDOT_FN __attribute__((target("+dotprod")))
 #endif
 
 /* NEON_I8MM: the same for the matrix products of ARMv8.6 (bytes: I8MM). */
 #if defined(NEON_MODEL) || defined(__ARM_FEATURE_MATMUL_INT8)
 #define NEON_I8MM 1
 #define NEON_I8MM_FN
-#elif defined(NEON_SDOT)
+#elif defined(NEON_TARGETS)
 #define NEON_I8MM 2
-#define NEON_I8MM_FN __attribute__((target("arch=armv8.2-a+dotprod+i8mm")))
+#define NEON_I8MM_FN __attribute__((target("+dotprod+i8mm")))
 #endif
 bool neon_has_i8mm(void);
 /* NEON_BF16: … for the matrix products of bf16 numbers. */
 #if defined(NEON_MODEL) || defined(__ARM_FEATURE_BF16_VECTOR_ARITHMETIC)
 #define NEON_BF16 1
 #define NEON_BF16_FN
-#elif defined(NEON_SDOT)
+#elif defined(NEON_TARGETS)
 #define NEON_BF16 2
-#define NEON_BF16_FN __attribute__((target("arch=armv8.2-a+bf16")))
+#define NEON_BF16_FN __attribute__((target("+bf16")))
 #endif
 bool neon_has_bf16(void);
 

@@ -126,15 +126,16 @@ enum { SUM_ROWS = 6 };
 NEON_I8MM_FN static inline __attribute__((always_inline)) void sums(const uint8_t *x, size_t row, const int8_t *w, int quads, const int32_t *start,
                                                                     int32_t *s, const int R) {
     const size_t block = (size_t)quads * 64; /* (the next outputs' weights: asked for while these are multiplied) */
+    const uint8_t *from = x;
+    ptrdiff_t step = (ptrdiff_t)row; /* (to the line with the other 8 inputs of 16, and back: step and 16 − step in turn) */
     PAIRS(SUM_START)
-    for (; quads > 0; quads -= 4, x += 16, w += 256) {
-        for (int k = 0; k < 256; k += 64) __builtin_prefetch(w + block + k);
-        for (int half = 0; half < 2; half++) {
-            const uint8_t *from = x + (size_t)half * row;
-            const int8_t *at = w + 128 * half;
-            PAIRS(SUM_INPUT)
-            OUTS(SUM_OUT, at)
-        }
+    for (int k = quads / 2; k > 0; k--, w += 128) { /* 8 inputs (one body: unrolled, gcc moves sums about) */
+        __builtin_prefetch(w + block);
+        __builtin_prefetch(w + block + 64);
+        PAIRS(SUM_INPUT)
+        OUTS(SUM_OUT, w)
+        from += step;
+        step = 16 - step;
     }
     PAIRS(SUM_END)
 }

@@ -92,23 +92,25 @@ static inline float32x4_t exp2_rough(float32x4_t y) {
  * panel of queries, a step for 4 keys; inv: 1 / the sums. */
 NEON_BF16_FN static void softmax8(const float *s, int kp, float scale, uint16_t *P, float inv[8]) {
     const float32x4_t k = vdupq_n_f32(scale * 1.44269504088896341f), low = vdupq_n_f32(-126);
-    float32x4_t most[4], s0[4], s1[4];
-    for (int c = 0; c < 4; c++) most[c] = vld1q_f32(s + 4 * c), s0[c] = s1[c] = vdupq_n_f32(0);
-    for (const float *at = s; at < s + (size_t)kp * CORNERS; at += 16) {
-        for (int c = 0; c < 4; c++) most[c] = vmaxq_f32(most[c], vld1q_f32(at + 4 * c));
-    }
-    for (int c = 0; c < 4; c++) most[c] = vmaxq_f32(most[c], vextq_f32(most[c], most[c], 2)); /* (both keys' of a corner) */
-    for (int i = 0; i < 2 * kp; i++, s += 32, P += STEP) {
-        for (int c = 0; c < 4; c++) {
-            const float32x4_t a = exp2_rough(vmaxq_f32(vmulq_f32(vsubq_f32(vld1q_f32(s + 4 * c), most[c]), k), low));
-            const float32x4_t b = exp2_rough(vmaxq_f32(vmulq_f32(vsubq_f32(vld1q_f32(s + 4 * c + 16), most[c]), k), low));
-            s0[c] = vaddq_f32(s0[c], a);
-            s1[c] = vaddq_f32(s1[c], b);
-            put_pair(P + 8 * c, vuzp1q_f32(a, b), vuzp2q_f32(a, b));
+    float32x4_t sums[4];
+    for (int c = 0; c < 4; c++) { /* two queries */
+        const float *const at = s + 4 * c, *const end = at + (size_t)kp * CORNERS;
+        uint16_t *to = P + 8 * c;
+        float32x4_t m0 = vld1q_f32(at), m1 = m0, s0 = vdupq_n_f32(0), s1 = s0;
+        for (const float *x = at; x < end; x += 32) m0 = vmaxq_f32(m0, vld1q_f32(x)), m1 = vmaxq_f32(m1, vld1q_f32(x + 16));
+        m0 = vmaxq_f32(m0, m1);
+        const float32x4_t most = vmaxq_f32(m0, vextq_f32(m0, m0, 2)); /* (both keys' of a corner) */
+        for (const float *x = at; x < end; x += 32, to += STEP) { /* 4 keys */
+            const float32x4_t a = exp2_rough(vmaxq_f32(vmulq_f32(vsubq_f32(vld1q_f32(x), most), k), low));
+            const float32x4_t b = exp2_rough(vmaxq_f32(vmulq_f32(vsubq_f32(vld1q_f32(x + 16), most), k), low));
+            s0 = vaddq_f32(s0, a);
+            s1 = vaddq_f32(s1, b);
+            put_pair(to, vuzp1q_f32(a, b), vuzp2q_f32(a, b));
         }
+        sums[c] = vaddq_f32(s0, s1);
     }
     for (int c = 0; c < 4; c += 2) {
-        const float32x4_t a = vaddq_f32(s0[c], s1[c]), b = vaddq_f32(s0[c + 1], s1[c + 1]);
+        const float32x4_t a = sums[c], b = sums[c + 1];
         const float32x4_t lo = vcombine_f32(vget_low_f32(a), vget_low_f32(b)), hi = vcombine_f32(vget_high_f32(a), vget_high_f32(b));
         vst1q_f32(inv + 2 * c, vdivq_f32(vdupq_n_f32(1), vaddq_f32(lo, hi)));
     }
