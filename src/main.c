@@ -4,10 +4,12 @@
  *               ./minidb serve PATH [--socket FILE] [--listen HOST:PORT] [--max-connections N]  (server.h)
  * Reads SQL from standard input and runs each statement as soon as it is
  * complete. Exit code 0 whenever the input was processed. */
+#include <poll.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "exec.h"
@@ -76,6 +78,27 @@ static void idle(void *ud) {
     out_sync(s->out);
     db_idle(s->db, STDIN_FILENO);
     if (s->pl) pipeline_idle(s->pl, s->rd);
+#ifdef __linux__
+    /* (experiment, proposals/input_wait-light.md: for MINIDB_INPUT_WAIT_MS
+     * milliseconds, default 2000, the wait for input is in steps of
+     * MINIDB_INPUT_WAIT_US microseconds instead of one read) */
+    static long step_us = -1, for_ms;
+    if (step_us < 0) {
+        step_us = getenv("MINIDB_INPUT_WAIT_US") ? atol(getenv("MINIDB_INPUT_WAIT_US")) : 0;
+        for_ms = getenv("MINIDB_INPUT_WAIT_MS") ? atol(getenv("MINIDB_INPUT_WAIT_MS")) : 2000;
+    }
+    if (step_us > 0) {
+        struct timespec t0, t;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        for (;;) {
+            struct pollfd f = {.fd = STDIN_FILENO, .events = POLLIN};
+            const struct timespec to = {.tv_sec = 0, .tv_nsec = step_us * 1000};
+            if (ppoll(&f, 1, &to, NULL) != 0) break;
+            clock_gettime(CLOCK_MONOTONIC, &t);
+            if ((t.tv_sec - t0.tv_sec) * 1000L + (t.tv_nsec - t0.tv_nsec) / 1000000 > for_ms) break;
+        }
+    }
+#endif
 }
 
 int main(int argc, char **argv) {

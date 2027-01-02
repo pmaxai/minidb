@@ -28,6 +28,7 @@
 #include <poll.h>
 #include <stdarg.h>
 #include <string.h>
+#include <time.h>
 
 Db *db_open(const char *path, char *errbuf, size_t errlen) {
     Db *db = xcalloc(1, sizeof(Db));
@@ -226,7 +227,24 @@ void db_idle(Db *db, int fd) {
     if (!db->behind && !db->index_built && !copies) return;
     if (db->hub) hub_settle(db);
     struct pollfd p = {.fd = fd, .events = POLLIN};
+#ifdef __linux__
+    { /* (experiment, proposals/input_wait-light.md: this wait in steps too) */
+        static long step_us = -1;
+        if (step_us < 0) step_us = getenv("MINIDB_INPUT_WAIT_US") ? atol(getenv("MINIDB_INPUT_WAIT_US")) : 0;
+        if (step_us > 0) {
+            struct timespec t0, t;
+            clock_gettime(CLOCK_MONOTONIC, &t0);
+            for (;;) {
+                const struct timespec to = {.tv_sec = 0, .tv_nsec = step_us * 1000};
+                if (ppoll(&p, 1, &to, NULL) != 0) return;
+                clock_gettime(CLOCK_MONOTONIC, &t);
+                if ((t.tv_sec - t0.tv_sec) * 1000L + (t.tv_nsec - t0.tv_nsec) / 1000000 >= MOMENT) break;
+            }
+        } else if (poll(&p, 1, MOMENT) != 0) return;
+    }
+#else
     if (poll(&p, 1, MOMENT) != 0) return;
+#endif
     if (db->behind) vectors_idle(db, input_waits, &p);
     if (db->index_built && !db->in_txn && poll(&p, 1, 0) == 0) store_save_indexes(db, input_waits, &p);
     if (copies && !db->in_txn && poll(&p, 1, 0) == 0) {
