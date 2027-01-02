@@ -10,6 +10,8 @@
 #include <arm_neon.h>
 #if defined(__linux__)
 #include <sys/auxv.h>
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
 #endif
 #endif
 
@@ -154,6 +156,43 @@ bool neon_has_sdot(void) {
     return (getauxval(AT_HWCAP) & (1u << 20)) != 0; /* HWCAP_ASIMDDP */
 #else
     return false;
+#endif
+}
+
+#if NEON_I8MM == 2 || NEON_BF16 == 2
+/* Whether the processor has an extension: its bit in Linux's AT_HWCAP2, its name for macOS. */
+static bool has_extension(unsigned bit, const char *name) {
+#if defined(__linux__)
+    (void)name;
+    return (getauxval(AT_HWCAP2) & (1u << bit)) != 0;
+#elif defined(__APPLE__)
+    int there = 0;
+    size_t n = sizeof there;
+    (void)bit;
+    return sysctlbyname(name, &there, &n, NULL, 0) == 0 && there;
+#else
+    return (void)bit, (void)name, false;
+#endif
+}
+#endif
+
+bool neon_has_i8mm(void) {
+#if !defined(NEON_I8MM)
+    return false;
+#elif NEON_I8MM == 1
+    return true;
+#else
+    return has_extension(13, "hw.optional.arm.FEAT_I8MM");
+#endif
+}
+
+bool neon_has_bf16(void) {
+#if !defined(NEON_BF16)
+    return false;
+#elif NEON_BF16 == 1
+    return true;
+#else
+    return has_extension(14, "hw.optional.arm.FEAT_BF16");
 #endif
 }
 

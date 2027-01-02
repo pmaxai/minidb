@@ -341,15 +341,20 @@ void ivf_dots_bf16(const uint16_t *q, const uint16_t *C, uint32_t pad, int n, fl
 #endif
 }
 
-/* The bf16 centroids for search (only with AVX-512 BF16; up to 2^-9
- * relative rounding per element, covered by cerr in the bounds).
- * MINIDB_IVF_F32_CENTROIDS=1 keeps the f32 pass (for measurements). */
-static void cent_bf16(Ivf *ix) {
-#ifdef HAVE_X86
-    if (!__builtin_cpu_supports("avx512bf16") || getenv("MINIDB_IVF_F32_CENTROIDS")) return;
-    ix->dpad = (ix->dims + 31) / 32 * 32;
+static void set_lengths(Ivf *ix) {
     ix->cnr = xmalloc(sizeof(float) * (size_t)(ix->nlist + 1));
     for (int c = 0; c < ix->nlist; c++) ix->cnr[c] = nextafterf((float)(sqrt((double)ix->cnorm[c]) * (1 + 1e-6)), INFINITY);
+}
+
+/* The short copies of the centroids for search: in bf16 (only with AVX-512
+ * BF16; up to 2^-9 relative rounding per element, covered by cerr in the
+ * bounds), and in 8 bits where their products are quick (ivf_bytes.c).
+ * MINIDB_IVF_F32_CENTROIDS=1 keeps the f32 pass (for measurements). */
+static void cent_bf16(Ivf *ix) {
+    if (getenv("MINIDB_IVF_F32_CENTROIDS")) return;
+#ifdef HAVE_X86
+    if (!__builtin_cpu_supports("avx512bf16")) return;
+    ix->dpad = (ix->dims + 31) / 32 * 32;
     ix->cent16 = xmalloc(sizeof(uint16_t) * (size_t)ix->nlist * ix->dpad);
     ix->cerr = xmalloc(sizeof(float) * (size_t)(ix->nlist + 1));
     for (int c = 0; c < ix->nlist; c++) {
@@ -357,6 +362,8 @@ static void cent_bf16(Ivf *ix) {
         ivf_bf16_row(ix->cent + (size_t)c * ix->dims, ix->dims, ix->dpad, ix->cent16 + (size_t)c * ix->dpad, &e, &nn);
         ix->cerr[c] = nextafterf((float)e, INFINITY);
     }
+#endif
+    if (ix->cent16) set_lengths(ix);
     if (getenv("MINIDB_IVF_BF16_CENTROIDS")) return; /* (the bf16 pass, for measurements) */
     ix->cent8 = ivf_bytes_make(ix->cent, ix->nlist, ix->dims, false);
     if (!ix->cent8) return;
@@ -364,9 +371,7 @@ static void cent_bf16(Ivf *ix) {
     for (int c = 0; c < ix->nlist; c++) {
         ix->cerr8[c] = nextafterf((float)ivf_bytes_err(ix->cent8, c, ix->cent + (size_t)c * ix->dims), INFINITY);
     }
-#else
-    (void)ix;
-#endif
+    if (!ix->cnr) set_lengths(ix);
 }
 
 /* ---- assigning many rows on all cores ---- */

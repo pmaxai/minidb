@@ -4,9 +4,11 @@
  * about 0.0006 for unit vectors of 384 dimensions (less for the shorter ones
  * relative to the mean of all rows), which is nothing beside the spread of
  * a list's rows; the exact search uses the bf16 copy, whose
- * errors have bounds. In memory only with AVX-512 VNNI. */
+ * errors have bounds. In memory only with AVX-512 VNNI or NEON's dot
+ * products. */
 #include "ivf_int.h"
 #include "blob.h"
+#include "ivf_neon.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -44,6 +46,8 @@ static float largest(const float *x, uint32_t n) {
 static bool quick(void) {
 #ifdef HAVE_X86
     return __builtin_cpu_supports("avx512vnni") && __builtin_cpu_supports("avx512f");
+#elif defined(HAVE_NEON)
+    return neon_has_sdot();
 #else
     return false;
 #endif
@@ -209,6 +213,9 @@ void ivf_bytes_dots(const IvfBytes *b, const uint8_t *q, float step, Arena *a, f
 #ifdef HAVE_X86
     if (quick()) dots_vnni(q, b->code, b->pad, b->n, s);
     else
+#elif defined(HAVE_NEON)
+    if (quick()) neon_bytes_dots(q, b->code, b->pad, b->sum, b->n, s);
+    else
 #endif
         dots_plain(q, b->code, b->pad, b->n, s);
     for (int r = 0; r < b->n; r++) out[r] = (float)(s[r] - 128 * b->sum[r]) * (b->scale[r] * step);
@@ -221,6 +228,9 @@ void ivf_bytes_dots_at(const IvfBytes *b, const uint8_t *q, float step, const ui
         const int n = m - at < PART ? m - at : PART;
 #ifdef HAVE_X86
         if (quick()) dots_at_vnni(q, b->code, b->pad, rows + at, n, s);
+        else
+#elif defined(HAVE_NEON)
+        if (quick()) neon_bytes_dots_at(q, b->code, b->pad, b->sum, rows + at, n, s);
         else
 #endif
             for (int r = 0; r < n; r++) dots_plain(q, b->code + (size_t)rows[at + r] * b->pad, b->pad, 1, s + r);

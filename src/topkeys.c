@@ -82,7 +82,7 @@ static size_t block_good(const TopKeys *w, size_t p, uint8_t *at) {
 
 /* < 0: a comes before b in the ORDER BY. (Texts are only looked at when their first bytes are the same.) */
 static inline int key_cmp(const TopKeys *w, const TopKey *a, const TopKey *b) {
-    int c = (a->u > b->u) - (a->u < b->u);
+    int c = order_u64(a->u, b->u);
     if (!c && a->v) c = value_compare(*a->v, *b->v);
     return w->desc ? -c : c;
 }

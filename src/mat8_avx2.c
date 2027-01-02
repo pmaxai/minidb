@@ -182,7 +182,7 @@ static bool has_avx_vnni(void) {
 }
 
 const Mat8Ops *mat8_avx2(void) {
-    static const Mat8Ops ops = {false, pack, act_rows, product, att_run, att_room, att_keys};
+    static const Mat8Ops ops = {false, pack, act_rows, product, att_run, att_room, att_keys, NULL};
     if (!__builtin_cpu_supports("avx2") || !__builtin_cpu_supports("fma")) return NULL;
     const char *env = getenv("MINIDB_INT8_ISA"); /* (for measurements) */
     use_vnni = has_avx_vnni() && !(env && strcmp(env, "avx2") == 0);

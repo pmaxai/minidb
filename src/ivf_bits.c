@@ -1,4 +1,5 @@
 #include "ivf_bits.h"
+#include "ivf_neon.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -220,7 +221,7 @@ float bits_code(const float *x, const float *c, const float *m, float mm, uint32
  * A few large values are cut off (at cut times the usual size), as a
  * larger step would cost more on all others. Returns what is lost. */
 static double planes_plain(const float *q, uint32_t dims, int nb, double cut, size_t pad, uint64_t *plane, double *step,
-                           double *sum) {
+                           double *sum, bool neon) {
     double ss = 0, top = 0;
     for (uint32_t i = 0; i < dims; i++) {
         double x = fabs((double)q[i]);
@@ -231,6 +232,11 @@ static double planes_plain(const float *q, uint32_t dims, int nb, double cut, si
     if (top < cut) cut = top;
     double half = ((1 << nb) - 1) / 2.0, lost = 0, st = cut > 0 ? cut / half : 1, total = 0;
     *step = st;
+#ifdef HAVE_NEON
+    if (neon) return neon_planes(q, dims, nb, half, st, pad, plane, sum);
+#else
+    (void)neon;
+#endif
     /* 64 dimensions at a time: their levels as bytes, then each plane's
      * word 8 bytes at a time (bit p of 8 bytes gathered by one multiply) */
     for (uint32_t w0 = 0; w0 < dims; w0 += 64) {
@@ -336,7 +342,7 @@ __attribute__((target("avx2"))) static double planes_avx2(const float *q, uint32
 #endif
 
 /* MINIDB_IVF_QPLANES=plain: the query's planes one dimension at a time, as
- * before; otherwise with AVX2 where the processor has it. */
+ * before; otherwise with AVX2 where the processor has it, or NEON. */
 static bool planes_fast(void) {
     static int fast = -1; /* (the same for every thread) */
     int f = __atomic_load_n(&fast, __ATOMIC_RELAXED);
@@ -346,7 +352,7 @@ static bool planes_fast(void) {
 #ifdef HAVE_X86
         f = !(env && strcmp(env, "plain") == 0) && __builtin_cpu_supports("avx2");
 #else
-        (void)env;
+        f = !(env && strcmp(env, "plain") == 0);
 #endif
         __atomic_store_n(&fast, f, __ATOMIC_RELAXED);
     }
@@ -358,8 +364,7 @@ double bits_planes(int way, const float *q, uint32_t dims, int nb, double cut, s
 #ifdef HAVE_X86
     if (way > 0 && __builtin_cpu_supports("avx2")) return planes_avx2(q, dims, nb, cut, pad, plane, step, sum);
 #endif
-    (void)way;
-    return planes_plain(q, dims, nb, cut, pad, plane, step, sum);
+    return planes_plain(q, dims, nb, cut, pad, plane, step, sum, way > 0);
 }
 
 static double planes(const float *q, uint32_t dims, int nb, double cut, size_t pad, uint64_t *plane, double *step, double *sum) {
@@ -393,7 +398,7 @@ void bits_query(BitQuery *b, const float *q, uint32_t dims, Arena *a) {
 enum { COLS_DIMS_MOST = 2048 }; /* (a row's entries are summed in 16 bits) */
 
 /* The kernel of this processor: 2 with AVX-512 (64 rows an instruction),
- * 1 with AVX2 (32), 0: none. */
+ * 1 with AVX2 (32) or NEON (16), 0: none. */
 static int cols_isa(void) {
 #ifdef HAVE_X86
     if (__builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512dq") &&
@@ -402,7 +407,11 @@ static int cols_isa(void) {
     }
     if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) return 1;
 #endif
+#ifdef HAVE_NEON
+    return 1;
+#else
     return 0;
+#endif
 }
 
 /* (VPOPCNTDQ: the planes' scan is limited by the memory's speed then, as
@@ -536,6 +545,9 @@ void bits_tables(BitQuery *b, Arena *a) {
 #ifdef HAVE_X86
     if (cols_isa() > 0) tables_avx2(q, groups, tab, &range, &least, &all, &lost);
     else
+#elif defined(HAVE_NEON)
+    if (true) neon_bit_tables(q, groups, tab, &range, &least, &all, &lost);
+    else
 #endif
         tables_plain(q, groups, tab, &range, &least, &all, &lost);
     /* s·q = 2 · (q's sum over the + signs) − Σ q; what the rounding adds
@@ -548,11 +560,13 @@ void bits_tables(BitQuery *b, Arena *a) {
     b->tab = tab;
 }
 
-static inline float estimate(const BitQuery *b, uint32_t u, const BitNum *n, float base) {
-    return base + n->b - n->a * (b->step * (2.0f * (float)u - 15.0f * n->ones) + b->zero);
-}
 static inline float estimate2(const BitQuery *b, uint32_t u, const BitNum *n, float base) {
     return base + n->b - n->a * (b->step2 * ((float)u - 31.5f * n->ones) + b->zero2);
+}
+
+#ifndef HAVE_NEON
+static inline float estimate(const BitQuery *b, uint32_t u, const BitNum *n, float base) {
+    return base + n->b - n->a * (b->step * (2.0f * (float)u - 15.0f * n->ones) + b->zero);
 }
 
 static inline __attribute__((always_inline)) uint32_t weighted(const uint8_t *code, const uint64_t *plane, uint32_t words,
@@ -588,6 +602,7 @@ static inline __attribute__((always_inline)) uint32_t refine_words(const BitQuer
     return 4 * weighted(code, b->plane2, b->words, b->pad, 6) + 2 * weighted(code2, b->plane2, b->words, b->pad, 6) +
            weighted(code2 + 8 * (size_t)b->words, b->plane2, b->words, b->pad, 6);
 }
+#endif
 
 #ifdef HAVE_X86
 __attribute__((target("popcnt"))) static uint32_t scan_popcnt(const BitQuery *b, const uint8_t *codes, uint32_t n, Bound g,
@@ -731,6 +746,9 @@ VP static uint32_t refine_vpopcnt(const BitQuery *b, const uint8_t *code, const 
 
 uint32_t bits_scan(const BitQuery *b, const uint8_t *codes, uint32_t n, float base, float slack, float lim, uint32_t *out,
                    float *est, float *low) {
+#ifdef HAVE_NEON
+    return neon_scan_rows(b, codes, n, base, slack, lim, out, est, low);
+#else
     Bound g = {base, slack, lim};
 #ifdef HAVE_X86
     if (__builtin_cpu_supports("avx512vpopcntdq")) {
@@ -743,6 +761,7 @@ uint32_t bits_scan(const BitQuery *b, const uint8_t *codes, uint32_t n, float ba
     if (__builtin_cpu_supports("popcnt")) return scan_popcnt(b, codes, n, g, out, est, low);
 #endif
     return scan_words(b, codes, n, g, out, est, low);
+#endif
 }
 
 float bits_refine(const BitQuery *b, const uint8_t *code, const uint8_t *code2, float base, float *err) {
@@ -753,7 +772,11 @@ float bits_refine(const BitQuery *b, const uint8_t *code, const uint8_t *code2, 
     if (__builtin_cpu_supports("avx512vpopcntdq")) return estimate2(b, refine_vpopcnt(b, code, code2), &n, base);
     if (__builtin_cpu_supports("popcnt")) return estimate2(b, refine_popcnt(b, code, code2), &n, base);
 #endif
+#ifdef HAVE_NEON
+    return estimate2(b, neon_refine(b, code, code2), &n, base);
+#else
     return estimate2(b, refine_words(b, code, code2), &n, base);
+#endif
 }
 
 #ifdef HAVE_X86
@@ -858,6 +881,8 @@ uint32_t bits_scan_cols_isa(int isa, const BitQuery *b, const uint8_t *cols, uin
 #ifdef HAVE_X86
     if (isa == 2) return scan_cols(b, cols, n, (Bound){base, slack, lim}, out, est, low);
     if (isa == 1) return scan_cols_avx2(b, cols, n, (Bound){base, slack, lim}, out, est, low);
+#elif defined(HAVE_NEON)
+    if (isa == 1) return neon_scan_cols(b, cols, n, base, slack, lim, out, est, low);
 #endif
     (void)isa, (void)b, (void)cols, (void)n, (void)base, (void)slack, (void)lim, (void)out, (void)est, (void)low;
     return 0; /* (bits_cols_have says no) */

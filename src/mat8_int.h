@@ -1,9 +1,9 @@
 /* What the kernels of mat8.h share: mat8.c (memory, what is cut off, the
  * choice of kernels), mat8_avx512.c (AMX tiles, or AVX-512 VNNI),
- * mat8_avx2.c and mat8_neon.c.
+ * mat8_avx2.c, mat8_neon.c and mat8_i8mm.c.
  *
- * All read the weights in the same places, 4 inputs of an output next to
- * each other as the instructions for 8-bit products want them. The inputs
+ * All but mat8_i8mm.c read the weights in the same places, 4 inputs of an
+ * output next to each other as the instructions for 8-bit products want them. The inputs
  * of tiles lie as tiles, those of the others row by row. */
 #ifndef MINIDB_MAT8_INT_H
 #define MINIDB_MAT8_INT_H
@@ -94,6 +94,7 @@ typedef struct Mat8Ops {
     void (*attention)(const Attention *a, int h0, int h1, int q0, int q1);
     size_t (*keys_room)(int T, int H, int heads);
     void (*keys)(void *room, const float *K, const float *V, int T, int H, int heads, int t0, int t1);
+    void (*laid)(Act8 *a);                       /* or NULL: a's rows are complete; into the order that `product` reads */
 } Mat8Ops;
 
 /* Kernels for this processor, or NULL. */
@@ -101,6 +102,7 @@ const Mat8Ops *mat8_tiles(void);
 const Mat8Ops *mat8_avx512(void);
 const Mat8Ops *mat8_avx2(void);
 const Mat8Ops *mat8_neon(void);
+const Mat8Ops *mat8_i8mm(bool halves); /* attention in bf16 (where the processor can), not f32 */
 /* These from now on, instead of mat8_ready's (unittests/test_mat8.c). */
 void mat8_use(const Mat8Ops *o);
 

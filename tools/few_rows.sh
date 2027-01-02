@@ -35,7 +35,7 @@ if [ $short ]; then
     while read -r args; do
         # shellcheck disable=SC2086
         case $args in *warm_shell*) b=;; *) b="--bin $tmp/fast";; esac
-        MINIDB_BIN=$tmp/fast python3 tools/$args $b --seed "$seed" > "$tmp/out" 2>&1 || { echo "few_rows: $args --seed $seed: $(grep -v ' 0 differ' "$tmp/out" | tail -n 5 | cut -c1-300)"; bad=1; }
+        MINIDB_BIN=$tmp/fast python3 tools/$args $b --seed "$seed" > "$tmp/out" 2>&1 || { python3 tools/sqlite_fused.py "${args%% *}" && continue; echo "few_rows: $args --seed $seed: $(grep -v ' 0 differ' "$tmp/out" | tail -n 5 | cut -c1-300)"; bad=1; }
     done << 'LIST'
 around.py --each 1
 around.py --tables --each 1 --bin tools/warm_shell.py

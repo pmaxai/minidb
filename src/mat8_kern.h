@@ -22,6 +22,9 @@
  *                      bytes of weights per 4)
  *   LESS               what it takes off x's bytes (0 … 255): 0, or 128
  *                      with instructions for signed ones
+ *   OWN_LAYOUT         the weights lie in the order the file's own lay_out
+ *                      and weights_of give them (mat8_neon.c: 8 inputs of an
+ *                      output next to each other), not as mat8_int.h says
  */
 #define KERN_FN VEC_FN static inline
 
@@ -30,8 +33,8 @@
 VEC_FN static void pack(Mat8 *m, const float *W) {
     const size_t in = (size_t)m->in, wide = (size_t)m->kb * 64;
     int8_t *rows = xaligned(16 * wide, 1);
-    uint8_t *ones = xaligned(wide, 0);
-    memset(ones, 1 + LESS, wide);
+    uint8_t *ones = xaligned(2 * wide, 0); /* (two rows: with an own layout one is read from both) */
+    memset(ones, 1 + LESS, 2 * wide);
     for (size_t ob = 0; ob < (size_t)m->ob; ob++) {
         for (size_t j = 0; j < 16; j++) {
             const size_t o = 16 * ob + j;
@@ -72,12 +75,16 @@ VEC_FN static void pack(Mat8 *m, const float *W) {
                 to_bytes(last, inv, to + i);
             }
         }
+#ifdef OWN_LAYOUT
+        lay_out(rows, wide, m->tiles + ob * wide * 16);
+#else
         /* 4 bytes at a time on their side */
         const float *from = (const float *)(const void *)rows;
         float *to = (float *)(void *)(m->tiles + ob * wide * 16);
         for (size_t q = 0; q < wide / 4; q += VW) {
             for (size_t j = 0; j < 16; j += VW) V_TURN(from + j * (wide / 4) + q, wide / 4, to + 16 * q + j, 16);
         }
+#endif
         _Alignas(64) int32_t s[16];
         static const int32_t start[16];
         sums_of(ones, wide, m->tiles + ob * wide * 16, m->kb * 16, start, s, 1);
@@ -152,12 +159,14 @@ typedef struct Put {
     int c0, n, out; /* the outputs: c0 …, n of them; of all */
 } Put;
 
+#ifndef OWN_LAYOUT
 /* The weights of input j for the 16 outputs whose tiles start at w. */
 KERN_FN void weights_of(const int8_t *w, int j, VI out[VS]) {
     const size_t u = (size_t)j;
     const int32_t *line = (const int32_t *)(const void *)(w + u / 64 * TILE + u % 64 / 4 * 64);
     for (int c = 0; c < VS; c++) out[c] = VI_BYTE(VI_LOAD(line + c * VW), (int)(u % 4));
 }
+#endif
 
 VEC_FN static Put put_make(const Mat8 *m, const Act8 *a, int cb, const float *b) {
     Put p = {.c0 = 16 * cb, .out = m->out};

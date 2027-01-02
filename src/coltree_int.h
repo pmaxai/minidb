@@ -53,7 +53,7 @@ size_t masks_pick(Masks *m, size_t lo, size_t rows, bool nulls, uint32_t *out);
 static inline int by_key(const void *a, const void *b) {
     const TextKey *x = a, *y = b;
     if (x->a != y->a) return x->a > y->a ? 1 : -1;
-    return x->b != y->b ? (x->b > y->b ? 1 : -1) : (x->h > y->h) - (x->h < y->h);
+    return x->b != y->b ? (x->b > y->b ? 1 : -1) : order_u64(x->h, y->h);
 }
 
 /* v is an integer, as an INTEGER or a REAL without a fraction. */

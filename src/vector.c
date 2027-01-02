@@ -1,4 +1,5 @@
 #include "vector.h"
+#include "neon.h"
 #include "util.h"
 #include "vecfmt.h"
 
@@ -9,6 +10,10 @@
 
 #ifdef __x86_64__
 #include <immintrin.h>
+#elif defined(NEON_MODEL)
+#include "../unittests/neon_model.h"
+#elif defined(HAVE_NEON)
+#include <arm_neon.h>
 #endif
 
 static size_t skip_ws(const char *s, size_t n, size_t i) {
@@ -20,14 +25,17 @@ static bool is_num_char(char c) {
     return (unsigned char)(c - '0') < 10 || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E';
 }
 
+#if defined(__x86_64__) || defined(HAVE_NEON)
+static const double p10[16] = {1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15};
+#endif
+
+/* plain_number: a number of up to 16 characters without an exponent at p
+ * (with 16 readable bytes), its digits read all at once: returns its length,
+ * 0 if it is not one of these. The value is the double nearest to the
+ * decimal number, as parse_double gives it: a whole number below 2^53
+ * divided by a power of ten that is a double itself is rounded only once. */
 #ifdef __x86_64__
-/* A number of up to 16 characters without an exponent at p (with 16
- * readable bytes), its digits read all at once: returns its length, 0 if it
- * is not one of these. The value is the double nearest to the decimal
- * number, as parse_double gives it: a whole number below 2^53 divided by a
- * power of ten that is a double itself is rounded only once. */
 __attribute__((target("sse4.1"))) static inline size_t plain_number(const char *p, double *out) {
-    static const double p10[16] = {1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15};
     __m128i x = _mm_loadu_si128((const __m128i *)(const void *)p), t = _mm_sub_epi8(x, _mm_set1_epi8('0'));
     unsigned digits = (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_min_epu8(t, _mm_set1_epi8(9)), t));
     unsigned dots = (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(x, _mm_set1_epi8('.')));
@@ -49,11 +57,44 @@ __attribute__((target("sse4.1"))) static inline size_t plain_number(const char *
     *out = (double)w / p10[dot < 0 ? 0 : len - 1 - dot];
     return (size_t)len;
 }
+#elif defined(HAVE_NEON)
+/* Four bits per byte of a mask. */
+static inline uint64_t nibbles(uint8x16_t m) { return vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(m), 4)), 0); }
+
+static inline size_t plain_number(const char *p, double *out) {
+    static const int8_t iota[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+    static const uint8_t tens[16] = {10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1};
+    static const uint16_t hundreds[8] = {100, 1, 100, 1, 100, 1, 100, 1};
+    static const uint32_t myriads[4] = {10000, 1, 10000, 1};
+    const uint8x16_t x = vld1q_u8((const uint8_t *)p), t = vsubq_u8(x, vdupq_n_u8('0'));
+    const uint64_t dots = nibbles(vceqq_u8(x, vdupq_n_u8('.')));
+    const uint64_t end = ~(nibbles(vcleq_u8(t, vdupq_n_u8(9))) | (dots & -dots) * 15); /* (the first dot belongs to it) */
+    if (!end) return 0;
+    const int len = __builtin_ctzll(end) / 4;
+    int dot = dots ? __builtin_ctzll(dots) / 4 : 16;
+    if (dot >= len) dot = -1;
+    if (len - (dot >= 0) <= 0 || p[len] == '.' || (p[len] | 32) == 'e' || p[len] == '-' || p[len] == '+') return 0;
+    /* digits moved to the end, over the dot (places below 0: zeros) */
+    int8x16_t from = vaddq_s8(vld1q_s8(iota), vdupq_n_s8((int8_t)(len - 16)));
+    from = vaddq_s8(from, vreinterpretq_s8_u8(vcleq_s8(from, vdupq_n_s8((int8_t)dot))));
+    const uint16x8_t pairs = vpaddlq_u8(vmulq_u8(vqtbl1q_u8(t, vreinterpretq_u8_s8(from)), vld1q_u8(tens)));
+    const uint32x4_t fours = vpaddlq_u16(vmulq_u16(pairs, vld1q_u16(hundreds)));
+    const uint64x2_t eights = vpaddlq_u32(vmulq_u32(fours, vld1q_u32(myriads)));
+    const uint64_t w = vgetq_lane_u64(eights, 0) * 100000000 + vgetq_lane_u64(eights, 1);
+    if (w >> 53) return 0;
+    *out = (double)w / p10[dot < 0 ? 0 : len - 1 - dot];
+    return (size_t)len;
+}
 #endif
 
 size_t decimal_quick(const char *s, size_t n, double *out) {
+#if defined(__x86_64__) || defined(HAVE_NEON)
 #ifdef __x86_64__
-    if (n >= 18 && __builtin_cpu_supports("sse4.1")) {
+    const bool can = __builtin_cpu_supports("sse4.1");
+#else
+    const bool can = true;
+#endif
+    if (n >= 18 && can) {
         const bool neg = *s == '-';
         size_t len = plain_number(s + neg, out);
         if (len && neg) *out = -*out;

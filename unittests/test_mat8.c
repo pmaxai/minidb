@@ -9,12 +9,23 @@
 
 #include "mat8_int.h"
 
-#ifndef __aarch64__
+/* (gcc -DNEON_MODEL -Wl,--allow-multiple-definition … takes the model on ARM64, too) */
+#if !defined(__aarch64__) || defined(NEON_MODEL)
+#undef NEON_MODEL
 #define NEON_MODEL 1
-#define mat8_neon mat8_neon_model
 #include "../src/neon.c"
+#ifdef I8MM_TOO /* test_mat8_i8mm.c: those of mat8_i8mm.c (the same names again) */
+#define mat8_i8mm mat8_i8mm_model
+#define neon_attention neon_attention_model
+#define neon_keys neon_keys_model
+#define neon_keys_room neon_keys_room_model
+#include "../src/neon_attention.c"
+#undef ADD
+#include "../src/mat8_i8mm.c"
+#else
+#define mat8_neon mat8_neon_model
 #include "../src/mat8_neon.c"
-#undef mat8_neon
+#endif
 #undef VEC_FN
 #undef ROWS
 #endif
@@ -33,7 +44,9 @@ static int bad;
 static float rnd(void) { return (float)rand() / (float)RAND_MAX * 2 - 1; }
 /* Like a normal one, some far larger. */
 static float number(void) {
-    const float v = (rnd() + rnd() + rnd()) / 3;
+    float v = rnd();
+    v += rnd();
+    v = (v + rnd()) / 3;
     return rand() % 300 == 0 ? v * 30 : v;
 }
 
@@ -67,6 +80,7 @@ typedef struct Kind {
     const char *name;
     const Mat8Ops *ops;
     int alike; /* kinds with the same number give the same bits */
+    bool halves; /* attention in bf16 */
 } Kind;
 
 static void products(const Kind *kinds, int nk, int T, int in, int mid, int out) {
@@ -149,7 +163,7 @@ static void attention(const Kind *kinds, int nk, int T, int H, int heads) {
     }
     for (int k = 0; k < nk; k++) {
         mat8_use(kinds[k].ops);
-        const double limit = kinds[k].ops->tiles ? 1e-4 : 1e-7;
+        const double limit = kinds[k].halves ? 1e-4 : 1e-7;
         float *c = xaligned(sizeof(float) * n, 1);
         const int some = heads / 2;
         mat8_attention(&(Attention){Q, K, V, NULL, c, T, H, heads}, some, heads, 0, T);
@@ -177,30 +191,44 @@ static void attention(const Kind *kinds, int nk, int T, int H, int heads) {
 }
 
 int main(void) {
-    static const char *const all[] = {"amx tiles", "avx512 vnni", "avx vnni", "avx2", "neon"};
+    static const char *const all[] = {"amx tiles", "avx512 vnni", "avx vnni", "avx2", "neon", "neon i8mm", "neon i8mm bf16"};
     srand(11);
     for (int only = 0; only < 5; only++) {
         /* the reference for bits is the first of its likes (the choice
          * between AVX-VNNI and AVX2 is one for the whole program, so the
          * kinds with it are tested on their own) */
-        Kind kinds[5];
+        Kind kinds[7];
         int n = 0;
         const Mat8Ops *o = mat8_tiles();
-        if (o) kinds[n++] = (Kind){all[0], o, 0};
+        if (o) kinds[n++] = (Kind){all[0], o, 0, true};
         o = mat8_avx512();
-        if (o) kinds[n++] = (Kind){all[1], o, 0};
+        if (o) kinds[n++] = (Kind){all[1], o, 0, false};
         setenv("MINIDB_INT8_ISA", only % 2 ? "avx2" : "avxvnni", 1);
         o = mat8_avx2();
-        if (o) kinds[n++] = (Kind){all[only % 2 ? 3 : 2], o, only % 2 ? 1 : 2};
-#ifdef __aarch64__
-        o = mat8_neon();
-#else
+        if (o) kinds[n++] = (Kind){all[only % 2 ? 3 : 2], o, only % 2 ? 1 : 2, false};
+        /* (3: their sums of sizes round differently from the others': scales differ in the last bit) */
+#ifndef I8MM_TOO
+#ifdef NEON_MODEL
         o = mat8_neon_model();
+#else
+        o = mat8_neon();
 #endif
-        if (o) kinds[n++] = (Kind){all[4], o, 3}; /* (its sums of sizes round differently: scales differ in the last bit) */
+        if (o) kinds[n++] = (Kind){all[4], o, 3, false};
+#endif
+#if defined(I8MM_TOO) || !defined(NEON_MODEL)
+#ifdef NEON_MODEL
+#define mat8_i8mm mat8_i8mm_model
+#endif
+        o = mat8_i8mm(false);
+        if (o) kinds[n++] = (Kind){all[5], o, 3, false};
+        const Mat8Ops *h = mat8_i8mm(true);
+        if (h && h != o) kinds[n++] = (Kind){all[6], h, 3, true};
+#endif
         static const int T[] = {1, 2, 5, 13, 17, 32, 33, 50};
         for (size_t i = 0; i < sizeof T / sizeof *T; i++) {
-            products(kinds, n, T[i], 7 + rand() % 90, 1 + rand() % 90, 1 + rand() % 60);
+            /* (one after the other: compilers differ in the order of arguments) */
+            const int out = 1 + rand() % 60, mid = 1 + rand() % 90, in = 7 + rand() % 90;
+            products(kinds, n, T[i], in, mid, out);
             attention(kinds, n, T[i], 4 * (3 + rand() % 12), 4);
         }
         products(kinds, n, 40, 384, 512, 384);

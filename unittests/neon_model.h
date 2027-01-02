@@ -1,6 +1,7 @@
-/* The NEON intrinsics neon.c and mat8_neon.c use, in plain C, so that
- * their kernels can be tested on other processors (test_neon.c,
- * test_mat8.c). */
+/* The NEON intrinsics neon.c, mat8_neon.c, mat8_i8mm.c and neon_attention.c
+ * and others use, in plain C, so that their kernels can be tested on other
+ * processors (test_neon.c, test_mat8.c, test_mat8_i8mm.c, test_ivf_neon.c;
+ * tools/arm64.sh: all at once). */
 #ifndef NEON_MODEL_H
 #define NEON_MODEL_H
 
@@ -161,6 +162,106 @@ M uint32x4_t vcgtq_f32(float32x4_t a, float32x4_t b) { uint32x4_t r; EACH(4) r.v
 M uint32_t vmaxvq_u32(uint32x4_t a) { uint32_t r = 0; EACH(4) r = a.v[i] > r ? a.v[i] : r; return r; }
 #define vdotq_laneq_s32(a, b, c, k) dot_lane_model(a, b, c, k)
 M int32x4_t dot_lane_model(int32x4_t a, int8x16_t b, int8x16_t c, int k) { EACH(16) a.v[i / 4] += b.v[i] * c.v[4 * k + i % 4]; return a; }
+
+/* mat8_i8mm.c, neon_attention.c */
+typedef struct { int64_t v[2]; } int64x2_t;
+typedef struct { uint64_t v[2]; } uint64x2_t;
+typedef struct { uint16_t v[8]; } bfloat16x8_t;
+#define SAME(name, T, U) M T name(U a) { T r; memcpy(&r, &a, 16); return r; }
+SAME(vreinterpretq_s64_s8, int64x2_t, int8x16_t)
+SAME(vreinterpretq_s64_s32, int64x2_t, int32x4_t)
+SAME(vreinterpretq_s32_s64, int32x4_t, int64x2_t)
+SAME(vreinterpretq_s32_f32, int32x4_t, float32x4_t)
+SAME(vreinterpretq_u64_u8, uint64x2_t, uint8x16_t)
+SAME(vreinterpretq_u8_u64, uint8x16_t, uint64x2_t)
+SAME(vreinterpretq_u16_bf16, uint16x8_t, bfloat16x8_t)
+SAME(vreinterpretq_bf16_u16, bfloat16x8_t, uint16x8_t)
+#undef SAME
+M void vst1q_u16(uint16_t *p, uint16x8_t a) { memcpy(p, &a, sizeof a); }
+LOAD(vld1_f32, float32x2_t, float)
+M int64x2_t vdupq_n_s64(int64_t x) { int64x2_t r = {{x, x}}; return r; }
+M int64x2_t vld1q_dup_s64(const int64_t *p) { int64x2_t r; memcpy(&r.v[0], p, 8); memcpy(&r.v[1], p, 8); return r; }
+#define vst1q_lane_s64(p, a, i) memcpy(p, &(a).v[i], 8)
+OP2(vshlq_s64, int64x2_t, 2, (int64_t)((uint64_t)a.v[i] << b.v[i])) /* (shifts to the left only) */
+OP2(vzip1q_u64, uint64x2_t, 2, i ? b.v[0] : a.v[0])
+OP2(vzip2q_u64, uint64x2_t, 2, i ? b.v[1] : a.v[1])
+OP2(vuzp2q_s32, int32x4_t, 4, i < 2 ? a.v[2 * i + 1] : b.v[2 * i - 3])
+OP2(vuzp1q_f32, float32x4_t, 4, i < 2 ? a.v[2 * i] : b.v[2 * i - 4])
+OP2(vuzp2q_f32, float32x4_t, 4, i < 2 ? a.v[2 * i + 1] : b.v[2 * i - 3])
+M float32x4_t vmulq_n_f32(float32x4_t a, float x) { EACH(4) a.v[i] *= x; return a; }
+M float32x2_t vget_high_f32(float32x4_t a) { float32x2_t r = {{a.v[2], a.v[3]}}; return r; }
+M float32x4_t vcombine_f32(float32x2_t a, float32x2_t b) { float32x4_t r = {{a.v[0], a.v[1], b.v[0], b.v[1]}}; return r; }
+#define vextq_f32(a, b, k) ext_model(a, b, k)
+M float32x4_t ext_model(float32x4_t a, float32x4_t b, int k) {
+    float32x4_t r;
+    EACH(4) r.v[i] = i + k < 4 ? a.v[i + k] : b.v[i + k - 4];
+    return r;
+}
+/* two rows of 8 inputs by two of 8 weights: a 2 × 2 corner of the sums */
+M int32x4_t vusmmlaq_s32(int32x4_t s, uint8x16_t a, int8x16_t b) {
+    EACH(32) s.v[i / 8] += a.v[i / 16 * 8 + i % 8] * b.v[i / 8 % 2 * 8 + i % 8];
+    return s;
+}
+M uint16_t bf16_model(float x) { /* (to the nearest, ties to even; NaN is not needed) */
+    uint32_t u;
+    memcpy(&u, &x, 4);
+    return (uint16_t)((u + 0x7fff + (u >> 16 & 1)) >> 16);
+}
+M bfloat16x8_t vcvtq_low_bf16_f32(float32x4_t a) { bfloat16x8_t r = {{0}}; EACH(4) r.v[i] = bf16_model(a.v[i]); return r; }
+M bfloat16x8_t vcvtq_high_bf16_f32(bfloat16x8_t l, float32x4_t a) { EACH(4) l.v[4 + i] = bf16_model(a.v[i]); return l; }
+M float32x4_t vbfmmlaq_f32(float32x4_t s, bfloat16x8_t a, bfloat16x8_t b) {
+    EACH(16) {
+        const uint32_t x = (uint32_t)a.v[i / 8 * 4 + i % 4] << 16, y = (uint32_t)b.v[i / 4 % 2 * 4 + i % 4] << 16;
+        float f, g;
+        memcpy(&f, &x, 4);
+        memcpy(&g, &y, 4);
+        s.v[i / 4] += f * g;
+    }
+    return s;
+}
+
+/* ivf_neon.c, vector.c */
+LOAD(vld1_u8, uint8x8_t, uint8_t)
+LOAD(vld1q_u32, uint32x4_t, uint32_t)
+OP2(vaddq_s8, int8x16_t, 16, (int8_t)(a.v[i] + b.v[i]))
+OP2(vaddq_u8, uint8x16_t, 16, (uint8_t)(a.v[i] + b.v[i]))
+OP2(vsubq_u8, uint8x16_t, 16, (uint8_t)(a.v[i] - b.v[i]))
+OP2(vmulq_u8, uint8x16_t, 16, (uint8_t)(a.v[i] * b.v[i]))
+OP2(vmulq_u16, uint16x8_t, 8, (uint16_t)(a.v[i] * b.v[i]))
+OP2(vmulq_u32, uint32x4_t, 4, a.v[i] * b.v[i])
+OP2(vcleq_u8, uint8x16_t, 16, a.v[i] <= b.v[i] ? 0xFF : 0)
+OP2(vdivq_f64, float64x2_t, 2, a.v[i] / b.v[i])
+OP2(vmaxq_f64, float64x2_t, 2, fmax(a.v[i], b.v[i]))
+OP2(vminq_f64, float64x2_t, 2, fmin(a.v[i], b.v[i]))
+M float64x2_t vrndq_f64(float64x2_t a) { EACH(2) a.v[i] = trunc(a.v[i]); return a; }
+M uint8x16_t vcleq_s8(int8x16_t a, int8x16_t b) { uint8x16_t r; EACH(16) r.v[i] = a.v[i] <= b.v[i] ? 0xFF : 0; return r; }
+M uint32x4_t vcleq_f32(float32x4_t a, float32x4_t b) { uint32x4_t r; EACH(4) r.v[i] = a.v[i] <= b.v[i] ? 0xffffffffu : 0; return r; }
+M uint8x16_t vcntq_u8(uint8x16_t a) { EACH(16) a.v[i] = (uint8_t)__builtin_popcount(a.v[i]); return a; }
+M int8x16_t vdupq_n_s8(int8_t x) { int8x16_t r; EACH(16) r.v[i] = x; return r; }
+M uint16x8_t vdupq_n_u16(uint16_t x) { uint16x8_t r; EACH(8) r.v[i] = x; return r; }
+M uint8x8_t vcreate_u8(uint64_t x) { uint8x8_t r; memcpy(&r, &x, 8); return r; }
+M uint8x16_t vreinterpretq_u8_s8(int8x16_t a) { uint8x16_t r; memcpy(&r, &a, 16); return r; }
+M uint16x4_t vget_low_u16(uint16x8_t a) { uint16x4_t r; EACH(4) r.v[i] = a.v[i]; return r; }
+M uint16x8_t vcombine_u16(uint16x4_t a, uint16x4_t b) { uint16x8_t r; EACH(8) r.v[i] = i < 4 ? a.v[i] : b.v[i - 4]; return r; }
+M uint16x4_t vmovn_u32(uint32x4_t a) { uint16x4_t r; EACH(4) r.v[i] = (uint16_t)a.v[i]; return r; }
+M uint32x4_t vmovl_u16(uint16x4_t a) { uint32x4_t r; EACH(4) r.v[i] = a.v[i]; return r; }
+M uint32x4_t vmovl_high_u16(uint16x8_t a) { uint32x4_t r; EACH(4) r.v[i] = a.v[4 + i]; return r; }
+M uint16x8_t vaddw_u8(uint16x8_t a, uint8x8_t b) { EACH(8) a.v[i] = (uint16_t)(a.v[i] + b.v[i]); return a; }
+M uint16x8_t vaddw_high_u8(uint16x8_t a, uint8x16_t b) { EACH(8) a.v[i] = (uint16_t)(a.v[i] + b.v[8 + i]); return a; }
+M uint16x8_t vpaddlq_u8(uint8x16_t a) { uint16x8_t r; EACH(8) r.v[i] = (uint16_t)(a.v[2 * i] + a.v[2 * i + 1]); return r; }
+M uint32x4_t vpaddlq_u16(uint16x8_t a) { uint32x4_t r; EACH(4) r.v[i] = (uint32_t)a.v[2 * i] + a.v[2 * i + 1]; return r; }
+M uint64x2_t vpaddlq_u32(uint32x4_t a) { uint64x2_t r; EACH(2) r.v[i] = (uint64_t)a.v[2 * i] + a.v[2 * i + 1]; return r; }
+M uint16x8_t vpadalq_u8(uint16x8_t s, uint8x16_t a) { EACH(8) s.v[i] = (uint16_t)(s.v[i] + a.v[2 * i] + a.v[2 * i + 1]); return s; }
+M uint32_t vaddlvq_u16(uint16x8_t a) { uint32_t r = 0; EACH(8) r += a.v[i]; return r; }
+M int32_t vaddvq_s32(int32x4_t a) { return a.v[0] + a.v[1] + a.v[2] + a.v[3]; }
+M float32x4_t vcvtq_f32_u32(uint32x4_t a) { float32x4_t r; EACH(4) r.v[i] = (float)a.v[i]; return r; }
+M int32x4_t vcvtq_s32_f32(float32x4_t a) { int32x4_t r; EACH(4) r.v[i] = (int32_t)a.v[i]; return r; } /* (numbers that fit) */
+#define vgetq_lane_u64(a, k) ((a).v[k])
+#define vgetq_lane_f64(a, k) ((a).v[k])
+#define vshrq_n_u8(a, k) shr8_model(a, k)
+M uint8x16_t shr8_model(uint8x16_t a, int k) { EACH(16) a.v[i] = (uint8_t)(a.v[i] >> k); return a; }
+#define vdupq_laneq_f32(a, k) vdupq_n_f32((a).v[k])
+#define vfmaq_laneq_f32(a, b, c, k) vfmaq_f32(a, b, vdupq_n_f32((c).v[k]))
 
 #undef M
 #undef EACH

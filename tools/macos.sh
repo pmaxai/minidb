@@ -13,11 +13,11 @@ cd "$(dirname "$0")/.."
 command -v clang >/dev/null || { echo "skip compiling for macOS: needs clang"; exit 0; }
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-sys=$tmp/sys inc=/usr/include/x86_64-linux-gnu
-mkdir -p "$sys/bits" "$sys/gnu" "$sys/malloc" "$sys/mach-o"
+sys=$tmp/sys inc=/usr/include/$(uname -m)-linux-gnu
+mkdir -p "$sys/bits" "$sys/gnu" "$sys/malloc" "$sys/mach-o" "$sys/sys"
 printf '#define __WORDSIZE 64\n#define __WORDSIZE_TIME64_COMPAT32 0\n#define __SYSCALL_WORDSIZE 64\n' > "$sys/bits/wordsize.h"
 : > "$sys/gnu/stubs.h"
-sed '/__cleanup_fct_attribute/d' $inc/bits/pthreadtypes-arch.h > "$sys/bits/pthreadtypes-arch.h"
+sed '/__cleanup_fct_attribute/d' "$inc/bits/pthreadtypes-arch.h" > "$sys/bits/pthreadtypes-arch.h"
 sed 's/^typedef signed long int __int64_t;/typedef signed long long int __int64_t;/
      s/^typedef unsigned long int __uint64_t;/typedef unsigned long long int __uint64_t;/' $inc/bits/types.h > "$sys/bits/types.h"
 grep -q "^typedef signed long long int __int64_t" "$sys/bits/types.h" || { echo "FAIL this glibc's bits/types.h looks different"; exit 1; }
@@ -33,6 +33,8 @@ sed 's/# *define __PRI64_PREFIX.*/#define __PRI64_PREFIX "ll"/' /usr/include/int
 sed 's/# *define INT64_C(c).*/#define INT64_C(c) c ## LL/; s/# *define UINT64_C(c).*/#define UINT64_C(c) c ## ULL/' /usr/include/stdint.h > "$sys/stdint.h"
 echo '#include <stddef.h>
 size_t malloc_size(const void *p);' > "$sys/malloc/malloc.h"
+echo '#include <stddef.h>
+int sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen);' > "$sys/sys/sysctl.h"
 echo '#include <stdint.h>
 int _NSGetExecutablePath(char *buf, uint32_t *bufsize);' > "$sys/mach-o/dyld.h"
 for h in malloc.h endian.h byteswap.h error.h sys/auxv.h sys/epoll.h sys/eventfd.h sys/prctl.h sys/sendfile.h sys/sysinfo.h \

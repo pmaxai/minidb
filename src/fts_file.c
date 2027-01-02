@@ -24,7 +24,7 @@ static int by_key(const void *x, const void *y) {
     const Posting *a = *(Posting *const *)x, *b = *(Posting *const *)y;
     const size_t n = a->len < b->len ? a->len : b->len;
     const int c = memcmp(a->key, b->key, n);
-    return c ? c : (a->len > b->len) - (a->len < b->len);
+    return c ? c : order_u64(a->len, b->len);
 }
 
 /* Per term the places of its occurrences, row by row: those of term id are

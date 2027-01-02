@@ -70,6 +70,7 @@ void act8_found(Act8 *a, int t, int j, int by) {
 /* What was cut off, ready for the products: the inputs cut off in an
  * eighth of the rows or more per row, the others in lists. */
 void act8_end(Act8 *a) {
+    if (ops->laid) ops->laid(a);
     const int T = a->T;
     const size_t n = a->found.len;
     const Extra *f = a->found.items;
@@ -118,6 +119,7 @@ bool mat8_ready(bool tiles) {
     if (tiles) o = mat8_tiles();
     if (!o && (!env || strcmp(env, "avx512") == 0)) o = mat8_avx512();
     if (!o) o = mat8_avx2();
+    if (!o && (!env || strcmp(env, "sdot") != 0)) o = mat8_i8mm(tiles);
     if (!o) o = mat8_neon();
     ops = o;
     return ops != NULL;

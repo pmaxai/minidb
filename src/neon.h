@@ -44,6 +44,25 @@ int64_t neon_dot_i16_i8(const int16_t *q, const int8_t *c, uint32_t n);
 #define NEON_SDOT_FN __attribute__((target("arch=armv8.2-a+dotprod")))
 #endif
 
+/* NEON_I8MM: the same for the matrix products of ARMv8.6 (bytes: I8MM). */
+#if defined(NEON_MODEL) || defined(__ARM_FEATURE_MATMUL_INT8)
+#define NEON_I8MM 1
+#define NEON_I8MM_FN
+#elif defined(NEON_SDOT)
+#define NEON_I8MM 2
+#define NEON_I8MM_FN __attribute__((target("arch=armv8.2-a+dotprod+i8mm")))
+#endif
+bool neon_has_i8mm(void);
+/* NEON_BF16: … for the matrix products of bf16 numbers. */
+#if defined(NEON_MODEL) || defined(__ARM_FEATURE_BF16_VECTOR_ARITHMETIC)
+#define NEON_BF16 1
+#define NEON_BF16_FN
+#elif defined(NEON_SDOT)
+#define NEON_BF16 2
+#define NEON_BF16_FN __attribute__((target("arch=armv8.2-a+bf16")))
+#endif
+bool neon_has_bf16(void);
+
 /* The same for q = 256·h + l, both arrays padded with zeros to 16, with
  * the ARMv8.2 dot product instructions, where the processor has them. */
 bool neon_has_sdot(void);

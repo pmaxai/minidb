@@ -74,6 +74,11 @@ int ascii_casecmp_n(const char *a, size_t an, const char *b, size_t bn);
  * neighbours), capped at
  * max + 1 (names longer than 63 bytes count as far apart). */
 int name_distance(const char *a, const char *b, int max);
+/* −1, 0 or 1: a is less than b, equal, greater. (Not (a > b) − (a < b) where
+ * it may be inlined and compared with 0: gcc 13.3 at -O1 makes a signed
+ * comparison of unsigned numbers of that on ARM64.) */
+static inline int order_u64(uint64_t a, uint64_t b) { return a < b ? -1 : a > b; }
+
 /* v % c (C's sign rule, as SQL's %) for c > 0, rc = 1.0 / c: a multiply
  * by the reciprocal and one correction instead of a 64-bit divide, where
  * |v| < 2^52 keeps the quotient's estimate within one (else v % c). */

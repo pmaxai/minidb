@@ -12,7 +12,10 @@ cd "$(dirname "$0")"
 
 if [ -n "$CC" ]; then :; elif command -v gcc >/dev/null 2>&1; then CC=gcc; else CC=clang; fi
 
-COMMON="-std=c17 -D_GNU_SOURCE -Wall -Wextra -Werror -Isrc"
+# (-ffp-contract=off: sums and products are rounded one by one on every
+# processor, so scores and their ties are the same everywhere; clang fuses
+# them otherwise where the processor can, gcc does not with -std=c17)
+COMMON="-std=c17 -ffp-contract=off -D_GNU_SOURCE -Wall -Wextra -Werror -Isrc"
 LIBS="-lm -lpthread"
 SANITIZE="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
 JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)

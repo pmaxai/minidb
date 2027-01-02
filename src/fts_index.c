@@ -107,7 +107,7 @@ static int cmp_post(const void *x, const void *y) {
     const Posting *a = *(Posting *const *)x, *b = *(Posting *const *)y;
     size_t n = a->len < b->len ? a->len : b->len;
     int c = memcmp(a->key, b->key, n);
-    return c ? c : (a->len > b->len) - (a->len < b->len);
+    return c ? c : order_u64(a->len, b->len);
 }
 
 static void ensure_sorted(FtsIndex *ix) {

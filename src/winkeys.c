@@ -91,7 +91,7 @@ typedef struct WordKey {
 
 static int by_word(const void *x, const void *y) {
     const WordKey *p = x, *q = y;
-    return p->a != q->a ? (p->a > q->a) - (p->a < q->a) : (p->b > q->b) - (p->b < q->b);
+    return p->a != q->a ? order_u64(p->a, q->a) : order_u64(p->b, q->b);
 }
 
 /* Short texts of which there are few different ones (dates, names of kinds),

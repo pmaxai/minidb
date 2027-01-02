@@ -55,7 +55,7 @@ static inline int text_cmp(const char *a, uint32_t an, const char *b, uint32_t b
             if (a[i] != b[i]) return (unsigned char)a[i] < (unsigned char)b[i] ? -1 : 1;
         }
     }
-    return (an > bn) - (an < bn);
+    return order_u64(an, bn);
 }
 
 /* The prefix of the text a min/max state holds, kept per group while

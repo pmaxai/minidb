@@ -3,7 +3,10 @@
 # part from a file, a process per statement, indexes of all kinds, joins
 # and subqueries per group. New random numbers every time.
 #   tools/gate_probes.sh [SEED, default from the clock]
-# Exits 1 if one differs; its output is in /tmp/gate.probe.N then.
+# Exits 1 if one differs; its output is in /tmp/gate.probe.N then. Where
+# sqlite3 works out bm25() with fused multiply-adds (ARM64, as gcc compiles
+# it there), its ranks differ in the last digit from those of x86-64, which
+# minidb has everywhere: what the probes with ranks find is only noted then.
 cd "$(dirname "$0")/.." || exit 1
 seed=${1:-$(($(date +%s) % 1000000))}
 n=0
@@ -22,7 +25,10 @@ while read -r args; do
     what[n]=$args
     [ $((n % 2)) = 0 ] || continue
     for i in $((n - 1)) $n; do
-        wait "${pids[i]}" || { echo "gate: ${what[i]} --seed $seed: $(tail -n 1 "/tmp/gate.probe.$i" | cut -c1-200)"; bad=1; }
+        wait "${pids[i]}" && continue
+        echo "gate: ${what[i]} --seed $seed: $(tail -n 1 "/tmp/gate.probe.$i" | cut -c1-200)"
+        probe=${what[i]#* }
+        python3 tools/sqlite_fused.py "${probe%% *}" && echo "gate: (only noted: sqlite3's ranks here)" || bad=1
     done
 done << 'LIST'
 ./minidb probe_cold.py --rounds 12

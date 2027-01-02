@@ -30,7 +30,7 @@ int main(void) {
         CHECK(!len || (len == (size_t)n && memcmp(&d, &e, 8) == 0), "%s: %.17g, not %.17g (%zu of %d)", buf, d, e, len, n);
         quick += len > 0;
     }
-#ifdef __x86_64__
+#if defined(__x86_64__) || defined(__aarch64__)
     CHECK(quick > 1000000, "%zu", quick);
 #endif
     static const char *const odd[] = {"", "-", ".", "-.", "1.2.3", "1e5", "1E-3", "--1", "+1", "1-2", "a", "1a", "12345678901234567", ". 5"};

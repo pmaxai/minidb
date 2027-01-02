@@ -600,7 +600,7 @@ static int item_ranges(const Terms *ts, const Pick *p, int j, KeyRange *out) {
     return n;
 }
 
-static int cmp_prefix(uint64_t a, uint64_t b) { return (a > b) - (a < b); }
+static int cmp_prefix(uint64_t a, uint64_t b) { return order_u64(a, b); }
 
 static int cmp_bound(const Value *a, const Value *b) {
     if (!a || !b) return (a != NULL) - (b != NULL);

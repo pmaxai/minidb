@@ -435,14 +435,14 @@ static bool has_vnni(void) {
 }
 
 const Mat8Ops *mat8_avx512(void) {
-    static const Mat8Ops ops = {false, pack, rows_vnni, product_vnni, att_run, att_room, att_keys};
+    static const Mat8Ops ops = {false, pack, rows_vnni, product_vnni, att_run, att_room, att_keys, NULL};
     if (!has_vnni()) return NULL;
     phi_init();
     return &ops;
 }
 
 const Mat8Ops *mat8_tiles(void) {
-    static const Mat8Ops ops = {true, pack, rows_tiles, product_tiles, amx_attention, amx_keys_room, amx_keys};
+    static const Mat8Ops ops = {true, pack, rows_tiles, product_tiles, amx_attention, amx_keys_room, amx_keys, NULL};
     unsigned a, b, c, d;
     if (!amx_has_tiles() || !has_vnni() || !__get_cpuid_count(7, 0, &a, &b, &c, &d) || !((d >> 25) & 1)) return NULL; /* AMX-INT8 */
     phi_init();

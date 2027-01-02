@@ -1,9 +1,22 @@
 /* 8-bit products with NEON's dot product instructions (ARMv8.2): see
- * mat8.h, mat8_int.h. */
+ * mat8.h, mat8_int.h. mat8_i8mm.c includes this file with I8MM defined:
+ * the same with the matrix product instructions (ARMv8.6, optional from
+ * 8.2 on), twice as many products each. */
 #include "mat8_int.h"
 #include "neon.h"
 
-#if defined(HAVE_NEON) && defined(NEON_SDOT)
+#ifdef I8MM
+#include "neon_attention.h"
+#define NEON_KERNELS mat8_i8mm
+#define KERNELS_ARG bool halves
+#define NO_KERNELS ((void)halves, NULL)
+#else
+#define NEON_KERNELS mat8_neon
+#define KERNELS_ARG void
+#define NO_KERNELS NULL
+#endif
+
+#if defined(HAVE_NEON) && (defined(I8MM) ? defined(NEON_I8MM) : defined(NEON_SDOT))
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -48,6 +61,96 @@ static inline void to_gelu(const int32_t *g, uint8_t *to) {
 
 static float scale_of(const float *w, size_t n, float large) { return (void)w, (void)n, large / 127; }
 
+#ifdef I8MM
+/* ---- the sums by 2 × 8 × 2 products ----
+ *
+ * The weights lie with 8 inputs of an output next to each other, those of
+ * two outputs in a register (16 outputs: 8 registers per 8 inputs); two
+ * rows' 8 inputs make another (rows_in_pairs), and the product of both is a
+ * 2 × 2 corner of the sums. Six rows are as many as there are registers
+ * for: 24 with sums, 3 with inputs, one for the weights. */
+#define OWN_LAYOUT
+static inline void lay_out(const int8_t *rows, size_t wide, int8_t *to) {
+    for (size_t q = 0; q < wide; q += 8, to += 128) {
+        for (size_t j = 0; j < 16; j++) memcpy(to + 8 * j, rows + j * wide + q, 8);
+    }
+}
+
+/* Rows 2r and 2r + 1 from their own bytes to pairs: of each 16 inputs, line
+ * 2r gets the first 8 of both, line 2r + 1 the others. */
+static void rows_in_pairs(Act8 *a) {
+    if (a->T % 2) memset(act8_line(a, a->T, 0), 0, a->row);
+    for (int t = 0; t < a->T; t += 2) {
+        uint8_t *x = act8_line(a, t, 0), *y = x + a->row;
+        for (size_t i = 0; i < a->row; i += 16) {
+            const uint64x2_t u = vreinterpretq_u64_u8(vld1q_u8(x + i)), v = vreinterpretq_u64_u8(vld1q_u8(y + i));
+            vst1q_u8(x + i, vreinterpretq_u8_u64(vzip1q_u64(u, v)));
+            vst1q_u8(y + i, vreinterpretq_u8_u64(vzip2q_u64(u, v)));
+        }
+    }
+}
+
+/* The weights of input j for the 16 outputs whose tiles start at w. */
+static inline void weights_of(const int8_t *w, int j, int32x4_t out[4]) {
+    const size_t u = (size_t)j;
+    const int8_t *line = w + u / 64 * TILE + u % 64 / 8 * 128;
+    const int64x2_t up = vdupq_n_s64(56 - 8 * (int64_t)(u % 8)); /* (the byte to the top of its 8) */
+    for (int c = 0; c < 4; c++) {
+        const int64x2_t a = vshlq_s64(vreinterpretq_s64_s8(vld1q_s8(line + 32 * c)), up);
+        const int64x2_t b = vshlq_s64(vreinterpretq_s64_s8(vld1q_s8(line + 32 * c + 16)), up);
+        out[c] = vshrq_n_s32(vuzp2q_s32(vreinterpretq_s32_s64(a), vreinterpretq_s32_s64(b)), 24);
+    }
+}
+
+enum { SUM_ROWS = 6 };
+#define PAIRS(DO) DO(0) DO(1) DO(2)
+#define OUTS(DO, r) DO(r, 0) DO(r, 1) DO(r, 2) DO(r, 3) DO(r, 4) DO(r, 5) DO(r, 6) DO(r, 7)
+#define SUM_START1(r, k) int32x4_t s##r##k = vreinterpretq_s32_s64(vld1q_dup_s64((const int64_t *)(const void *)(start + 2 * k)));
+#define SUM_START(r) OUTS(SUM_START1, r)
+/* (the order of the instructions as written: gcc would load the weights
+ * ahead, more of them than there are registers left) */
+#define IN_ORDER __asm__ volatile("" ::: "memory");
+#define SUM_INPUT(r) const uint8x16_t x##r = R > 2 * r ? vld1q_u8(from + 2 * r * row) : vdupq_n_u8(0);
+#define SUM_PAIR(r, k) if (R > 2 * r) s##r##k = vusmmlaq_s32(s##r##k, x##r, wk);
+#define SUM_OUT(at, k) { \
+        const int8x16_t wk = vld1q_s8(at + 16 * k); \
+        SUM_PAIR(0, k) SUM_PAIR(1, k) SUM_PAIR(2, k) \
+        IN_ORDER \
+    }
+#define SUM_END1(r, k) { \
+        const int64x2_t v = vreinterpretq_s64_s32(s##r##k); \
+        vst1q_lane_s64((int64_t *)(void *)(s + 32 * r + 2 * k), v, 0); \
+        if (R > 2 * r + 1) vst1q_lane_s64((int64_t *)(void *)(s + 32 * r + 16 + 2 * k), v, 1); \
+    }
+#define SUM_END(r) if (R > 2 * r) { OUTS(SUM_END1, r) }
+NEON_I8MM_FN static inline __attribute__((always_inline)) void sums(const uint8_t *x, size_t row, const int8_t *w, int quads, const int32_t *start,
+                                                                    int32_t *s, const int R) {
+    const size_t block = (size_t)quads * 64; /* (the next outputs' weights: asked for while these are multiplied) */
+    PAIRS(SUM_START)
+    for (; quads > 0; quads -= 4, x += 16, w += 256) {
+        for (int k = 0; k < 256; k += 64) __builtin_prefetch(w + block + k);
+        for (int half = 0; half < 2; half++) {
+            const uint8_t *from = x + (size_t)half * row;
+            const int8_t *at = w + 128 * half;
+            PAIRS(SUM_INPUT)
+            OUTS(SUM_OUT, at)
+        }
+    }
+    PAIRS(SUM_END)
+}
+
+NEON_I8MM_FN static void sums_of(const uint8_t *x, size_t row, const int8_t *w, int quads, const int32_t *start, int32_t *s, int R) {
+    switch (R) {
+    case 1: sums(x, row, w, quads, start, s, 1); break;
+    case 2: sums(x, row, w, quads, start, s, 2); break;
+    case 3: sums(x, row, w, quads, start, s, 3); break;
+    case 4: sums(x, row, w, quads, start, s, 4); break;
+    case 5: sums(x, row, w, quads, start, s, 5); break;
+    default: sums(x, row, w, quads, start, s, 6); break;
+    }
+}
+#define LESS 0
+#else
 /* The sums of 1 … 4 rows with 16 outputs (four registers): mat8_kern.h's
  * sums_of. 16 inputs of a row at a time, whose fours are lanes. */
 enum { SUM_ROWS = 4 };
@@ -93,8 +196,9 @@ NEON_SDOT_FN static void sums_of(const uint8_t *x, size_t row, const int8_t *w, 
     default: sums(x, row, w, quads, start, s, 4); break;
     }
 }
-
 #define LESS 128
+#endif
+
 #define VEC_FN
 #define VW 4
 #define VROWS 12
@@ -130,10 +234,16 @@ static inline int32x4_t VI_MADD(int32x4_t s, int32x4_t a, int32x4_t b) {
 #include "att_kern.h"
 #include "mat8_kern.h"
 
-const Mat8Ops *mat8_neon(void) {
-    static const Mat8Ops ops = {false, pack, act_rows, product, att_run, att_room, att_keys};
+const Mat8Ops *NEON_KERNELS(KERNELS_ARG) {
+#ifdef I8MM
+    static const Mat8Ops ops = {false, pack, act_rows, product, att_run, att_room, att_keys, rows_in_pairs};
+    static const Mat8Ops bf16 = {false, pack, act_rows, product, neon_attention, neon_keys_room, neon_keys, rows_in_pairs};
+    return !neon_has_i8mm() ? NULL : halves && neon_has_bf16() ? &bf16 : &ops;
+#else
+    static const Mat8Ops ops = {false, pack, act_rows, product, att_run, att_room, att_keys, NULL};
     return neon_has_sdot() ? &ops : NULL;
+#endif
 }
 #else
-const Mat8Ops *mat8_neon(void) { return NULL; }
+const Mat8Ops *NEON_KERNELS(KERNELS_ARG) { return NO_KERNELS; }
 #endif
