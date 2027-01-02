@@ -266,6 +266,8 @@ tools/param_shell.py probe_norowid.py --rounds 8
 ./minidb-check probe_join_items.py --rounds 12
 ./minidb probe_update_order.py --rounds 300
 ./minidb-check probe_update_order.py --rounds 30
+./minidb probe_update_moves.py --rounds 1000
+./minidb-check probe_update_moves.py --rounds 60
 ./minidb probe_distinct_calls.py --rounds 200
 ./minidb-check probe_distinct_calls.py --rounds 20
 ./minidb probe_limit_subs.py --rounds 60

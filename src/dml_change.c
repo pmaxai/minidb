@@ -102,7 +102,10 @@ static Expr **copy_exprs(Arena *a, Expr *const *e, int n) {
  *   deleted is not to be seen as changed. */
 typedef struct Turns {
     ByRow by;              /* a subquery that depends on no row runs once, others see the rows changed so far */
-    Expr **raw;            /* the SET expressions as parsed; NULL: it never has to, or not any more */
+    bool may;              /* it may have to (not any more once something is stored) */
+    Expr **raw;            /* the SET expressions as parsed, or (UPDATE … FROM, whose join runs before the first change) */
+    Value **vals;          /* … each row's values for them */
+    bool reads;            /* subqueries among them */
     size_t n;              /* the rows, in order: */
     int64_t *rowids;
     Value **keys;          /* WITHOUT ROWID: by the PRIMARY KEY, else NULL */
@@ -122,16 +125,28 @@ static void turns_set(Turns *w, const Table *t, const TableKey *key, const size_
     }
 }
 
+/* vals as u's SET expressions. */
+static Expr **literals(Arena *a, const Update *u, const Value *vals) {
+    Expr **c = arena_alloc(a, sizeof *c * (size_t)(u->n + 1)), *e = arena_alloc(a, sizeof *e * (size_t)(u->n + 1));
+    for (int i = 0; i < u->n; i++) {
+        e[i] = (Expr){.kind = EX_LITERAL, .lit = vals[i], .off = u->exprs[i]->off};
+        c[i] = &e[i];
+    }
+    return c;
+}
+
 static bool update_in_turn(Db *db, const Update *u, const Turns *w, uint32_t off, Output *out, DbError *err) {
     Arena *a = &db->stmt_arena;
     long long changes = 0;
     bool ok = true;
     txn_stmt_begin(db);
     for (size_t j = 0; j < w->n && ok; j++) {
+        if (w->reads && table_sort_pending()) db_sort_tables(db); /* (they see the rows in order) */
         const Row *row = w->keys ? labels_row(db_table_in(db, u->table, u->schema), w->keys[j]) : NULL;
         if (w->keys && !row) continue;
         Update one = *u;
-        one.exprs = copy_exprs(a, w->raw, u->n);
+        one.exprs = w->vals ? literals(a, u, w->vals[j]) : copy_exprs(a, w->raw, u->n);
+        one.from = NULL;
         Expr *rid = arena_alloc(a, sizeof *rid), *key = arena_alloc(a, sizeof *key), *eq = arena_alloc(a, sizeof *eq);
         *rid = (Expr){.kind = EX_COLUMN, .name = OWN_ROWID, .off = off};
         *key = (Expr){.kind = EX_LITERAL, .lit = v_int(row ? row->rowid : w->rowids[j]), .off = off};
@@ -250,7 +265,7 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     Turns w = {0};
     const OnConflict failed = db->failed;
     bool ok = update_found(db, u, stmt_off, out, &w, err);
-    if (!ok && w.raw && w.n > 1 && (is_constraint_error(err) || (err->set && strcmp(err->message, "datatype mismatch") == 0))) {
+    if (!ok && w.may && w.n > 1 && (is_constraint_error(err) || (err->set && strcmp(err->message, "datatype mismatch") == 0))) {
         /* (the row it failed on may be another one when its turn comes) */
         flags_drop(&db->flags, w.sel);
         flags_drop(&db->flags, w.gone);
@@ -263,7 +278,7 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
 }
 
 /* w: filled in if rows may have to be changed one by one; nothing was stored
- * if it fails while w->raw is there. */
+ * if it fails while w->may is set. */
 static bool update_found(Db *db, Update *u, uint32_t stmt_off, Output *out, Turns *w, DbError *err) {
     Arena *a = &db->stmt_arena;
     SourceList sl;
@@ -298,7 +313,9 @@ static bool update_found(Db *db, Update *u, uint32_t stmt_off, Output *out, Turn
     const bool keys_move = (rowid_set || key_set) && (u->conflict == OC_NONE ? own_conflict : u->conflict) == OC_REPLACE;
     bool leaves = u->conflict == OC_IGNORE || u->conflict == OC_REPLACE || (u->conflict == OC_NONE && t->conflicts), seen = false;
     for (int i = 0; i < u->n && leaves && !seen; i++) seen = expr_has_subquery(u->exprs[i]);
-    if ((keys_move || seen) && !u->from && !u->at) {
+    w->may = (keys_move || (seen && !u->from)) && !u->at;
+    w->reads = seen;
+    if (w->may && !u->from) {
         by_row_begin(&w->by);
         for (int i = 0; i < u->n; i++) by_row_reads(db, &w->by, u->exprs[i]);
         w->raw = copy_exprs(a, u->exprs, u->n);
@@ -384,7 +401,12 @@ static bool update_found(Db *db, Update *u, uint32_t stmt_off, Output *out, Turn
     if (nkey && !two_pass && !set) return false;
     for (int k = 0; k < nkey && !two_pass; k++) two_pass = set[key[k]];
     if (two_pass) in_table_order(a, order, n, t->rows.len);
-    if (w->raw) turns_set(w, t, own_key, order, n, a);
+    w->may = w->may && n > 1; /* (one row has no later ones; it may be one in its turn) */
+    if (w->may) turns_set(w, t, own_key, order, n, a);
+    if (w->may && pre) {
+        w->vals = arena_alloc_raw(a, sizeof *w->vals * (n + 1));
+        for (size_t j = 0; j < n; j++) w->vals[j] = pre[order[j]] + 1;
+    }
     db->rows_first = two_pass;
     /* embed() texts of the SET expressions computed together first */
     const bool plain = exprs && update_is_plain(db, u, t, target, n);
@@ -413,7 +435,7 @@ static bool update_found(Db *db, Update *u, uint32_t stmt_off, Output *out, Turn
     db->memo = memo || !progressive;
     db->steady = true;
     if (plain && !progressive) {
-        w->raw = NULL;
+        w->may = false;
         const bool ok = update_plain(db, u, t, &sl, &ctx, target, order, n, stmt_off, err);
         db->memo = memo;
         db->steady = steady;
@@ -547,17 +569,18 @@ static bool update_found(Db *db, Update *u, uint32_t stmt_off, Output *out, Turn
         db->partial = true;
     }
     /* (subqueries saw all rows changed: those that were left out or deleted, too) */
-    bool again = cs.taken || (progressive && cs.ngone);
-    for (j = 0; j < n && progressive && !again; j++) again = skip[j];
-    if (again && w->raw) {
+    bool again = cs.taken, left = cs.ngone != 0;
+    for (j = 0; j < n && w->may && !left; j++) left = skip[j];
+    if (left && w->may && !again) again = progressive || (u->conflict != OC_IGNORE && set_reads_rows(db, u, t)); /* (a row that is gone counts whatever its columns are) */
+    if (again && w->may) {
         flags_unset(gone, order, n);
         unflag(db, sel, order, n, gone, &cs);
         w->sel = w->gone = NULL;
         const bool ok = update_in_turn(db, u, w, stmt_off, out, err);
-        w->raw = NULL;
+        w->may = false;
         return ok;
     }
-    w->raw = NULL;
+    w->may = false;
     bool late;
     if (!db->partial && !fk_rows_ok(db, t, vals, rowids, skip, n, changed, &late, err)) return false;
     const bool notes = fk_noting(db);

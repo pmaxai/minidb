@@ -34,3 +34,15 @@ UPDATE OR REPLACE w SET n = (SELECT count(*) FROM w x WHERE x.m > w.m), m = m + 
 SELECT * FROM w;
 WITH map(old, new) AS (VALUES (11, 12), (10, 11), (12, 10)) UPDATE OR REPLACE w SET id = (SELECT new FROM map WHERE old = id), n = n + 1;
 SELECT * FROM w;
+-- UPDATE … FROM: the new values are made before the first change, and go to the row that has the key by then
+CREATE TABLE f (id INTEGER PRIMARY KEY, a INT, c TEXT);
+CREATE TABLE u (k INT, d INT);
+INSERT INTO f VALUES (1, 5, 'x'), (2, 4, 'y'), (3, 1, 'z'), (8, 1, 'w');
+INSERT INTO u VALUES (1, 1), (4, 2), (5, 1);
+UPDATE OR REPLACE f SET id = id + u.d, c = c || u.d FROM u WHERE u.k = f.a;
+SELECT * FROM f;
+-- a row that REPLACE deleted is not counted, whatever the subquery reads of it
+CREATE TABLE d (id INT PRIMARY KEY, a INT);
+INSERT INTO d VALUES (2, 2), (1, 1), (3, 0);
+UPDATE OR REPLACE d SET id = id + (SELECT count(*) FROM d x WHERE x.a > d.a);
+SELECT * FROM d ORDER BY id;

@@ -42,6 +42,8 @@ bool convert_for_column(Arena *a, const Table *t, int col, Value v, Value *out, 
  * column, the last one the rowid)? Binds their subqueries (false with
  * ctx->err set on an error). */
 bool set_reads_changes(EvalCtx *ctx, const Update *u, const Table *t, const bool *changed);
+/* … may they read t at all (or a view or WITH table that does)? */
+bool set_reads_rows(Db *db, const Update *u, const Table *t);
 /* fresh stands in for the row at position r, which goes to old[r]. */
 void stand_in(Table *t, Row **old, const bool *changed, size_t r, Row *fresh);
 /* The rows old[order[0..n)] (NULL: none) back in t, which was at v_start

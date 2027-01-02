@@ -32,3 +32,13 @@
 {"ok": true, "columns": ["id", "b", "n", "m"], "rows": [[10, 11, 0, 2], [11, 11, 1, 1]]}
 {"ok": true, "changes": 2}
 {"ok": true, "columns": ["id", "b", "n", "m"], "rows": [[12, 11, 2, 2]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["id", "a", "c"], "rows": [[4, 1, "z1"], [9, 1, "w1"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["id", "a"], "rows": [[2, 1], [4, 0]]}

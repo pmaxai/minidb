@@ -170,6 +170,18 @@ bool set_reads_changes(EvalCtx *ctx, const Update *u, const Table *t, const bool
     return false;
 }
 
+bool set_reads_rows(Db *db, const Update *u, const Table *t) {
+    bool sub = false, views = false;
+    for (int i = 0; i < u->n; i++) {
+        if (expr_reads_table(u->exprs[i], t->name)) return true;
+        sub = sub || expr_has_subquery(u->exprs[i]);
+    }
+    size_t it = 0;
+    const HmEntry *e;
+    while (sub && !views && hm_next(&db->catalog.tables, &it, &e)) views = ((const Table *)e->value)->view_sql != NULL;
+    return sub && (views || db->ctes.len); /* (one of them may read it) */
+}
+
 void stand_in(Table *t, Row **old, const bool *changed, size_t r, Row *fresh) {
     rows_writable(t);
     const uint64_t v = t->version;
