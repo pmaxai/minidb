@@ -3,8 +3,13 @@
 and =B in turn, N times each (an even N: both orders equally often); prints the median and the best
 time of every benchmark and A / B.
 
-    python3 tools/method_ab.py AREA A B [-n 4] [--quick] [--only NAME,…] [--skip NAME,…] [--bin PROGRAM]"""
-import argparse, csv, os, statistics, subprocess, sys, tempfile
+    python3 tools/method_ab.py AREA A B [-n 4] [--quick] [--only NAME,…] [--skip NAME,…] [--bin PROGRAM] [--fresh-truth]
+
+--fresh-truth: the truth of the vector benchmarks is computed anew in every run, as in a run with data
+nobody has seen (tests/bench.py keeps it in files otherwise). The engine then has nothing to do for 0.3 to
+58 s before each of those parts, with another process busy, instead of the 4 to 40 ms the harness needs to
+build the statements: the first block of a process takes up to twice as long that way (area worker_wake)."""
+import argparse, csv, glob, os, statistics, subprocess, sys, tempfile
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
@@ -19,6 +24,7 @@ def main():
     ap.add_argument("--only")
     ap.add_argument("--skip")
     ap.add_argument("--bin")
+    ap.add_argument("--fresh-truth", action="store_true")
     args = ap.parse_args()
     modes = [args.a, args.b]
     times, order = {}, []
@@ -26,6 +32,9 @@ def main():
         for mode in modes if i % 2 == 0 else modes[::-1]:
             env = dict(os.environ)
             env["MINIDB_" + args.area.upper()] = mode
+            if args.fresh_truth: # (tests/bench.py: DATA_ROOT, truth())
+                for f in glob.glob(os.path.join(tempfile.gettempdir(), "minidb-bench-data", "truth_*.json")):
+                    os.remove(f)
             with tempfile.TemporaryDirectory() as d:
                 out = os.path.join(d, "r.csv")
                 cmd = ["python3", os.path.join(ROOT, "tests", "bench.py"), "--csv", out]
