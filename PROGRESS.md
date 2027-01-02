@@ -19,7 +19,8 @@ join3 0.007 | group_by 0.033 | server lookups 8 clients 1.4 million/s | server_c
 client (asked: 3x; one client 12,600-14,500/s). README.md has the table, for the Xeon of 29 Dec too.
 
 ## Current task
-None open. **If this run's machine is x86-64 (`uname -m`)**, first: 1. review exp/vector_parse-blocks (needs avx512_vbmi2 and
+In work since 15:00 UTC 2 Jan: the seeds of "Next" 8 (USING, then the order of rows).
+**If this run's machine is x86-64 (`uname -m`)**, first: 1. review exp/vector_parse-blocks (needs avx512_vbmi2 and
 avx512_vpopcntdq in /proc/cpuinfo); 2. `tests/bench.py` of f5aecbb against main, alternately: what became default on 2 Jan
 (list_codes centred; filtered searches that begin with an exact one, `MINIDB_IVF_FIRST=codes` is the way before)
 was measured by the main agent on ARM64 only; 3. `MINIDB_WORKER_WAKE=early` against `kernel` (tools/worker_wake_ab.py):
@@ -27,6 +28,7 @@ the default if it gives x1.05 or more.
 After that: what `tools/speed_fuzz.py --items --file --ratio 1.6` lists, and "Next". The next reflection is due 10 commits after this one.
 
 ## Done (latest 10, newest first)
+- 15:40 UTC (2 Jan) fixes of UPDATEs whose SET reads the table, or whose keys meet (since the first versions; found from one seed by a wider tools/probe_update_order.py: 375 of 84,000 random statements, now none). A **crash**: a correlated subquery in SET over the table itself, which has an index on an expression: its kept plan pointed into values that each changed row makes anew (joincost.c `plan_passes`). `UPDATE OR REPLACE t SET id = CASE … END` (or with BETWEEN, IN, a subquery): a row moved onto the key of a later one was not changed again when that one had its turn. Rows that OR IGNORE left or OR REPLACE deleted counted as changed in subqueries of the rows after them; generated columns of changed rows were the old ones there; a NOT NULL error for a row that another one replaces before its turn (dml_change.c `Turns`: such statements change their rows one by one). OR IGNORE, OR FAIL: the order of rows by partial indexes, and by the key of WITHOUT ROWID tables, as in SQLite's plan (joinloops.c `search_covers`).
 - 13:50 UTC (2 Jan) speed step. Filtered searches below recall 1 begin with an exact search of a few lists, where the index has measured on its own lists that it stays short (ivf_rank.c `ivf_first_depth`, vindex.c `exact_first`; `MINIDB_IVF_FIRST=codes`: as before): vec1m_r95_f1 4.5 -> 2.5 ms, r99_f1 4.6 -> 2.5, vec_filter50 3.2 -> 2.4. Exact filtered searches stop where a look at every row that the filter keeps is quicker: 200,000 rows, 1% kept 344 -> 137 us.
 - 12:55 UTC (2 Jan) speed step. The matrix kernels for ARM64 in a form that gcc keeps in registers (embed_docs_minilm 10.1 -> 9.6 s); target attributes that add to the build's architecture.
 - 12:48 UTC (2 Jan) two proposals reviewed and merged: list_codes-centred as the default (exact searches by list: vec1m_scan 6.8 -> 5.5 ms, vec1m_exact 6.3 -> 5.2), worker_wake-apart as methods `apart` and `early` (no gain or loss on ARM64, the default stays `kernel`); input_wait-light recorded as dropped. Statement threads are made before the program waits for idle work (vec_exact 1.0 -> 0.9 ms; found by the explorer).
@@ -62,8 +64,7 @@ After that: what `tools/speed_fuzz.py --items --file --ratio 1.6` lists, and "Ne
 
 8. Seeds at which a probe differs from SQLite (reproduced 2 Jan; rare): the order of rows or which
    of equal rows shows: probe_compound --ties 837774, 841551; probe_end_rows 835836, --big 860193;
-   probe_one_value 860193; probe_limit_subs 849332. probe_norowid 837794: UPDATE OR IGNORE on a WITHOUT
-   ROWID table goes by an index, SQLite by the key (other rows are ignored). probe_nested 835251: when a
+   probe_one_value 860193; probe_limit_subs 849332. probe_nested 835251: when a
    subquery of an UPDATE runs. probe_join_shapes 888894: "ambiguous column name" for a USING column.
 
 ## Parked (tried 3 times)

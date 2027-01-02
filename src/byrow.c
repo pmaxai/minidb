@@ -50,7 +50,7 @@ static void mark_select(Db *db, ByRow *b, Select *s) {
 static void mark(Db *db, ByRow *b, Expr *e) {
     if (!e) return;
     if (e->sub) {
-        if (!looks_up(db, e)) {
+        if (!e->sub->once && !looks_up(db, e)) { /* (else a row's copy changes rows one by one itself) */
             e->sub->once = arena_alloc(&b->arena, sizeof *e->sub->once);
             e->sub->once->a = &b->arena;
         }

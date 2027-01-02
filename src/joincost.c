@@ -568,6 +568,17 @@ static bool as_asked(Plan *p, const Path *best, bool back, bool *ends) {
     return sorted;
 }
 
+/* May a plan point to what is gone by the next run? The values of an index
+ * on expressions are made anew when rows of its table change, as in an UPDATE
+ * whose SET reads the table (Db.changing). */
+static bool plan_passes(const Scan *sc) {
+    const Table *t = ((const Db *)sc->ctx->db)->changing;
+    for (int i = 0; t && t->xindexes.len && i < sc->sl->n; i++) {
+        if (sc->sl->src[i].t == t) return true;
+    }
+    return false;
+}
+
 RowOrder access_row_order(Scan *sc, const Expr *where) {
     static bool none[1];
     const Expr *w = as_written(sc, where);
@@ -575,9 +586,10 @@ RowOrder access_row_order(Scan *sc, const Expr *where) {
     const Table *t = sc->sl->src[0].t;
     Select *q = sc->ctx->sel;
     if (!t->indexes.len && !t->keys.len && !t->xindexes.len && !(q && q->ngroup) && !has_or(w)) return o;
-    if (q && q->plan && q->plan->where == where && q->from == sc->items) return q->plan->one;
+    const bool passes = plan_passes(sc);
+    if (q && q->plan && q->plan->where == where && q->from == sc->items && !passes) return q->plan->one;
     if (!bind_subqueries(sc)) return o;
-    const bool keep = q && (q->correlated || q->part_again) && q->from == sc->items;
+    const bool keep = q && (q->correlated || q->part_again) && q->from == sc->items && !passes;
     Arena *a = keep ? eval_kept(sc->ctx) : sc->ctx->arena;
     sc->fills = none;
     Plan p;
@@ -674,7 +686,7 @@ void access_plan_order(Scan *sc, const Expr *where) {
     enum { LOOK = 16 };
     Select *q = sc->ctx->sel;
     if (q && q->from != sc->items) q = NULL;
-    if (sc->first) q = NULL;
+    if (sc->first || plan_passes(sc)) q = NULL;
     int look = LOOK;
     if (q && q->plan && q->plan->where == where) {
         if (++q->plan->runs < q->plan->look || sc->sl->n < 2) {

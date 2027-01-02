@@ -127,11 +127,19 @@ static int bounded(int rows, Side a, const Side *b) { /* a quarter for each side
     return r < least ? r : least;
 }
 
+/* Does a search by index l.key find all that is read in it? Not for rows of a
+ * WITHOUT ROWID table that are to be updated: SQLite counts a way to the row
+ * then, if it searches the index (if it walks all of it, it does not). */
+static bool search_covers(const Plan *p, const Loop *l) {
+    return l->covers && (!p->sc->changes || l->key->primary || !p->sc->sl->src[l->src].t->norowid);
+}
+
 /* The loops over index l.key (or the rowids: NULL) from its column number
  * l.neq on (after the last: the rowid), l's columns before it fixed. at: L-cost of an entry, many: of
  * the IN lists so far. */
 static void index_loops(Plan *p, Loop l, bool covers, int at, int many) {
     const TableKey *k = l.key;
+    if (k) l.covers = covers;
     const Table *t = p->sc->sl->src[l.src].t;
     const int nkey = k ? k->n : 1, c = k && l.neq < nkey && k->cols[l.neq] != t->ipk ? k->cols[l.neq] : t->ncols;
     static const unsigned char fan[5] = {33, 32, 30, 28, 27}; /* rows of one key: 10, 9, 8, 7, 6 */
@@ -333,7 +341,7 @@ static bool partial_loops(Plan *p, Loop l, const Expr *where, int wide, uint64_t
         l.run = l.covers ? walk : jc_sum(walk, walk_rows(p, l.src, k) - l.less);
         const bool barred = k->path && p->sc->rj && l.src == p->n - 1; /* (SQLite walks none on expressions for the table of a RIGHT JOIN) */
         if (!barred && (x[i].where || src->t->norowid || (l.covers && l.width < wide && !p->sc->changes) || l.sort || by)) add_loop(p, l);
-        index_loops(p, l, l.covers, at, 0);
+        index_loops(p, l, search_covers(p, &l), at, 0);
     }
     return any;
 }
@@ -433,7 +441,7 @@ void jc_source_loops(Plan *p, int s) {
             l.run = covers ? walk : jc_sum(walk, walk_rows(p, s, k));
             add_loop(p, l);
         }
-        index_loops(p, l, covers, at, 0);
+        index_loops(p, l, search_covers(p, &l), at, 0);
     }
     if (partial) found |= partial_loops(p, part, own, wide, 0, last);
     jc_side_loops(p, s);

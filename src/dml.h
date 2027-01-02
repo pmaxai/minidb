@@ -57,7 +57,7 @@ bool index_there(Db *db, const char *name, uint32_t off, DbError *err);
 /* The rows that WHERE keeps, found the way the scan finds them: sel[position],
  * and their positions in the order it met them (dml_delete.c). */
 bool match_rows(EvalCtx *ctx, const SourceList *sl, Expr *where, bool in_order, bool *sel, size_t *n, size_t **order,
-                const int **key, int *nkey, bool *by_expr);
+                const int **key, int *nkey);
 /* The n positions in pos, of nrows, ascending. */
 void in_table_order(Arena *a, size_t *pos, size_t n, size_t nrows);
 /* The one-table SourceList of a statement that writes to the table. */

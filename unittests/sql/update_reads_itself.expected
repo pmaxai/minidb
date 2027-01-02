@@ -1,0 +1,26 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["id", "a", "b", "c", "n", "m"], "rows": [[2, 5, 8, "a4", null, 1], [6, 5, -12, "c1", null, 0], [10, 8, -4, "C2", null, 1], [11, 0, 2, "d1", null, 0], [13, 9, 5, "B5", null, 0], [18, 8, -6, "C2", null, 0]]}
+{"ok": true, "changes": 6}
+{"ok": true, "columns": ["id", "a", "b", "c", "n", "m"], "rows": [[3, 5, 8, "a4", null, 1], [6, 5, -12, "c1", null, 0], [10, 8, -4, "C2", null, 1], [11, 0, 2, "d1", null, 0], [14, 9, 5, "B5", null, 0], [18, 8, -6, "C2", null, 0]]}
+{"ok": true, "changes": 6}
+{"ok": true, "columns": ["id", "a", "b", "c", "n", "m"], "rows": [[3, 5, 108, "a4", 1, 1], [6, 5, 88, "c1", 1, 0], [10, 8, 96, "C2", 4, 1], [11, 0, 102, "d1", 5, 0], [14, 9, 105, "B5", 5, 0], [18, 8, 94, "C2", 5, 0]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["id", "a", "n"], "rows": [[1, 5, 0], [2, 7, 0], [3, 7, 0], [5, 5, 4], [7, 7, 2]]}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["id", "a", "n"], "rows": [[4, 8, "5:5 7:7"], [6, 6, "4:8 7:7"], [8, 8, "4:8 6:6"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["id", "a", "s", "g", "h"], "rows": [[1, 2, 50052, 20, 21], [2, 3, 50052, 30, 31], [3, 4, 50052, 40, 41]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["id", "b"], "rows": [[3, 1], [5, 7]]}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "primary_key_violation", "message": "datatype mismatch", "line": 31, "column": 1, "hint": "table z, column id (INTEGER PRIMARY KEY) takes integers only; value: null"}}
+{"ok": true, "columns": ["id", "b"], "rows": [[3, 1], [5, 7], [8, null]]}

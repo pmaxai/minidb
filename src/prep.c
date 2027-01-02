@@ -82,7 +82,9 @@ Stmt *prep_bind(Prep *p, const Params *params) {
     return set_values(p, params) ? p->st : NULL;
 }
 
-bool copy_expr(Arena *a, const Expr *e, Expr **out) {
+/* A copy of an expression as parsed (not bound yet), of the kinds usual in
+ * VALUES and SET; false for others (a subquery's tree is not copied). */
+static bool copy_expr(Arena *a, const Expr *e, Expr **out) {
     *out = NULL;
     if (!e) return true;
     if (e->kind != EX_LITERAL && e->kind != EX_COLUMN && e->kind != EX_FUNC && e->kind != EX_BINARY && e->kind != EX_UNARY &&

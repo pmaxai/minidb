@@ -1,12 +1,13 @@
 /* UPDATE. */
 #include "dml.h"
+#include "ast_copy.h"
 #include "astwalk.h"
+#include "byrow.h"
 #include "cold_write.h"
 #include "colindex.h"
 #include "fkey.h"
 #include "keyidx.h"
 #include "labels.h"
-#include "prep.h"
 #include "rows.h"
 #include "store.h"
 #include "trigger.h"
@@ -87,31 +88,53 @@ static bool update_from_values(Db *db, Update *u, Table *t, HashMap *map, Value 
 
 static Expr **copy_exprs(Arena *a, Expr *const *e, int n) {
     Expr **c = arena_alloc(a, sizeof *c * (size_t)(n + 1));
-    for (int i = 0; i < n; i++) {
-        if (!copy_expr(a, e[i], &c[i])) return NULL;
-    }
+    for (int i = 0; i < n; i++) c[i] = ast_copy_expr(a, e[i], NULL, NULL);
     return c;
 }
 
-/* UPDATE OR REPLACE t SET rowid = rowid + 1: as SQLite, the rows found are
- * taken by their rowids one after another. A row moved onto the rowid of a
- * later one (which REPLACE deletes) is there when that rowid's turn comes,
- * and is changed again. WITHOUT ROWID the same by the PRIMARY KEY: keys has
- * those of the rows. set: the SET expressions as parsed. */
-static bool update_by_rowid(Db *db, const Update *u, Expr *const *set, const int64_t *rowids, Value *const *keys, size_t n, uint32_t off,
-                            Output *out, DbError *err) {
+/* The rows that an UPDATE found, if it may have to change them one by one.
+ * All their new values are made first and checked together, which is not the
+ * same as SQLite's one row after another where
+ * - OR REPLACE moves a row onto the key of a later one (SET id = id + 1),
+ *   which is deleted by that: when its turn comes, the moved row is there,
+ *   and is changed again;
+ * - subqueries in SET read the table, and a row that IGNORE left or REPLACE
+ *   deleted is not to be seen as changed. */
+typedef struct Turns {
+    ByRow by;              /* a subquery that depends on no row runs once, others see the rows changed so far */
+    Expr **raw;            /* the SET expressions as parsed; NULL: it never has to, or not any more */
+    size_t n;              /* the rows, in order: */
+    int64_t *rowids;
+    Value **keys;          /* WITHOUT ROWID: by the PRIMARY KEY, else NULL */
+    const bool *sel, *gone; /* row flags that it holds */
+} Turns;
+
+static void turns_set(Turns *w, const Table *t, const TableKey *key, const size_t *order, size_t n, Arena *a) {
+    w->n = n;
+    w->rowids = arena_alloc(a, sizeof *w->rowids * (n + 1));
+    w->keys = key ? arena_alloc(a, sizeof *w->keys * (n + 1)) : NULL;
+    for (size_t j = 0; j < n; j++) {
+        const Row *row = t->rows.items[order[j]];
+        w->rowids[j] = row->rowid;
+        if (!key) continue;
+        w->keys[j] = arena_alloc(a, sizeof(Value) * (size_t)(t->ncols + 1));
+        for (int c = 0; c < key->n; c++) w->keys[j][key->cols[c]] = value_copy(a, row->vals[key->cols[c]]);
+    }
+}
+
+static bool update_in_turn(Db *db, const Update *u, const Turns *w, uint32_t off, Output *out, DbError *err) {
     Arena *a = &db->stmt_arena;
     long long changes = 0;
     bool ok = true;
     txn_stmt_begin(db);
-    for (size_t j = 0; j < n && ok; j++) {
-        const Row *row = keys ? labels_row(db_table_in(db, u->table, u->schema), keys[j]) : NULL;
-        if (keys && !row) continue;
+    for (size_t j = 0; j < w->n && ok; j++) {
+        const Row *row = w->keys ? labels_row(db_table_in(db, u->table, u->schema), w->keys[j]) : NULL;
+        if (w->keys && !row) continue;
         Update one = *u;
-        one.exprs = copy_exprs(a, set, u->n);
+        one.exprs = copy_exprs(a, w->raw, u->n);
         Expr *rid = arena_alloc(a, sizeof *rid), *key = arena_alloc(a, sizeof *key), *eq = arena_alloc(a, sizeof *eq);
         *rid = (Expr){.kind = EX_COLUMN, .name = OWN_ROWID, .off = off};
-        *key = (Expr){.kind = EX_LITERAL, .lit = v_int(row ? row->rowid : rowids[j]), .off = off};
+        *key = (Expr){.kind = EX_LITERAL, .lit = v_int(row ? row->rowid : w->rowids[j]), .off = off};
         *eq = (Expr){.kind = EX_BINARY, .op = OP_EQ, .a = rid, .b = key, .off = off};
         one.where = eq;
         Output scratch;
@@ -221,7 +244,27 @@ static const bool *columns_changed(Db *db, Table *t, const SourceList *sl, const
     return set;
 }
 
+static bool update_found(Db *db, Update *u, uint32_t stmt_off, Output *out, Turns *w, DbError *err);
+
 bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err) {
+    Turns w = {0};
+    const OnConflict failed = db->failed;
+    bool ok = update_found(db, u, stmt_off, out, &w, err);
+    if (!ok && w.raw && w.n > 1 && (is_constraint_error(err) || (err->set && strcmp(err->message, "datatype mismatch") == 0))) {
+        /* (the row it failed on may be another one when its turn comes) */
+        flags_drop(&db->flags, w.sel);
+        flags_drop(&db->flags, w.gone);
+        db->failed = failed;
+        db_error_none(err);
+        ok = update_in_turn(db, u, &w, stmt_off, out, err);
+    }
+    by_row_end(&w.by);
+    return ok;
+}
+
+/* w: filled in if rows may have to be changed one by one; nothing was stored
+ * if it fails while w->raw is there. */
+static bool update_found(Db *db, Update *u, uint32_t stmt_off, Output *out, Turns *w, DbError *err) {
     Arena *a = &db->stmt_arena;
     SourceList sl;
     Source src;
@@ -246,15 +289,20 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
             return generated_write_error(t, target[i], u->col_offs[i], err);
         }
     }
-    /* (the rowid's or its key's REPLACE: the SET expressions as parsed, for update_by_rowid) */
     const TableKey *own_key = t->norowid ? labels_key(t) : NULL;
     bool key_set = false;
     for (int i = 0; own_key && i < u->n; i++) {
         for (int j = 0; j < own_key->n; j++) key_set |= own_key->cols[j] == target[i];
     }
     const int own_conflict = own_key ? own_key->conflict : t->ipk_conflict;
-    Expr **raw = (rowid_set || key_set) && !u->from && (u->conflict == OC_NONE ? own_conflict : u->conflict) == OC_REPLACE
-                     ? copy_exprs(a, u->exprs, u->n) : NULL;
+    const bool keys_move = (rowid_set || key_set) && (u->conflict == OC_NONE ? own_conflict : u->conflict) == OC_REPLACE;
+    bool leaves = u->conflict == OC_IGNORE || u->conflict == OC_REPLACE || (u->conflict == OC_NONE && t->conflicts), seen = false;
+    for (int i = 0; i < u->n && leaves && !seen; i++) seen = expr_has_subquery(u->exprs[i]);
+    if ((keys_move || seen) && !u->from && !u->at) {
+        by_row_begin(&w->by);
+        for (int i = 0; i < u->n; i++) by_row_reads(db, &w->by, u->exprs[i]);
+        w->raw = copy_exprs(a, u->exprs, u->n);
+    }
     const bool exprs = !u->from && !u->at; /* (else each row's values are there already) */
     for (int i = 0; i < u->n && exprs; i++) {
         if (!bind_expr(u->exprs[i], &sl, err)) return false;
@@ -291,6 +339,7 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     }
     uint64_t v_start = t->version; /* (the indexes and key lookups right now follow the change) */
     bool *sel = flags_take(&db->flags, t->rows.len + 1);
+    w->sel = sel;
     size_t n = 0, *order;
     const int *key = NULL;
     int nkey = 0;
@@ -313,13 +362,12 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         order = u->at;
         for (size_t x = 0; x < n; x++) sel[order[x]] = true;
     } else {
-        bool by_expr = false;
         bool in_order = u->conflict == OC_IGNORE || u->conflict == OC_FAIL;
         /* (which rows a subquery in SET sees changed, and whether two meet in a unique column) */
         for (int i = 0; i < u->n && t->rows.len < LARGE_TABLE_ROWS && !in_order; i++) in_order = expr_has_subquery(u->exprs[i]);
         in_order = in_order || (t->rows.len < LARGE_TABLE_ROWS && sets_unique(db, t, target, u->n));
-        if (!match_rows(&ctx, &sl, u->where, in_order, sel, &n, &order, &key, &nkey, &by_expr) || !check_unrun(&ctx, u->where)) return false;
-        if (in_order && !by_expr) change_order(&ctx, &sl, exprs ? written : u->where, order, n, &key, &nkey);
+        if (!match_rows(&ctx, &sl, u->where, in_order, sel, &n, &order, &key, &nkey) || !check_unrun(&ctx, u->where)) return false;
+        if (in_order) change_order(&ctx, &sl, exprs ? written : u->where, order, n, &key, &nkey);
     }
     /* SQLite updates in its scan's order in one pass, but collects the
      * rowids first (and then goes in rowid order) when the scan's index
@@ -336,6 +384,7 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     if (nkey && !two_pass && !set) return false;
     for (int k = 0; k < nkey && !two_pass; k++) two_pass = set[key[k]];
     if (two_pass) in_table_order(a, order, n, t->rows.len);
+    if (w->raw) turns_set(w, t, own_key, order, n, a);
     db->rows_first = two_pass;
     /* embed() texts of the SET expressions computed together first */
     const bool plain = exprs && update_is_plain(db, u, t, target, n);
@@ -364,6 +413,7 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     db->memo = memo || !progressive;
     db->steady = true;
     if (plain && !progressive) {
+        w->raw = NULL;
         const bool ok = update_plain(db, u, t, &sl, &ctx, target, order, n, stmt_off, err);
         db->memo = memo;
         db->steady = steady;
@@ -373,6 +423,12 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         out_changes(out, (long long)n);
         return true;
     }
+    /* (a row that stands in shows its generated columns as they will be, too, if somebody looks) */
+    Cons shown;
+    bool *gens = arena_alloc(a, (size_t)t->ncols + 1), generated = false;
+    for (int c = 0; c < t->ncols && progressive; c++) generated |= gens[c] = t->cols[c].gen_sql != NULL;
+    generated = generated && set_reads_changes(&ctx, u, t, gens);
+    if (generated && !cons_prepare(db, t, &sl, &shown, err)) return false;
     db->changing = progressive ? t : NULL;
     Row **old_rows = progressive ? arena_alloc(a, sizeof(Row *) * (t->rows.len + 1)) : NULL;
     Value **vals = arena_alloc(a, sizeof(Value *) * (n + 1));
@@ -411,6 +467,12 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         if (progressive && x + 1 < n) { /* the new row stands in until the checks */
             int64_t rid = nv[t->ncols].type == VT_INT ? nv[t->ncols].u.i : row->rowid;
             if (t->ipk >= 0 && nv[t->ipk].type == VT_INT) rid = nv[t->ipk].u.i;
+            for (int g = 0; generated && vals_ok && g < shown.ngens; g++) {
+                Value v;
+                const int c = shown.gen_order[g];
+                vals_ok = cons_generated(&shown, c, nv, rid, &v) && convert_for_column(a, t, c, v, &nv[c], err, stmt_off);
+            }
+            if (!vals_ok) break;
             stand_in(t, old_rows, sets, r, row_new(t, nv, rid));
         }
     }
@@ -467,11 +529,12 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         rows_hold(db, t, order, n); /* (the values may lie in them) */
         if (!cold_update_rows(db, t, vals, n, changed, cons_nulls_default(&cs, vals, n, oc), err)) return false;
         for (j = 0; j < n; j++) order[j] = (size_t)rowid_position(t, rowids[j]);
-        sel = flags_take(&db->flags, t->rows.len + 1);
+        w->sel = sel = flags_take(&db->flags, t->rows.len + 1);
         for (j = 0; j < n; j++) sel[order[j]] = true;
         v_start = t->version;
     }
     bool *gone = flags_take(&db->flags, t->rows.len + 1);
+    w->gone = gone;
     cs.src_rows = src_rows;
     cs.changed = changed;
     size_t keep = n; /* OR FAIL: the rows updated before the failing one stay */
@@ -483,19 +546,18 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         gone[order[keep]] = false;
         db->partial = true;
     }
-    if (cs.taken && raw) {
-        Value **keys = own_key ? arena_alloc(a, sizeof *keys * (n + 1)) : NULL;
-        for (j = 0; j < n; j++) {
-            const Row *row = t->rows.items[order[j]];
-            rowids[j] = row->rowid;
-            if (!own_key) continue;
-            keys[j] = arena_alloc(a, sizeof(Value) * (size_t)(t->ncols + 1));
-            for (int c = 0; c < own_key->n; c++) keys[j][own_key->cols[c]] = value_copy(a, row->vals[own_key->cols[c]]);
-        }
+    /* (subqueries saw all rows changed: those that were left out or deleted, too) */
+    bool again = cs.taken || (progressive && cs.ngone);
+    for (j = 0; j < n && progressive && !again; j++) again = skip[j];
+    if (again && w->raw) {
         flags_unset(gone, order, n);
         unflag(db, sel, order, n, gone, &cs);
-        return update_by_rowid(db, u, raw, rowids, keys, n, stmt_off, out, err);
+        w->sel = w->gone = NULL;
+        const bool ok = update_in_turn(db, u, w, stmt_off, out, err);
+        w->raw = NULL;
+        return ok;
     }
+    w->raw = NULL;
     bool late;
     if (!db->partial && !fk_rows_ok(db, t, vals, rowids, skip, n, changed, &late, err)) return false;
     const bool notes = fk_noting(db);

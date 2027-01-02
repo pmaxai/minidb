@@ -1,5 +1,6 @@
 /* What a statement keeps while it changes its rows one after the other (on a
- * table with triggers or foreign keys, trigger_rows.c). Each row runs a copy
+ * table with triggers or foreign keys, trigger_rows.c, or where OR REPLACE
+ * may change a row again, dml_change.c). Each row runs a copy
  * of its expressions, bound anew, as triggers may have changed any table;
  * two things last longer than a row:
  *

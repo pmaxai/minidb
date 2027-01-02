@@ -37,13 +37,22 @@ void flags_give(RowFlags *rf, const bool *f) {
     }
 }
 
+static void drop(RowFlags *rf, int i) {
+    free(rf->f[i]);
+    rf->f[i] = NULL;
+    rf->cap[i] = 0;
+    rf->out[i] = false;
+}
+
+void flags_drop(RowFlags *rf, const bool *f) {
+    for (int i = 0; i < SLOTS && f; i++) {
+        if (rf->out[i] && rf->f[i] == f) drop(rf, i);
+    }
+}
+
 void flags_end(RowFlags *rf) {
     for (int i = 0; i < SLOTS; i++) {
-        if (!rf->out[i]) continue;
-        free(rf->f[i]);
-        rf->f[i] = NULL;
-        rf->cap[i] = 0;
-        rf->out[i] = false;
+        if (rf->out[i]) drop(rf, i);
     }
 }
 

@@ -22,6 +22,8 @@ bool *flags_take(RowFlags *rf, size_t n);
 /* f with the flags of rows[0..n) unset; flags_give takes it back: all are. */
 void flags_unset(bool *f, const size_t *rows, size_t n);
 void flags_give(RowFlags *rf, const bool *f);
+/* f goes back with flags set, nobody knows which; NULL: nothing. */
+void flags_drop(RowFlags *rf, const bool *f);
 /* The statement is over. */
 void flags_end(RowFlags *rf);
 void flags_free(RowFlags *rf);

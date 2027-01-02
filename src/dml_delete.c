@@ -81,7 +81,7 @@ bool index_there(Db *db, const char *name, uint32_t off, DbError *err) {
  * updates rows in its plan's order; in_order: that shows, or decides what
  * happens). */
 bool match_rows(EvalCtx *ctx, const SourceList *sl, Expr *where, bool in_order, bool *sel, size_t *n, size_t **order,
-                       const int **key, int *nkey, bool *by_expr) {
+                       const int **key, int *nkey) {
     size_t cap = 16;
     *n = 0;
     *order = arena_alloc_raw(ctx->arena, sizeof **order * cap);
@@ -92,7 +92,6 @@ bool match_rows(EvalCtx *ctx, const SourceList *sl, Expr *where, bool in_order, 
     if (key) { /* (the columns the index used is made of) */
         *key = !sc.ix ? NULL : sc.xp ? sc.xp->reads : sc.ix_key;
         *nkey = !sc.ix ? 0 : sc.xp ? sc.xp->nreads : sc.ix_nkey;
-        *by_expr = sc.ix && sc.xp && sc.xp->x;
     }
     Db *db = ctx->db;
     const bool memo = db->memo;
@@ -161,7 +160,7 @@ bool delete_rows(Db *db, Delete *d, Output *out, DbError *err) {
     bool *del = flags_take(&db->flags, old_len + 1);
     size_t n, *pos;
     if (d->at) n = d->nat, pos = d->at;
-    else if (!match_rows(&ctx, &sl, d->where, db->ret != NULL, del, &n, &pos, NULL, NULL, NULL) || !check_unrun(&ctx, d->where)) return false;
+    else if (!match_rows(&ctx, &sl, d->where, db->ret != NULL, del, &n, &pos, NULL, NULL) || !check_unrun(&ctx, d->where)) return false;
     if (!d->at) flags_unset(del, pos, n);
     flags_give(&db->flags, del);
     if (n) {
