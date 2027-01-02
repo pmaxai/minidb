@@ -74,10 +74,10 @@ Each area: one small interface, a method registry (methods.c), `MINIDB_<AREA>` s
 - `filter_scan`: `columns` (colcache.c) / `stored` (without computed.c) / `rows`. `distance`: `DistanceMethod` (distance.h; f32 blocks summed in f64 by default). `first_use`: `ahead` (default: column copies made in idle time, exec.c db_idle) / `lazy`. `index_numbers`: `idle` (default: vclusters.c vectors_idle) / `create`.
 - `embed`: `bert_amx8` (default) / `bert_int8` (what it is without AMX) / `bert_amx` / `bert_f32` / `_1thread` / `_erff`. `embed_queries`: `together` (default, embed_ahead.c: texts of waiting statements in one batch) / `single`.
 - `statements`: `batched` (default: `ahead`, answers of a run written in batches, pipeline.c) / `ahead` (ahead.c + pipeline.c) / `parallel` (pipeline.c) / `serial`.
-- `row_write`: `cells` (default, store_write.c) / `values`.
+- `row_write`: `cells` (default, store_write.c) / `values`. `list_codes`: `centred` (default, ivf_lists.c) / `int8`. `worker_wake`: `kernel` (default) / `apart` / `early` (pipeline.c).
 - `commits`: `wide` (default) / `grouped` / `single` (`--json`, a file; the server groups in hub_commit.c). `vector_text`: `digits` (default, vecfmt.c) / `printf`.
 - `text_index`: `postings` (fts_index.c: term → rows with counts, adjacent pairs → rows with counts, forward index; bags of words and two-word phrases are scored from the counts alone; default) / `scan`.
-- `neon.c`: the kernels of most areas for ARM64, checked on a C model of the intrinsics (tools/arm64.sh).
+- ARM64: `neon.c` (most areas), `ivf_neon.c` (the index's short codes, 8-bit centroids), `mat8_neon.c` (SDOT) and `mat8_i8mm.c` (the same with I8MM), `neon_attention.c` (bf16); on x86-64 checked on a C model of the intrinsics (tools/arm64.sh).
 
 ## Design notes and decisions
 

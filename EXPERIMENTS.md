@@ -108,7 +108,9 @@ Status is one of: default, kept, dropped, in progress.
 | subqueries | `(SELECT aggregate FROM … WHERE k = outer.c AND …)` for all keys at once (subgroups.c, 2026-12-23 17:20 UTC): when the runs per row have cost what one GROUP BY k over the tables does (60 ns a row, 150 in a file), that runs once and its results are looked up | default (integer, real or text keys, no group_concat) | 200k tasks with a count of 300k comments 374 -> 141 ms, 20k users: count with a partial index 58 -> 39, over a join 226 -> 134 (sqlite3 83, 11, 975) | main |
 | distance | scalar_f64 (distance.c); avx2_f64 (AVX2+FMA, f64 accumulators) | kept | quick vec_exact 0.085 s (scalar, 5 queries, 20k×384); avx2_f64 0.062 s, vec_index_query 0.454 → 0.279 s | main |
 | distance | avx512_f32b (avx2_f32b with 16 lanes, blocks of 64) | kept (no gain) | quick medians of 3 vs avx2_f32b: vec_exact 0.037 → 0.038 s, vec_index_query 0.193 → 0.202 s, vec_filter50 0.042 → 0.035 s (noise; per-row overhead and memory dominate) | main |
-| distance | neon_f32b and the other NEON kernels (neon.c: products, int8 codes with SDOT, coding, 4 × 4 matrix product, GELU, layernorm) | default on ARM64 (not measured: no such machine here) | tested on x86-64 on a C model of the intrinsics (tools/arm64.sh: all public tests pass) | main (2026-12-21) |
+| distance | neon_f32b and the other NEON kernels (neon.c: products, int8 codes with SDOT, coding, 4 × 4 matrix product, GELU, layernorm) | default on ARM64 | since 2027-01-02 measured on a real one ("ARM64 measured" at the end); tested on x86-64 on a C model of the intrinsics (tools/arm64.sh) | main (2026-12-21) |
+| embed | bert_int8 with ARMv8.6's matrix products (mat8_i8mm.c: USMMLA, 6 rows x 16 outputs, two rows' inputs laid side by side once) and attention in bf16 (neon_attention.c: BFMMLA, queries as columns, 8 at a time) | default on ARM64 where the processor has them, else SDOT and f32 (2027-01-02) | embed_docs_minilm 17.1 -> 10.1 s (8-bit products alone 11.5), a new short text 1.03 -> 0.67 ms; cosines as before (worst 0.998, 0.9996 on average) | main |
+| vector_index | NEON for what ran in plain C on ARM64 (ivf_neon.c, vector.c, 2027-01-02): first codes by tables, 16 rows an instruction (and by planes), the second codes, the query's tables and planes, centroids, means and samples in 8 bits with SDOT, numbers of a vector's text | default on ARM64 | 1M x 384, blocks of 50, us a search: target 0.95 128 -> 74, 10% kept 88 -> 62, 1% kept 149 -> 82, exact 129 -> 117 | main |
 | vector_index | ivf_probe: the ivf lists; below recall 1 only the nearest nprobe lists among the 6 nearest coarse groups' centroids, nprobe per target and depth (k / filter share) from a recall curve measured at build on 128 rows | kept (no gain on clustered data) | vec1m (1M x 384) r95 0.019-0.021 s vs ivf 0.021-0.024 s / 50 queries, recall 0.98; r99 falls back to exact (margin); build +0.4-0.7 s | exp/vector_index-probe (merged 2026-12-21) |
 | access path | rows of a correlated subquery let go after each run (cold_release, 2026-12-23 15:55 UTC): its stand-ins are free again, so it can run any number of times from the file (until the lookups cost as much as reading the table: cold_charge); before, the 65th run read the table | default for tables not in memory | one statement per process, 100 tasks of 200k with a count, the last or no comment of 300k: 40-42 -> 3-4 ms; 2000 runs that together read all of a table: 55 -> 76 (both prices paid) | main |
 | executor | first rows of compounds (compound.c, 2026-12-23): `… UNION [ALL] … ORDER BY x LIMIT k` gives each core that ORDER BY and LIMIT (after a dry run that binds them), UNION ALL without ORDER BY stops at the k-th row; first groups by an index walk under any WHERE (tried on a 32nd of the walk first); `(a, b) IN (SELECT …)` by a hash set of rows; sets hold each value once | default | 20,000 rows: feed of two tables 7.8 -> 0.06 ms, 5 groups under a WHERE 4.9 -> 0.1, `(cust, day) IN (SELECT cust, max(day) … GROUP BY cust)` 310 -> 3.3 (sqlite3 6.6), `name IN (SELECT status FROM o)` 43 -> 1.2 | main |
@@ -4079,3 +4081,30 @@ statement after a pause of 1 s 0.28-0.35 -> 0.12-0.15 ms, 10 exact searches 1.09
 steps of 200 us and more gain nothing. But blocks that come right after another process worked
 (the harness computing the truth) lose: vec_index_query x0.94, vec_filter50 x0.88, vec_filter1
 x0.90, and the wait costs 8% of a core. What a pause costs otherwise: worker_wake above.
+
+## ARM64 measured (2027-01-02, main; the first run on such a machine)
+
+2 cores at 3.37 GHz (Firecracker), ARMv8.6-like without SVE: SDOT, I8MM, BF16, 2 SIMD
+instructions a cycle (16 bytes each), 2.4 loads; 2 MB second-level cache a core; reads 71 GB/s
+from it, 38 from the third level, 21 from memory. Times repeat within 1-2%: a good machine to
+measure on. Before that day the NEON code had only run on the C model. All tests passed at once.
+
+- Where time went: embedding 77% in the SDOT products (at 97% of what the processor can) and
+  16% in attention. USMMLA does twice the products: written with six rows gcc moved the
+  weights' loads ahead and spilled (13.7 s), an empty asm after every output keeps the order
+  (11.5); laying two rows' inputs side by side once per product instead of once per block of
+  outputs saves 11% of the instructions; asking for the next outputs' weights takes a short text
+  from 1.24 to 1.06 ms on one thread (they come from the third level). Attention in bf16: the
+  scores and the product with the values by one 8 x 8 kernel of 2 x 2 corners, the softmax on the
+  numbers as they lie: 2.9 -> 1.2 ms of a text's 11.5. FF_ROWS of 32 or 48 instead of 64: nothing.
+  clang's code for the products is 7% quicker than gcc's.
+- Searches: the 1-bit scan by planes took 31% of a search, the refinement 17%, the centroids in
+  f32 14% (44% with a filter of 1%): now 14, 13 (and 9 waiting for the codes) and 7. A table scan
+  of 64 rows x 384 dimensions is 7 instructions per 16 rows and 8 dimensions. Numbers of a vector's
+  text went through parse_double with 128-bit divisions: 8 -> 5 us a vector (45 cycles a number;
+  exp/vector_parse-blocks does it in 12 with AVX-512, a NEON version by commas should reach ~12-15).
+- gcc 13.3 at -O1 on ARM64 compiles `(a > b) - (a < b) < 0` of unsigned numbers, inlined behind
+  another comparison, as a signed comparison (combine pass): texts of an IN list were not found
+  in the probes' -O1 builds. -O2 and the checking build were right; order_u64 (util.h) avoids it.
+- sqlite3 works bm25() out with fused multiply-adds there: 14% of two-word ranks differ in the
+  last digit from x86-64's and from minidb's. tools/sqlite_fused.py tells; the gate only notes it.

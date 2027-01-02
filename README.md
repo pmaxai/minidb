@@ -29,7 +29,7 @@ All public tests pass, in the fast build and in the checking build
 | 11 | vector search at scale, recall targets | 426/426 |
 | 12 | parameters, `--requests`, prepared statements | 210/210 |
 | 13 | SQL that applications need (dates, JSON, upserts, views, savepoints, collations, row values, UPDATE … FROM, RIGHT/FULL joins, STRICT tables …) | 1155/1155 |
-| 14 | edge machines (`tests/edge.py`) | portable build, thread limit and memory limit pass; the ARM64 code is only checked on a model of its instructions (`tools/arm64.sh`): no such machine here |
+| 14 | edge machines (`tests/edge.py`) | portable build, thread limit and memory limit pass, on x86-64 and (since 2 January 2027) on a real ARM64 machine, where every public test passes in both builds |
 | 15 | several programs on one file | 135/135 |
 | 16 | server (`./minidb serve`) | 92/92 |
 
@@ -49,7 +49,8 @@ score candidates from an index of words. All of these are stored in the
 file: a new process answers from the pages it needs, without reading the
 table. The text model runs in 8 bits on AMX tiles where the processor has
 them, else with AVX-512 VNNI, AVX2 or NEON (texts of 100 words then take
-2-5 times as long, short ones about as long). What is made from a table (column copies, int8 copies, the index's
+2-5 times as long, short ones about as long; on ARM64 with the matrix
+products of ARMv8.6 where the processor has them). What is made from a table (column copies, int8 copies, the index's
 lists) keeps the rows it had through appends and closes the gaps of
 deleted ones: on 1,000,000 vectors a search right after an INSERT takes
 about 0.6–1.1 ms, after a DELETE 1–3.4 ms (0.3 ms without a write).

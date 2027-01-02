@@ -255,7 +255,9 @@ probe_json, probe_dates) ask both through `tools/two_sqlites.py` and compare wha
 | `tools/probe_index_tail.py [--bin B] [--seed S] [--rounds N] [--steps N]` | tables over 4096 rows with one- and two-column indexes: single INSERTs between lookups (the index stays in use with the appended rows looked at one by one), some UPDATE/middle rowids, DELETEs of one row, a range or an indexed value's rows (kept as pending positions, taken out at the next lookup) and large DELETEs; every answer against sqlite3 |
 | `tools/probe_cold.py` | random selective queries, joins (also LEFT JOINs whose rows only an OR in WHERE names, as in the hybrid search) and scans in a fresh process (tables read only as far as needed, cold.c) against one that read every table first: answers and row order must be equal |
 | `tools/probe_cold_write.py` | random INSERT, UPDATE and DELETE statements (unique keys and indexes, also on expressions, NOCASE and partial, REPLACE / IGNORE, RETURNING, failing ones, with subqueries, FROM and foreign keys) each in a fresh process on a table that was not read (cold_write.c), or some in a transaction with savepoints (cold_txn.c), against a process that has read all tables first: answers and files must be equal, integrity_check |
-| `tools/arm64.sh [run.py args]` | the ARM64 side without such a machine: compiles every source for it with clang, then builds the engine with its ARM64 code paths on a C model of the NEON intrinsics (`unittests/neon_model.h`) and runs the public tests |
+| `tools/arm64.sh [run.py args]` | the side of the engine that this machine does not run: compiles every source with clang for ARM64 on x86-64 (for x86-64 on ARM64), then builds the engine with its ARM64 code paths on a C model of the NEON intrinsics (`unittests/neon_model.h`) and runs the public tests |
+| `tools/sqlite_fused.py [PROBE]` | whether Python's sqlite3 works out `bm25()` with fused multiply-adds, as gcc compiles it on ARM64: its ranks are then off in the last digit, rows of equal rank come in another order, and the gate only notes what probes with ranks find |
+| `tools/list_codes_ab.py`, `tools/worker_wake_ab.py` | area `list_codes`: exact searches with both bounds in one process; area `worker_wake`: the first block of searches of a fresh process, method by method |
 | `tools/warnings.sh [FILE.c …]` | warnings another gcc could give (gcc 12 builds the scored version, a warning ends that build): compiles with settings that change what is inlined and which jumps are followed; 4 minutes for all sources |
 | `tools/probe_vec_huge.py [--rounds N] [--seed S]` | vectors with numbers whose squares overflow a float or vanish: searches with an index against ones without, also after changes |
 | `tools/probe_cold_kept.py [--rounds N] [--seed S]` | conditions of which a part is kept for the next rows (IN lists as sets, functions of constants, subqueries) where a statement evaluates them in an arena of its own (cold passes, hashed joins), one process per statement, against sqlite3 |
@@ -389,7 +391,7 @@ VPOPCNTDQ, else planes; `ab` as above: `tools/scan_ab.py`), `MINIDB_IVF_QPLANES=
 (a query's bit planes without AVX2: `tools/qplanes_ab.py`), `MINIDB_IVF_F32_CENTROIDS=1` (an ivf
 query's pass over the centroids in f32 instead of 8 bits / bf16 with
 error bounds), `MINIDB_IVF_BF16_CENTROIDS=1` (the exact search's pass in
-bf16 instead of 8 bits), `MINIDB_INT8_ISA=avx512`/`avxvnni`/`avx2` (the vector instructions
+bf16 instead of 8 bits), `MINIDB_INT8_ISA=avx512`/`avxvnni`/`avx2`/`sdot` (the vector instructions
 `bert_int8` uses, else the best there are; `unittests/test_mat8.c`
 compares all of them, NEON on its model), `MINIDB_AMX_NO_TILES=1` (bf16 products
 with the AVX-512 BF16 kernel instead of AMX tiles, as on processors
@@ -479,8 +481,11 @@ without AMX).
   (or `__x86_64__`) and chosen at run time; sort with a context via
   `sort_with` (glibc and macOS `qsort_r` differ), sync files with
   `file_sync`; thread counts from `threads_max()`. `CC=clang ./build.sh
-  portable` should build too. ARM64 has its kernels in `neon.c`
-  (`HAVE_NEON`); after using a system function that is new to the engine, run
+  portable` should build too. ARM64 has its kernels in `neon.c`,
+  `ivf_neon.c`, `mat8_neon.c` (included again by `mat8_i8mm.c`) and
+  `neon_attention.c` (`HAVE_NEON`; instructions beyond ARMv8.0 in functions
+  marked `NEON_SDOT_FN`, `NEON_I8MM_FN`, `NEON_BF16_FN`, chosen by
+  `neon_has_…`); order unsigned numbers with `order_u64` (util.h says why); after using a system function that is new to the engine, run
   `tools/macos.sh`; after changing code near an `#ifdef HAVE_X86`,
   `tools/arm64.sh`: a function or variable only the x86 branch uses is an
   error there (`-Werror`).
