@@ -66,7 +66,7 @@ Not met yet: stage 11 asks that a search at recall 0.95 be 10 times
 faster than an exact one (3 times at 0.99). On the benchmark's clustered
 million vectors the exact search reads the same few lists as the
 approximate one (about 0.2 ms against 0.1 ms per query, at 0.95 and at 0.99), so the ratio is about 2 (1.3–2 with filters keeping 10% or 1%);
-finer lists do not help (a query's nearest rows are spread over its whole
+on the ARM64 machine below it is 1.2, and 1 with filters; finer lists do not help (a query's nearest rows are spread over its whole
 data cluster, see EXPERIMENTS.md). `python3 tools/spec_ratios.py` checks
 these rules on benchmark results.
 
@@ -76,26 +76,31 @@ with an older version at 02:00 UTC on 2026-12-29, lowest to highest, 2 cores, In
 `perf/results.csv`). The machine is noisy (±25% between runs and hours;
 in the evening it was a tenth to a half slower, for the older version, too);
 compare only runs made together. A single run at 08:50 UTC on 2026-12-31 gave
-the same within an eighth.
+the same within an eighth. The second column: three runs at 14:30 UTC on 2027-01-02 on a
+2-core ARM64 machine (Cortex-A78, 3.37 GHz, with I8MM and BF16), where times of 50 ms and more
+repeat within a few percent, shorter ones vary by up to a half and more.
 
-| Benchmark | Time |
-|---|---|
-| 200,000 × 384 vectors: exact top-10 without an index, 10 queries | 0.001 s |
-| building the vector index; inserting 10,000 vectors into it | 0.024–0.025 s (the load already clustered them); 0.052–0.054 s |
-| top-10 with the index, 100 queries; filter keeps 50% / 1%, 50 queries | 0.004–0.005 s, recall 0.979; 0.002–0.003 / 0.004 s |
-| 1,000,000 × 384: exact without an index, 50 queries; building the index | 0.007–0.012 s; 0.058–0.061 s |
-| … recall target 0.95: no filter / 10% / 1% / 0.1% kept | 0.004–0.005 / 0.003–0.004 / 0.003–0.004 / 0.003 s, recall 0.97–1 |
-| … target 0.99: no filter / 10% / 1% / 0.1% kept | 0.004–0.006 / 0.003–0.004 / 0.003 / 0.002–0.003 s, recall 0.998–1 |
-| … exact with the index: no filter / 10% / 1% / 0.1% kept | 0.006 / 0.003 / 0.002–0.003 / 0.002–0.003 s |
-| `embed()` of a new short text, minilm / potion | 0.2 ms / 0.1 ms |
-| 2,000 texts of 100 words into a generated `embed()` column, minilm / potion | 1.8–2.0 s / 0.024 s |
-| keyword search, `ORDER BY rank LIMIT 10`, 200 queries over 200,000 documents | 0.014–0.015 s |
-| hybrid search (keyword + vector, rank fusion), 30 queries | 0.010–0.011 s, overlap with the exact result 1.0 |
-| start + first query / start + first `embed()` | 0.001–0.002 s / 0.008 s |
-| load 1,000,000 rows; 10,000 single-row inserts | 0.30–0.33 s; 0.025–0.032 s (they wait in the input and share syncs) |
-| 50,000 lookups by primary key / by indexed column / prepared | 0.189–0.199 / 0.418–0.462 / 0.157–0.175 s (bound by the client) |
-| 1,000 range and `ORDER BY … LIMIT` queries; 100 joins of three tables; 5 `GROUP BY` over 1,000,000 rows | 0.019–0.025; 0.005–0.008; 0.044–0.059 s |
-| server: a lookup, one client; 8 clients; single-row inserts, one / 8 clients | 33–39 µs; 1.42–1.86 million/s (pipelined); 4,800–8,600 / 19,900–23,300 per second |
+| Benchmark | Xeon, AVX-512 + AMX | ARM64 |
+|---|---|---|
+| 200,000 × 384 vectors: exact top-10 without an index, 10 queries | 0.001 s | 0.001 s |
+| building the vector index; inserting 10,000 vectors into it | 0.024–0.025 s (the load already clustered them); 0.052–0.054 s | 0.052–0.054 s; 0.019–0.022 s |
+| top-10 with the index, 100 queries; filter keeps 50% / 1%, 50 queries | 0.004–0.005 s, recall 0.979; 0.002–0.003 / 0.004 s | 0.006 s, recall 0.982; 0.002–0.004 / 0.006 s |
+| 1,000,000 × 384: exact without an index, 50 queries; building the index | 0.007–0.012 s; 0.058–0.061 s | 0.006–0.008 s; 0.092–0.094 s |
+| … recall target 0.95: no filter / 10% / 1% / 0.1% kept | 0.004–0.005 / 0.003–0.004 / 0.003–0.004 / 0.003 s, recall 0.97–1 | 0.004 / 0.003–0.004 / 0.002–0.003 / 0.003–0.004 s, recall 0.98–1 |
+| … target 0.99: no filter / 10% / 1% / 0.1% kept | 0.004–0.006 / 0.003–0.004 / 0.003 / 0.002–0.003 s, recall 0.998–1 | 0.005 / 0.003 / 0.002–0.003 / 0.003 s, recall 0.996–1 |
+| … exact with the index: no filter / 10% / 1% / 0.1% kept | 0.006 / 0.003 / 0.002–0.003 / 0.002–0.003 s | 0.005 / 0.003–0.004 / 0.002 / 0.003–0.004 s |
+| `embed()` of a new short text, minilm / potion | 0.2 ms / 0.1 ms | 0.5–0.7 ms / 0.1 ms |
+| 2,000 texts of 100 words into a generated `embed()` column, minilm / potion | 1.8–2.0 s / 0.024 s | 9.5–9.6 s / 0.022–0.026 s |
+| keyword search, `ORDER BY rank LIMIT 10`, 200 queries over 200,000 documents | 0.014–0.015 s | 0.010–0.013 s |
+| hybrid search (keyword + vector, rank fusion), 30 queries | 0.010–0.011 s, overlap with the exact result 1.0 | 0.011–0.013 s, overlap 1.0 |
+| start + first query / start + first `embed()` | 0.001–0.002 s / 0.008 s | 0.001 s / 0.008–0.010 s |
+| load 1,000,000 rows; 10,000 single-row inserts | 0.30–0.33 s; 0.025–0.032 s (they wait in the input and share syncs) | 0.23–0.24 s; 0.030–0.037 s |
+| 50,000 lookups by primary key / by indexed column / prepared | 0.189–0.199 / 0.418–0.462 / 0.157–0.175 s (bound by the client) | 0.206–0.212 / 0.353–0.368 / 0.156–0.167 s |
+| 1,000 range and `ORDER BY … LIMIT` queries; 100 joins of three tables; 5 `GROUP BY` over 1,000,000 rows | 0.019–0.025; 0.005–0.008; 0.044–0.059 s | 0.014–0.015; 0.006–0.011; 0.032–0.035 s |
+| server: a lookup, one client; 8 clients; single-row inserts, one / 8 clients | 33–39 µs; 1.42–1.86 million/s (pipelined); 4,800–8,600 / 19,900–23,300 per second | 20 µs; 1.34–1.41 million/s; 12,600–14,500 / 23,400–26,000 per second |
+
+On the ARM64 machine 8 clients that commit get 1.6–2.1 times as many commits through as one
+(the benchmark asks for 3): one client alone is 1.5 to 3 times as fast there as on the Xeon.
 
 Changing one row of 1,000,000 by its key (`UPDATE`, `INSERT OR REPLACE`,
 upserts) takes 0.02–0.15 ms in memory and about 0.1 ms with its commit to a

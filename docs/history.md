@@ -2,6 +2,24 @@
 
 Older reflections from PROGRESS.md, newest first.
 
+## Reflection 57
+2026-12-30 12:28 UTC, reflection 57 (same run, 5 commits since the last, four of them large).
+- Deep checks: full checking run 6388/6388; fuzzer 10 min (10,379 scripts, 0 problems) and 25 min on a few-rows build with
+  sanitizers (664,000 statements, 0); every method, small_limits.sh, arm64.sh; all probes under valgrind (only harmless
+  reads, gone); cold_probes.sh with 7 new seeds, few_rows.sh --probes with 3.
+- Gains (150,000 orders, 400,000 items; ms): parents with sums of their children 40-50 -> 9-14 in memory, joins with a
+  LIMIT alone in a new process 17-82 -> 1, rows without a partner 25 -> 3.5, UNION and EXCEPT 21-62 -> 2-7, joins grouped
+  right after a single change 23-48 -> 1-14. Of 250 everyday queries 7 are slower than SQLite's in a new process, 1 in memory.
+- What keeps coming back: a way through a table in the file that is given up after its rows went by, and whoever comes
+  next takes the empty stand-in for the table (three of the last eight wrong answers). Now the stand-in itself begins anew.
+- What found the rest: new seeds (a probe that passed a hundred times fails at the next one), valgrind on a build with low
+  limits (random memory that sanitizers do not see), dmesg (crashes that a probe took for "no answer").
+- What wasted time: speed of queries that no one asks (LIMIT 20000 of groups); each of them was as fast as SQLite before.
+- Speed: full benchmarks alternately with 28 Dec (medians of 3, the suspicious ones of 11): nothing slower but lookups by
+  2-5%, which are back. Every new shortcut costs all statements ~30 instructions: guard it by what the statement has.
+- Next: 1. EXPERIMENTS ideas for the explorer below; 2. (done 16:00 UTC: parents with sums of their children); 3. ORDER BY max(child.x) LIMIT by groups (28, 15); 4. order of
+  fills by estimates (cold_join.c); 5. a kept copy whose other table changed: values anew in place, rows not touched.
+
 ## Reflection 56
 2026-12-29 20:40 UTC, reflection 56 (same run, 12 commits since the last).
 - Deep checks: full checking run 6388/6388; fuzzer 10 min (11,236 scripts, 0 problems); every method, small_limits.sh, arm64.sh.

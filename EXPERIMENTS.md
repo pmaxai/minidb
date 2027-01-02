@@ -483,6 +483,13 @@ int8 copy up to date, which it does not use.
 memmove, positions instead of slots because scans read it in order.
 
 ## Ideas
+- vectors, ARM64: **vector literals by their commas** (2027-01-02): a prototype in NEON
+  that finds the commas 64 bytes at a time and turns the 16 bytes that end at each into a number took 30 cycles a
+  number, `plain_number` about 45 (384 numbers: about 1.5 us of a search; measured while other programs ran, so
+  measure again). It is what exp/vector_parse-blocks does with AVX-512: build it as the ARM64 side of that area once
+  that proposal is decided.
+- search: **the hybrid query's join** (2027-01-02, looked at only): of 313-350 us a query the keyword search takes about
+  40, the vector side (k = 50, far queries) 188, the join of the two about 100.
 - executor: **window functions as columns** (2026-12-27): keys are numbers now
   (winkeys.c: 130-180 ns a row, was 300-400), half of the rest is the rows of the
   result. `SELECT sum(d) FROM (SELECT x - lag(x) OVER (…) AS d FROM t)` could
