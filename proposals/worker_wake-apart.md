@@ -196,12 +196,12 @@ default: move its row to the front of the area in `src/methods.c`.
   before `tests/bench.py`.
 
 ## Log (newest first)
-2027-01-02 05:45 CET: the three branches that wait for a decision (exp/list_codes-centred,
+2027-01-02 05:31 CET: the three branches that wait for a decision (exp/list_codes-centred,
 exp/vector_parse-blocks at 1142e46, this one) merged onto main f5aecbb in both orders:
 no conflict; that tree builds, quick run 1820/1820, full run 6388/6388 with
 MINIDB_LIST_CODES=centred and MINIDB_WORKER_WAKE=early, the three probes 0 differ.
-2027-01-02 05:25 CET: gate with kernel and with early, apart's runs, clang, sanitizers:
+2027-01-02 05:28 CET: gate with kernel and with early, apart's runs, clang, sanitizers:
 ready. Nothing is open on this branch; what a pause still costs is under "Risks".
-2027-01-02 04:30 CET: method early, probe, A/B tool, numbers; the gate runs with kernel
+2027-01-02 04:18 CET: method early, probe, A/B tool, numbers; the gate runs with kernel
 and then with early.
 2027-01-02 03:10 CET: method apart built, first numbers.
