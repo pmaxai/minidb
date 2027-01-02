@@ -1,6 +1,6 @@
 # Proposal: vector_parse blocks
 Status: ready
-Checked at: 8e39676 (on main f5aecbb, the latest: nothing to merge; the commits after it change only this file)
+Checked at: 8e39676 (on main f5aecbb, the latest: nothing to merge; the commits after it change only this file and where the probe's two lines stand in tools/gate_probes.sh)
 Switch: MINIDB_VECTOR_PARSE=blocks (new) | numbers (what main does); asks to become the default: yes (on this branch it is: first in `methods.c`; on processors without AVX-512 VBMI2 and VPOPCNTDQ it is `numbers`)
 
 ## Idea
