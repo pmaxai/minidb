@@ -49,6 +49,8 @@ done << 'LIST'
 ./minidb-check probe_compound.py --ties --n 400 --seed 7
 ./minidb probe_key_filter.py --rounds 5
 ./minidb probe_star_join.py --rounds 5
+./minidb probe_vec_parse.py --rounds 400
+./minidb-check probe_vec_parse.py --rounds 100
 ./minidb probe_bulk_keys.py --rounds 60
 ./minidb-check probe_bulk_keys.py --rounds 12 --seed 50
 ./minidb probe_bulk_keys.py --file --rounds 15
@@ -279,7 +281,5 @@ tools/cold_shell.py probe_item_ends.py --rounds 12 --rows 9000 --writes
 ./minidb-check around_changes.py --stages 1,2,5,13 --often 0.4 --seed 1
 ./minidb around_vec.py --stages 3,7,8 --each 6 --seed 1
 ./minidb-check around_vec.py --stages 3,8 --each 2 --seed 1
-./minidb probe_vec_parse.py --rounds 400
-./minidb-check probe_vec_parse.py --rounds 100
 LIST
 [ $bad = 0 ] || exit 1
