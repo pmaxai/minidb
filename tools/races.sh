@@ -21,6 +21,10 @@ done
 [ $bad = 0 ] && for i in 0 1; do # (statements of one session that read side by side, more expressions than a table keeps copies of)
     ./minidb-threads --json < unittests/sql/copies_put_out.sql 2> /tmp/races.out | cmp -s - unittests/sql/copies_put_out.expected && ! grep -q WARNING /tmp/races.out || bad=1
 done
+[ $bad = 0 ] && { # (statements side by side on a file just opened, and while another process commits)
+    python3 tools/statements_open.py --bin ./minidb-threads --seed "$seed" --rounds 3 --commits 2 --rows 5000 > /tmp/races.out 2>&1 || bad=1
+    tail -n 1 /tmp/races.out | cut -c1-200
+}
 if [ $bad = 0 ]; then # (passes through tables in the file that other threads read ahead, in small blocks, and changes after them)
     gcc -std=c17 -D_GNU_SOURCE -Isrc -U_FORTIFY_SOURCE -O1 -g -fsanitize=thread -DSTREAM_SMALL -c -o build/cold_stream_small.o src/cold_stream.c &&
         gcc -fsanitize=thread -o build/minidb-threads-small $(ls build/threads/*.o | grep -v /cold_stream.o) build/cold_stream_small.o -lm -lpthread || bad=1

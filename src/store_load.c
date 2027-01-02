@@ -256,6 +256,8 @@ static int parts_of(const Table *t) {
     return most < (uint64_t)n ? (int)most : n;
 }
 
+bool store_read_splits(const Table *t) { return t->root_rows / PART_ROWS > 1 && threads_max() > 1; }
+
 bool store_read_rows(Db *db, Table *t) {
     Loader l = {.t = t};
     arena_init(&l.a, 16 * 1024);

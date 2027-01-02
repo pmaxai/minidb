@@ -102,7 +102,8 @@ struct Pipeline {
     cpu_set_t cores;      /* … the cores the main thread may use, as of the last wake_apart */
 #endif
     bool active;          /* a run: workers take jobs */
-    bool back;            /* a job was given back: no more are taken */
+    bool back;            /* a job was given back: no more are taken; */
+    bool loads;           /* … the main session is to read a table for it */
     bool quit;
     bool waits;           /* the main thread waits … */
     uint64_t until;       /* … for head to reach this (or for a job given back, with none running) */
@@ -118,7 +119,8 @@ struct Pipeline {
     int64_t attach_ns;    /* what giving the readers the tables took last time */
     unsigned sample;
     uint64_t skip;        /* candidates to leave alone before the next run, */
-    uint64_t backoff;     /* after the last one ended with a job given back */
+    uint64_t backoff;     /* after the last one ended with a job given back, */
+    uint64_t load_skip;   /* … for a table */
     uint64_t n_runs, n_jobs, n_back, n_held; /* MINIDB_STATEMENTS_TRACE=1: printed at the end */
     uint64_t run_own, n_own, first_own, first_jobs; /* … statements the main thread ran itself: this run, all, the first run (of so many) */
 };
@@ -394,6 +396,7 @@ static void run_next(Pipeline *p, Db *db) {
     } else {
         j->state = J_BACK;
         p->back = true;
+        p->loads |= db_reader_wants_table(db);
     }
 }
 
@@ -684,7 +687,7 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
     p->run_own = 0;
     p->probe_cpu = p->probe_wall = 0;
     p->probes = p->slept = 0;
-    p->back = false;
+    p->back = p->loads = false;
     p->active = true;
     bool have = true;  /* *text is a statement not handed out */
     bool stop = false; /* no more are handed out in this run */
@@ -791,7 +794,10 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
             db_execute(p->db, j->text.buf, j->text.len, j->line, j->col, p->out);
         }
     }
-    if (back || held) {
+    if (back && p->loads) { /* (the next ones have that table: on at once, unless this goes on and on) */
+        p->skip = p->load_skip;
+        p->load_skip = p->load_skip ? p->load_skip * 2 : 1;
+    } else if (back || held) {
         /* (a statement given back may be the only one of its kind; a lock
          * that all need will be needed by the next ones too) */
         p->backoff = p->backoff ? (p->backoff < 4096 ? p->backoff * 2 : p->backoff) : held ? 128 : 8;

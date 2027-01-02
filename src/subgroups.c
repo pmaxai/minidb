@@ -138,7 +138,7 @@ static SubGroups *plan(const EvalCtx *ctx, const Select *sub) {
         const Table *t = sub_table(ctx, sub, i);
         if (!t || (sub->from[i].on && !sub_local(sub->from[i].on))) return g;
         rows += table_cold(t) ? t->root_rows : t->rows.len;
-        cold = cold || t->cold;
+        cold = cold || table_cold(t);
     }
     if (rows < SUB_GROUPS_ROWS) return g;
     enum { RUN_NS = 400, COLD_NS = 3000 };

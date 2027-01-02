@@ -109,7 +109,9 @@ file; a `DELETE` 0.4 ms.
 A new process with one question on a large file: a row by key or an
 indexed value about 2–5 ms in 1,000,000 rows, a vector search 4 ms, a
 keyword search 5–10 ms and a hybrid search 5 ms in 200,000 documents; the
-first `embed()` of a process 8–14 ms. Searches joined with the documents of the
+first `embed()` of a process 8–14 ms. Questions that wait in its input
+together are answered side by side, also while the tables are still in the
+file: 30 vector searches over 200,000 vectors take a new process 51 ms, 300 take 180 (ARM64, 2 cores). Searches joined with the documents of the
 chunks, filtered by their columns or by a keyword search, take 1–5 ms there in
 96,000 chunks; scores made of distance and `bm25()` over 26,000 hits 2 ms once
 the tables are in memory. In 200,000 chunks of 25,000 documents the best chunk per

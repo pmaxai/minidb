@@ -50,7 +50,7 @@ static bool looks_like_dml(const char *s, size_t n) {
 }
 
 bool db_groups_commits(const Db *db) {
-    return db->pager && !db->hub && strcmp(default_method("commits"), "single") != 0;
+    return db->pager && !db_shares(db) && strcmp(default_method("commits"), "single") != 0;
 }
 
 void db_next_is(Db *db, const char *text, size_t len) {

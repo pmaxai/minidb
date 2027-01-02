@@ -528,6 +528,7 @@ static bool loops_pay(Scan *sc, Select *s, int k, const struct Star *star) {
 }
 
 struct Star *star_begin(Scan *sc, Select *s, const ResultCol *rcs, int ncols, const int *ref, const ExprList *wins) {
+    if (((const Db *)sc->ctx->db)->dry) return NULL; /* (nothing is read, and another thread may be reading the tables in) */
     const int k = large_one(sc);
     if (!star_likely(sc->sl) || sc->sl->src[k].t->rows.len < MIN_STAR || s->no_star) return NULL;
     struct Star *star = star_of(sc, k, 0, s, rcs, ncols, ref, wins);

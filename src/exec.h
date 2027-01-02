@@ -81,9 +81,10 @@ bool db_in_transaction(const Db *db);
  * readers on threads of their own answer SELECTs over them as the
  * server's sessions do (rows_threaded, cacheset.h). */
 Db *db_reader_open(void);
-/* May readers work on main's tables now? Not in a transaction, and only
- * when its tables are all in memory as the file has them. */
-bool db_reader_ok(const Db *main_db);
+/* May readers work on main's tables now? Not in a transaction, and only as
+ * long as nobody has changed the file. Tables that are not in memory yet they
+ * read from the file as main would, which keeps it as it is for them. */
+bool db_reader_ok(Db *main_db);
 /* The statement read now still sees what the readers were given (no other
  * process has committed since). */
 bool db_reader_fresh(const Db *main_db);
@@ -93,5 +94,8 @@ void db_reader_detach(Db *reader, Db *main_db);
  * is not one a reader may run (it writes, or needs the main session's own
  * state): nothing was done, out's sink is as before. */
 bool db_execute_read(Db *reader, const char *text, size_t len, int line, int col, Output *out);
+/* … false because it needs a large table whole that is still in the file: the
+ * main session reads that on all cores, and the next ones have it. */
+bool db_reader_wants_table(const Db *reader);
 
 #endif

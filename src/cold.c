@@ -228,11 +228,13 @@ static bool vector_search(Scan *sc, Table *t, Table *to, const Expr *where) {
 
 /* An index whose data is not in the file yet would answer the query: the
  * table is read and the index made, once, for all later ones (it is stored
- * after the statement), if there is memory for that. */
-static bool make_index(const Db *db, const Table *t) {
+ * after the statement), if there is memory for that. A session that only
+ * reads leaves that to its main one, and the statement with it. */
+static bool make_index(Db *db, const Table *t) {
     uint64_t row = 0;
-    return !db->hub && !db->in_txn && bt_row_bytes(db->pager, t->root, &row) &&
-           !mem_full((size_t)((row + 64) * t->root_rows));
+    if (db->hub || db->in_txn || !bt_row_bytes(db->pager, t->root, &row) || mem_full((size_t)((row + 64) * t->root_rows))) return false;
+    db->need_serial |= db->reader;
+    return !db->reader;
 }
 
 static bool index_missing(Scan *sc, const Table *t) { /* a vector index (or its data is too old) */
@@ -303,19 +305,23 @@ bool cold_fill(Scan *sc, const Expr *where) {
     } else if (ok && (vector_search(sc, t, to, where) || (!sc->topk_only && where && want <= 0 && cold_near(sc->ctx, &sc->sl->src[0], sc->items, where, 0)))) {
         to->cold_work = 1;
     } else if (ok && sc->topk_only && ((sc->ctx->sel && sc->ctx->sel->best_only) || !index_missing(sc, t))) {
+        if (db->need_serial) return cold_unreadable(sc); /* (nobody reads what it says: db_execute_read) */
         sc->topk_none = true;
     } else if (ok && (need.make.k || need.make.xp) && make_index(db, t)) {
         if (!cold_give_way(sc, 0)) return false;
         cold_make_index(db, t, &need.make); /* (stored after the statement) */
     } else if (ok && !known && where && sc->first_rows < 0 && sc->can_stream && cold_hold_wanted(sc->ctx) && cold_scanned(sc, where, 0, &need)) {
+        if (db->need_serial) return cold_unreadable(sc);
         cold_charge(t, cold_cost(db, t, &need));
         ok = cold_read(db, t, to, &need); /* (the rows its subqueries are asked for: coldhold.h) */
     } else if (ok && sc->can_stream && !(known && need.ids) && cold_stream_pays(db, t) && !index_missing(sc, t)) {
+        if (db->need_serial) return cold_unreadable(sc);
         to->cold_work = 1;
         to->last_rowid = t->last_rowid;
         ok = cold_stream_start(sc, t, to, known ? need.from : 0, known ? need.n : t->root_rows);
     } else if (ok) {
         index_missing(sc, t); /* (one that is too old is stored again) */
+        if (db->need_serial) return cold_unreadable(sc);
         return cold_give_way(sc, 0);
     }
     return ok || cold_unreadable(sc);

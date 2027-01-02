@@ -761,7 +761,7 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
             if (!fill_narrow(sc, first, was->origin, &ok) && !cold_give_way(sc, first)) return false;
             if (!ok) return cold_unreadable(sc);
             const Index *ix = &make[first];
-            if ((ix->k || ix->xp) && was != sc->sl->src[first].t && !db->hub && !db->in_txn) cold_make_index(db, sc->sl->src[first].t, ix);
+            if ((ix->k || ix->xp) && was != sc->sl->src[first].t && !db_shares(db) && !db->in_txn) cold_make_index(db, sc->sl->src[first].t, ix);
             got = first;
         }
         open[got] = false;

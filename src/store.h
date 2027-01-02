@@ -61,6 +61,10 @@ bool store_table_ready(const struct Table *t);
  * has it now: its catalog, the rows of every table, no newer commit of
  * another process? (Always true without a file.) */
 bool store_all_ready(const Db *db);
+/* The same, but the rows of tables may still be in the file, which stays as
+ * it is for db (pinned) while nothing runs in it: sessions that only read
+ * (exec.h) may read there, too. */
+bool store_all_steady(Db *db);
 /* The rows of t, also when they were not read yet. */
 uint64_t store_count(Db *db, struct Table *t);
 
@@ -141,6 +145,8 @@ bool store_branch_drop(Db *db, size_t k, DbError *err);
 
 /* ---- store_load.c ---- */
 bool store_read_rows(Db *db, struct Table *t);
+/* … would it do so on several cores (if this thread may use them)? */
+bool store_read_splits(const struct Table *t);
 
 /* ---- store_check.c ---- */
 /* PRAGMA integrity_check (write lock held): appends one line per problem

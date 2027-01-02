@@ -266,7 +266,7 @@ static SubRanges *plan(const EvalCtx *ctx, const Expr *e) {
         if (sub->from[i].on && !sub_local(sub->from[i].on)) return g;
         if (!t && sub->nfrom > 1) return g;
         rows += !t ? ROWS_FROM(4096) : table_cold(t) ? t->root_rows : t->rows.len;
-        cold = cold || (t && t->cold);
+        cold = cold || (t && table_cold(t));
     }
     if (rows < ROWS_FROM(32) || rows > MOST_ROWS) return g;
     g->worth = rows < 32 ? 0 : (int64_t)rows * (cold ? 200 : 120);

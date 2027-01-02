@@ -160,7 +160,13 @@ struct Db {
     /* a session that only reads, beside the main one (exec.h "Sessions
      * that only read"); need_serial: the running statement is not for it */
     bool reader, need_serial;
+    bool table_wanted;            /* … because it needs all of a large table that is in the file */
+    const Db *main;               /* … that one, if tables of it are still in its file, which the reader reads, too */
 };
+
+/* Do other threads work with the tables of this session at the same time (a
+ * server's sessions, those that only read)? */
+static inline bool db_shares(const Db *db) { return db->hub || db->reader; }
 
 /* In a session that only reads: the running statement must be given back
  * (true, with an error set that ends it). Else false. */

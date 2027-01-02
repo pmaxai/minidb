@@ -342,7 +342,7 @@ static bool pin_newest(Db *db) {
 }
 
 bool store_begin(Db *db, bool write, uint32_t off, DbError *err) {
-    if (!db->pager) return true;
+    if (!db->pager || db->reader) return true; /* (a reader: its main session has pinned what it reads) */
     if (db->hub) return hub_begin(db, write, off, err);
     if (db->group.open) return true; /* (the lock is held, the view stays) */
     if (db->in_txn && db->snap_fixed) {
@@ -406,12 +406,16 @@ bool store_all_ready(const Db *db) {
     return true;
 }
 
-/* (With a hub, other threads may want the same rows of the same table
+/* (With a hub, or among readers, other threads may want the same rows of the same table
  * version: one of them reads them.) */
 bool store_ready(Db *db, Table *t) {
     if (!db->pager || is_ready(t)) return true;
     if (t->part) return cold_write_complete(db, t);
-    CacheSet *cs = db->hub ? cacheset_share(t) : NULL;
+    if (db->reader && store_read_splits(t)) { /* (its main session reads it on all cores, and this statement waits for that) */
+        db->need_serial = db->table_wanted = true;
+        return false;
+    }
+    CacheSet *cs = db_shares(db) ? cacheset_share(t) : NULL;
     if (cs) {
         __atomic_add_fetch(&t->preparing, 1, __ATOMIC_ACQ_REL);
         cache_build_lock(cs);
@@ -538,7 +542,7 @@ bool store_commit(Db *db, DbError *err) {
 
 const DirEntry *store_index(const Db *db, const Table *t, uint64_t seq) {
     if (!db->pager || !t->uid) return NULL;
-    const Branch *b = db->hub ? db->hub_branch : current(db);
+    const Branch *b = db->hub ? db->hub_branch : current(db->main ? db->main : db);
     size_t n = 0;
     const DirEntry *e = b ? branch_trees(b, &n) : NULL;
     for (size_t i = 0; e && i < n; i++) {
@@ -557,6 +561,21 @@ bool store_pin_view(Db *db) {
     if (!pager_newer(db->pager, db->view.gen)) return true;
     unpin(db);
     return false;
+}
+
+bool store_all_steady(Db *db) {
+    if (!db->pager) return true;
+    const Branch *b = current(db);
+    if (b->mem_gen != b->cat_gen || pager_newer(db->pager, db->view.gen)) return false;
+    bool ready = true;
+    size_t it = 0;
+    const HmEntry *e;
+    while (hm_next(&db->catalog.tables, &it, &e)) {
+        const Table *t = e->value;
+        if (t->part || t->partial) return false; /* (some of its rows are a transaction's) */
+        ready = ready && is_ready(t);
+    }
+    return ready || store_pin_view(db);
 }
 
 typedef struct Changed {

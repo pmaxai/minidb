@@ -25,12 +25,16 @@ python3 tools/row_write_same.py --loads 3 > /tmp/gate.rw 2>&1 || { echo "gate: r
 python3 tools/statements_ahead.py --seeds 3 > /tmp/gate.sa 2>&1 || { echo "gate: statements_ahead failed (/tmp/gate.sa)"; exit 1; }
 # method batched: no answer is left behind (bursts answered whole, quick answers before slow statements, a late reader)
 python3 tools/statements_batches.py > /tmp/gate.sb 2>&1 || { echo "gate: statements_batches failed (/tmp/gate.sb)"; exit 1; }
+# waiting statements on a file just opened, also while another process commits
+python3 tools/statements_open.py --seed $(($(date +%s) % 1000000)) --rounds 20 --commits 10 > /tmp/gate.so 2>&1 || { echo "gate: statements_open failed:"; tail -n 8 /tmp/gate.so | cut -c1-400; exit 1; }
 ./build.sh check > /tmp/gate.cbuild 2>&1 || { echo "gate: checking build failed (/tmp/gate.cbuild)"; exit 1; }
 tools/unit_tests.sh > /tmp/gate.ut 2>&1 || { echo "gate: unit tests failed:"; tail -n 8 /tmp/gate.ut; exit 1; }
 sh tools/sql_regress.sh > /tmp/gate.sr 2>&1 || { echo "gate: sql_regress failed:"; grep FAIL /tmp/gate.sr; exit 1; }
 tools/gate_probes.sh || { echo "gate: probes failed"; exit 1; }
 # a process for each query, tables of 40 rows counted as large: what is read of a file only in part
 tools/cold_probes.sh > /tmp/gate.cold 2>&1 || { echo "gate: cold_probes failed:"; tail -n 12 /tmp/gate.cold | cut -c1-600; exit 1; }
+# the same with all queries between two changes in one process, side by side
+MINIDB_COLD_TOGETHER=1 tools/cold_probes.sh > /tmp/gate.colt 2>&1 || { echo "gate: cold_probes, MINIDB_COLD_TOGETHER=1, failed:"; tail -n 12 /tmp/gate.colt | cut -c1-600; exit 1; }
 tools/races.sh > /tmp/gate.races 2>&1 || { echo "gate: races.sh failed:"; tail -n 25 /tmp/gate.races; exit 1; }
 tools/few_rows.sh --short > /tmp/gate.few 2>&1 || { echo "gate: few_rows --short failed:"; cat /tmp/gate.few; exit 1; }
 python3 tests/run.py --check --quick > /tmp/gate.rc 2>&1

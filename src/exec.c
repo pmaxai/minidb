@@ -291,10 +291,10 @@ bool db_serial_only(Db *db, DbError *err, uint32_t off) {
 
 bool db_reader_fresh(const Db *m) { return !m->pager || !pager_newer(m->pager, m->view.gen); }
 
-bool db_reader_ok(const Db *m) {
-    if (m->hub || m->in_txn || m->open_error || m->branch_gone || m->load_failed || m->colds.len) return false;
+bool db_reader_ok(Db *m) {
+    if (m->hub || m->in_txn || m->open_error || m->branch_gone || m->load_failed || m->parts) return false;
     if (m->group.open) return false; /* (changes that wait for their commit: commits.h) */
-    return store_all_ready(m);
+    return store_all_steady(m);
 }
 
 static void *reader_table(void *t, void *ud) {
@@ -311,6 +311,13 @@ void db_reader_attach(Db *r, Db *m) {
     r->last_insert_rowid = m->last_insert_rowid;
     r->last_changes = m->last_changes;
     r->total_changes = m->total_changes;
+    if (m->pager && m->pinned) { /* (tables that are still in the file) */
+        r->main = m;
+        r->pager = m->pager;
+        r->view.gen = r->pin_gen = m->view.gen;
+        r->view.page_count = m->view.page_count;
+        r->pinned = true;
+    }
     if (!m->in_txn) fk_transaction_end(m); /* (as after its own queries: execute) */
 }
 
@@ -319,6 +326,9 @@ void db_reader_detach(Db *r, Db *m) {
     catalog_init(&r->catalog);
     vindex_free_all(r);
     hm_init(&r->vindexes, true);
+    r->main = NULL;
+    r->pager = NULL;
+    r->pinned = false; /* (the pin is m's) */
     if (r->index_built) m->index_built = true; /* (stored when there is time: db_idle) */
     r->index_built = false;
 }
@@ -664,7 +674,7 @@ void db_execute_parsed(Db *db, Stmt *st, const char *text, size_t len, int line,
 
 bool db_execute_read(Db *db, const char *text, size_t len, int line, int col, Output *out) {
     size_t was = out->sink->len;
-    db->need_serial = false;
+    db->need_serial = db->table_wanted = false;
     execute(db, NULL, text, len, line, col, NULL, out);
     if (!db->need_serial) return true;
     db->need_serial = false;
@@ -673,6 +683,8 @@ bool db_execute_read(Db *db, const char *text, size_t len, int line, int col, Ou
     if (out->sink->buf) out->sink->buf[was] = 0;
     return false;
 }
+
+bool db_reader_wants_table(const Db *reader) { return reader->table_wanted; }
 
 void db_execute_params(Db *db, const char *text, size_t len, int line, int col, const Params *params,
                        Output *out) {

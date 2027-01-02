@@ -382,6 +382,6 @@ bool vindex_cold_topk(Scan *sc, Table *t, Table *to, const Expr *where) {
     if (sc->topk_exact) vector_recall_set(1);
     const bool ok = cold_topk(sc, t, to, where) || (!index_to_make(sc, t) && scan_topk(sc, t, to, where));
     vector_recall_set(target);
-    if (ok && ((Db *)sc->ctx->db)->hub) cache_searched(t);
+    if (ok && db_shares(sc->ctx->db)) cache_searched(t);
     return ok;
 }

@@ -13,7 +13,10 @@ try the paths that read parts of a file:
 something have a process of their own, too, and a transaction has one from BEGIN
 to its end. With MINIDB_COLD_DIRTY=1 the process of a query first begins a
 transaction that changes a few rows of each table to what they were, so that
-part of it is in memory and part in the file. MINIDB_COLD_LOG=FILE notes what died.
+part of it is in memory and part in the file. With MINIDB_COLD_TOGETHER=1 the
+queries between two changes go to one new process, all at once: its threads
+answer them side by side, from tables that are in the file at first and read
+whole by one of them in the end. MINIDB_COLD_LOG=FILE notes what died.
 Other modes than --json run the program itself.
 """
 import json
@@ -83,12 +86,14 @@ class Splitter:
         return out
 
 
-def statements(splitter, first=None):
+def statements(splitter, first=None, idle=None):
     """The statements of standard input, each as soon as it is there. first:
     called with the text that came at once (all of it, if the input is not a
-    conversation) before the first one."""
+    conversation) before the first one; idle: when there is no more for now."""
     rest, text = b"", ""
     while True:
+        if idle and not select.select([0], [], [], 0.02)[0]:
+            idle()
         piece = os.read(0, 1 << 20)
         while first and piece and select.select([0], [], [], 0.05)[0]:
             more = os.read(0, 1 << 20)
@@ -125,6 +130,8 @@ class Shell:
         self.writes = bool(os.environ.get("MINIDB_COLD_WRITES"))
         self.settings, self.txn = "", None  # (PRAGMAs for each process; the process of the open transaction)
         self.dirt = None if os.environ.get("MINIDB_COLD_DIRTY") else ""  # (None: not known since the last change)
+        self.together = bool(os.environ.get("MINIDB_COLD_TOGETHER"))
+        self.batch, self.before = [], ""  # (queries not asked yet, and the text before the first)
 
     def own(self, sql, word):
         if self.depth or self.stay or SESSION.search(sql):
@@ -136,6 +143,16 @@ class Shell:
     def run(self, sql):
         word = WORD.match(sql).group(1).upper()
         empty = not re.sub(r"--[^\n]*|/\*.*?\*/|[\s;]", "", sql, flags=re.S)
+        if self.together and not empty and self.own(sql, word):
+            self.feed(blank(sql))
+            if not self.batch:
+                self.before = self.done
+            self.batch.append(sql)
+            self.done += blank(sql)
+            if len(self.batch) == 200:
+                self.ask()
+            return
+        self.ask()
         if empty:
             self.feed(sql)
         elif self.writes and self.alone(sql, word):
@@ -159,6 +176,21 @@ class Shell:
                 self.dirt = None
         sys.stdout.buffer.flush()
         self.done += blank(sql)
+
+    def ask(self):
+        """The queries of the batch, in one process."""
+        if not self.batch:
+            return
+        sql, n = "".join(self.batch), len(self.batch)
+        self.batch = []
+        env = dict(os.environ, MINIDB_STATEMENTS_MIN_US="0")
+        env.setdefault("MINIDB_THREADS", "4")
+        p = subprocess.run([BIN, *self.arguments(), self.path], input=(self.before + sql).encode("utf-8", "surrogateescape"), stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        sys.stderr.buffer.write(p.stderr)
+        if p.returncode or p.stdout.count(b"\n") != n:
+            self.died(sql, p)
+        sys.stdout.buffer.write(p.stdout)
+        sys.stdout.buffer.flush()
 
     def changes(self):
         """BEGIN and statements that change something of each table and leave it as it was."""
@@ -276,10 +308,11 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         sh = Shell(keep, path or os.path.join(tmp, "x.db"))
         sp = Splitter()
-        for sql in statements(sp):
+        for sql in statements(sp, idle=sh.ask if sh.together else None):
             sh.run(sql)
         if sp.text.strip():
             sh.run(sp.text)
+        sh.ask()
         sh.session.stdin.close()
         out = sh.session.stdout.read()
         sys.stdout.buffer.write(out)

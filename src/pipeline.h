@@ -25,8 +25,10 @@
  * MINIDB_STATEMENTS_MIN_US microseconds or more (default 20; 0 = always,
  * for tests), and ends when its statements turn out shorter than half of
  * that, or wait for each other (one lock they all need). Never inside a
- * transaction, with changes that wait for their commit (commits.h), or
- * while a table is not in memory as the file has it.
+ * transaction, or with changes that wait for their commit (commits.h).
+ * Tables that are not in memory are read from the file as far as a
+ * statement needs them, by each session for itself; one that reads all of
+ * a table does so for all of them (store_ready).
  * Method `batched` (ahead, and this): the answers of a run go to the client
  * in batches. Every answer handed to the system wakes the client, and with
  * all cores running statements it wakes on one of them: in the benchmark

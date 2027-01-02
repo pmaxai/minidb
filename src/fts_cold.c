@@ -618,7 +618,7 @@ bool fts_cold_rows(Scan *sc, int k, Table *t, Table *to, const FtsFound *f, cons
     if (rank) {
         plan_note(db, "TOP %lld BY %s FROM THE POSTINGS", (long long)sc->topk_k, e->fts_fn == FTS_FN_RANK ? "rank" : "bm25()");
     }
-    if (db->hub) cache_searched(t);
+    if (db_shares(db)) cache_searched(t);
     return true;
 }
 
