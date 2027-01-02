@@ -74,8 +74,8 @@ static InputLeft left(void *ud) { return reader_left(ud); }
 static void idle(void *ud) {
     Session *s = ud;
     out_sync(s->out);
+    if (s->pl) pipeline_idle(s->pl, s->rd); /* (first: db_idle may wait for input, which the threads are for) */
     db_idle(s->db, STDIN_FILENO);
-    if (s->pl) pipeline_idle(s->pl, s->rd);
 }
 
 int main(int argc, char **argv) {
