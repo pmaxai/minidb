@@ -29,6 +29,8 @@
 | vector_text | digits (vecfmt.c, 2026-12-24): the digits of a 32-bit float from 128-bit integers instead of printf and strtod, the same bytes | default (before: printf, kept) | `SELECT v` of 5,000 x 384 0.336 -> 0.101 s, `vec_to_json(v)` 2.76 -> 0.16, 200 searches that return vectors 0.327 -> 0.230; embed_query_potion 0.102 -> 0.077 ms, minilm the same | exp/vector_text-digits (0b661c1) |
 | embed_queries | together (embed_ahead.c, 2026-12-25): the texts of embed() calls in SELECTs that wait side by side are made in one batch by the first that asks, the other threads help | default (before: single, kept) | embed_query_minilm, median of 21: 0.51 -> 0.32 ms a query; 2,000 queries in a process 0.72 -> 0.45 s; 200 searches by a new text 0.127 -> 0.095 s | exp/embed_queries-together (4764de2) |
 | list_codes | centred (ivf_lists.c `ivf_centre_row`, ivf_search.c, vcache_scan.c `vcache_bound_centred`, 2027-01-02): what a row's int8 codes miss is split along its list's centroid (known when the copy is made, 4 bytes in a gap) and across it; the query's part along the centroid costs a product a list, and the bound (still certain) narrows from \|q\|\|e\| to the product of the parts across | default (before: int8, kept) | exact distances a search at 1M rows 156 -> 77, cat < 50 125 -> 36; time of an exact search x1.25 / 1.27 / 1.27 / 1.02 (all, 50%, 10%, 1% kept; ARM64), x1.1-1.2 on x86-64 (explorer); vec1m_scan 6.8 -> 5.5 ms, vec1m_exact 6.3 -> 5.2 | exp/list_codes-centred at 8213a43 |
+| worker_wake | early, apart (pipeline.c `wake_apart`, `pipeline_look`, 2027-01-02): before the first statement of a run after a wait for input, every sleeping statement thread is sent to a core of its own (its affinity, which it takes back when it runs); early also runs the first statements of a process side by side at once, none timed alone first | kept (default: kernel; to be measured again on an x86-64 virtual machine, where the explorer has x1.1-1.6) | ARM64, 2 cores: the first block of a process 1.15 (kernel) / 1.20 / 1.14 ms, all benchmarks x0.98-1.03: nothing gained or lost, the kernel places the threads right there; explorer, Xeon under KVM: 1.96-2.22 / 1.83-2.07 / 1.67-1.80 ms | exp/worker_wake-apart at ae543bb |
+| input_wait | light (the explorer's experiment, 2027-01-02): the main thread waits for input in steps of 50 us, so its core stays awake | dropped | `SELECT 1` after a pause 0.28-0.35 -> 0.12-0.15 ms, but vec_index_query x0.94, vec_filter50 x0.88, vec_filter1 x0.90 where another process was busy until the block came, as in a scoring run; 8% of a core while waiting | exp/input_wait-light (nothing merged) |
 | index_numbers | idle (vclusters.c, vindex.c, ivf_rank.c ivf_ahead_*, 2026-12-25): what CREATE VECTOR INDEX measures on a bulk load's lists is measured when no input has come for 100 ms; kept only if the index would measure the same on the same rows | default (before: create, kept) | 200,000 x 384, a pause of 0.5 s after the load, medians of 7: the statement 43.1 -> 1.4 ms; without a pause 45.2 / 42.2; the same answers | exp/index_numbers-idle |
 | first_use | ahead (colcopy.c, exec.c, 2026-12-25): the column copies of large tables are made when no input has come for 100 ms after rows changed; rows appended in rowid order are known to be in order from the first one | default (before: lazy, kept) | group_by 0.078 -> 0.038 s, range 0.028 -> 0.022, load_rows and lookups the same; the first lookup by rowid after a load 9.6 -> 0.5 ms (explorer) | exp/first_use-ahead (33ef9c0) |
 | statements | prepared: the syntax tree is kept as an image and put back before each run (prep.c); requests of the usual shapes read without a JSON tree; `SELECT cols FROM t WHERE id = n` answered without planner or bound expressions (keyed.c); INSERT with `many` run as one multi-row INSERT; answers of instant statements written together | default (2026-12-21) | 300k lookups in 1M rows incl. ~0.17 s load: prepared 1.07 -> 0.31 s, as text 0.96 -> 0.52 s (2.4x per lookup); 100k rows by `many` 0.23 -> 0.045 s, 5000 vectors 0.35 -> 0.085 s; server 290k -> 490k lookups/s, 8 clients 650k -> 1.18M/s | main |
@@ -4041,3 +4043,39 @@ Allowances for rounding are spelled out at `ivf_centre_slack`: whoever makes the
 distances r less exact than `ivf_reach` assumes has to look there.
 Open (explorer): prefetching a waiting row's vector and computing it some rows of the next
 list later would keep the pass busy and need 38 exact distances instead of 77: about 8%.
+
+## worker_wake: apart and early (proposal exp/worker_wake-apart at ae543bb, reviewed 2027-01-02 12:55-13:12 CET, kept)
+
+Idea (explorer): every search benchmark is one block of statements after a pause, for vec_exact,
+vec1m_scan and keyword the first of its process. On a virtual machine (Xeon, KVM) the second
+statement thread then began 0.85-1.5 ms late, on the core the main thread was on, in 14 of 14
+processes: the kernel wakes a thread on the core it ran on last, or the waker's, unless it
+sees an idle one, and a virtual core that has halted does not count as idle. **apart** sends
+every sleeping thread to a core of its own before it is woken (two system calls a thread, in a
+block that follows a wait); **early** also begins the first run of a process at once. Not
+tried: binding the threads for good (the kernel could not move them away from a busy core).
+
+| First block of a process (tools/worker_wake_ab.py), ms | kernel | apart | early |
+|---|---|---|---|
+| explorer, Xeon 2.1 GHz under KVM, 200k rows, 10 exact searches | 1.96 / 2.15 / 2.22 | 1.83 / - / 2.07 | 1.67 / 1.76 / 1.80 |
+| … 1M rows, 50 searches | 9.66 | 8.24 | 8.17 |
+| mine, ARM64 at 3.4 GHz (Firecracker), 200k rows, 12 processes each | 1.15 | 1.20 | 1.14 |
+
+Mine with the truth computed anew (`tools/method_ab.py … --fresh-truth`, medians of 8):
+vec_exact 1.1 / 1.1 ms, vec_index_query 5.3 / 5.2, keyword 11.1 / 11.1 (kernel / early); pk_lookup,
+index_lookup, load_rows, group_by, range x0.98-1.03. The main thread ran 5 of the first run's 9
+statements with every method: here the kernel does it right by itself.
+Decision: correct (probe with all cores and bound to one, 2 and 4 threads: 0 problems), no loss,
+and no gain that I could measure on this machine: kept, kernel stays the default. Whoever
+runs next on an x86-64 virtual machine measures it again (`tools/worker_wake_ab.py`, and
+`tools/method_ab.py worker_wake kernel early -n 16 --only vec_exact --fresh-truth`) and makes
+early the default if it holds up (x1.05 or more): move its row to the front in methods.c.
+
+## input_wait: light (exp/input_wait-light, the explorer's, dropped 2027-01-02, not reviewed)
+
+The main thread waits for input in steps of 50 us instead of asleep in read(), so that its
+virtual core is not taken off the processor (the host polls a halted core for 200 us). One
+statement after a pause of 1 s 0.28-0.35 -> 0.12-0.15 ms, 10 exact searches 1.09-1.20 -> 0.86;
+steps of 200 us and more gain nothing. But blocks that come right after another process worked
+(the harness computing the truth) lose: vec_index_query x0.94, vec_filter50 x0.88, vec_filter1
+x0.90, and the wait costs 8% of a core. What a pause costs otherwise: worker_wake above.

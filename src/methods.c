@@ -59,6 +59,9 @@ static const MethodInfo methods[] = {
     {"statements", "ahead", "as parallel, and the statement that waits next in the input is parsed by a second thread while the one before it runs (statements of MINIDB_STATEMENTS_AHEAD_MIN bytes or more, default 4096, that are not SELECTs: INSERTs of many literal rows; their input is read 1 MB at a time)"},
     {"statements", "parallel", "SELECTs that wait in the input together (a client that does not wait for each answer) run on all cores at once, each on a session of its own over the same tables; answers in input order; anything else runs alone, after all before it (--json; statements shorter than MINIDB_STATEMENTS_MIN_US, default 20, stay serial)"},
     {"statements", "serial", "one statement after the other on one thread"},
+    {"worker_wake", "kernel", "a thread that runs statements next to the main thread (area statements) wakes on the core the kernel chooses"},
+    {"worker_wake", "apart", "before the first statement of a run after a wait for input is handed out, every sleeping statement thread is sent to a core of its own, none to the main thread's (its affinity, which it takes back as soon as it runs; Linux): the kernel wakes a thread on the core it ran on last or on the waker's unless it sees an idle one, and a virtual machine's core that has halted does not count as idle, so after a pause the thread often waited about 1 ms behind the main thread with the other core asleep, in the first run of a process always"},
+    {"worker_wake", "early", "as apart, and the first statements of a process that wait together run side by side at once when its statement threads are there already (they are made when the program waits for input after 5 ms of work): no statement is timed alone first, the first run judges them itself"},
 };
 #define NMETHODS (sizeof methods / sizeof *methods)
 

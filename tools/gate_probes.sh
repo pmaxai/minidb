@@ -54,6 +54,8 @@ done << 'LIST'
 ./minidb probe_compound.py --n 1500
 ./minidb-check probe_compound.py --ties --n 400 --seed 7
 ./minidb probe_key_filter.py --rounds 5
+./minidb probe_worker_wake.py --blocks 12
+./minidb-check probe_worker_wake.py --blocks 4 --rows 6000
 ./minidb probe_star_join.py --rounds 5
 ./minidb probe_bulk_keys.py --rounds 60
 ./minidb-check probe_bulk_keys.py --rounds 12 --seed 50

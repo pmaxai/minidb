@@ -16,6 +16,9 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
+#ifdef __linux__
+#include <sched.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,6 +38,7 @@ enum {
     BATCH_US = 4000,   /* for how long (looked at when a statement ends), */
     BATCH_LEAST = 4,   /* and at least so many if they come in time: */
     BATCH_STEP_NS = 4000, /* one more for every so much time a statement of the run takes */
+    APART_MOST = 15,   /* method apart of worker_wake: so many sleeping threads are sent to cores of their own */
 };
 #define STACK_BYTES ((size_t)16 << 20) /* (as the server's sessions) */
 /* Answers that wait for an earlier one: when they hold more than this, no
@@ -58,6 +62,8 @@ typedef struct Worker {
     Pipeline *p;
     pthread_t th;
     Db *db;
+    bool asleep; /* waits for a job (under the lock) */
+    bool sent;   /* area worker_wake, method apart: it is to wake on one core, and takes all of them back when it runs */
 } Worker;
 
 struct Pipeline {
@@ -89,6 +95,12 @@ struct Pipeline {
     int64_t unsent_at, batch_ns; /* since when the first waits; at most so long */
     uint64_t n_sent, n_writes;   /* (trace) */
     int sleepers;         /* workers waiting for jobs */
+    bool apart;           /* area worker_wake, methods apart and early (wake_apart) */
+    bool early;           /* … method early (pipeline_look) */
+    bool paused;          /* … the main thread has waited for input since the last run began */
+#ifdef __linux__
+    cpu_set_t cores;      /* … the cores the main thread may use, as of the last wake_apart */
+#endif
     bool active;          /* a run: workers take jobs */
     bool back;            /* a job was given back: no more are taken */
     bool quit;
@@ -108,6 +120,7 @@ struct Pipeline {
     uint64_t skip;        /* candidates to leave alone before the next run, */
     uint64_t backoff;     /* after the last one ended with a job given back */
     uint64_t n_runs, n_jobs, n_back, n_held; /* MINIDB_STATEMENTS_TRACE=1: printed at the end */
+    uint64_t run_own, n_own, first_own, first_jobs; /* … statements the main thread ran itself: this run, all, the first run (of so many) */
 };
 
 int64_t pipeline_now(void) {
@@ -367,6 +380,7 @@ static void run_next(Pipeline *p, Db *db) {
     p->running--;
     p->run_ns += ns;
     p->run_jobs++;
+    p->run_own += db == p->own;
     if (probe && done) {
         p->probe_cpu += cpu;
         p->probe_wall += ns;
@@ -383,6 +397,44 @@ static void run_next(Pipeline *p, Db *db) {
     }
 }
 
+/* Area worker_wake, method apart: every sleeping worker (the first
+ * APART_MOST, and no more than there are other cores) is to wake on a
+ * core of its own, none on this thread's. The
+ * main thread calls it before it hands out the first statement of a run
+ * that follows a wait for input. Lock held.
+ *
+ * Why: the kernel wakes a thread on the core it ran on last, or on the
+ * waker's, unless it sees an idle one; and the core of a virtual machine
+ * that has halted, with its host thread off the processor, does not count
+ * as idle to it. After a pause the main thread is woken where the client
+ * wrote, which is often the core the worker went to sleep on: the worker
+ * then waits behind the main thread for the end of its time slice, about
+ * 1 ms, while the other core sleeps on (always so in the first run of a
+ * process: its worker was made on the core the main thread was not on).
+ * The affinity is only for the wake-up: the worker gives it back as soon
+ * as it runs (worker_main), so the kernel can move it like any thread. */
+static void wake_apart(Pipeline *p) {
+#ifdef __linux__
+    const int me = sched_getcpu();
+    if (me < 0 || sched_getaffinity(0, sizeof p->cores, &p->cores) != 0 || !CPU_ISSET(me, &p->cores) || CPU_COUNT(&p->cores) < 2) return;
+    int c = me, sent = 0;
+    for (int i = 0; i < p->nworkers && sent < APART_MOST; i++) {
+        Worker *w = &p->w[i];
+        if (!w->asleep) continue;
+        do c = (c + 1) % CPU_SETSIZE;
+        while (c != me && !CPU_ISSET(c, &p->cores));
+        if (c == me) break; /* (more workers than other cores: the rest wake where the kernel puts them) */
+        cpu_set_t one;
+        CPU_ZERO(&one);
+        CPU_SET(c, &one);
+        if (pthread_setaffinity_np(w->th, sizeof one, &one) == 0) w->sent = true;
+        sent++;
+    }
+#else
+    (void)p;
+#endif
+}
+
 static void *worker_main(void *arg) {
     Worker *w = arg;
     Pipeline *p = w->p;
@@ -392,10 +444,18 @@ static void *worker_main(void *arg) {
     for (;;) {
         while (!p->quit && !job_waits(p)) {
             p->sleepers++;
+            w->asleep = true;
             pthread_cond_wait(&p->work, &p->mu);
+            w->asleep = false;
             p->sleepers--;
         }
         if (p->quit) break;
+#ifdef __linux__
+        if (w->sent) { /* (awake where wake_apart sent it) */
+            w->sent = false;
+            pthread_setaffinity_np(pthread_self(), sizeof p->cores, &p->cores);
+        }
+#endif
         run_next(p, w->db);
         if (p->waits && reached(p)) {
             p->waits = false;
@@ -475,6 +535,8 @@ Pipeline *pipeline_new(Db *db, Output *out) {
         if (!*end && us >= 0 && us <= 1000000000) p->min_ns = (int64_t)us * 1000;
     }
     p->batches = strcmp(default_method("statements"), "batched") == 0;
+    p->early = strcmp(default_method("worker_wake"), "early") == 0;
+    p->apart = p->early || strcmp(default_method("worker_wake"), "apart") == 0;
     p->embeds = embed_ahead_on();
     p->batch_most = BATCH;
     p->batch_ns = (int64_t)BATCH_US * 1000;
@@ -515,6 +577,9 @@ void pipeline_trace(const Pipeline *p) {
         fprintf(stderr, "minidb: statements batched: %llu answers of runs handed over in %llu writes\n",
                 (unsigned long long)p->n_sent, (unsigned long long)p->n_writes);
     }
+    /* (area worker_wake: a worker that woke behind the main thread shows here) */
+    fprintf(stderr, "minidb: statements parallel: the main thread ran %llu of them itself, %llu of the first run's %llu\n",
+            (unsigned long long)p->n_own, (unsigned long long)p->first_own, (unsigned long long)p->first_jobs);
 }
 
 void pipeline_free(Pipeline *p) {
@@ -548,7 +613,15 @@ void pipeline_note(Pipeline *p, int64_t ns) { p->avg_ns = (p->avg_ns * 3 + ns) /
 
 PipelineLook pipeline_look(Pipeline *p, const char *text, size_t len) {
     if (!pipeline_candidate(text, len)) return PL_PLAIN;
-    if (p->avg_ns < p->min_ns) return p->sample++ % SAMPLE == 0 ? PL_TIMED : PL_PLAIN;
+    /* Area worker_wake, method early: the first candidates of a process
+     * that has its threads already (it has worked before: pipeline_idle)
+     * are not timed one by one first; the first run judges them itself
+     * (`light` in pipeline_run, after LIGHT_AFTER statements). Timing the
+     * first statement alone left the other cores with nothing to do for
+     * as long as it took, and the first statement of a process is its
+     * slowest. */
+    const bool first = p->early && p->avg_ns == 0 && p->n_runs == 0 && p->started && !p->failed;
+    if (p->avg_ns < p->min_ns && !first) return p->sample++ % SAMPLE == 0 ? PL_TIMED : PL_PLAIN;
     /* (with very many tables, handing them to the readers costs more than
      * two statements side by side save) */
     if (p->failed || p->attach_ns > p->avg_ns / 2) return PL_TIMED;
@@ -563,6 +636,7 @@ bool pipeline_ready(Pipeline *p) { return db_reader_ok(p->db) && start(p); }
 
 void pipeline_idle(Pipeline *p, const StmtReader *rd) {
     enum { WORK_NS = 5000000 };
+    p->paused = true; /* (only the main thread reads or writes it) */
     struct timespec ts;
     if (p->started || clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) != 0) return;
     if ((ts.tv_sec == 0 && ts.tv_nsec < WORK_NS) || reader_over(rd)) return;
@@ -607,6 +681,7 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
     p->held_bytes = 0;
     p->run_ns = 0;
     p->run_jobs = 0;
+    p->run_own = 0;
     p->probe_cpu = p->probe_wall = 0;
     p->probes = p->slept = 0;
     p->back = false;
@@ -642,7 +717,11 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
             j->col = *col;
             j->state = J_QUEUED;
             p->tail++;
-            if (p->sleepers) pthread_cond_signal(&p->work);
+            if (p->sleepers) {
+                if (p->apart && p->paused) wake_apart(p);
+                p->paused = false;
+                pthread_cond_signal(&p->work);
+            }
             pthread_mutex_unlock(&p->mu);
             have = reader_next_ready(rd, text, len, line, col);
             pthread_mutex_lock(&p->mu);
@@ -685,6 +764,8 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
     bool back = p->back;
     uint64_t from = p->head, to = p->tail, done = p->run_jobs;
     if (done) p->avg_ns = p->run_ns / (int64_t)done;
+    if (!p->n_runs) p->first_own = p->run_own, p->first_jobs = done;
+    p->n_own += p->run_own;
     p->n_runs++;
     p->n_jobs += done;
     p->n_back += back;
