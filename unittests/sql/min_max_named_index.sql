@@ -1,0 +1,30 @@
+-- min() and max() with other columns beside them: which of equal rows shows, with the index named or none allowed
+CREATE TABLE a(id INTEGER PRIMARY KEY, x INT, y INT, s TEXT);
+CREATE INDEX a0 ON a(y);
+INSERT INTO a VALUES (1,1,5,'a'),(2,1,7,'b'),(3,1,7,'c'),(4,1,2,'d'),(5,1,2,'e'),(6,1,7,'f');
+SELECT max(y), id FROM a NOT INDEXED;
+SELECT min(y), id FROM a NOT INDEXED;
+SELECT max(y), id FROM a;
+SELECT min(y), id FROM a;
+SELECT max(y), id FROM a NOT INDEXED WHERE x = 1;
+SELECT max(y), id FROM a NOT INDEXED WHERE id > 1;
+SELECT y, id FROM a NOT INDEXED ORDER BY y DESC LIMIT 1;
+CREATE INDEX a1 ON a(s DESC);
+CREATE INDEX a2 ON a(y, s DESC);
+SELECT max(y), id FROM a INDEXED BY a0;
+SELECT max(y), id FROM a INDEXED BY a1;
+SELECT min(y), id FROM a INDEXED BY a1;
+SELECT max(y), id FROM a INDEXED BY a2;
+SELECT min(y), id FROM a INDEXED BY a2;
+SELECT max(y), id FROM a;
+SELECT max(id), y FROM a NOT INDEXED;
+SELECT max(y), id FROM a INDEXED BY a1 WHERE x = 1;
+SELECT max(y) FROM a NOT INDEXED;
+-- rows without ORDER BY: an index that holds all by its expression only does not count against one that finds the rows
+CREATE TABLE p(id INTEGER PRIMARY KEY, x INT, y INT, s TEXT);
+CREATE INDEX p0 ON p(y, length(s));
+CREATE INDEX p1 ON p(lower(s)) WHERE y > 4;
+CREATE INDEX p2 ON p(x) WHERE y > 4;
+INSERT INTO p VALUES (1,3,9,'C'),(2,2,5,'b'),(3,1,7,'A'),(4,4,1,'d'),(5,0,6,'E');
+SELECT lower(s) FROM p WHERE y > 4;
+SELECT x FROM p WHERE y > 4;

@@ -89,6 +89,7 @@ typedef struct Loop {
     int width;             /* L of its entries' */
     const Expr *sides;     /* BY_SIDES: the OR */
     bool covers;           /* … which hold all the query needs of the table */
+    bool by_item;          /* … if they do: not by columns alone, but by an expression that is indexed */
 } Loop;
 
 typedef struct Wanted {
@@ -160,7 +161,7 @@ int jc_column(const Scan *sc, int s, const Expr *e);
  * by (NULL: there are none; others stay as they are). */
 int jc_item(const Scan *sc, int s, const Expr *e);
 const TableKey *jc_item_key(const Plan *p, int s, const struct XPath *x, int n, int i);
-bool jc_item_covers(const Plan *p, int s, const struct XPath *x);
+bool jc_item_covers(const Plan *p, int s, const struct XPath *x, bool *by_item);
 const TableKey *jc_item_values(const Scan *sc, int s, Arena *a, const TableKey *k);
 /* The conditions on source s alone that find its rows, as a query of it alone has them (NULL: none): do they imply a partial index's? */
 const Expr *jc_own_where(const Plan *p, int s);

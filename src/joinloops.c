@@ -32,10 +32,12 @@ static int nterms(const Plan *p, const Loop *l, uint64_t *whole) {
     return n;
 }
 
-/* Does index loop b use all that a finds rows by, and more? */
+/* Does index loop b use all that a finds rows by, and more? (Not if a holds
+ * all that is read and b does not; by an expression does not count, nor for
+ * SQLite.) */
 static bool uses_more(const Plan *p, const Loop *a, const Loop *b) {
     uint64_t wa, wb;
-    return !(a->terms & ~b->terms) && nterms(p, a, &wa) < nterms(p, b, &wb) && !(wa & ~wb) && !(a->run > b->run && a->out > b->out) && (!a->covers || b->covers);
+    return !(a->terms & ~b->terms) && nterms(p, a, &wa) < nterms(p, b, &wb) && !(wa & ~wb) && !(a->run > b->run && a->out > b->out) && (!a->covers || a->by_item || (b->covers && !b->by_item));
 }
 
 /* Then it is taken to be the better one. */
@@ -333,7 +335,7 @@ static bool partial_loops(Plan *p, Loop l, const Expr *where, int wide, uint64_t
         l.unique = x[i].unique;
         l.width = jc_l((uint64_t)index_width(src->t, k) * 4);
         const Select *q = p->sc->ctx->sel; /* (none, or another: SQLite looks at the columns of the table alone) */
-        l.covers = jc_item_covers(p, l.src, &x[i]) || ((!k->path || !q || q->from != p->sc->items) && jc_covered(src, k));
+        l.covers = jc_item_covers(p, l.src, &x[i], &l.by_item) || ((!k->path || !q || q->from != p->sc->items) && jc_covered(src, k));
         l.sort = gives_order(p, l.src, k) ? (int)(src->t->keys.len + src->t->indexes.len) + i + 2 : 0;
         const int at = 15 * l.width / (wide ? wide : 1), walk = rows + 1 + at;
         l.out = rows;

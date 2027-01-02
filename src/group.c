@@ -236,6 +236,7 @@ static bool as_walked(Scan *sc, const Expr *x, bool back) {
  * WHERE is left to the faster ways of a whole scan. */
 static bool scan_to_end(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, bool bare) {
     if (bare && s->having) return false; /* (SQLite reads all rows then) */
+    if (bare && sc->sl->n == 1 && sc->sl->src[0].indexed_by) return false; /* (INDEXED BY, NOT INDEXED: by that order, whose first row shows) */
     if (!nagg || s->ngroup || (kinds[0] != AGG_MIN && kinds[0] != AGG_MAX) || sc->sl->n != 1 || sc->done || sc->failed) return false;
     const Expr *x = calls[0]->nargs == 1 ? calls[0]->args[0] : NULL;
     if (!x || (x->kind == EX_COLUMN && !x->depth && gives_value(s->where, x))) return false;

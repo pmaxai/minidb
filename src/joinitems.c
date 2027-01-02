@@ -120,7 +120,7 @@ const Expr *jc_own_where(const Plan *p, int s) {
     return all;
 }
 
-bool jc_item_covers(const Plan *p, int src, const XPath *x) {
+static bool item_covers(const Plan *p, int src, const XPath *x) {
     const Select *q = p->sc->ctx->sel;
     const Source *s = &p->sc->sl->src[src];
     if (!q || q->from != p->sc->items || !q->nres || p->nt == TERMS) return false;
@@ -140,6 +140,19 @@ bool jc_item_covers(const Plan *p, int src, const XPath *x) {
     for (int i = 0; i < q->norder; i++) {
         if (!(q->order_ref && q->order_ref[i] >= 0) && !has_all(s->t, x, q->order[i].e, s->base, windows)) return false;
     }
+    return true;
+}
+
+bool jc_item_covers(const Plan *p, int src, const XPath *x, bool *by_item) {
+    *by_item = false;
+    if (!item_covers(p, src, x)) return false;
+    XPath columns = *x; /* (without its expressions) */
+    columns.n = 0;
+    columns.e = arena_alloc(p->sc->ctx->arena, sizeof *columns.e * (size_t)(x->n + 1));
+    for (int j = 0; j < x->n; j++) {
+        if (x->e[j]->kind == EX_COLUMN) columns.e[columns.n++] = x->e[j];
+    }
+    *by_item = columns.n < x->n && !item_covers(p, src, &columns);
     return true;
 }
 
