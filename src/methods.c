@@ -24,6 +24,8 @@ static const MethodInfo methods[] = {
     {"vector_scan", "clusters", "like sq8, and tables of 16384+ vectors are clustered while they are loaded: an exact search without an index (cosine) reads the lists that can hold near rows, all rows only if the query is far from every cluster"},
     {"vector_scan", "sq8", "scans read int8 copies of the vectors (built on first use) with exact error bounds, then exact distances only for rows that can reach the top k: a quarter of the bytes per row"},
     {"vector_scan", "f32", "scans compute every exact distance from the stored 32-bit vectors"},
+    {"list_codes", "centred", "the lists of a vector index keep their rows' int8 codes and, for every row, how much of what they miss lies along its list's centroid: the bound is narrower the more of the query lies along the centroid too, so fewer rows need their exact distance"},
+    {"list_codes", "int8", "the same codes alone: in an exact search a row's bound is as wide as what its codes miss is long"},
     {"filter_scan", "columns", "WHERE's terms on columns and constants, alone and under AND, OR, NOT, IN and BETWEEN, read contiguous copies of the columns (built on first use), and so do expressions over one table (json_extract(meta, '$.lang'), lower(name), LIKE …) once they were worked out for a table's worth of rows: their values are kept as such copies; other rows and terms as rows"},
     {"filter_scan", "stored", "as columns, without copies of the values of expressions"},
     {"filter_scan", "rows", "WHERE terms read each row's values (row blocks)"},

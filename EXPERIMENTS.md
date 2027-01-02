@@ -28,6 +28,7 @@
 | commits | wide (commits.c, 2026-12-24): as grouped, and a group that holds back fewer than 32 answers lasts up to 100 ms, of statements of up to 20 ms and 1 MB of text each | default | medians of 9 in turn, twice: vec_index_insert 0.056 -> 0.041 and 0.046 -> 0.039 s, embed_docs_potion 0.051 -> 0.041 and 0.053 -> 0.046, single_inserts the same | exp/commits-wide (a8ad38e) |
 | vector_text | digits (vecfmt.c, 2026-12-24): the digits of a 32-bit float from 128-bit integers instead of printf and strtod, the same bytes | default (before: printf, kept) | `SELECT v` of 5,000 x 384 0.336 -> 0.101 s, `vec_to_json(v)` 2.76 -> 0.16, 200 searches that return vectors 0.327 -> 0.230; embed_query_potion 0.102 -> 0.077 ms, minilm the same | exp/vector_text-digits (0b661c1) |
 | embed_queries | together (embed_ahead.c, 2026-12-25): the texts of embed() calls in SELECTs that wait side by side are made in one batch by the first that asks, the other threads help | default (before: single, kept) | embed_query_minilm, median of 21: 0.51 -> 0.32 ms a query; 2,000 queries in a process 0.72 -> 0.45 s; 200 searches by a new text 0.127 -> 0.095 s | exp/embed_queries-together (4764de2) |
+| list_codes | centred (ivf_lists.c `ivf_centre_row`, ivf_search.c, vcache_scan.c `vcache_bound_centred`, 2027-01-02): what a row's int8 codes miss is split along its list's centroid (known when the copy is made, 4 bytes in a gap) and across it; the query's part along the centroid costs a product a list, and the bound (still certain) narrows from \|q\|\|e\| to the product of the parts across | default (before: int8, kept) | exact distances a search at 1M rows 156 -> 77, cat < 50 125 -> 36; time of an exact search x1.25 / 1.27 / 1.27 / 1.02 (all, 50%, 10%, 1% kept; ARM64), x1.1-1.2 on x86-64 (explorer); vec1m_scan 6.8 -> 5.5 ms, vec1m_exact 6.3 -> 5.2 | exp/list_codes-centred at 8213a43 |
 | index_numbers | idle (vclusters.c, vindex.c, ivf_rank.c ivf_ahead_*, 2026-12-25): what CREATE VECTOR INDEX measures on a bulk load's lists is measured when no input has come for 100 ms; kept only if the index would measure the same on the same rows | default (before: create, kept) | 200,000 x 384, a pause of 0.5 s after the load, medians of 7: the statement 43.1 -> 1.4 ms; without a pause 45.2 / 42.2; the same answers | exp/index_numbers-idle |
 | first_use | ahead (colcopy.c, exec.c, 2026-12-25): the column copies of large tables are made when no input has come for 100 ms after rows changed; rows appended in rowid order are known to be in order from the first one | default (before: lazy, kept) | group_by 0.078 -> 0.038 s, range 0.028 -> 0.022, load_rows and lookups the same; the first lookup by rowid after a load 9.6 -> 0.5 ms (explorer) | exp/first_use-ahead (33ef9c0) |
 | statements | prepared: the syntax tree is kept as an image and put back before each run (prep.c); requests of the usual shapes read without a JSON tree; `SELECT cols FROM t WHERE id = n` answered without planner or bound expressions (keyed.c); INSERT with `many` run as one multi-row INSERT; answers of instant statements written together | default (2026-12-21) | 300k lookups in 1M rows incl. ~0.17 s load: prepared 1.07 -> 0.31 s, as text 0.96 -> 0.52 s (2.4x per lookup); 100k rows by `many` 0.23 -> 0.045 s, 5000 vectors 0.35 -> 0.085 s; server 290k -> 490k lookups/s, 8 clients 650k -> 1.18M/s | main |
@@ -4006,3 +4007,37 @@ Still whole: ADD COLUMN with a DEFAULT (150 ms; 1.4).
 | access path | ends of a stored index by its rows (cold_edge.c, 2026-12-23 15:10 UTC): entries that share a bound's 8-byte prefix are searched by reading ~2 log2(n) of their rows (one changed since is passed over), so runs are exact; ORDER BY … LIMIT (also along NOCASE and partial indexes, or by rowid behind equalities), min() and max() (from 2026-12-30 on of an indexed expression, too, and its first groups: 200,000 rows, one statement per process, 16-57 -> 2 ms) then read only the rows they need | default for tables not in memory | one statement per process, 300k rows: a text among many that start alike (https://…) 21.9 -> 2.0 ms, a day's 1440 of a year's times 32.5 -> 2.7, the last three 42.9 -> 1.8 (all read the table before) | main |
 | join | loop order by the tables' real sizes where the result cannot show the order of the rows (joinown.c, 2026-12-23): own conditions tried on 128 rows, rows per key from the index or equal pairs of a sample, exact counts for what an index finds; taken if thought to cost less than 0.6 of SQLite's order; not for queries that start from 2,000 rows or fewer | default | 300,000 orders, 30,000 customers: count for customers LIKE '%99%' 38 -> 2.3 ms (sqlite3 17), sum for vip customers 18-38 -> 9-11, every 1000th order by city 82 -> 13 | main |
 | join | the first rows of the table a join is ordered by lead (lead.c); the order of loops by real sizes also for plain rows, which are sorted as SQLite's loops give them (2026-12-25) | default | posts with their number of comments ORDER BY created DESC LIMIT 20: 115 -> 0.9 ms (sqlite3 82); comments of posts WHERE views > 9990: 11.5 -> 0.11 (14) | main |
+
+## list_codes: centred (proposal exp/list_codes-centred at 8213a43, reviewed 2027-01-02 12:45-12:52 CET, new default)
+
+Idea (explorer): an exact search over a list walk reads the int8 copy of every row of the
+query's data cluster: 3,320 bounds and 156 exact distances a search at 1M rows. Nothing
+splits the cluster (see "exact search: …", 2026-12-22), so the bound has to get narrower. It
+is `a ± |q||e|`, e = what the codes miss, as if e pointed at the query. With u the direction
+of the list's centroid, e = t·u + e' and q = α·u + q', so `q·e = α·t + q'·e'` and `|q'·e'| ≤
+sqrt(|q|² − α²) · sqrt(|e|² − t²)`: as certain, and narrower the more of the query lies along
+the centroid (cosine 0.79 on the bench's data), while e, being rounding, hardly does. t comes
+from what the list has, `x·c = (1 + |c|² − r²) / 2` with r the member's distance to the
+centroid, and the codes' product with c: no vector is read again, loads cost what they did.
+With a filter the rows that their bounds leave wait for the end of their list and get their
+exact distances nearest estimate first; without one that loses (the pass over the copies is
+what the walk waits for). Not built: planes of 4 bits (the first leaves 27% of the rows; a
+row's time is its bytes from memory plus 5 ns), six bits packed (would give back what this saves).
+
+My numbers (2 cores ARM64 at 3.4 GHz, 384 dimensions, both bounds in one process, CPU time a
+search, medians of 3 processes of 400 queries; the explorer's on a Xeon with VNNI in brackets):
+
+| Exact search | int8 | centred | |
+|---|---|---|---|
+| 1M rows | 181 us | 144 us | x1.25 (x1.11-1.20) |
+| 1M, cat < 50 / cat < 10 / cat = 7 | 139 / 70 / 34 | 110 / 55 / 34 | x1.27 / x1.27 / x1.02 (x1.07-1.16 / 1.09-1.22 / 1.00) |
+| 200,000, all / cat < 50 / cat < 10 | 62 / 48 / 25 | 47 / 33 / 21 | x1.33 / x1.45 / x1.20 (x1.17-1.23 / 1.20 / 1.09-1.19) |
+
+tests/bench.py in turn, medians of 4: vec_exact x1.10, vec1m_scan x1.24, vec1m_exact x1.23,
+_f10 x1.09, the others (index builds, recall below 1) x1.00-1.06. 0 of 2,800 pairs of
+searches differ; probe_list_codes.py with three new seeds 0 differ. Searches below recall 1
+and filters that are scanned first do not read these copies. l2 lists stay as int8 has them.
+Allowances for rounding are spelled out at `ivf_centre_slack`: whoever makes the members'
+distances r less exact than `ivf_reach` assumes has to look there.
+Open (explorer): prefetching a waiting row's vector and computing it some rows of the next
+list later would keep the pass busy and need 38 exact distances instead of 77: about 8%.

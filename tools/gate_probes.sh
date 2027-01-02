@@ -285,5 +285,7 @@ tools/cold_shell.py probe_item_ends.py --rounds 12 --rows 9000 --writes
 ./minidb-check around_changes.py --stages 1,2,5,13 --often 0.4 --seed 1
 ./minidb around_vec.py --stages 3,7,8 --each 6 --seed 1
 ./minidb-check around_vec.py --stages 3,8 --each 2 --seed 1
+./minidb probe_list_codes.py --rounds 4
+./minidb-check probe_list_codes.py --rounds 2 --queries 20
 LIST
 [ $bad = 0 ] || exit 1

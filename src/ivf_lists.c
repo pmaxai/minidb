@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "bigmem.h"
+#include "methods.h"
 #include "threads.h"
 #include "util.h"
 
@@ -53,6 +54,93 @@ static void sort_keys(uint64_t *v, size_t n, int depth) {
 
 /* ---- the copies of the codes ---- */
 
+/* ---- area list_codes, method centred ----
+ *
+ * A row's bound is a ± |q||e|, where e is what its codes miss: as if e
+ * pointed at the query. With u the direction of the list's centroid, e =
+ * t·u + e' (t = e·u, e' across u) and q = α·u + q' just so:
+ *
+ *     q·e = α·t + q'·e',   |q'·e'| ≤ sqrt(|q|² − α²) · sqrt(|e|² − t²)
+ *
+ * which is as certain, and narrower the more of q lies along u: a query near
+ * a list has most of its length there, and e, being rounding, hardly any.
+ * t and |e'| are known when the copies are made, α per list and query. */
+
+int ivf_centred_mode(void) {
+    static int mode = -1;
+    int v = __atomic_load_n(&mode, __ATOMIC_RELAXED);
+    if (v < 0) {
+        const char *m = default_method("list_codes");
+        v = strcmp(m, "centred") == 0 ? 1 : strcmp(m, "ab") == 0 ? 2 : 0;
+        __atomic_store_n(&mode, v, __ATOMIC_RELAXED);
+    }
+    return v;
+}
+
+_Thread_local bool ivf_centred_plain;
+
+double ivf_centre_len(const float *c, uint32_t dims) {
+    enum { W = 8 }; /* (sums side by side: the compiler makes them vector code) */
+    double ss[W] = {0}, s = 0;
+    uint32_t j = 0;
+    for (; j + W <= dims; j += W) {
+        for (int i = 0; i < W; i++) ss[i] += (double)c[j + i] * (double)c[j + i];
+    }
+    for (; j < dims; j++) s += (double)c[j] * (double)c[j];
+    for (int i = 0; i < W; i++) s += ss[i];
+    return s > 1e-60 && s < 1e60 ? sqrt(s) : 0;
+}
+
+/* What the codes of a member miss, e = x − codes·inv (x: its vector of unit
+ * length), along the centroid c of length len: t = e·c / len, and the length
+ * of the rest. The vector itself is not read (a million scattered rows are
+ * most of a second): x·c follows from the member's distance r to the
+ * centroid, which the list has, as (1 + |c|² − r²) / 2, and |e| is the
+ * column's copy's. r is the distance of floats: within r·(1e-6·r + 1e-4), as
+ * the bounds of ivf_int.h take it (it differs from the vector's by some 1e-8
+ * where measured); ivf_centre_slack is what that and the rounding of the
+ * rest can make of t, and the search allows for it. */
+void ivf_centre_row(double r, const int8_t *restrict codes, double inv, double err, const float *restrict c, double len,
+                    uint32_t d, float *along, float *across) {
+    const double tslack = ivf_centre_slack(r, len);
+    enum { W = 8 }; /* (sums side by side: the compiler makes them vector code) */
+    double cs[W] = {0}, cd = 0;
+    uint32_t j = 0;
+    for (; j + W <= d; j += W) {
+        for (int i = 0; i < W; i++) cs[i] += (double)codes[j + i] * (double)c[j + i];
+    }
+    for (; j < d; j++) cd += (double)codes[j] * (double)c[j];
+    for (int i = 0; i < W; i++) cd += cs[i];
+    const double t = ((1 + len * len - r * r) / 2 - cd * inv) / len;
+    const double least = fabs(t) > tslack ? fabs(t) - tslack : 0; /* (of what lies along: the rest is no longer than this leaves) */
+    const double rest = err * err - least * least;
+    *along = (float)t;
+    *across = (float)(sqrt(rest > 0 ? rest : 0) * (1 + 1e-6));
+    if (!isfinite(*along) || !(*across >= 0)) *along = 0, *across = INFINITY;
+}
+
+/* (2e-5: the row as the index sees it is of unit length up to the rounding
+ * of its own square, a sum of up to 4096 floats, and so is what is taken
+ * for its product with c) */
+double ivf_centre_slack(double radius, double len) {
+    return len > 0 ? (radius * (1e-6 * radius + 1e-4) + 2e-5) / len : 0;
+}
+
+/* The part of the query qn (qq = |qn|²) along the centroid c of length len,
+ * and no less than the length of the rest. The product is one of floats: its
+ * rounding, and that of qq, are some millionths of qq (a few hundred-
+ * thousandths at most, with 4096 numbers). slack: what along·t may be off by
+ * for the rows of a list of that radius. A centroid without a direction (len
+ * 0): all of the query across, as the copies of such a list were made. */
+void ivf_centre_query(const float *c, double len, double radius, const float *qn, double qq, uint32_t dims, double *along,
+                      double *across, double *slack) {
+    const double al = len > 0 ? (double)ivf_dotf(qn, c, dims) / len : 0;
+    const double rest = qq - al * al;
+    *along = al;
+    *across = sqrt((rest > 0 ? rest : 0) + 1e-4 * qq);
+    *slack = (fabs(al) + 3e-5 * sqrt(qq)) * ivf_centre_slack(radius, len);
+}
+
 /* L's members' int8 codes and numbers in member order, from the
  * column's copy vc (up to date for the table: codes depend only on the
  * row's vector). */
@@ -64,12 +152,20 @@ void ivf_list_copy(const Ivf *ix, IvfList *L, const VCache *vc) {
         L->cc = L->cc_mem = mem_alloc((size_t)L->ccap * (d + sizeof(CopyRow)) + sizeof(CopyRow));
         L->crow = (CopyRow *)(void *)(L->cc + ((size_t)L->ccap * d + sizeof(CopyRow) - 1) / sizeof(CopyRow) * sizeof(CopyRow));
     }
+    /* method centred: cosine (for l2, x·c does not follow from r as closely when the vectors are long) */
+    const float *c = ix->cent + (size_t)(L - ix->lists) * d;
+    const double len = ivf_centred_mode() && !ix->l2 ? ivf_centre_len(c, d) : 0;
+    L->clen = len;
     for (uint32_t m = 0; m < L->n; m++) {
         if (m + 8 < L->n) vcache_prefetch(vc, slots_pos(&ix->slots, L->ent[m + 8]));
         VcRow r;
         vcache_row(vc, slots_pos(&ix->slots, L->ent[m]), &r);
         memcpy(L->cc + (size_t)m * d, r.codes, d);
-        L->crow[m] = (CopyRow){r.inv, r.err, r.csum, r.norm2};
+        L->crow[m] = (CopyRow){r.inv, r.err, r.csum, 0, r.norm2};
+        if (!(len > 0)) continue;
+        const double rm = L->r[m];
+        if (!(r.inv > 0) || !(r.err >= 0)) L->crow[m].err = INFINITY; /* (a row without codes: not in a list, as a rule) */
+        else ivf_centre_row(rm, L->cc + (size_t)m * d, (double)r.inv, (double)r.err, c, len, d, &L->crow[m].t, &L->crow[m].err);
     }
     __atomic_store_n(&L->cok, true, __ATOMIC_RELEASE);
 }
