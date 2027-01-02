@@ -116,7 +116,7 @@ Commands to repeat them: `python3 tools/vector_parse_ab.py -n 7 --blocks 301 --p
   0.5, `embed_ahead_scan`'s `mentions` 0.2.
 
 ## Log (newest first)
-2027-01-02 05:35 CET: the probe's two lines in `tools/gate_probes.sh` moved up in the list (they stood at its end,
+2027-01-02 05:29 CET: the probe's two lines in `tools/gate_probes.sh` moved up in the list (they stood at its end,
 where exp/list_codes-centred adds its own: the two branches did not merge together without a conflict). Nothing else
 changed since 8e39676; `bash -n tools/gate_probes.sh`, and the two lines run by hand (seed 11): 0 differ.
 2027-01-02 00:50 UTC: ready at 8e39676: the gate both ways, a third run of the
