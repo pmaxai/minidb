@@ -125,11 +125,49 @@ void ivf_rank_calibrate(Ivf *ix, const Table *t, int col, size_t k, const double
     arena_free(&a);
 }
 
+size_t ivf_first_depth(Ivf *ix, const Table *t, int col) {
+    /* queries per depth, and how many of them may have to read more */
+    static const struct {
+        size_t rows;
+        int looks, misses;
+    } DEPTHS[] = {{32, 12, 1}, {256, 12, 1}, {2048, 6, 0}};
+    const size_t rows = t->rows.len;
+    if (ix->first_rows && rows <= ix->first_rows + ix->first_rows / 4 && rows >= ix->first_rows - ix->first_rows / 4) return ix->first_depth;
+    const size_t n = ivf_some(ix);
+    size_t depth = 0;
+    Arena a;
+    arena_init(&a, 1 << 20);
+    for (size_t d = 0; d < sizeof DEPTHS / sizeof *DEPTHS && DEPTHS[d].rows < n / 4; d++) {
+        const size_t looks = (size_t)DEPTHS[d].looks;
+        int missed = 0;
+        for (size_t s = 0; s < looks && missed <= DEPTHS[d].misses; s++) {
+            if (ivf_stop_asked()) break;
+            arena_reset(&a);
+            const IvfEntry *e = &ix->ent[ivf_some_slot(ix, (s * n + n / 5) / looks)];
+            if (!e->row || e->list == UINT32_MAX) continue;
+            const float *q = e->row->vals[col].u.v;
+            const IvfMode m = {.share = 1, .most = IVF_FIRST_LISTS, .look = true};
+            uint32_t *pos;
+            size_t got;
+            IvfStats st;
+            missed += !ivf_search(ix, t, col, q, ix->dims, DEPTHS[d].rows, NULL, NULL, &a, &pos, &got, &st, NULL, &m);
+        }
+        if (missed > DEPTHS[d].misses) break;
+        depth = DEPTHS[d].rows;
+    }
+    arena_free(&a);
+    if (ivf_stop_asked()) return 0; /* (measured in part: nothing is kept) */
+    ix->first_rows = rows ? rows : 1;
+    ix->first_depth = depth;
+    return depth;
+}
+
 static void ahead_drop(Ivf *ix) {
     ivf_est_free(ix->est);
     ix->est = NULL;
     ix->est_rows = 0;
     ix->nrank_cal = 0;
+    ix->first_rows = ix->first_depth = 0;
     ix->ahead = false;
 }
 
@@ -144,7 +182,7 @@ bool ivf_ahead_begin(Ivf *ix, const Table *t) {
     /* (numbers of an index that was dropped stay as they are; dead slots:
      * ivf_est_make would pack them, and rows that come later would get
      * other slots than without it) */
-    if (ix->est || ix->est_rows || ix->nrank_cal || ix->cal_rows || ix->slots.dead.len) return false;
+    if (ix->est || ix->est_rows || ix->nrank_cal || ix->first_rows || ix->cal_rows || ix->slots.dead.len) return false;
     ix->ahead = true;
     ix->ahead_version = t->version;
     ix->ahead_rows = t->rows.len;

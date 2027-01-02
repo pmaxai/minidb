@@ -156,14 +156,14 @@ static void candidates(const Ivf *ix, const BitQuery *bq, const ListView *v, con
  * (those that pass are looked at, one after the other as the lists have them),
  * and that it takes to test all and look at all that pass (side by side, on
  * all cores). */
-static double lists_ns(const Ivf *ix, const IvfMode *mode, double rows) { return rows * (8 + mode->share * (30 + 0.18 * ix->dims)); }
-static double scan_ns(const Ivf *ix, const IvfMode *mode) { return (double)(ix->slots.live - ix->none.len) * (0.1 + mode->share * (10 + 0.13 * ix->dims)); }
+double ivf_lists_ns(const Ivf *ix, const IvfMode *mode, double rows) { return rows * (8 + mode->share * (30 + 0.18 * ix->dims)); }
+double ivf_scan_ns(const Ivf *ix, const IvfMode *mode) { return (double)(ix->slots.live - ix->none.len) * (0.1 + mode->share * (10 + 0.13 * ix->dims)); }
 
 /* Whether reading all rows the filter keeps is quicker than this search is
  * likely to be; the k-th nearest is within D (squared). */
 static bool scan_better(const Ivf *ix, IvfEstQuery *e, const IvfMode *mode, bool tests, double D) {
     const double rows = (double)ivf_est_rows(e, D);
-    return tests ? lists_ns(ix, mode, rows) > scan_ns(ix, mode) : rows > (double)(ix->slots.live - ix->none.len) / 4;
+    return tests ? ivf_lists_ns(ix, mode, rows) > ivf_scan_ns(ix, mode) : rows > (double)(ix->slots.live - ix->none.len) / 4;
 }
 
 /* The nearest rows that pass are not where the filter's share promised them,
@@ -171,7 +171,7 @@ static bool scan_better(const Ivf *ix, IvfEstQuery *e, const IvfMode *mode, bool
  * even k). */
 static bool far_fewer(const Ivf *ix, const IvfMode *mode, bool tests, size_t tested, size_t k, size_t have) {
     enum { TIMES = 6, LEAST = 8 };
-    return tests && mode->share < FEW_SHARE && (double)tested * mode->share > (double)(k * TIMES + LEAST) && lists_ns(ix, mode, (double)tested) * (have < k ? 2 : 1) > scan_ns(ix, mode);
+    return tests && mode->share < FEW_SHARE && (double)tested * mode->share > (double)(k * TIMES + LEAST) && ivf_lists_ns(ix, mode, (double)tested) * (have < k ? 2 : 1) > ivf_scan_ns(ix, mode);
 }
 
 static bool rank_walk(const Ivf *ix, int col, const float *q, const float *qn, double qq, IvfKeep keep, void *ud,

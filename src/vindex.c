@@ -305,6 +305,19 @@ static double thread_ns(void);
 /* ivf_rank: the rows of the best estimates that get an exact distance first. */
 static int rank_rows(double target, size_t k) { return (int)(target >= 0.99 ? 5 * k + 20 : 3 * k + 10); }
 
+/* MINIDB_IVF_FIRST=codes (for measurements): filtered searches below recall 1
+ * go by the estimate and the short codes at once (IvfMode.first). */
+static bool exact_first(void) {
+    static int on = -1;
+    int v = __atomic_load_n(&on, __ATOMIC_RELAXED);
+    if (v < 0) {
+        const char *env = getenv("MINIDB_IVF_FIRST");
+        v = !(env && strcmp(env, "codes") == 0);
+        __atomic_store_n(&on, v, __ATOMIC_RELAXED);
+    }
+    return v;
+}
+
 /* ivf_rank at CREATE VECTOR INDEX: the slacks of the usual targets for 10
  * rows are measured then, not by the first searches. */
 static void rank_prepare(const VecIndex *vi, Ivf *ix, const Table *t) {
@@ -320,12 +333,14 @@ static void rank_prepare(const VecIndex *vi, Ivf *ix, const Table *t) {
     for (int i = 0; i < 2; i++) ranks[i] = rank_rows(targets[i], 10), misses[i] = ivf_est_miss(targets[i]);
     T0 = thread_ns();
     ivf_rank_calibrate(ix, t, vi->col, 10, targets, ranks, misses, 2);
+    if (getenv("MINIDB_VTIME")) fprintf(stderr, "calibrate %.1f ms\n", (thread_ns() - T0) / 1e6), T0 = thread_ns();
+    const size_t deep = exact_first() ? ivf_first_depth(ix, t, vi->col) : 0;
+    if (getenv("MINIDB_VTIME")) fprintf(stderr, "first_depth %zu: %.1f ms\n", deep, (thread_ns() - T0) / 1e6);
     if (ivf_scan_mode() == 2) { /* (MINIDB_IVF_SCAN=ab: each of the two scans gets the slack measured with it) */
         ivf_scan_planes = true;
         ivf_rank_calibrate(ix, t, vi->col, 10, targets, ranks, misses, 2);
         ivf_scan_planes = false;
     }
-    if (getenv("MINIDB_VTIME")) fprintf(stderr, "calibrate %.1f ms\n", (thread_ns() - T0) / 1e6);
     cache_build_unlock(cs);
 }
 
@@ -350,6 +365,7 @@ static IvfMode search_mode(const VecIndex *vi, Ivf *ix, const Table *t, size_t k
             /* (measured without filters: with one the bounds stay as they are) */
             if (!tests) m.slack = ivf_rank_slack(ix, t, vi->col, vector_recall(), k, m.rank, m.miss);
         }
+        m.first = tests && tests->all && exact_first() && (double)k <= (double)ivf_first_depth(ix, t, vi->col) * sel;
     } else {
         m.nprobe = ivf_nprobe(ix, t, vi->col, vector_recall(), k, sel);
     }
@@ -562,7 +578,10 @@ bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint3
         IvfMode mode = search_mode(vi, ix, t, k, sel, tests);
         /* the column's int8 copy (an approximate search has better codes
          * and does not need it) */
-        VCache *vc = ivf_estimates(ix, &mode) ? NULL : t->rows.len >= 16384 ? vcache_get((Table *)t, col, l2) : vcache_peek((Table *)t, col, l2);
+        const bool est = ivf_estimates(ix, &mode);
+        VCache *vc = est ? (mode.first ? vcache_peek((Table *)t, col, l2) : NULL) : t->rows.len >= 16384 ? vcache_get((Table *)t, col, l2) : vcache_peek((Table *)t, col, l2);
+        /* (without one the rows that pass get exact distances: a twentieth of them at most) */
+        if (est && !vc && sel > 0.05) mode.first = false;
         VcQuery vq;
         bool have = vc && vcache_query(vc, q, dims, &vq);
         if (timing) { /* (what measuring a slack counted, at CREATE or just now, is not this search's) */

@@ -497,40 +497,38 @@ _Thread_local bool ivf_sample_lists;
 /* … with MINIDB_IVF_SCAN=ab: scans the first codes by planes (ivf_walk.c). */
 _Thread_local bool ivf_scan_planes;
 
-bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims, size_t k, IvfKeep keep, void *ud,
-                Arena *a, uint32_t **pos, size_t *n, IvfStats *st, const struct VcQuery *vq, const IvfMode *mode) {
-    memset(st, 0, sizeof *st);
-    ivf_sync(ix, t, col);
+/* How many rows the lists and groups that are left have within kth, where the
+ * order is a heap: what lies below a bound beyond it is never looked at. More
+ * than `most`: some number above it. */
+static size_t left_within(const Ivf *ix, const IvfOrder *ord, int n, double kth, size_t most) {
+    int next[64], m = 0; /* (one of two children waits at each level) */
+    size_t rows = 0;
+    if (n) next[m++] = 0;
+    while (m && rows <= most) {
+        const int i = next[--m];
+        if (ord[i].lb > kth) continue;
+        if (ord[i].list >= 0) {
+            uint32_t from, to;
+            annulus(ix, &ord[i], kth, &from, &to);
+            rows += to - from;
+        } else {
+            uint32_t lists;
+            const uint32_t *l = ivf_groups_lists(ix->groups, -1 - ord[i].list, &lists);
+            for (uint32_t j = 0; j < lists; j++) rows += ix->lists[l[j]].n;
+        }
+        for (int c = 2 * i + 1; c <= 2 * i + 2 && c < n && m < 64; c++) next[m++] = c;
+    }
+    return m >= 62 ? most + 1 : rows;
+}
+
+/* The exact search: see ivf.h (qn: the query as the index sees it; some: the
+ * rows that have a distance). most > 0: only if it reads no more than so many
+ * members of the lists; false as soon as it is seen to need more: a few lists
+ * tell, as a rule. */
+static bool exact_search(const Ivf *ix, int col, const float *q, const float *qn, uint32_t dims, size_t k, IvfKeep keep, void *ud, Arena *a, uint32_t **pos,
+                         size_t *n, IvfStats *st, const struct VcQuery *vq, const IvfMode *mode, size_t some, size_t most) {
     const int nprobe = mode ? mode->nprobe : 0;
     const bool range = mode && mode->range;
-    const bool est = ivf_estimates(ix, mode);
-    st->nprobe = nprobe;
-    if (est) st->miss = mode->miss * (double)k;
-    if (ix->nodd || dims != ix->dims) return false; /* (an error, or a distance the bounds do not hold for) */
-    const size_t some = ix->slots.live - ix->none.len;
-    st->none = ix->none.len;
-    st->nzero = ix->nzero;
-    st->lists = (size_t)ix->nlist;
-    *pos = NULL;
-    *n = 0;
-    if (k == 0 || (range && !(mode->within >= 0))) return true;
-    /* the query as the index sees it */
-    float *qn = arena_alloc_raw(a, sizeof(float) * (dims + 1));
-    if (!ivf_query(ix->l2, q, dims, qn)) return false; /* every distance NULL */
-    if (est) {
-        IvfTop top;
-        ivf_top_init(&top, k, a);
-        const long groups0 = ivf_tree_groups, lists0 = ivf_tree_lists;
-        const bool ok = ivf_est_walk(ix, col, q, qn, ivf_dotf(qn, qn, dims), keep, ud, mode, &top, st);
-        /* (went by groups, ivf_est_groups.c: did that save products?) */
-        if (ix->groups && ivf_tree_groups != groups0) ivf_groups_used(ix->groups, IVF_GROUPS_EST, ix->nlist, ivf_tree_lists - lists0);
-        if (!ok) return false;
-        const double from2 = ix->l2 ? ivf_dotf(ix->from, ix->from, dims) : 0;
-        if (!ix->l2 || top.hn < k || !ivf_est_blurred(ix->est, from2, 2 * (ivf_dotf(qn, qn, dims) + from2), top.h[0] * top.h[0])) {
-            return top_out(&top, a, pos, n);
-        }
-        st->miss = 0; /* (exactly, then) */
-    }
     /* a level above the lists (ivf_groups.c): the order starts with the
      * groups, and a group that comes up is replaced by its lists. Not for
      * the rows under a distance (the lists that reach that near are known
@@ -649,8 +647,11 @@ walk:
     Waiting *wait = NULL; /* method centred */
     uint32_t nwait = 0, wait_room = 0;
     const ColTests *tests = mode ? mode->tests : NULL;
+    enum { FIRST_LISTS = 4 };
+    size_t read = 0; /* members of the lists that the annuli left, before the filter */
+    bool told = most == 0;
     while (nord > 0) {
-        if (st->rows_tested > cap_rows) return false;
+        if (st->rows_tested > cap_rows || (most && read > most)) return false;
         double kth = top.hn == k ? top.h[0] : INFINITY;
         if (nprobe > 0) { /* approximate: nprobe lists, more only while a filter kept fewer than k */
             if ((int)st->lists_scanned >= nprobe && top.hn == k) break;
@@ -665,6 +666,13 @@ walk:
                 st->rows_tested + annulus_rows(ix, ord, nord, kth) > some / 4) {
                 return false;
             }
+        }
+        if (!told && top.hn == k) {
+            /* (the first list need not be the query's own: the k-th distance
+             * may fall a good deal with the next ones) */
+            told = read + left_within(ix, ord, nord, kth, most) <= most;
+            if (!told && st->lists_scanned >= FIRST_LISTS) return false;
+            if (told && mode->look) return true; /* (that was the question) */
         }
         /* slack for the float rounding of centroids, radii and copies */
         if (nprobe == 0 && ord[0].lb > kth + 1e-6 + 1e-6 * kth) break;
@@ -698,6 +706,16 @@ walk:
             while (m1 > m0 && L->r[m1 - 1] > hi) m1--;
         }
         int np = 0, nq = 0;
+        read += m1 - m0;
+        if (most && mode->look) { /* (the rows themselves are not read: in many dimensions what leads from the query to
+                                   * the centroid and from there to a row are nearly at right angles) */
+            const double d = (cur.dlo + cur.dhi) / 2;
+            for (uint32_t m = m0; m < m1; m++) {
+                const double d2 = d * d + (double)L->r[m] * (double)L->r[m];
+                ivf_top_add(&top, ix->l2 ? sqrt(d2) : d2 / 2, L->ent[m]);
+            }
+            continue;
+        }
         /* the filter's terms on the column copies first (WHERE cat = 7 keeps
          * 1%: the others never get an int8 bound); sel: the members passing,
          * with CC_UNDECIDED where keep must still be asked */
@@ -801,3 +819,62 @@ walk:
     return top_out(&top, a, pos, n);
 }
 
+
+bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims, size_t k, IvfKeep keep, void *ud,
+                Arena *a, uint32_t **pos, size_t *n, IvfStats *st, const struct VcQuery *vq, const IvfMode *mode) {
+    memset(st, 0, sizeof *st);
+    ivf_sync(ix, t, col);
+    const int nprobe = mode ? mode->nprobe : 0;
+    const bool range = mode && mode->range;
+    const bool est = ivf_estimates(ix, mode);
+    st->nprobe = nprobe;
+    if (est) st->miss = mode->miss * (double)k;
+    if (ix->nodd || dims != ix->dims) return false; /* (an error, or a distance the bounds do not hold for) */
+    const size_t some = ix->slots.live - ix->none.len;
+    st->none = ix->none.len;
+    st->nzero = ix->nzero;
+    st->lists = (size_t)ix->nlist;
+    *pos = NULL;
+    *n = 0;
+    if (k == 0 || (range && !(mode->within >= 0))) return true;
+    /* the query as the index sees it */
+    float *qn = arena_alloc_raw(a, sizeof(float) * (dims + 1));
+    if (!ivf_query(ix->l2, q, dims, qn)) return false; /* every distance NULL */
+    /* Below recall 1 with a filter whose terms decide alone: where the rows lie
+     * in clusters, the lists that an exact search has to read are those that
+     * the estimate reads, and the groups of lists find them for a tenth of
+     * what estimates of all lists cost. So that comes first where nearly all
+     * queries are like that (ivf_first_depth), as long as it reads no more
+     * rows than some lists hold: a query for which the bounds prune little
+     * says so with its first k rows. (1M x 384, us a search,
+     * the estimate first / this: 1% kept 120 / 38, 4% 58 / 46, 10% 80 / 67,
+     * half 167 / 126; without a filter the codes are quicker, 123 / 164.) */
+    const size_t list = some / (size_t)ix->nlist + 1;
+    if (est && mode->first) {
+        if (exact_search(ix, col, q, qn, dims, k, keep, ud, a, pos, n, st, vq, mode, some, list * IVF_FIRST_LISTS)) {
+            st->miss = 0;
+            return true;
+        }
+        st->lists_scanned = st->rows_tested = 0;
+        *pos = NULL;
+        *n = 0;
+    }
+    if (est) {
+        IvfTop top;
+        ivf_top_init(&top, k, a);
+        const long groups0 = ivf_tree_groups, lists0 = ivf_tree_lists;
+        const bool ok = ivf_est_walk(ix, col, q, qn, ivf_dotf(qn, qn, dims), keep, ud, mode, &top, st);
+        /* (went by groups, ivf_est_groups.c: did that save products?) */
+        if (ix->groups && ivf_tree_groups != groups0) ivf_groups_used(ix->groups, IVF_GROUPS_EST, ix->nlist, ivf_tree_lists - lists0);
+        if (!ok) return false;
+        const double from2 = ix->l2 ? ivf_dotf(ix->from, ix->from, dims) : 0;
+        if (!ix->l2 || top.hn < k || !ivf_est_blurred(ix->est, from2, 2 * (ivf_dotf(qn, qn, dims) + from2), top.h[0] * top.h[0])) {
+            return top_out(&top, a, pos, n);
+        }
+        st->miss = 0; /* (exactly, then) */
+    }
+    /* (exactly with a filter: no further than all rows that it keeps would take) */
+    size_t most = mode && mode->most > 0 ? list * (size_t)mode->most : 0;
+    if (mode && !most && !nprobe && mode->tests && mode->tests->all) most = (size_t)(ivf_scan_ns(ix, mode) / ivf_lists_ns(ix, mode, 1)) + 1;
+    return exact_search(ix, col, q, qn, dims, k, keep, ud, a, pos, n, st, vq, mode, some, most);
+}

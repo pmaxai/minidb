@@ -31,6 +31,7 @@
 | list_codes | centred (ivf_lists.c `ivf_centre_row`, ivf_search.c, vcache_scan.c `vcache_bound_centred`, 2027-01-02): what a row's int8 codes miss is split along its list's centroid (known when the copy is made, 4 bytes in a gap) and across it; the query's part along the centroid costs a product a list, and the bound (still certain) narrows from \|q\|\|e\| to the product of the parts across | default (before: int8, kept) | exact distances a search at 1M rows 156 -> 77, cat < 50 125 -> 36; time of an exact search x1.25 / 1.27 / 1.27 / 1.02 (all, 50%, 10%, 1% kept; ARM64), x1.1-1.2 on x86-64 (explorer); vec1m_scan 6.8 -> 5.5 ms, vec1m_exact 6.3 -> 5.2 | exp/list_codes-centred at 8213a43 |
 | worker_wake | early, apart (pipeline.c `wake_apart`, `pipeline_look`, 2027-01-02): before the first statement of a run after a wait for input, every sleeping statement thread is sent to a core of its own (its affinity, which it takes back when it runs); early also runs the first statements of a process side by side at once, none timed alone first | kept (default: kernel; to be measured again on an x86-64 virtual machine, where the explorer has x1.1-1.6) | ARM64, 2 cores: the first block of a process 1.15 (kernel) / 1.20 / 1.14 ms, all benchmarks x0.98-1.03: nothing gained or lost, the kernel places the threads right there; explorer, Xeon under KVM: 1.96-2.22 / 1.83-2.07 / 1.67-1.80 ms | exp/worker_wake-apart at ae543bb |
 | input_wait | light (the explorer's experiment, 2027-01-02): the main thread waits for input in steps of 50 us, so its core stays awake | dropped | `SELECT 1` after a pause 0.28-0.35 -> 0.12-0.15 ms, but vec_index_query x0.94, vec_filter50 x0.88, vec_filter1 x0.90 where another process was busy until the block came, as in a scoring run; 8% of a core while waiting | exp/input_wait-light (nothing merged) |
+| vector_index | filtered searches below recall 1 begin with an exact search of the lists (ivf_search.c `exact_search`, ivf_rank.c `ivf_first_depth`, 2027-01-02): only where the index has measured on its own rows that nearly all queries find k / share rows within ten lists, and given up when the first lists say otherwise | default (before: by the estimate at once; `MINIDB_IVF_FIRST=codes`) | ARM64, medians of 5: vec1m_r95_f1 4.5 -> 2.5 ms, r99_f1 4.6 -> 2.5, vec_filter50 3.2 -> 2.4, r95_f10 / r99_f10 x1.09 / 1.12, recall 1; less clustered data: as before or up to x1.35; measuring 0.6 ms | main |
 | index_numbers | idle (vclusters.c, vindex.c, ivf_rank.c ivf_ahead_*, 2026-12-25): what CREATE VECTOR INDEX measures on a bulk load's lists is measured when no input has come for 100 ms; kept only if the index would measure the same on the same rows | default (before: create, kept) | 200,000 x 384, a pause of 0.5 s after the load, medians of 7: the statement 43.1 -> 1.4 ms; without a pause 45.2 / 42.2; the same answers | exp/index_numbers-idle |
 | first_use | ahead (colcopy.c, exec.c, 2026-12-25): the column copies of large tables are made when no input has come for 100 ms after rows changed; rows appended in rowid order are known to be in order from the first one | default (before: lazy, kept) | group_by 0.078 -> 0.038 s, range 0.028 -> 0.022, load_rows and lookups the same; the first lookup by rowid after a load 9.6 -> 0.5 ms (explorer) | exp/first_use-ahead (33ef9c0) |
 | statements | prepared: the syntax tree is kept as an image and put back before each run (prep.c); requests of the usual shapes read without a JSON tree; `SELECT cols FROM t WHERE id = n` answered without planner or bound expressions (keyed.c); INSERT with `many` run as one multi-row INSERT; answers of instant statements written together | default (2026-12-21) | 300k lookups in 1M rows incl. ~0.17 s load: prepared 1.07 -> 0.31 s, as text 0.96 -> 0.52 s (2.4x per lookup); 100k rows by `many` 0.23 -> 0.045 s, 5000 vectors 0.35 -> 0.085 s; server 290k -> 490k lookups/s, 8 clients 650k -> 1.18M/s | main |
@@ -4109,3 +4110,33 @@ measure on. Before that day the NEON code had only run on the C model. All tests
   in the probes' -O1 builds. -O2 and the checking build were right; order_u64 (util.h) avoids it.
 - sqlite3 works bm25() out with fused multiply-adds there: 14% of two-word ranks differ in the
   last digit from x86-64's and from minidb's. tools/sqlite_fused.py tells; the gate only notes it.
+
+## vector_index: an exact search first, where a filter asks (2027-01-02, main)
+
+With area list_codes' centred bounds the exact walk had become quicker than the approximate one for
+every filter: us of processor time a search at 1M x 384 (ARM64), target 0.95 / exact: no filter 115 /
+164, cat < 50 162 / 126, cat < 10 75 / 64, 4% 54 / 46, cat = 7 115 / 38, 0.5% 122 / 110. Both read
+the same 3,330 rows (the query's data cluster), but the estimate scores all 2,000 lists (below 2% of
+the rows it cannot go by groups), and its ranks by codes are no help where the filter leaves 34 rows.
+On the Xeon the same order: vec1m_exact_f1 2.8-3.3 ms against r95_f1's 3.6-5.2 (29 Dec).
+
+So a filtered search below recall 1 (terms on column copies that decide alone) runs the exact walk
+with a limit, ten lists' worth of rows: after each of the first four lists the rows within the k-th
+distance so far are counted in the order's heap (`left_within`: nothing beyond the bound is looked
+at); if they fit it goes on to the end, recall 1, else the estimate begins. What decides whether that
+is tried at all must not be the clock or the searches before (the same query would get other rows):
+the index measures on 12 (6) of its rows how deep, 32, 256 or 2,048 rows, such a search stays within
+the limit. A filter that keeps the share s goes as deep as k / s. No row is read for that: in many
+dimensions the way from the query to a centroid and from there to a row are at nearly right angles,
+so d² = D² + r² is close enough (with exact distances 24-34 ms at 1M, so 0.6 ms, the same depths).
+
+Data less clustered (200,000 x 384, 300 centres, spread 0.3 … 3 around them, wall us a search, before
+/ now): 0.3: 50% 52 / 39, 10% 34 / 31; 0.45: 50 / 36, 34 / 29; 0.6: 63 / 48, 44 / 44; 0.8 and more, and 3,000
+centres: not tried, as before. A first version that tried always cost those 25-50 us a search; one
+that asked after the first list alone gave up half of the searches at 0.6 (the first list need not
+be the query's own).
+
+Exact searches with a filter now stop where looking at all rows that it keeps would be quicker:
+200,000 rows, 1% kept 344 -> 137 us, 0.5% 332 -> 125. Left: that scan alone takes 62 and 39 us on this
+machine (15 ns a row; the constants in ivf_walk.c, 60 ns, are the Xeon's): for both, depth beyond
+what the index measured could go there at once.

@@ -140,6 +140,9 @@ struct Ivf {
         bool planes; /* measured with the scan by planes: the tables' estimates are closer (ivf_bits.h) */
     } rank_cal[4];
     int nrank_cal;
+    /* how deep exact searches stay within a few lists (ivf_first_depth), measured when the table had first_rows rows
+     * (0: not yet) */
+    size_t first_rows, first_depth;
     /* est and rank_cal were measured ahead of an index, on a load's lists
      * (ivf_ahead_begin), for the table at ahead_version with ahead_rows
      * rows (as ivf_in_sync tells one state of a table from another): an
@@ -443,6 +446,10 @@ uint32_t ivf_nearest(const Ivf *ix, const float *x, const float *cnorm);
 void ivf_bf16_row(const float *x, uint32_t n, uint32_t pad, uint16_t *out, double *err, double *norm);
 void ivf_dots_bf16(const uint16_t *q, const uint16_t *C, uint32_t pad, int n, float *out);
 void ivf_list_copy(const Ivf *ix, IvfList *L, const VCache *vc);
+/* About how long a filtered search takes (ivf_walk.c): for so many members of
+ * lists; for all rows that pass. */
+double ivf_lists_ns(const Ivf *ix, const IvfMode *mode, double rows);
+double ivf_scan_ns(const Ivf *ix, const IvfMode *mode);
 /* Method centred: how far CopyRow.t may be from what it stands for, in a
  * list whose members are within radius of a centroid of length len. */
 double ivf_centre_slack(double radius, double len);

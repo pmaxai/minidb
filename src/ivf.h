@@ -76,6 +76,9 @@ typedef struct IvfMode {
                      are all of it */
     int rank;     /* > 0 (method ivf_rank, with miss): the lists as ivf_est, but exact distances only for the rank
                      rows of the best estimates by the short codes (ivf_walk.c rank_walk) */
+    bool first;   /* with miss: an exact search of the lists first, if it need not read many rows (ivf_search.c) */
+    int most;     /* > 0 (exact): false if it has to read more rows than so many lists hold (with look: true as soon as
+                     it is known not to, without the rows) */
     float slack;  /* ivf_rank: the codes' error bounds are trusted times this (ivf_rank_slack; 0: 1) */
     bool range;   /* not the k nearest (k 1, no keep) but every row at most `within` away, exactly */
     bool look;    /* … no, only how many rows that would read (IvfStats.rows_tested), and up to IVF_LOOKS of them */
@@ -120,6 +123,13 @@ static inline double ivf_est_miss(double recall) { return recall < 1 ? (1 - reca
 float ivf_rank_slack(Ivf *ix, const Table *t, int col, double target, size_t k, int rank, double miss);
 /* … measured for n targets at once (their ranks and misses), the sample
  * queries' exact answers found once for all. */
+/* The most rows that an exact search may be asked for without reading more
+ * than IVF_FIRST_LISTS lists' worth of rows, for nearly all queries (0: not
+ * even a few): measured on rows of the table used as queries, kept with ix
+ * until the table has grown or shrunk by a quarter. A search for k rows with
+ * a filter that keeps the share s goes as deep as one for k / s rows. */
+enum { IVF_FIRST_LISTS = 10 };
+size_t ivf_first_depth(Ivf *ix, const Table *t, int col);
 void ivf_rank_calibrate(Ivf *ix, const Table *t, int col, size_t k, const double *targets, const int *ranks,
                         const double *misses, int n);
 /* Measures what its searches need, if that was not done
