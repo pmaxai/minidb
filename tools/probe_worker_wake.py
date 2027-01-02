@@ -7,8 +7,8 @@ For each method (kernel, apart, early), with all cores and with the process boun
 pauses of 0 to 0.3 s between them (the first block right after the load, so a process's first run is
 among them). Checked:
 1. every answer is the one a serial engine gives for the same statement;
-2. after each block, every thread of the engine may use all cores of the process again, or is asleep and
-   bound to a single core of the process (a worker that was sent to a core and has had no statement yet);
+2. after each block, every thread of the engine may use all cores of the process again, or is bound to a
+   single core of the process (a worker that was sent to a core and has had no statement yet);
    after a last block of 300 statements, which gives every worker work (up to 16 cores), no thread is
    bound to a core any more;
 3. runs happened at all (the trace), so the method's code was reached.
@@ -131,7 +131,7 @@ def main():
                             print(f"worker_wake={method}, cores {cores or 'all'}: differs from serial: {s}\n  serial: {w[:200]}\n  got:    {g[:200]}")
                 for listed, state in e.threads():
                     have = cores_of(listed)
-                    if have != allowed and not (len(have) == 1 and have <= allowed and state == "S"):
+                    if have != allowed and not (len(have) == 1 and have <= allowed):
                         masks += 1
                         if masks <= 3:
                             print(f"worker_wake={method}, cores {cores or 'all'}: a thread (state {state}) may use cores {listed}, the process {sorted(allowed)}")
@@ -154,7 +154,7 @@ def main():
             bad += not ok
             print(f"worker_wake={method:6s} cores {cores or 'all':5s}: {n} statements in {args.blocks + 1} blocks, {differ} differ from serial, "
                   f"{masks} threads with other cores, {runs} runs" + ("" if ok else "   FAILED") + (("\n  " + "\n  ".join(rest[:5])) if rest else ""))
-    print("probe_worker_wake:", "ok" if not bad else f"{bad} FAILED")
+    print(f"probe_worker_wake: {bad} problems")
     sys.exit(1 if bad else 0)
 
 

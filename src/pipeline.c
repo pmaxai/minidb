@@ -398,7 +398,8 @@ static void run_next(Pipeline *p, Db *db) {
 }
 
 /* Area worker_wake, method apart: every sleeping worker (the first
- * APART_MOST) is to wake on a core of its own, none on this thread's. The
+ * APART_MOST, and no more than there are other cores) is to wake on a
+ * core of its own, none on this thread's. The
  * main thread calls it before it hands out the first statement of a run
  * that follows a wait for input. Lock held.
  *
@@ -421,7 +422,8 @@ static void wake_apart(Pipeline *p) {
         Worker *w = &p->w[i];
         if (!w->asleep) continue;
         do c = (c + 1) % CPU_SETSIZE;
-        while (c == me || !CPU_ISSET(c, &p->cores));
+        while (c != me && !CPU_ISSET(c, &p->cores));
+        if (c == me) break; /* (more workers than other cores: the rest wake where the kernel puts them) */
         cpu_set_t one;
         CPU_ZERO(&one);
         CPU_SET(c, &one);

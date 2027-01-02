@@ -12,6 +12,9 @@ once, nearly all if it woke behind the main thread).
 
     python3 tools/worker_wake_ab.py [--bin ./minidb] [--methods kernel,apart,early] [--rounds 12]
                                     [--pause 1.5] [--queries 10] [--rows 200000] [--where " WHERE cat < 50"]
+
+--rows above 200000 (up to 1000000) takes the rows from the vec1m benchmarks' file (vec1m_scan: --rows 1000000
+--queries 50).
 """
 import argparse
 import os
@@ -38,8 +41,9 @@ def main():
     ap.add_argument("--where", default="")
     args = ap.parse_args()
     methods = args.methods.split(",")
-    base = bench.vectors_file("base", 200000, 1, 42)
-    queries = bench.read_vectors(bench.vectors_file("queries", 200, 2, 42))
+    big = args.rows > 200000 # (the files of the vec1m benchmarks)
+    base = bench.vectors_file("scale", 1000000, 21, 42) if big else bench.vectors_file("base", 200000, 1, 42)
+    queries = bench.read_vectors(bench.vectors_file("scale_queries" if big else "queries", 200, 22 if big else 2, 42))
 
     def q(v):
         return f"SELECT id FROM docs{args.where} ORDER BY vec_distance_cosine(emb, {bench.vec_literal(v)}) LIMIT 10;"
